@@ -1098,7 +1098,11 @@ impl FileAnalysis {
             && crate::model::conventions::conventions_of(&self.language).runs_over_a_sub(name)
             && self.imports.binding(self.import_scope_at(point), name).is_none();
         if let Some(sym) = here.into_iter().next().filter(|_| !builtin) {
-            return vec![ResolvedSub::Local(sym)];
+            let elsewhere = self.defined_elsewhere(sym, module_index).zip(module_index).and_then(|(at, idx)| {
+                let whole = idx.bag_present(&at.module);
+                at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
+            });
+            return vec![elsewhere.unwrap_or(ResolvedSub::Local(sym))];
         }
 
         // Fallback: imported function via ModuleIndex. Resolution routes

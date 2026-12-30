@@ -139,3 +139,42 @@ fn a_definition_in_another_file_answers_before_a_declaration() {
     let ends = idx.member_ends("Q", "stop");
     assert_eq!(ends, crate::model::file_analysis::MemberEnds::Declared(crate::model::witnesses::Ends::UNWINDS), "nor does it say that a call comes back");
 }
+
+/// A sub this file only declares, defined by a module it imports from or by
+/// another file of its package: every verb answers with the definition.
+#[test]
+fn a_call_beside_a_declaration_answers_with_another_files_definition() {
+    let idx = ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/w/Q.pm", "package Q;\nuse Exporter 'import';\nour @EXPORT_OK = ('imp');\nsub imp { my ($alpha) = @_; 'q' }\n1;\n"),
+        ("/w/P2.pm", "package P;\nsub far { my ($beta) = @_; 'p' }\n1;\n"),
+    ] {
+        idx.register_workspace_module(path.into(), std::sync::Arc::new(parsed(src).1));
+    }
+    let src = "package P;\nsub imp;\nsub far;\nuse Q qw(imp);\nimp(1);\nfar(2);\n1;\n";
+    let (tree, fa) = parsed(src);
+    for (call, declared, param, file, line) in [("imp(1", "sub imp", "$alpha", "file:///w/Q.pm", 3), ("far(2", "sub far", "$beta", "file:///w/P2.pm", 1)] {
+        for (needle, offset) in [(call, 0), (declared, 4)] {
+            let landing = match find_definition(&crate::index::open_docs::OpenDocs::new(), &fa, pos_of(src, needle, offset), &uri(), &idx) {
+                Some(GotoDefinitionResponse::Scalar(loc)) => loc,
+                Some(GotoDefinitionResponse::Array(locs)) => locs[0].clone(),
+                other => panic!("no landing for {needle}: {other:?}"),
+            };
+            assert_eq!((landing.uri.as_str(), landing.range.start.line), (file, line), "definition from {needle}");
+        }
+        let sig = signature_help(&fa, &tree, src, pos_of(src, call, 4), &idx, None, None).expect("signature help");
+        assert_eq!(sig.signatures[0].label, format!("{}({param})", &call[..3]));
+        let docs = crate::index::open_docs::OpenDocs::new();
+        let cs = crate::index::resolve::resolve(
+            &docs,
+            &fa,
+            crate::index::open_docs::FileKey::Url(uri(), Default::default()),
+            position_to_point(pos_of(src, call, 0)),
+            Some(&idx),
+            crate::index::resolve::OverrideScope::default(),
+        )
+        .with_source(src);
+        let md = crate::lsp::symbols::perl_hover_markdown(&cs, &idx, None).expect("hover");
+        assert!(md.contains(param), "hover on {call}: {md}");
+    }
+}

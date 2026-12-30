@@ -97,7 +97,9 @@ pub fn declaration_of(index: &dyn CrossFileLookup, package: &str, name: &str) ->
             ControlFlow::Continue(())
         }
     });
-    found.or(bodiless).or_else(|| declared_in_package(index, &declaring_package(index, package, name)?, name))
+    found
+        .or_else(|| declared_in_package(index, &declaring_package(index, package, name)?, name))
+        .or(bodiless)
 }
 
 /// Breadth-first over the modules `start` names and whatever each re-exports

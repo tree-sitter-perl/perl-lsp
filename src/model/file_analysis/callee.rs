@@ -279,7 +279,7 @@ impl FileAnalysis {
         if let (true, Some(package)) = (qualified, call.resolved_package()) {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some(sym) = self.bare_callables(name, call.span.start).next().filter(|_| !call.runs_builtin()) {
+        if let Some(sym) = self.run_here(self.bare_callables(name, call.span.start).filter(|_| !call.runs_builtin()), index) {
             return Some(self.callee_here(sym));
         }
         Some(
@@ -483,7 +483,7 @@ impl FileAnalysis {
 
     /// `package`'s `name`: declared here, else where the index says it is.
     pub(super) fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
-        if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
+        if let Some(sym) = self.run_here(self.symbols.callables_in(name, Some(package)), index) {
             return self.callee_here(sym);
         }
         let there = index.and_then(|idx| {
