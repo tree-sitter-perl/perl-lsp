@@ -795,6 +795,9 @@ struct Builder<'a> {
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
+    /// The roles each package has composed (`with`), which a later `extends`
+    /// leaves in place.
+    composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked

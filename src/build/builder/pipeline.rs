@@ -605,6 +605,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         role_maker_modules: std::collections::HashSet::new(),
         framework_mode_modules: std::collections::HashMap::new(),
         framework_bases: std::collections::HashMap::new(),
+        composed_roles: std::collections::HashMap::new(),
         ctor_key_options: std::collections::HashMap::new(),
         fill_options: std::collections::HashMap::new(),
         constructor_runners: std::collections::HashMap::new(),
