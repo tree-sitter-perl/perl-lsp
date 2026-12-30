@@ -1,0 +1,20 @@
+name: Linux download
+description: Builds the static Linux binary. The release and its check both build through here, so the file checked is the file shipped.
+
+inputs:
+  target:
+    description: A musl target the runner can build natively.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install musl toolchain
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+    - name: Build
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: cargo build --release --target "$TARGET"

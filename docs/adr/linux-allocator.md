@@ -19,6 +19,17 @@ allocator.
   and refuses to start on a machine with bigger ones. Its configure script
   picks 64 KB for aarch64 Linux, whatever the build machine has, which covers
   4, 16 and 64 KB kernels. Never set `JEMALLOC_SYS_WITH_LG_PAGE` below 16 there.
+- **ARM needs a static configure.** jemalloc's configure script links small test
+  programs, and on aarch64 musl a dynamic link of GCC's atomics fails, so the
+  build stops at "Don't have atomics implemented on this platform".
+  `.cargo/config.toml` has it link statically, as we do. A cross build on a box
+  without musl's shared library hides this; GitHub's ARM runner shows it.
+
+Every other CI job runs a glibc build, which cannot show any of this. After
+each merge to `main` or `next`, `linux-download.yml` builds both files through
+the release's own steps, checks Mojolicious with them, and fails if the threads
+wait more than 100,000 times. It counts waits because they hardly depend on the
+runner, as seconds do.
 
 ## What it costs
 
