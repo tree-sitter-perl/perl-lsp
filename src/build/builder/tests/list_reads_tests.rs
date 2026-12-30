@@ -162,6 +162,38 @@ sub run { my ($self) = @_; $self->opts(two(), caller => 1) }
     assert_eq!(misread[0].key, "caller");
 }
 
+/// Nothing says where the names of a callee nobody knows begin, so a list
+/// beside the pairs may be pairs of its own; one written as a key's value
+/// is not.
+#[test]
+fn an_unknown_callees_pairs_are_moved_by_a_keys_value_alone() {
+    let keys = |call: &str| {
+        let fa = build_fa(&format!(
+            "sub two {{ my @p = (1, 2); return @p }}\nsub f {{ my ($o) = @_; $o->search({call}) }}\n"
+        ));
+        fa.misread_pairs(None).into_iter().map(|m| (m.key, m.values)).collect::<Vec<_>>()
+    };
+    assert_eq!(keys("two(), scroll => 'size', size => 5"), []);
+    assert_eq!(keys("'index', two(), scroll => 'size', size => 5"), []);
+    let moved = [("size".to_string(), ListValues::Exactly(2))];
+    assert_eq!(keys("scroll => two(), size => 5"), moved);
+    assert_eq!(keys("scroll => (two()), size => 5"), moved);
+}
+
+/// One hash's pairs after a single place put a key where a value was
+/// written; two hashes' pairs leave every key a key.
+#[test]
+fn an_even_number_of_hashes_keeps_the_pairs() {
+    let moved = |args: &str| {
+        let fa = build_fa(&format!(
+            "sub all {{ my %h = @_; return %h }}\nsub opts {{ my ($self, $what, %o) = @_; return $o{{caller}} }}\nsub run {{ my ($self) = @_; $self->opts({args}, caller => 1, @_) }}\n"
+        ));
+        fa.misread_pairs(None).len()
+    };
+    assert_eq!(moved("all(@_)"), 1);
+    assert_eq!(moved("'x', all(@_), all(@_)"), 0);
+}
+
 #[test]
 fn a_key_a_shape_does_not_name_reads_its_rest_hoped_for() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, SharedKeys};
@@ -861,4 +893,33 @@ fn a_push_of_a_value_still_being_solved_is_solved_with_it() {
     let fa = build_fa(src);
     assert_eq!(at(&fa, "$q", 5), "'lib'|…");
     assert_eq!(at(&fa, "$z1", 9), "'lib'|…");
+}
+
+/// An array or hash is its values, whatever stood in it before a write: a
+/// global nothing else is known of, one another file may have filled, an
+/// array handed out before the write. Only a scalar or an element is made a
+/// reference.
+#[test]
+fn a_write_into_an_array_or_hash_leaves_its_values() {
+    let cases = [
+        ("push @g, 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("push @main::g, 'x'; my ($v) = @main::g;", "$v", "'x'|…"),
+        ("unshift @g, 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[0] = 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[3] = 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[0]{k} = 'x'; my ($v) = @g;", "$v", "{ k?: 'x'|…, … }|…"),
+        ("$h{b} = 'x'; my @l = %h;", "@l", "Sequence<(Hopefully<String|…>)…>"),
+        ("$h{b}{c} = 'x'; my ($v) = values %h;", "$v", "{ c?: 'x'|…, … }|…"),
+        ("push @g, 'x'; my $r = \\@g; my $v = $r->[0];", "$v", "'x'|…"),
+        ("push @g, 'x'; my $v; for my $p (@g) { $p =~ s/a/b/; $v = $p }", "$v", "String|…"),
+        ("my @l = (1); ext(\\@l); @l = ext() if $h; push @l, 'x'; my $v = [@l];", "$v", "Sequence<(Numeric|'x'|…)…>"),
+        // What a write makes below the array, or through a scalar, is a
+        // reference still.
+        ("push @{ $g[0] }, 'x'; my $v = $g[0];", "$v", "Sequence<'x'|…, unknown…>|…"),
+        ("push @$s, 'x'; my ($v) = $s;", "$v", "Sequence<('x'|…)…>"),
+    ];
+    for (code, var, want) in cases {
+        let fa = build_fa(&format!("our (@g, %h, $s);\nsub f {{ {code}\nreturn }}\n1;\n"));
+        assert_eq!(at(&fa, var, 2), want, "{code}");
+    }
 }

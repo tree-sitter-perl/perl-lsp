@@ -159,6 +159,16 @@ only through it, so nothing decodes a file before the cache can keep it.
 Decoding first held the corpus twice — the up-front whole copies pinned
 outside a stock-capped cache, then re-decoded into the raised one (FHEM,
 2026-11-01: 3.77 GB peak and 2,483 decodes before, 2.37 GB and 1,062 after).
+**What one file was told, the next reads.** Every file that calls into
+`Math::BigFloat` asks it the same questions, and answering one can take
+seconds. The sweep opens the store `--check` keeps such answers in
+(`SweepAnswerGuard`), so a question is worked out for the first file that asks
+it. Two workers that ask at the same moment still both work it out: the second
+does not wait, since each could hold what the other waits for. The store stops
+at `cache_policy::sweep_answers_cap` (512 MiB, or half of RAM if less) and is
+dropped with the sweep. Webmin, cached, 4 workers, four runs each on
+2026-12-29: 15.0 s without it and 10.1 s with it, 22-35 s and 17-20 s of CPU,
+same peak memory and the same output.
 **A name's uses are read once, whoever asks.** N classes that each declare
 `run` ask about the same uses of `run`; reading them per declaration is
 N × N. So a site is read by a `SiteReader` that is never told the target

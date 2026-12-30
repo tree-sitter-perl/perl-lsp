@@ -225,7 +225,8 @@ struct Declaration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum InstalledAt {
-    /// Only where nothing else is: a role's `requires`, an AutoLoader stub.
+    /// Only where nothing else is: a role's `requires`, an AutoLoader stub,
+    /// a `sub NAME;` with no body.
     Never,
     CompileTime,
     RunTime,
@@ -239,7 +240,7 @@ impl Declaration {
         if !named {
             return None;
         }
-        let rank = if s.flags.intersects(SymbolFlags::CONTRACT | SymbolFlags::FALLBACK) {
+        let rank = if s.flags.intersects(SymbolFlags::CONTRACT | SymbolFlags::FALLBACK | SymbolFlags::BODILESS) {
             InstalledAt::Never
         } else if s.flags.contains(SymbolFlags::INSTALLED_AT_RUN_TIME) {
             InstalledAt::RunTime
@@ -1139,6 +1140,9 @@ impl SymbolTable {
                 if exported(&s.name) {
                     flags |= SymRowSeed::FLAG_EXPORTED;
                 }
+                if s.flags.contains(SymbolFlags::BODILESS) {
+                    flags |= SymRowSeed::FLAG_BODILESS;
+                }
                 SymRowSeed {
                     name: s.name.clone(),
                     key: name_match_key(&s.name, names),
@@ -1307,6 +1311,15 @@ impl FileAnalysis {
     /// The other symbols `sym`'s declaration token minted.
     pub fn declared_together<'s>(&'s self, sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
         declared_together(self.symbols(), sym)
+    }
+
+    /// The symbol whose body a call to `sym` runs: the sub a typeglob hands
+    /// its name, else `sym` itself.
+    pub fn body_of<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
+        match sym.detail {
+            SymbolDetail::Sub { installs: Some(sub), .. } => self.symbol(sub),
+            _ => sym,
+        }
     }
 
     /// What `sym` stands for as a value: a key declared with a variable or

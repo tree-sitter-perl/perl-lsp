@@ -120,6 +120,7 @@ impl FileAnalysis {
     /// the last one holds the name. A second definition that says it is
     /// meant (`LexicalHint::RedefinesSubs`) names nothing.
     pub fn subs_defined_again(&self) -> Vec<(&Symbol, &Symbol)> {
+        crate::util::ghost_stats::count_by("rows.scopes", self.scopes.len() as u64);
         let mut written: Vec<&Symbol> = self
             .scopes
             .iter()
@@ -282,6 +283,7 @@ impl FileAnalysis {
         }
         let rebinds = self.rebind_index();
         for m in &self.pack.moved_from {
+            crate::util::ghost_stats::count_by("rows.moves", (1 + m.resets.len() + m.reads.len()) as u64);
             let (move_span, move_scope) = (&m.call, &m.scope);
             let scope_span = self.scope(*move_scope).span;
             // GATE B (in-function): only a move that is lexically inside SOME
@@ -309,9 +311,7 @@ impl FileAnalysis {
             // the arm and is not `contains`ed by it — those stay flaggable
             // (a same-arm read is a real bug); only the non-scope constructs
             // (braceless arms, loop/switch bodies, ternary, preproc) gate here.
-            let straight_line = !self.pack.control_regions.iter().any(|g| {
-                contains(&scope_span, g) && contains(g, move_span)
-            });
+            let straight_line = !self.pack.control_regions.holding(*move_span).any(|g| contains(&scope_span, g));
             if !straight_line {
                 continue;
             }
@@ -327,7 +327,7 @@ impl FileAnalysis {
             let root = match &m.place.root {
                 Binding::Lexical(root) => {
                     let decl = self.symbol(*root);
-                    if self.pack.param_regions.iter().any(|pr| contains(pr, &decl.selection_span)) {
+                    if self.pack.param_regions.holding(decl.selection_span).next().is_some() {
                         continue;
                     }
                     Some(Place::variable(m.place.root.clone()))
@@ -414,15 +414,15 @@ impl FileAnalysis {
     /// tests that assert on raw seed state.
     #[cfg(test)]
     pub fn inferred_type(&self, var_name: &str, point: Point) -> Option<&InferredType> {
-        use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let scope = self.scope_at(point)?;
         let place = Place::variable(self.variable_binding_of(var_name, point, scope).0);
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(t) | WitnessPayload::OverInvocant(t)) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
-                best = Some((t, w.span.start));
+                best = Some((t.handed_on(), w.span.start));
             }
         }
         best.map(|(t, _)| t)
@@ -454,6 +454,7 @@ impl FileAnalysis {
     ) -> crate::model::witnesses::BagContext<'a> {
         crate::model::witnesses::BagContext {
             file: self.origin(),
+            asked_in: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
             pack: &self.pack,
@@ -619,6 +620,15 @@ impl FileAnalysis {
     /// The top of the value of the expression occupying `span`.
     pub fn expr_top(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
         self.expr_type_reading(span, module_index, Reads::Top).map(Top::of)
+    }
+
+    /// The kind of the value of the expression occupying `span`
+    /// (`Reads::Kind`), asking for nothing the value holds. None where it may
+    /// be undef: a write to a part of it may have made that a container, which
+    /// `expr_top` says. A write to a part changes nothing else of a value, and
+    /// one that is open stays so.
+    pub fn expr_kind(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.expr_type_reading(span, module_index, Reads::Kind).map(Top::of).filter(|t| !t.may_be_undef())
     }
 
     /// Test-only spelling of `expr_type_whole`.

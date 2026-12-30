@@ -167,7 +167,8 @@ fn a_chain_closing_on_itself_is_one_recursion() {
                 t = under(&t, "k1");
             }
             assert_eq!(t, top, "from f{start}");
-            assert!(wire(&top) < (n + 2) * fan * 40, "{} bytes", wire(&top));
+            // each shape has its name beside it
+            assert!(wire(&top) < (n + 2) * (fan * 40 + 64), "{} bytes", wire(&top));
         }
     }
 }
@@ -276,7 +277,8 @@ fn a_ring_of_unlike_subs_has_a_binder_each() {
                 t = under(&t, "next");
             }
             assert_eq!(&t, top);
-            assert!(wire(top) < n * 120, "{} bytes", wire(top));
+            // each shape has its name beside it
+            assert!(wire(top) < n * (120 + 64), "{} bytes", wire(top));
         }
     }
 }
@@ -650,7 +652,12 @@ fn recursion_through_the_index() {
     }
     assert_eq!(t, top);
     assert_eq!(under(&top, "next"), ask_with(&files[1], "node", Some(&idx), 2_000).expect("typed"));
-    assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
+    // On the wire each file's shape stands once in the ring, named once by its
+    // sub, and the one asked for once more, around it.
+    let bytes = bincode::serialize(&top).expect("serializes");
+    let count = |word: &str| bytes.windows(word.len()).filter(|w| *w == word.as_bytes()).count();
+    assert_eq!((count("tag"), count("next")), (n + 1, n + 1));
+    assert!(count("node") <= n, "{} names", count("node"));
 }
 
 /// A router's walk down its own tree: each pass takes the node under a
@@ -716,7 +723,7 @@ sub match {{
             let met = reads[0].as_ref().map(|t| {
                 let mut t = t.admitted(hash_use, &Unordered);
                 let hops = [WriteKey::Hash("children".into()), WriteKey::Admits(hash_use)];
-                crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
+                crate::model::witnesses::extend_in_place(&mut t, &hops, None, crate::model::witnesses::Lands::by_reference(false), &Unordered);
                 t
             });
             // The second read is at least what the first leaves past its
@@ -798,8 +805,8 @@ fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
 }
 
 /// A recursion's shape is named by what the closing pass said it is the
-/// value of: the answer's name, or a holder's. Two names for one shape are
-/// no name, and a label then writes the binder.
+/// value of: the answer's name, or a holder's, and of two the first in source
+/// order. The type itself has no name, so its shape is written with a binder.
 #[test]
 fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let words = |name: &RecName| match name {
@@ -834,7 +841,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let by_holder = close_pass(7, Some(&list(7)), &[&held], &named(None, vec![Some(m.clone())]), &Unordered);
     assert_eq!(label(by_holder.holders[0].as_ref().expect("held")), "{ head: Numeric, tail: $m }");
     let twice = close_pass(7, Some(&list(7)), &[&held], &named(Some(n), vec![Some(m)]), &Unordered).value.expect("closed");
-    assert_eq!(label(&twice), "μT1. { head: Numeric, tail: T1 }");
+    assert_eq!(label(&twice), "{ head: Numeric, tail: $m }");
     // The name is no part of the type.
     assert_eq!(twice, by_answer);
     assert_eq!(format_type_shape(&by_answer), "μT1. { head: Numeric, tail: T1 }");

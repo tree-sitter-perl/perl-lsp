@@ -51,6 +51,7 @@ fn lazy(id: usize) -> InferredType {
         receiver: None,
         args: CallArgs::default(),
         opened: false,
+        admits: Default::default(),
     }))
 }
 

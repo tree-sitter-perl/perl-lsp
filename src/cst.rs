@@ -112,6 +112,45 @@ impl<'a> NodeExt<'a> for Node<'a> {
     }
 }
 
+/// The parts of a pattern Perl puts values into: all but those a comment
+/// holds. `(?# … )` is one in any pattern, and `# …` to the end of its line
+/// under `/x`. Neither starts inside `[…]`, and Perl looks for both afresh
+/// past each value it put in.
+pub(crate) fn pattern_code<'a>(syn: &SyntaxForest<'a>, content: Node<'a>, src: &[u8]) -> Vec<Node<'a>> {
+    let modifiers = syn.parent(content).and_then(|p| p.field(Field::Modifiers)).and_then(|m| m.text(src)).unwrap_or_default();
+    let extended = modifiers.contains('x');
+    let end = content.end_byte().min(src.len());
+    let mut at = content.start_byte();
+    let mut code = Vec::new();
+    for part in content.elements() {
+        let mut in_class = false;
+        while at < part.start_byte() {
+            let closer = match src[at] {
+                b'(' if !in_class && src[at..end].starts_with(b"(?#") => Some(b')'),
+                b'#' if !in_class && extended => Some(b'\n'),
+                _ => None,
+            };
+            match src[at] {
+                b'[' => in_class = true,
+                b']' => in_class = false,
+                // What it escapes is passed over with it.
+                b'\\' => at += 1,
+                _ => {}
+            }
+            if let Some(closer) = closer {
+                at = src[at..end].iter().position(|b| *b == closer).map_or(end, |k| at + k);
+            }
+            at += 1;
+        }
+        // Past its start already where a comment ran over it.
+        if at == part.start_byte() {
+            code.push(part);
+            at = part.end_byte();
+        }
+    }
+    code
+}
+
 /// The replacement of an `s///e` (or `/ee`, which evals the result once
 /// more): Perl compiles it as code, the grammar reads it as a string.
 pub(crate) fn eval_replacement<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
@@ -122,6 +161,24 @@ pub(crate) fn eval_replacement<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a
         return None;
     }
     node.elements().find(|c| c.is(Kind::Replacement))
+}
+
+/// Whether `node` is an `s///` or `tr///` that may change the string it is
+/// run on. With `/r` it makes a new one, and a `tr` that maps every
+/// character to itself (`tr/a-z//`) only counts.
+pub(crate) fn edits_its_target(node: Node, src: &[u8]) -> bool {
+    if !matches!(node.kind_of(), Kind::SubstitutionRegexp | Kind::TransliterationExpression) {
+        return false;
+    }
+    let modifiers = node.field(Field::Modifiers).and_then(|m| m.text(src)).unwrap_or_default();
+    if modifiers.contains('r') {
+        return false;
+    }
+    let mapped = || {
+        let to = node.elements().find(|c| c.is(Kind::Replacement)).and_then(|r| r.text(src)).unwrap_or_default();
+        !to.is_empty() && node.field(Field::Content).and_then(|c| c.text(src)) != Some(to)
+    };
+    node.is(Kind::SubstitutionRegexp) || modifiers.contains(['d', 's']) || mapped()
 }
 
 pub(crate) fn node_to_span(node: Node) -> Span {
@@ -238,14 +295,22 @@ pub(crate) fn captured_value<'a>(parent: Option<Node<'a>>, node: Node<'a>) -> No
 
 /// `child` of `parent`, or the one value a redundant paren around it holds:
 /// `($x)` is `$x`, `((A->new))` is `A->new`. A paren holding a list, or
-/// nothing, stays what it is. Every value read goes through here
-/// ([`NodeExt::field`], [`NodeExt::elements`]), so the grouping is invisible
-/// unless the paren is itself the syntax ([`group_is_syntax`]).
+/// nothing, stays what it is. A unary plus does nothing in Perl but say an
+/// expression starts here (`+{ a => 1 }`), so it is a grouping too. Every
+/// value read goes through here ([`NodeExt::field`], [`NodeExt::elements`]),
+/// so the grouping is invisible unless the paren is itself the syntax
+/// ([`group_is_syntax`]).
 fn grouped_value<'a>(parent: Node<'a>, field: Option<u16>, child: Node<'a>) -> Node<'a> {
-    if !child.is(Kind::ParenthesizedExpression) || !is_perl(child) || group_is_syntax(parent, field) {
+    if !matches!(child.kind_of(), Kind::ParenthesizedExpression | Kind::UnaryExpression) || !is_perl(child) {
         return child;
     }
     let mut value = child;
+    while let Some(operand) = plus_operand(value) {
+        value = operand;
+    }
+    if value.is(Kind::ParenthesizedExpression) && group_is_syntax(parent, field) {
+        return value;
+    }
     while let Some(one) = sole_value(value) {
         value = one;
     }
@@ -263,8 +328,18 @@ pub(crate) fn ungrouped(node: Node) -> Node {
     value
 }
 
-/// The one value a paren holds, when it holds exactly one and no list.
+/// What a unary plus stands before: `$x` of `+$x`.
+fn plus_operand(node: Node) -> Option<Node> {
+    let plus = node.is(Kind::UnaryExpression) && operator_token(node) == Some("+");
+    plus.then(|| node.field_raw(Field::Operand)).flatten()
+}
+
+/// The one value a paren holds, when it holds exactly one and no list, or
+/// the one a unary plus stands before.
 fn sole_value(paren: Node) -> Option<Node> {
+    if let Some(operand) = plus_operand(paren) {
+        return Some(operand);
+    }
     if !paren.is(Kind::ParenthesizedExpression) {
         return None;
     }
@@ -554,7 +629,7 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
-/// The operator a binary expression is written with (`x`, `..`, `or`).
+/// The operator a binary or unary expression is written with (`x`, `..`, `or`, `+`).
 fn operator_token(node: Node) -> Option<&'static str> {
     node.field(Field::Operator).map(|o| o.kind())
 }
@@ -652,8 +727,63 @@ pub(crate) fn sub_by_sigil<'a>(call: Node<'a>, src: &'a [u8]) -> Option<&'a str>
 }
 
 /// `&f;` / `&$f;`: a call by sigil with no parentheses, which runs its sub on
-/// the caller's own `@_`. `&f()` passes an empty list.
-pub(crate) fn hands_args_on(call: Node<'_>, src: &[u8]) -> bool {
+/// the caller's own `@_`. `&f()` passes an empty list, and `defined &f` runs
+/// nothing.
+pub(crate) fn hands_args_on<'t>(syn: &SyntaxForest<'t>, call: Node<'t>, src: &[u8]) -> bool {
+    is_bare_sigil(call, src) && sub_taken_by(syn, call, src) != Some(SubTaker::Names)
+}
+
+/// What takes a sub written by its sigil with no parentheses as the sub
+/// itself. Each looks a string up as the sub's name, whatever `strict refs`
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubTaker {
+    /// `\&$f`, `defined &$f`, `exists &$f`, `undef &$f`: runs nothing, and
+    /// takes an undef as it takes a string.
+    Names,
+    /// `goto &$f`: runs the sub in this one's place.
+    Runs,
+}
+
+/// The [`SubTaker`] of the sub `node` writes: `&$f`, the `{ $f }` of
+/// `&{ $f }`, or the call the grammar reads `&f` as. `None` where it is
+/// called.
+pub(crate) fn sub_taken_by<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> Option<SubTaker> {
+    let mut sub = node;
+    if sub.is(Kind::CodeDerefExpression) {
+        sub = syn.parent(sub)?;
+    }
+    if sub.is(Kind::Function) {
+        let holder = syn.parent(sub)?;
+        // `\&f` has the name as its operand, with no call around it.
+        if holder.is(Kind::RefgenExpression) {
+            return Some(SubTaker::Names);
+        }
+        sub = holder;
+    }
+    if !is_bare_sigil(sub, src) {
+        return None;
+    }
+    let taker = syn.parent(sub)?;
+    match taker.kind_of() {
+        Kind::RefgenExpression | Kind::UndefExpression => Some(SubTaker::Names),
+        Kind::GotoExpression => Some(SubTaker::Runs),
+        // `\(&f, &g)` takes a reference to each.
+        _ if is_list_literal(taker) => {
+            // The list, then the parens around it.
+            let around = syn.parent(taker)?;
+            let around = if is_list_literal(around) { syn.parent(around)? } else { around };
+            around.is(Kind::RefgenExpression).then_some(SubTaker::Names)
+        }
+        _ => crate::model::builtins::asks_of_operand(callee_word(taker, src)?).map(|_| SubTaker::Names),
+    }
+}
+
+/// `&f` / `&$f` written with no parentheses after it, or `$f->&*`.
+fn is_bare_sigil(call: Node<'_>, src: &[u8]) -> bool {
+    if call.is(Kind::AmperDerefExpression) {
+        return true;
+    }
     call.is(Kind::FunctionCallExpression)
         && call.field_text(Field::Function, src).is_some_and(|f| f.starts_with('&'))
         && call.field(Field::Arguments).is_none()
@@ -673,7 +803,7 @@ where
     crate::model::builtins::asks_of_operand(callee_word(call, src)?)?;
     let node = peel_groups(call.elements().next()?);
     // `defined &f()` calls it.
-    let name = sub_by_sigil(node, src).filter(|_| hands_args_on(node, src))?;
+    let name = sub_by_sigil(node, src).filter(|_| is_bare_sigil(node, src))?;
     Some(AskedSub { node, name })
 }
 
@@ -767,20 +897,26 @@ pub(crate) fn is_empty_list(node: Node, src: &[u8]) -> bool {
     })
 }
 
-/// Peel transparent grouping wrappers — a `parenthesized_expression` or a
-/// single-element `list_expression` — down to the expression inside.
+/// Peel transparent grouping wrappers — a `parenthesized_expression`, a
+/// unary plus or a single-element `list_expression` — down to the expression inside.
 /// These are pure grouping in Perl (`($x)` IS `$x`), so descending changes
 /// no semantics; a call/deref/element-access does, and is left alone.
 /// Loops, so nested `(($x))` collapse.
 pub(crate) fn peel_groups(mut node: Node) -> Node {
-    while is_list_literal(node) {
+    loop {
+        if let Some(operand) = plus_operand(node) {
+            node = operand;
+            continue;
+        }
+        if !is_list_literal(node) {
+            return node;
+        }
         let mut named = node.elements();
         match (named.next(), named.next()) {
             (Some(inner), None) => node = inner,
-            _ => break, // empty, or a real multi-element list
+            _ => return node, // empty, or a real multi-element list
         }
     }
-    node
 }
 
 /// What a `refgen_expression` (`\X`) takes a reference to.
@@ -788,7 +924,9 @@ pub(crate) fn peel_groups(mut node: Node) -> Node {
 pub(crate) enum RefgenOperand {
     /// `\&name`, `\&$v`, `\&{..}`.
     Code,
+    /// `\%h`, `\$r->%*`.
     Hash,
+    /// `\@l`, `\$r->@*`.
     Array,
     /// `\$x`, `\(...)`, `\"str"`: nothing the lattice models.
     Other,
@@ -874,10 +1012,26 @@ pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     };
     Some(match operand.kind_of() {
         Kind::Function => RefgenOperand::Code,
-        Kind::Hash => RefgenOperand::Hash,
-        Kind::Array => RefgenOperand::Array,
-        _ => RefgenOperand::Other,
+        _ => match whole_container(operand) {
+            Some(Sigil::Hash) => RefgenOperand::Hash,
+            Some(Sigil::Array) => RefgenOperand::Array,
+            _ => RefgenOperand::Other,
+        },
     })
+}
+
+/// The entry of an export list that names what a glob gets from `value`:
+/// `\%h` fills the hash alone, `*g` every slot, and what may be code is
+/// spelled bare.
+pub(crate) fn exported_as(value: Node, name: &str) -> String {
+    let sigil = match (value.kind_of(), refgen_operand(value)) {
+        (Kind::Glob, _) => "*",
+        (Kind::RefgenExpression, Some(RefgenOperand::Hash)) => "%",
+        (Kind::RefgenExpression, Some(RefgenOperand::Array)) => "@",
+        (Kind::RefgenExpression, Some(RefgenOperand::Other)) => "$",
+        _ => "",
+    };
+    format!("{sigil}{name}")
 }
 
 /// The container deref around `elem`: `@{$h->{k}}` / `%{$h->{k}}` (a
@@ -919,13 +1073,13 @@ pub(crate) fn is_assignment_target<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -
 
 /// Whether the place `node` reads is written where it stands: stored into,
 /// edited in place (`=~ s///`), or handed out by reference.
-pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
+pub(crate) fn is_written_through<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8]) -> bool {
     is_assignment_target(syn, node)
         || syn.parent(node).is_some_and(|p| {
             p.is(Kind::RefgenExpression)
                 || p.is(Kind::BinaryExpression)
                     && p.field(Field::Left) == Some(node)
-                    && p.field(Field::Right).is_some_and(|r| r.is(Kind::SubstitutionRegexp) || r.is(Kind::TransliterationExpression))
+                    && p.field(Field::Right).is_some_and(|r| edits_its_target(r, src))
         })
 }
 
@@ -941,6 +1095,61 @@ pub(crate) fn localized_target(target: Node) -> Node {
         }
     }
     target
+}
+
+/// One glob an assignment gives a value.
+pub(crate) struct GlobWrite<'a> {
+    pub glob: Node<'a>,
+    /// What it is given, `None` where the source does not say which value of
+    /// the list that is (`(*f, *g) = @subs{qw(f g)}`).
+    pub value: Option<Node<'a>>,
+    /// Under `local`: the glob has what it had again once the block ends.
+    pub local: bool,
+}
+
+/// The globs `assign` gives a value, in order: `*f = V`, `(*f, *g) = LIST`,
+/// and either under `local`. `gives` says how many values an entry of the
+/// list gives.
+pub(crate) fn glob_writes<'a>(
+    assign: Node<'a>,
+    gives: &dyn Fn(Node<'a>) -> crate::model::file_analysis::EntryGives,
+) -> Vec<GlobWrite<'a>> {
+    let (Some(left), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) else { return vec![] };
+    let target = localized_target(left);
+    let local = target != left;
+    if target.is(Kind::Glob) {
+        return vec![GlobWrite { glob: target, value: Some(right), local }];
+    }
+    if !is_list_literal(target) {
+        return vec![];
+    }
+    let targets = list_elements(target);
+    if !targets.iter().any(|t| localized_target(*t).is(Kind::Glob)) {
+        return vec![];
+    }
+    let mut values = list_elements_or_self(right).into_iter();
+    let mut lined_up = true;
+    let mut writes = Vec::new();
+    for slot in targets {
+        // An array or hash takes all that is left.
+        if is_flattening(slot) {
+            break;
+        }
+        let value = if lined_up { values.next() } else { None };
+        if lined_up && value.is_none() {
+            break;
+        }
+        let count = value.map(gives);
+        // `my @all` and `my ($a, $b)` take more than one.
+        let takes_one = !slot.is(Kind::VariableDeclaration) || slot.field(Field::Variable).is_some_and(|v| !is_flattening(v));
+        lined_up = takes_one && count.is_some_and(|c| c.is_one());
+        let glob = localized_target(slot);
+        if glob.is(Kind::Glob) {
+            let value = value.filter(|_| count != Some(crate::model::file_analysis::EntryGives::List));
+            writes.push(GlobWrite { glob, value, local: local || glob != slot });
+        }
+    }
+    writes
 }
 
 /// Whether a loop runs while assigning `node` to a list gives it values
@@ -1007,12 +1216,34 @@ pub(crate) struct IndirectObjectCall<'a> {
 }
 
 pub(crate) fn indirect_object_call<'a>(node: Node<'a>, src: &[u8]) -> Option<IndirectObjectCall<'a>> {
-    use crate::model::conventions::{is_bareword_class_name, PERL_SPELLINGS};
+    if !node.is(Kind::AmbiguousFunctionCallExpression) && !is_closed_by_reparse(node) {
+        return None;
+    }
+    indirect_object_of(node, node.field(Field::Arguments)?, src)
+}
+
+/// `meth Class, REST` / `meth Class(ARGS), REST`: the same spelling with a
+/// comma after it. Read as a method call it ends at the comma, and the
+/// grammar gives the list to `meth`. With it, the node the call ends at.
+pub(crate) fn indirect_object_before_a_comma<'a>(node: Node<'a>, src: &[u8]) -> Option<(IndirectObjectCall<'a>, Node<'a>)> {
     if !node.is(Kind::AmbiguousFunctionCallExpression) {
         return None;
     }
+    let list = node.field(Field::Arguments).filter(|a| a.is(Kind::ListExpression))?;
+    // `meth Class ARGS` with no parentheses takes the whole list.
+    let first = nth_element(list, 0).filter(|n| !n.is(Kind::AmbiguousFunctionCallExpression))?;
+    Some((indirect_object_of(node, first, src)?, first))
+}
+
+/// A call whose parentheses the reparse phase put in and took out again:
+/// the file writes none.
+fn is_closed_by_reparse(node: Node<'_>) -> bool {
+    node.is(Kind::FunctionCallExpression) && node.child(1).is_some_and(|open| open.start_byte() == open.end_byte())
+}
+
+fn indirect_object_of<'a>(node: Node<'a>, inner: Node<'a>, src: &[u8]) -> Option<IndirectObjectCall<'a>> {
+    use crate::model::conventions::{is_bareword_class_name, PERL_SPELLINGS};
     let method = node.field(Field::Function)?;
-    let inner = node.field(Field::Arguments)?;
     let (class, arguments) = match inner.kind_of() {
         Kind::Bareword => (inner, None),
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
@@ -1555,6 +1786,50 @@ pub(crate) fn whole_container(node: Node) -> Option<Sigil> {
     }
 }
 
+/// What a call hands a prototype's by-reference slot (`\@`, `\$`, `\&`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SigiledArg {
+    /// `@l`, `%$r`, `my @l`.
+    Container,
+    /// `$x`, `$h{k}`, `$l[0]`, `$#l`, `my $x`.
+    Scalar,
+    /// `&f`, `&$f`, `$f->&*`, `*f`.
+    SubOrGlob,
+}
+
+/// The [`SigiledArg`] `arg` is; `None` for a value, which such a slot
+/// refuses.
+/// TODO(sliced-reference-argument): `f(@l[0, 1])` of `sub f(\$)` passes a
+/// reference to the slice's last element, where `\@l[0, 1]` is one to each:
+/// the slice is left as written, and so is an assignment (`f(my $x = 1)`),
+/// whose `\` needs parentheses. Rule: each is read as the reference perl passes,
+/// to the slice's last element and to the variable assigned.
+pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
+    let named = match arg.kind_of() {
+        Kind::VariableDeclaration => arg.field(Field::Variable)?,
+        _ => localized_target(arg),
+    };
+    if whole_container(named).is_some() {
+        return Some(SigiledArg::Container);
+    }
+    match named.kind_of() {
+        Kind::Scalar | Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::Arraylen => Some(SigiledArg::Scalar),
+        Kind::AmperDerefExpression | Kind::Glob => Some(SigiledArg::SubOrGlob),
+        _ => is_bare_sigil(named, src).then_some(SigiledArg::SubOrGlob),
+    }
+}
+
+/// The variable a call's argument declares (`wrap my %h => …`). A `\` before
+/// it, written or put there for a by-reference prototype, hands over the same
+/// variable.
+pub(crate) fn declared_argument(arg: Node<'_>) -> Option<Node<'_>> {
+    let declared = match arg.kind_of() {
+        Kind::RefgenExpression => arg.elements().next()?,
+        _ => arg,
+    };
+    declared.is(Kind::VariableDeclaration).then_some(declared)
+}
+
 /// The sigil of the array or hash an assignment to `left` stores whole
 /// (`@a = …`, `my %h = …`, `local @a = …`, `%$r = …`).
 pub(crate) fn assigned_container(left: Node) -> Option<Sigil> {
@@ -1669,6 +1944,26 @@ pub(crate) fn subscript_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option
 /// named container (`$a[0]`, `$h{k}`).
 pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
     access_base(node).and_then(|(base, through_ref)| through_ref.then_some(base))
+}
+
+/// What `node` dereferences, and what as: by a sigil (`@$x`, `@{$x}{…}`,
+/// `$$x[0]`, `&$x`) or by an arrow (`$x->{k}`, `$x->@{…}`, `$x->%*`, `$x->$#*`,
+/// `$x->()`, `$x->&*`). A sigil written over an access is met at the
+/// container under it.
+pub(crate) fn dereferenced<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<(Node<'t>, Sigil)> {
+    let first = |sigil| Some((node.elements().next()?, sigil));
+    match node.kind_of() {
+        Kind::HashElementExpression => Some((element_deref_base(node)?, Sigil::Hash)),
+        Kind::ArrayElementExpression => Some((element_deref_base(node)?, Sigil::Array)),
+        Kind::SliceExpression | Kind::KeyvalExpression => {
+            let as_a = |field, sigil| Some((node.field(field)?, sigil));
+            as_a(Field::Hashref, Sigil::Hash).or_else(|| as_a(Field::Arrayref, Sigil::Array))
+        }
+        Kind::HashDerefExpression => first(Sigil::Hash),
+        Kind::ArrayDerefExpression | Kind::ArraylenDerefExpression => first(Sigil::Array),
+        Kind::CoderefCallExpression | Kind::AmperDerefExpression => first(Sigil::Code),
+        _ => Some((deref_operand_expr(node)?, deref_sigil(syn, node)?)),
+    }
 }
 
 /// How many element accesses stack from `node` down to the variable or
@@ -2471,6 +2766,15 @@ pub(crate) fn list_count(node: Node) -> ListCount {
     }
 }
 
+/// Whether `element` is written as a key's value, after a `=>`. Perl reads
+/// `,` the same, so this says what the writer meant and decides nothing about
+/// what a list holds.
+pub(crate) fn follows_arrow<'t>(syn: &SyntaxForest<'t>, element: Node<'t>) -> bool {
+    let outer = syn.parent_raw(element).filter(|p| p.is(Kind::ParenthesizedExpression)).unwrap_or(element);
+    let before = std::iter::successors(syn.prev_sibling(outer), |n| syn.prev_sibling(*n)).find(|n| !n.is_extra());
+    before.is_some_and(|n| !n.is_named() && n.kind() == "=>")
+}
+
 /// An argument that flattens into any number of values in list context:
 /// an array or hash, a deref of one, or a slice by more than one key.
 pub(crate) fn is_flattening(node: Node) -> bool {
@@ -2524,6 +2828,7 @@ pub(crate) fn entry_gives<'a>(
         | Kind::AnonymousHashExpression
         | Kind::AnonymousSubroutineExpression
         | Kind::AnonymousMethodExpression
+        | Kind::Glob
         | Kind::UnaryExpression
         | Kind::LogicalNotExpression
         | Kind::PreincExpression
@@ -2560,7 +2865,9 @@ pub(crate) fn entry_gives<'a>(
         | Kind::AmbiguousFunctionCallExpression
         | Kind::Func0opCallExpression
         | Kind::Func1opCallExpression => builtin(node).unwrap_or(Call),
-        Kind::MethodCallExpression | Kind::CoderefCallExpression => Call,
+        // A word that is no string calls the sub it names, a constant above
+        // all, which may give any number of values.
+        Kind::MethodCallExpression | Kind::CoderefCallExpression | Kind::Bareword => Call,
         _ => List,
     }
 }

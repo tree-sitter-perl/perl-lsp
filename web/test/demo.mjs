@@ -73,6 +73,28 @@ async function until(holds, page, id) {
   }
 }
 
+// A scene's link plays it: on a page that opens with it, and on one already
+// open. Each is asked once, by the address alone.
+async function linksOpenScenes(url) {
+  const answer = async (on, id) => {
+    const [where, text] = EXPECT[id];
+    await on.locator(where).filter({ hasText: text }).first().waitFor({ timeout: 90000 })
+      .catch(e => { throw new Error(`#${id} did not play its scene`, { cause: e }); });
+    assert.equal(await on.getAttribute('#scenes [aria-current]', 'data-scene'), id);
+    assert.ok(await on.isVisible(`[data-scene="${id}"]`));
+  };
+  // A first visit: the reload that turns isolation on keeps the link, and the
+  // warning this scene shows arrives after the scene has opened.
+  const linked = await browser.newPage();
+  await linked.goto(`${url}#flow-deref`);
+  await answer(linked, 'flow-deref');
+  await linked.evaluate(() => { location.hash = 'path-or-do'; });
+  await answer(linked, 'path-or-do');
+  await linked.click('[data-scene="infer"]');
+  assert.equal(new URL(linked.url()).hash, '#infer', 'clicking a scene puts its link in the address');
+  await linked.close();
+}
+
 const site = path.resolve(process.argv[2] ?? 'site');
 const server = await serveDirectory(site, { isolated: false });
 const browser = await chromium.launch();
@@ -103,6 +125,8 @@ try {
   assert.deepEqual(await found('no such scene'), []);
   assert.equal(await page.textContent('#no-scenes'), 'No scene matches.');
   assert.deepEqual(await found(''), ids, 'an empty search shows every scene');
+
+  await linksOpenScenes(page.url());
 
   for (const id of ids) {
     const expected = EXPECT[id];

@@ -6,7 +6,7 @@
 //! declarations, asked through [`ClassTable`], which the model implements.
 
 use super::super::join::{match_template_pattern, substitute_type_params};
-use super::super::{Kinds, Mark, ObjectOf, ParametricType, Value};
+use super::super::{Kinds, ListForm, Mark, ObjectOf, ParametricType, Value};
 
 /// What dispatch asks of the classes in reach.
 pub trait ClassTable {
@@ -57,43 +57,76 @@ impl<K: Kinds> DispatchTarget<K> {
     }
 }
 
-/// The classes a member access may dispatch on — one per value its
-/// receiver may be, deduplicated in arm order. A union receiver has
-/// several; nothing pins an empty one.
+/// The classes a member access may dispatch on: for each value its receiver
+/// may be, in arm order, the classes that value is of. A union receiver has
+/// several values, and one that is several classes at once (`A&B`) has
+/// several classes; nothing pins an empty one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReceiverClasses(Vec<String>, bool);
+pub struct ReceiverClasses {
+    values: Vec<Vec<String>>,
+    /// Which of `values` are the class a constructor was called on, put in
+    /// beside an answer nothing types the rest of (`ObjectOf::supposed`).
+    supposed: Vec<usize>,
+    open: bool,
+}
 
 impl ReceiverClasses {
     /// Some path holds a value nothing names (an `X | …` receiver): the
     /// classes are possibilities, so none of them is THE class.
     pub fn is_open(&self) -> bool {
-        self.1
+        self.open
     }
 
     pub fn mark_open(&mut self) {
-        self.1 = true;
+        self.open = true;
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(String::as_str)
+    /// Every class a member may be found in, each once, whichever value is
+    /// of it: where to look. What every value must satisfy (a missing
+    /// method, a member all of them offer) is asked of [`Self::each_value`].
+    pub fn anywhere(&self) -> impl Iterator<Item = &str> {
+        let named = |i: usize| self.values[i].iter().map(String::as_str);
+        (0..self.values.len()).flat_map(move |i| named(i).filter(move |c| !(0..i).flat_map(named).any(|before| before == *c)))
+    }
+
+    /// The classes of each value the receiver may be, all of which that value
+    /// is: a member any of them has is one the value has.
+    pub fn each_value(&self) -> impl Iterator<Item = &[String]> {
+        self.values.iter().map(Vec::as_slice)
+    }
+
+    /// The values that die where only a class `lacks` nothing of lives on: a
+    /// union receiver's own, each for itself. Beside a supposed class the
+    /// rest is unknown and any value may be the object made, so one that does
+    /// not lack it speaks for all, and a supposed one is never reported (Lean
+    /// `HalfKnown.lean`, `warn_no_more`).
+    pub fn values_that_lack(&self, lacks: impl Fn(&[String]) -> bool) -> Vec<&[String]> {
+        let lacking: Vec<usize> = (0..self.values.len()).filter(|i| lacks(&self.values[*i])).collect();
+        if !self.supposed.is_empty() && lacking.len() < self.values.len() {
+            return Vec::new();
+        }
+        lacking.into_iter().filter(|i| !self.supposed.contains(i)).map(|i| self.values[i].as_slice()).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.values.is_empty()
     }
 
     pub fn contains(&self, class: &str) -> bool {
-        self.0.iter().any(|c| c == class)
+        self.values.iter().flatten().any(|c| c == class)
+    }
+
+    /// Whether the receiver is one value for sure, of one class or of several
+    /// at once.
+    pub fn is_one_value(&self) -> bool {
+        self.values.len() == 1 && !self.open
     }
 
     /// The class, when the receiver can only be one. For a consumer whose
     /// answer IS one class (a frozen edge, an owner key); each caller says
     /// why at its call. A union has none.
     pub fn single(&self) -> Option<&str> {
-        match self.0.as_slice() {
-            [one] if !self.1 => Some(one),
-            _ => None,
-        }
+        self.hoped().filter(|_| !self.open)
     }
 
     /// The one class the receiver names, also when some path holds a
@@ -101,34 +134,43 @@ impl ReceiverClasses {
     /// what the class would answer (an owner key, a rename's kind, a
     /// slot's subject). Never proof: a diagnostic asks [`Self::single`].
     pub fn hoped(&self) -> Option<&str> {
-        match self.0.as_slice() {
-            [one] => Some(one),
+        match self.values.as_slice() {
+            [one] => match one.as_slice() {
+                [class] => Some(class),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    pub fn push(&mut self, class: String) {
-        if !self.contains(&class) {
-            self.0.push(class);
+    /// One more value the receiver may be, of all of `classes`; one of none
+    /// adds nothing.
+    pub fn push(&mut self, classes: Vec<String>) {
+        if classes.is_empty() {
+            return;
+        }
+        match self.values.iter().position(|held| *held == classes) {
+            Some(held) => self.supposed.retain(|i| *i != held),
+            None => self.values.push(classes),
+        }
+    }
+
+    fn push_supposed(&mut self, classes: Vec<String>) {
+        if !classes.is_empty() && !self.values.contains(&classes) {
+            self.supposed.push(self.values.len());
+            self.values.push(classes);
         }
     }
 }
 
+/// One value per class.
 impl FromIterator<String> for ReceiverClasses {
     fn from_iter<I: IntoIterator<Item = String>>(it: I) -> Self {
         let mut out = ReceiverClasses::default();
         for c in it {
-            out.push(c);
+            out.push(vec![c]);
         }
         out
-    }
-}
-
-impl IntoIterator for ReceiverClasses {
-    type Item = String;
-    type IntoIter = std::vec::IntoIter<String>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
     }
 }
 
@@ -171,15 +213,39 @@ impl<K: Kinds> ParametricType<K> {
 }
 
 impl<K: Kinds> Value<K> {
+    /// The class every value this may be is of, with no class below it left
+    /// open: `Point->new`, but not what `isa('Point')` proved.
+    pub fn exact_class(&self) -> Option<&str> {
+        match self {
+            Value::ClassName(of) if of.exact => Some(&of.class),
+            Value::Object { on, .. } | Value::Branded { base: on, .. } => on.exact_class(),
+            _ => None,
+        }
+    }
+
+    /// Whether a method call dies on every value this may be. A string may
+    /// name a class, and a hash known only by its reads (`$x->{k}`) may be an
+    /// object: only one written whole is known to be unblessed.
+    pub fn takes_no_method(&self) -> bool {
+        self.receiver_arms().iter().all(|arm| {
+            matches!(arm, Value::Undef | Value::Numeric | Value::HashWithKeys { form: ListForm::Ref, rest: None, .. })
+        })
+    }
+
     /// Where a member access on this one value looks, in the order it
     /// looks: a declared full specialization, the partial ones it matches,
     /// then the class it names. Empty for a value that says no class.
     ///
     /// One arm of a receiver: a value that may be several is asked arm by
-    /// arm ([`Self::receiver_arms`], [`Self::classes`]).
+    /// arm ([`Self::receiver_arms`], [`Self::classes`]). One that is several
+    /// classes at once looks where each of them does, a member found there
+    /// running on what it is of that class.
     pub fn dispatch_ladder(&self, table: &dyn ClassTable) -> Vec<DispatchTarget<K>> {
         let t = self.clone().into_invocant();
         let Some(t) = t.defined_part() else { return Vec::new() };
+        if let Value::AllOf(facts) = t {
+            return facts.iter().flat_map(|f| f.dispatch_ladder(table)).collect();
+        }
         let on_itself = |class: String| DispatchTarget { class, receiver: t.clone() };
         let mut out: Vec<DispatchTarget<K>> = Vec::new();
         if let Some(p) = t.as_parametric() {
@@ -192,16 +258,31 @@ impl<K: Kinds> Value<K> {
         out
     }
 
-    /// The class a member access on this one value dispatches to first.
+    /// The class a member access on this one value dispatches to first; none
+    /// where it is of several at once, as no one of them is where it runs.
     pub fn dispatch_class(&self, table: &dyn ClassTable) -> Option<String> {
-        self.dispatch_ladder(table).into_iter().next().map(|t| t.class)
+        self.dispatch_classes(table).and_then(|classes| <[String; 1]>::try_from(classes).ok()).map(|[class]| class)
+    }
+
+    /// [`Self::dispatch_class`] of each class this one value is of at once.
+    pub fn dispatch_classes(&self, table: &dyn ClassTable) -> Option<Vec<String>> {
+        let t = self.clone().into_invocant();
+        let first = |f: &Value<K>| f.dispatch_ladder(table).into_iter().next().map(|t| t.class);
+        t.defined_part()?.facts().iter().map(first).collect()
     }
 
     /// The classes a member access on this value may dispatch to, one per
     /// value it may be, and whether it may be one nothing names.
     pub fn classes(&self, table: &dyn ClassTable) -> ReceiverClasses {
         let t = self.clone().into_invocant();
-        let mut classes: ReceiverClasses = t.receiver_arms().iter().filter_map(|arm| arm.dispatch_class(table)).collect();
+        let mut classes = ReceiverClasses::default();
+        for arm in t.receiver_arms() {
+            let Some(of) = arm.dispatch_classes(table) else { continue };
+            match arm.object_of().is_some_and(|of| of.supposed) {
+                true => classes.push_supposed(of),
+                false => classes.push(of),
+            }
+        }
         if t.dispatches_open() {
             classes.mark_open();
         }
@@ -222,7 +303,7 @@ impl<K: Kinds> Value<K> {
         let t = self.clone().into_invocant();
         match t.receiver_arms() {
             [one] => Some(one.clone()),
-            arms => arms.iter().find(|a| a.dispatch_class(table).as_deref() == Some(class)).cloned(),
+            arms => arms.iter().find(|a| a.dispatch_classes(table).is_some_and(|of| of.iter().any(|c| c == class))).cloned(),
         }
     }
 

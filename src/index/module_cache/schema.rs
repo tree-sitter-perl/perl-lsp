@@ -307,8 +307,8 @@ pub fn forget_retired_meta(conn: &Connection) -> usize {
 }
 
 /// Hydrate the in-memory `builtins` mirror from SQLite, parsing
-/// `perlfunc.pod` and writing rows on first use (or when the perl
-/// version tag changes since the last run). Returns the populated
+/// `perlfunc.pod` and writing rows on first use (or when what they were
+/// written from changed, `ParsedBuiltins::stamp`). Returns the populated
 /// map. Keyed in `meta` under `builtins_perl_version`: mismatch wipes
 /// the table and re-parses, same pattern as `validate_plugin_fingerprint`.
 pub fn hydrate_builtins(conn: &Connection) -> rusqlite::Result<DashMap<String, String>> {
@@ -321,7 +321,7 @@ pub fn hydrate_builtins(conn: &Connection) -> rusqlite::Result<DashMap<String, S
     let parsed = crate::index::builtins_pod::parse_perlfunc();
 
     let need_parse = match (&stored, &parsed) {
-        (Some(s), Some(p)) => *s != p.perl_version,
+        (Some(s), Some(p)) => *s != p.stamp(),
         (None, Some(_)) => true,
         _ => false, // no parse + no cache rows we trust → leave map empty
     };
@@ -338,7 +338,7 @@ pub fn hydrate_builtins(conn: &Connection) -> rusqlite::Result<DashMap<String, S
                 }
                 conn.execute(
                     sql::META_SET.registered(),
-                    params!["builtins_perl_version", p.perl_version],
+                    params!["builtins_perl_version", p.stamp()],
                 )?;
                 Ok(())
             })?;

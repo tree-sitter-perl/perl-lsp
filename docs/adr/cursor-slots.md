@@ -34,7 +34,7 @@ enum Slot {
     /// use Foo qw(|  /  #include "|  — wants: the named surface / headers
     Import { module: Option<String> },
     /// use |  /  Foo::| drill — wants: complete_modules() / sub-packages
-    ModulePath { prefix: String },
+    ModulePath { prefix: String, typed: String },
     /// FOO x; — a type is expected here
     TypePosition { prefix: String },
     /// f(a, |) and `x == |` — wants: sig-help AND (future) type-constrained
@@ -49,6 +49,15 @@ enum Slot {
   detectors live BEHIND both (Perl's = today's `cursor_context` logic,
   pack's = today's `cursor_sentinel` logic — re-expressed outputs, NOT
   rewritten internals). Consumers switch on `Slot`, never on language.
+- **A call with no closer goes on after its last token.** The space in
+  `shop_total 1, |` belongs to no node, so the Perl detector starts from the
+  last token written before the cursor, comments skipped, and a call written
+  without parentheses holds the cursor on that line, or on any after a comma
+  (`cursor_context::Cursor`). Which parameter the argument fills is
+  `parameter_filled`, for signature help, a handler's arguments and
+  `expected_type` alike. A block or handle written ahead of the arguments
+  with no comma (`first { … } @a`, `print {$fh} @a`) is the first argument.
+  Inside such a block the cursor writes statements, not arguments.
 - **A pack identity is a `ModulePath` on the `UseModule` arm** when the
   cursor sits in a capture that spells one (`Capture::identity_spelling`):
   an import (`use Vendor\Pa|`, `import os.pa|`), or a class reference
@@ -66,6 +75,42 @@ enum Slot {
   module's surface + the import affordance (`ImportFact` composition).
   The slot picks the question; the seams answer it. No slot ever
   enumerates names itself.
+- **`RuntimeWord` is a position no name can stand in**: a pragma's import
+  list (`use feature '|'`, `no warnings '|'`), a version (`use v5.|`), a POD
+  command (`=|`). The slot says which vocabulary (`RuntimeVocabulary`); the
+  language's conventions list its words (`LanguageConventions::runtime_words`),
+  each list checked against the core POD that documents it
+  (`builtins_pod_tests.rs`). The slot also carries the span an accepted word
+  replaces, since the words hold `:`, `.` and `=`, where a client's own idea
+  of a word stops. A caret name (`${^MA|}`) carries one for the same reason.
+- **`Class` is a slot that takes a class** (`use parent '|'`), because the
+  language declares it one (`LanguageConventions::class_slot`), never because
+  of how the word in it looks. The build reads the same declaration, for the
+  parent edges and the class references of the finished list, so what a slot
+  completes to and what its words resolve to can't drift. The query below
+  finds the import list, and its first word is read from that. The candidates
+  are the loadable modules plus the file's own packages, where the module can
+  find one it did not load: `base` always, `parent` after `-norequire`.
+- **`Jump` carries its labels**, as `Label` does: which labels `next` or
+  `goto` reaches is a question about the tree around the cursor.
+- **Where those positions are is a query document's answer**
+  (`queries/perl/cursor-positions.scm`, read by `build::cursor_positions`):
+  a capture names each one, and the node gives the span an accepted word
+  replaces. It runs over the buffer finished at the cursor, never over the
+  line as text: a placeholder goes in, and where a quote or brace is still
+  open, its closing one and a `;`. So a list whose statement starts on
+  another line is one, and `next` in a comment is not. The names of the
+  modules `use`, `no` and `require` load are found the same way. Two parses
+  at most, one more inside a version, which only a digit goes on with, and
+  up to three more behind one colon of a `::`, which only the other goes on
+  with. One token holds several words with no node of their own, the text of
+  a `qw`; the word is cut out at its blanks. One position is not found: the
+  `=end` of a `=begin` region nothing closes yet, which the POD grammar
+  reads as an error with no command in it.
+- **The list of a loaded module that exports nothing is no `Import`.** What
+  `use overload '+' => '|'` or `use vars qw($|)` takes is whatever the
+  module's `import` makes of it, so the detectors behind this one read it as
+  the code it is. A module not loaded yet stays an `Import`.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
   `ArgPosition` (what the parameter at the index takes, whichever file
   declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots

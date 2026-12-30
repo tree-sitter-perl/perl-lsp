@@ -159,7 +159,7 @@ pub(crate) struct IndexCore {
     pub(crate) bag_cache:
         std::sync::RwLock<Option<Arc<crate::index::pack_bag_cache::PackBagCache>>>,
     /// The stored-systems lane, once the store's path is known.
-    pub(crate) stored_rows: std::sync::RwLock<Option<Arc<crate::index::stored_rows::StoredRows>>>,
+    pub(crate) stored_rows: std::sync::RwLock<Arc<crate::index::stored_rows::StoredRows>>,
     /// The freshness engine (`docs/adr/storage-engine.md`): per-file
     /// span-free surface records + the reverse-dependency index. Every tier
     /// records here, on the whole analysis before its strip: the front doors
@@ -183,6 +183,9 @@ pub(crate) struct OpenDocRecord {
     /// The build REGISTERED last. Other files' types are read off that copy,
     /// which only a save moves.
     pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
+    /// What its calls were last held to (`sub_needs::needs_read`); none where
+    /// nothing checked them.
+    pub(crate) needs_read: Option<u64>,
 }
 
 /// The kinds of answer to a name, best first.
@@ -261,7 +264,7 @@ impl IndexCore {
             reads_wait: std::sync::atomic::AtomicBool::new(false),
             placeable: DashMap::new(),
             bag_cache: std::sync::RwLock::new(None),
-            stored_rows: std::sync::RwLock::new(None),
+            stored_rows: std::sync::RwLock::new(Arc::new(crate::index::stored_rows::StoredRows::kept_nowhere())),
             freshness: Default::default(),
             open_doc_paths: DashMap::new(),
         }
@@ -423,6 +426,13 @@ impl IndexCore {
     pub(crate) fn asked_now(&self, ask: &crate::build::dependency_map::Ask) -> bool {
         let now = self.map_generation();
         self.asked.get(ask).is_some_and(|e| e.0 == now)
+    }
+
+    /// Whether the ask for `name` was answered at the current generation:
+    /// the map places it nowhere.
+    pub(crate) fn looked_for_in_vain(&self, name: &str) -> bool {
+        let answer = self.asked.get(&crate::build::dependency_map::Ask::Name(name.to_string())).map(|e| *e);
+        answer == Some((self.map_generation(), Outcome::Miss))
     }
 
     /// THE ask: queue each of `asks` not answered at the current generation

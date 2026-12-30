@@ -124,9 +124,7 @@ impl<K: Kinds> ValueStore<K> {
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
         let names = self.memo.names();
-        let cell_tags: Vec<(N, u32)> = names.iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
-        let name = |tags: &[u32]| super::DefName::agreed(tags.iter().filter_map(|&t| names.get(t as usize).map(|(_, n)| n.clone())));
-        let v = self.store.read_back::<K>(&[n], &[None], &cell_tags, Some(&name)).pop().flatten();
+        let v = self.memo.read_back(&mut self.store, &[n], &super::named::Names::brought(), &[]).pop().flatten();
         if self.store.stats.print_cut > cut_before {
             let cuts = self.cut.len();
             let b = self.cut.entry(n).or_insert(budget);
@@ -264,7 +262,7 @@ impl<K: Kinds> ValueStore<K> {
     /// itself, solved to its least fixed point. A pass a value holds and
     /// the system does not close stays a name, the value's own atom.
     /// `names` name what a pass's value and a holder's are the values of,
-    /// in that order.
+    /// in that order; a recursion goes by those that build it (`named::Names`).
     pub fn close(
         &mut self,
         passes: &[(u32, Option<&Value<K>>)],
@@ -287,7 +285,11 @@ impl<K: Kinds> ValueStore<K> {
         }
         let roots = terms.len();
         terms.extend(keyer.shared_eqs().into_iter().map(Some));
-        let mut read = match self.solved(&terms, roots, names, budget) {
+        let asked = || names.iter().cloned().map(super::named::GoesBy::by).collect();
+        let each = |f: &mut dyn FnMut(Option<&super::lower::KTerm<K>>)| terms.iter().for_each(|t| f(t.as_ref()));
+        let shapes = keyer.shape_names();
+        let names = super::named::Names::of_system(&each, passes.len(), &shapes, &asked);
+        let mut read = match self.solved(&terms, roots, &names, &shapes, budget) {
             Solved::Values(read) => read,
             Solved::Refused => return Closed::Refused,
             Solved::Cut => return Closed::Cut,
@@ -304,7 +306,7 @@ impl<K: Kinds> ValueStore<K> {
         let none = HashMap::default();
         let Ok(terms) = super::lower::Keyer::<K>::leaving_free(&none, 0).shapes(defs) else { return Closed::Refused };
         let terms: Vec<Option<super::lower::KTerm<K>>> = terms.into_iter().map(Some).collect();
-        match self.solved(&terms, defs.len(), names, budget) {
+        match self.solved(&terms, defs.len(), &super::named::Names::shapes(names), &[], budget) {
             Solved::Values(read) => Closed::Values(read, Vec::new()),
             Solved::Refused => Closed::Refused,
             Solved::Cut => Closed::Cut,
@@ -313,8 +315,16 @@ impl<K: Kinds> ValueStore<K> {
 
     /// The least fixed point of `terms`, each the equation of the unknown it
     /// stands at (`None`: nothing), read back for the first `roots_len` of
-    /// them. `names` name what those are the values of.
-    fn solved(&mut self, terms: &[Option<super::lower::KTerm<K>>], roots_len: usize, names: &[Option<super::DefName<K>>], budget: usize) -> Solved<K> {
+    /// them. `names` name what those are the values of, `shapes` what other
+    /// unknowns are (`Keyer::shape_names`).
+    fn solved(
+        &mut self,
+        terms: &[Option<super::lower::KTerm<K>>],
+        roots_len: usize,
+        names: &super::named::Names<K>,
+        shapes: &[(u32, super::DefName<K>)],
+        budget: usize,
+    ) -> Solved<K> {
         use crate::solver::solve::{solve_system, Solver, System};
         let mut sys = System::default();
         let mut lower = Lower::with_memo(&mut self.store, std::mem::take(&mut self.memo));
@@ -336,23 +346,8 @@ impl<K: Kinds> ValueStore<K> {
         let roots: Vec<N> = (0..roots_len as u32).map(|i| sol.get(&i).copied().unwrap_or(self.store.unknown)).collect();
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
-        let base = self.memo.names().len() as u32;
-        let mut cell_tags: Vec<(N, u32)> = self.memo.names().iter().enumerate().map(|(i, (c, _))| (*c, i as u32)).collect();
-        let mut tags = vec![None; roots.len()];
-        for (i, name) in names.iter().enumerate().take(roots.len()) {
-            if name.is_some() {
-                tags[i] = Some(base + i as u32);
-                cell_tags.push((roots[i], base + i as u32));
-            }
-        }
-        let held = self.memo.names();
-        let name = |t: &[u32]| {
-            super::DefName::agreed(t.iter().filter_map(|&t| match t.checked_sub(base) {
-                None => held.get(t as usize).map(|(_, n)| n.clone()),
-                Some(i) => names.get(i as usize).cloned().flatten(),
-            }))
-        };
-        let read = self.store.read_back::<K>(&roots, &tags, &cell_tags, Some(&name));
+        let shapes: Vec<(N, super::DefName<K>)> = shapes.iter().filter_map(|(x, n)| Some((*sol.get(x)?, n.clone()))).collect();
+        let read = self.memo.read_back(&mut self.store, &roots, names, &shapes);
         if self.store.stats.print_cut > cut_before {
             return Solved::Cut;
         }

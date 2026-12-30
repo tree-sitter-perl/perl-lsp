@@ -1,6 +1,6 @@
 //! The top of a value: what a reader that never goes into its slots reads.
 
-use super::{HeldCallable, InferredType, ReceiverClasses};
+use super::{ArgumentUse, EntryGives, HeldCallable, InferredType, OnClass, ReceiverClasses};
 use crate::solver::value::questions::receivers::ClassTable;
 use crate::solver::value::questions::verdicts::{IsA, Undefness};
 use crate::solver::order::TypeOrder;
@@ -56,6 +56,11 @@ impl Top {
         self.0.dispatch_class(table)
     }
 
+    /// (`Value::dispatch_classes`)
+    pub fn dispatch_classes(&self, table: &dyn ClassTable) -> Option<Vec<String>> {
+        self.0.dispatch_classes(table)
+    }
+
     /// The classes a member access on a template instance looks in, in
     /// order; empty for any other value.
     pub fn template_classes(&self, table: &dyn ClassTable) -> Vec<String> {
@@ -75,6 +80,61 @@ impl Top {
 
     pub fn isa(&self, class: &str, order: &dyn TypeOrder) -> IsA {
         self.0.isa(class, order)
+    }
+
+    /// The top of the value the file `held` writes at `at`, without that file
+    /// being read back (`ReducerRegistry::written_in`).
+    pub fn written_in(held: &std::sync::Arc<super::CachedModule>, at: super::Span, index: &dyn super::CrossFileLookup) -> Option<Top> {
+        use crate::model::witnesses::{Reads, ReducedValue, ReducerRegistry};
+        match ReducerRegistry::with_defaults().written_in(held, at, &held.analysis.bag_context(Some(index)), Reads::Top) {
+            ReducedValue::Type(t) => Some(Top::of(t)),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        }
+    }
+
+    /// (`Value::exact_class`)
+    pub fn exact_class(&self) -> Option<&str> {
+        self.0.exact_class()
+    }
+
+    /// The one class every value this may be is of, or is below.
+    pub fn one_class(&self, table: &dyn ClassTable) -> Option<OnClass> {
+        if let Some(class) = self.exact_class() {
+            return Some(OnClass { class: class.into(), exact: true });
+        }
+        let classes = self.0.classes(table);
+        let mut each = classes.each_value();
+        let (Some([class]), None, false) = (each.next(), each.next(), classes.is_open()) else { return None };
+        Some(OnClass { class: class.as_str().into(), exact: false })
+    }
+
+    /// Whether an argument whose syntax gives `gives` fills one place of the
+    /// call for sure. A sub that may answer undef may as well give no value
+    /// there: a bare `return` does.
+    pub fn fills_one_place(&self, gives: EntryGives) -> bool {
+        gives.is_one() || self.0.gives(gives).is_one() && !self.0.may_be_undef()
+    }
+
+    /// Whether every value it may be dies where it is used so. Nothing is
+    /// claimed of an open value, nor of one no run reaches.
+    pub fn dies_used(&self, by: &ArgumentUse, order: &dyn TypeOrder) -> bool {
+        !self.0.is_never()
+            && self.0.is_known()
+            && !self.0.receiver_is_open()
+            && match by {
+                ArgumentUse::Reference(needs) => self.0.admitted(*needs, order).is_never(),
+                ArgumentUse::Method(_) => self.0.takes_no_method(),
+            }
+    }
+
+    /// No run gives this value: the types rule the code out.
+    pub fn is_never(&self) -> bool {
+        self.0.is_never()
+    }
+
+    /// Every string the value may be; none where one of them is not known.
+    pub fn texts(&self) -> Vec<String> {
+        self.0.texts().unwrap_or_default().into_iter().map(str::to_string).collect()
     }
 
     pub fn is_never_exactly(&self, class: &str, order: &dyn TypeOrder) -> bool {

@@ -112,7 +112,7 @@ pub fn sccs(sys: &System, fv: &mut Fv) -> Vec<Vec<u32>> {
 /// Strongly connected components of the graph `succ` (node -> successors),
 /// each after every component it reaches (Tarjan, iterative, nodes visited
 /// in ascending order).
-pub(super) fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub fn components(succ: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = succ.len();
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0; n];
@@ -208,6 +208,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
         let comp_set: BTreeSet<u32> = comp.iter().copied().collect();
         let start = s.store.len() as N;
         let holes: Vec<(u32, N)> = comp.iter().map(|&u| (u, s.store.hole())).collect();
+        let bound: HashMap<u32, N> = holes.iter().copied().collect();
         let mut heads: Vec<(N, N)> = vec![];
         for &(u, hole) in &holes {
             let e = match sys.eqs.get(&u) {
@@ -228,7 +229,7 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
                     s.stats.resist.push(msg);
                 }
             }
-            let n = term::build_in(&e, &holes, s.store, &mut s.fv);
+            let n = term::build_in(&e, &bound, s.store, &mut s.fv);
             heads.push((hole, n));
         }
         for &(hole, n) in &heads {
@@ -256,6 +257,85 @@ pub fn solve_system(s: &mut Solver, sys: &System, shuffle: Option<&mut Rng>) -> 
     out
 }
 
+
+/// The equation of an unknown brought to a system that stays open.
+pub enum Brought {
+    /// It stands as it is.
+    Whole(T),
+    /// The unknown may be each of these, and be given more
+    /// (`OpenSystem::give`).
+    Grows(Vec<T>),
+}
+
+/// A system that gains equations after its unknowns were read, and is solved
+/// on from where it was (`Store::stay_open`): what it answers is what
+/// `solve_system` does for all it was brought.
+pub struct OpenSystem {
+    pub store: Store,
+    /// The cell of each unknown.
+    at: HashMap<u32, N>,
+}
+
+impl OpenSystem {
+    pub fn new(mut store: Store) -> OpenSystem {
+        store.stay_open();
+        OpenSystem { store, at: HashMap::default() }
+    }
+
+    /// Brings the equations `new`, each of an unknown the system does not
+    /// have, which may name one another, and gives the unknowns of `more`,
+    /// each brought as one that grows, what stands beside them. `false` where
+    /// the names its positions went by are no longer the ones the whole
+    /// system has: it has to be brought anew.
+    #[must_use]
+    pub fn bring(&mut self, new: Vec<(u32, Brought)>, more: Vec<(u32, T)>) -> bool {
+        let clamp = self.store.index_clamp();
+        let mut seen = HashSet::default();
+        for (_, e) in &new {
+            match e {
+                Brought::Whole(t) => note_shapes(t, &mut self.store, &mut seen),
+                Brought::Grows(ts) => ts.iter().for_each(|t| note_shapes(t, &mut self.store, &mut seen)),
+            }
+        }
+        more.iter().for_each(|(_, t)| note_shapes(t, &mut self.store, &mut seen));
+        if self.store.index_clamp() != clamp && !self.at.is_empty() {
+            return false;
+        }
+        let start = self.store.next_node();
+        for (x, e) in &new {
+            let cell = match e {
+                Brought::Whole(_) => self.store.hole(),
+                Brought::Grows(_) => self.store.unknown_that_grows(),
+            };
+            self.at.insert(*x, cell);
+        }
+        let mut fv = Fv::default();
+        let mut heads: Vec<(N, N)> = vec![];
+        let mut given: Vec<(N, N)> = vec![];
+        for (x, e) in new {
+            let cell = self.at[&x];
+            match e {
+                Brought::Whole(t) => heads.push((cell, term::build_in(&t, &self.at, &mut self.store, &mut fv))),
+                Brought::Grows(ts) => given.extend(ts.iter().map(|t| (cell, term::build_in(t, &self.at, &mut self.store, &mut fv)))),
+            }
+        }
+        given.extend(more.iter().map(|(x, t)| (self.at[x], term::build_in(t, &self.at, &mut self.store, &mut fv))));
+        for (hole, n) in heads {
+            self.store.fill_hole(hole, n);
+        }
+        self.store.seal(start);
+        for (x, n) in given {
+            self.store.gives(x, n);
+        }
+        true
+    }
+
+    /// The cell `x` is, solved with all that was brought.
+    pub fn solved(&mut self, x: u32) -> N {
+        self.store.settle();
+        self.store.resolve(self.at[&x])
+    }
+}
 
 /// Every key, list length and index literal a term names.
 fn note_shapes(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
@@ -293,7 +373,7 @@ fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
             note_shapes(b, store, seen);
             note_shapes(v, store, seen);
         }
-        Term::When(a, _, b) => {
+        Term::When(a, _, b) | Term::Settled(a, _, b) => {
             note_shapes(a, store, seen);
             note_shapes(b, store, seen);
         }

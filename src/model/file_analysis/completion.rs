@@ -52,13 +52,11 @@ pub struct UnfulfilledRequire {
 pub enum MethodResolution {
     /// Found in a local class within this file.
     Local { class: String, sym_id: SymbolId },
-    /// Found in a cross-file module. `def_module` names the module the
-    /// definition actually lives in: `Some(m)` when the hit came through a
-    /// plugin BRIDGE (the synthesized symbol lives in bridging module `m`, not
-    /// in `class`'s own module); `None` for a real method in `class`'s module.
-    /// Every consumer resolves location/signature the same way —
-    /// `whole_present(get_cached(def_module.unwrap_or(class))).sub_info_view(method)` — so bridged
-    /// helpers and real inherited methods share one code path.
+    /// Found in another file, at the declaration `at`: `class`'s own, one a
+    /// file of another package installs in it, or a plugin's, bridged to it.
+    /// Every consumer reads that declaration and searches for none itself.
+    /// `None` where `class` has the member by an import no file shows the
+    /// source of.
     ///
     /// `widened` records that the walk found the member on a same-leaf
     /// class the origin never named — the honest over-approximation a
@@ -71,7 +69,7 @@ pub enum MethodResolution {
     /// a by-role ask (`MemberKey::Constructor`) carries its answer out of
     /// the walk that found it, and `flags` are the declaration's own (empty
     /// where the hit is a name-keyed lane with no declaration in hand).
-    CrossFile { class: String, member: String, def_module: Option<String>, widened: bool, flags: SymbolFlags },
+    CrossFile { class: String, member: String, at: Option<Declared>, widened: bool, flags: SymbolFlags },
 }
 
 impl MethodResolution {
@@ -113,6 +111,10 @@ pub enum ImportFact {
     /// No importing `use` exists yet — accepting the candidate needs a new
     /// `use module qw(name);` statement (placement is the adapter's).
     NewUse { module: String, name: String },
+    /// The name is a class no statement of this file loads: accepting it
+    /// needs a new `use module;`, `module` being the one that loads it
+    /// (`CachedModule::loader_of`).
+    Load { module: String },
 }
 
 /// Where a receiver's member stands among the others, compared after its
@@ -385,6 +387,30 @@ impl FileAnalysis {
         candidates
     }
 
+    /// The versions of this language a file can ask for that `prefix` starts,
+    /// offered where a module's name is (`use |`): after the modules at hand,
+    /// before those merely installed.
+    pub fn complete_versions(&self, prefix: &str) -> Vec<CompletionCandidate> {
+        use crate::model::conventions::{conventions_of, RuntimeVocabulary};
+        conventions_of(&self.language)
+            .runtime_words(&RuntimeVocabulary::Versions)
+            .iter()
+            .filter(|version| version.starts_with(prefix))
+            .map(|version| CompletionCandidate {
+                label: version.to_string(),
+                kind: SymKind::Module,
+                is_static: false,
+                detail: Some("version".into()),
+                insert_text: None,
+                sort_priority: PRIORITY_BUILTIN,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: None,
+            })
+            .collect()
+    }
+
     /// The methods a receiver that may be any of `classes` has: the ones
     /// every class has, inherited from other files too. `None` is a receiver
     /// of no known type.
@@ -407,8 +433,7 @@ impl FileAnalysis {
         // untyped `$x->` call site. Native entries stay — those are
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
-        self.symbols
-            .every()
+        self.listed_symbols()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -516,9 +541,8 @@ impl FileAnalysis {
         // A sub declared in another file: the keys live on its real
         // HashKeyDefs there, never on a local stub.
         if let (HashKeyOwner::Sub { package: Some(package), name }, Some(idx)) = (owner, module_index) {
-            let there = idx.defining_module_cached(package, name).or_else(|| idx.candidate_defining_sub(package, name));
-            if let Some(module) = there {
-                let fa = idx.whole_present(&module);
+            if let Some(at) = declaration_of(idx, package, name) {
+                let fa = idx.whole_present(&at.module);
                 for key in fa.hash_key_defs_for_owner(owner).into_iter().map(|d| d.name.clone()) {
                     if seen.insert(key.clone()) {
                         candidates.push(CompletionCandidate {
@@ -724,7 +748,7 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in self.symbols.every() {
+        for sym in self.listed_symbols() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
             {
@@ -940,7 +964,7 @@ impl FileAnalysis {
     ) -> Vec<SignatureInfo> {
         self.find_subs_for_call(name, is_method, receiver, point, module_index)
             .into_iter()
-            .filter_map(|resolved| self.signature_of(name, resolved))
+            .filter_map(|resolved| self.signature_of(name, resolved, is_method))
             .collect()
     }
 
@@ -950,27 +974,32 @@ impl FileAnalysis {
     pub fn taken_type(&self, sig: &SignatureInfo, i: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         match &sig.param_types {
             Some(types) => types.get(i).cloned().flatten(),
-            None => {
-                let param = sig.params.get(i)?;
-                self.param_declared_type(param, module_index).or_else(|| {
-                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
-                })
-            }
+            None => self.param_type_by(sig.params.get(i)?, sig.body_end, module_index),
         }
     }
 
-    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
+    /// The type a parameter this file declares takes: what its declaration
+    /// states, else what its body makes of it by `end`.
+    pub fn param_type_by(&self, param: &ParamInfo, end: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.param_declared_type(param, module_index)
+            .or_else(|| self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(end), module_index))
+    }
+
+    /// What `resolved` takes, less the receiver where the call supplies one
+    /// (`has_receiver`): a method called as a function (`Cart::add $c, 1`)
+    /// is passed it as any other argument.
+    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>, has_receiver: bool) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
                 if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
                     return None;
                 }
 
-                let mut params = self.params_of(sub_sym).into_owned();
+                let mut params = self.signature_params_of(sub_sym).into_owned();
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
                 // helpers), or a guessed head.
-                if params.first().is_some_and(ParamInfo::is_invocant) {
+                if has_receiver && params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                 }
 
@@ -991,7 +1020,7 @@ impl FileAnalysis {
 
                 // Same invocant-strip as the local branch, settled by the
                 // callee's own file (`SubInfo::params`).
-                if params.first().is_some_and(ParamInfo::is_invocant) {
+                if has_receiver && params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                     if !param_types.is_empty() {
                         param_types.remove(0);
@@ -1047,15 +1076,13 @@ impl FileAnalysis {
         // Inheritance-aware class-scoped lookup first: the sub each class the
         // receiver may be dispatches to, one per arm that defines it.
         let per_class: Vec<ResolvedSub<'s>> = classes
-            .iter()
+            .anywhere()
             .filter_map(|cn| match self.resolve_method_in_ancestors(cn, name, module_index)? {
                 MethodResolution::Local { sym_id, .. } => Some(ResolvedSub::Local(self.symbol(sym_id))),
-                MethodResolution::CrossFile { ref class, .. } => {
-                    // Symbol-disambiguated: the candidate defining `name`.
-                    let idx = module_index?;
-                    let cached = idx.candidate_defining_sub(class, name)?;
-                    let whole = idx.bag_present(&cached);
-                    whole.sub_info_view(name).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
+                MethodResolution::CrossFile { at, .. } => {
+                    let (at, idx) = (at?, module_index?);
+                    let whole = idx.bag_present(&at.module);
+                    at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
                 }
             })
             .collect();
@@ -1071,7 +1098,11 @@ impl FileAnalysis {
             && crate::model::conventions::conventions_of(&self.language).runs_over_a_sub(name)
             && self.imports.binding(self.import_scope_at(point), name).is_none();
         if let Some(sym) = here.into_iter().next().filter(|_| !builtin) {
-            return vec![ResolvedSub::Local(sym)];
+            let elsewhere = self.defined_elsewhere(sym, module_index).zip(module_index).and_then(|(at, idx)| {
+                let whole = idx.bag_present(&at.module);
+                at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
+            });
+            return vec![elsewhere.unwrap_or(ResolvedSub::Local(sym))];
         }
 
         // Fallback: imported function via ModuleIndex. Resolution routes
@@ -1082,17 +1113,10 @@ impl FileAnalysis {
         // members; `-as` binds local→origin; `use M ();` binds nothing.
         if !is_method {
             if let Some(idx) = module_index {
-                if let Some((module, remote)) = self.imported_callable(name, point, idx) {
-                    // The name may be defined in the directly-`use`d module
-                    // or in a module it re-exports. `defining_module_cached`
-                    // chases the same re-export edges (seen-set bounded);
-                    // the candidate pick covers a split module's own subs.
-                    if let Some(cached) = idx
-                        .defining_module_cached(&module, &remote)
-                        .or_else(|| idx.candidate_defining_sub(&module, &remote))
-                    {
-                        let whole = idx.bag_present(&cached);
-                        if let Some(sub_info) = whole.sub_info_view(&remote) {
+                if let Some((module, remote)) = self.imported_callable(name, self.import_scope_at(point), idx) {
+                    if let Some(at) = declaration_of(idx, &module, &remote) {
+                        let whole = idx.bag_present(&at.module);
+                        if let Some(sub_info) = at.sub_info(&whole) {
                             return vec![cross_file_resolved(&sub_info, Some(idx))];
                         }
                     }
@@ -1361,23 +1385,25 @@ pub(super) fn source_line_at(source: &str, row: usize) -> &str {
     source.lines().nth(row).unwrap_or("")
 }
 
-/// Format a cross-file method signature from a SubInfo view.
-pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<'_>) -> String {
+/// A sub another file declares, as hover writes it under the `name` the
+/// asker calls it by. A prototype stands in for parameters nothing states,
+/// and beside those it does.
+pub fn format_cross_file_signature(name: &str, sub_info: &SubInfo<'_>) -> String {
     let params = sub_info.params();
-    if params.is_empty() {
-        format!("sub {}()", method_name)
-    } else {
-        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-        format!("sub {}({})", method_name, names.join(", "))
+    let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    match sub_info.prototype() {
+        Some(proto) if names.is_empty() => format!("sub {name}({proto})"),
+        Some(proto) => format!("sub {name} :prototype({proto}) ({})", names.join(", ")),
+        None => format!("sub {name}({})", names.join(", ")),
     }
 }
 
 /// Build a `ResolvedSub::CrossFile` from a SubInfo view, snapshotting owned data.
 fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>) -> ResolvedSub<'static> {
-    let params: Vec<ParamInfo> = sub_info.params().to_vec();
+    let params: Vec<ParamInfo> = sub_info.signature_params().into_owned();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
-        .map(|p| sub_info.param_inferred_type(&p.name, idx))
+        .map(|p| sub_info.param_type(p, idx))
         .collect();
     ResolvedSub::CrossFile {
         params,

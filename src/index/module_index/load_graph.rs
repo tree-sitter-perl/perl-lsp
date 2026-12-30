@@ -329,13 +329,17 @@ impl LoadGraph {
                 LibFolder::Spelled(path) => Base::Spelled(PathShape::of(path), &from),
             })
             .collect();
-        let known: Vec<Base> = roots.search.iter().chain(&roots.workspace).map(|d| Base::At(d.clone())).collect();
-        let own: Option<Base> = dir.clone().map(Base::At);
-        let libs = libs.iter().chain(&known);
+        let search: Vec<Base> = roots.search.iter().map(|d| Base::At(d.clone())).collect();
+        let workspace: Option<Base> = roots.workspace.clone().map(Base::At);
+        // The loader's own directory, then each one above it.
+        let up: Vec<Base> = dir.iter().flat_map(|d| d.ancestors()).map(|d| Base::At(d.to_path_buf())).collect();
+        let (own, above) = up.split_at(up.len().min(1));
+        let libs = libs.iter().chain(&search);
         // `do './x.pl'` starts from the working directory, which for a script
-        // tree is the script's own; a module starts from `@INC`.
-        let for_paths: Vec<&Base> = own.iter().chain(libs.clone()).collect();
-        let for_modules: Vec<&Base> = libs.chain(&own).collect();
+        // tree is the script's own, or one above it (`perl t/run.t`); a module
+        // starts from `@INC`.
+        let for_paths: Vec<&Base> = own.iter().chain(libs.clone()).chain(above).chain(&workspace).collect();
+        let for_modules: Vec<&Base> = libs.chain(&workspace).chain(own).collect();
 
         let mut out = Loads::default();
         let mut load = |spelled: &StringPattern, bases: &[&Base], package: Option<&str>| {
@@ -410,6 +414,29 @@ impl LoadGraph {
         few.iter().any(|s| many.binary_search(s).is_ok())
     }
 
+    /// `path`'s place in the graph, where it has one: an installed file has
+    /// none, nor one nobody named.
+    fn id_of(&self, path: &Path) -> Option<u32> {
+        self.index.get(path).copied()
+    }
+
+    /// Whether every program that runs `asker` runs one of `files`. A file
+    /// the graph doesn't hold is one it says nothing of.
+    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>]) -> bool {
+        let Some(asker) = self.id_of(asker) else { return true };
+        let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
+        let by: Vec<&[u32]> = ids.into_iter().map(|f| self.programs.starts_of(f)).collect();
+        self.programs.starts_of(asker).iter().all(|s| by.iter().any(|starts| starts.binary_search(s).is_ok()))
+    }
+
+    /// The programs that run `asker`, as one number.
+    pub(crate) fn programs_of(&self, asker: &Path) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.programs.starts_of(self.id_of(asker)?).hash(&mut h);
+        Some(h.finish())
+    }
+
     /// Those of `files` a chain of shared programs ties to `file`, each link
     /// of it one of `files`.
     fn tied(&self, file: &CanonicalPath, files: &[CanonicalPath]) -> HashSet<CanonicalPath> {
@@ -455,6 +482,14 @@ pub(crate) struct ProgramOf {
 impl crate::model::file_analysis::Program for ProgramOf {
     fn runs(&self, path: &CanonicalPath) -> bool {
         self.graph.run_together(&self.file, path)
+    }
+
+    fn always_runs_one_of(&self, files: &[Arc<CachedModule>]) -> bool {
+        self.graph.always_runs_one_of(&self.file, files)
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.graph.programs_of(&self.file)
     }
 
     fn is_loaded(&self) -> bool {

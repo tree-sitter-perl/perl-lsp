@@ -129,6 +129,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
     let att = WitnessAttachment::holds_of(class.to_string(), crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, key.to_string());
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         pack: &Default::default(),
@@ -1120,6 +1121,9 @@ my $x = later;
 sub later { 1 }
 my $y = later;
 sub f { my $z = f; 1 }
+sub fwd;
+my $w = fwd;
+sub fwd { 1 }
 ";
     let fa = build_fa(src);
     let calls = |name: &str| -> Vec<(usize, bool)> {
@@ -1131,6 +1135,8 @@ sub f { my $z = f; 1 }
     };
     assert_eq!(calls("later"), vec![(1, false), (3, true)]);
     assert_eq!(calls("f"), vec![(4, false)]);
+    // A forward declaration makes the word a call, as Perl reads it.
+    assert_eq!(calls("fwd"), vec![(6, true)]);
     assert!(fa.find_definition(tree_sitter::Point::new(1, 9), None).is_none(), "the word before `sub later` names nothing");
     assert!(fa.find_definition(tree_sitter::Point::new(3, 9), None).is_some());
 }
@@ -1395,6 +1401,38 @@ fn test_plugin_declared_framework_mode_maker_grants_has_semantics() {
         fa.imports.keyword_names().contains("has") && fa.imports.keyword_names().contains("with"),
         "the maker's declared keyword surface lands as keyword rows",
     );
+}
+
+/// `around` in a package whose Moo-like module another plugin declares wraps
+/// as Moo's does.
+#[test]
+fn a_declared_moo_like_modules_around_wraps_the_method() {
+    let plugin_src = r#"
+        fn id() { "house-oo-kit" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { [ #{ UsesModule: "My::OO" } ] }
+        fn framework_mode_makers() {
+            [ #{ "module": "My::OO", flavor: "Moo", imports: ["has", "around"] } ]
+        }
+    "#;
+    let engine = std::sync::Arc::new(crate::build::plugin::rhai_host::make_engine());
+    let mut reg = crate::build::plugin::PluginRegistry::new();
+    for src in [include_str!("../../../../frameworks/moo.rhai"), plugin_src] {
+        reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(src, engine.clone()).expect("plugin compiles")));
+    }
+    let source = "package Folk; sub new { bless {}, shift }
+package House; use My::OO; sub make { 5 }
+around make => sub { my ($orig, $self) = @_; $self; return Folk->new };
+package main;
+sub made { return House->make }
+";
+    let tree = create_parser().parse(source, None).unwrap();
+    let fa = build_with_plugins(&tree, source.as_bytes(), std::sync::Arc::new(reg));
+    let made = fa.sub_return_type_at_arity("made", None).map(|t| fa.render_type(&t));
+    assert_eq!(made.as_deref(), Some("Folk"));
+    let object = fa.inferred_type_via_bag("$self", Point::new(2, 47)).map(|t| fa.render_type(&t));
+    assert_eq!(object.as_deref(), Some("House"));
 }
 
 #[test]

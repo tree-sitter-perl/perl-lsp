@@ -132,8 +132,18 @@ shapes. What a plugin says of a method in terms of its receiver is Perl
 `*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
 which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
 {…}; goto &mtime }` answers through both). So each later install of a name is
-one more return arm of the first (`join_glob_installs`), and may end any way.
+one more return arm of the first (`join_alternates`), and may end any way.
 A sub told apart by its argument count still reads only its own arms.
+
+`cst::glob_writes` reads every form of the assignment: `*f = V`, a list
+(`(*f, *g) = (V, W)`), and either under `local`. What `local` gives is there on
+some paths only, so it never takes the name over. A value that may be a sub or
+not (`*f = $h->{f}`, `(*f, *g) = @{$h}{qw(f g)}`) makes no symbol, but a sub
+the file declares by that name gets one more arm for it: a call of whatever the
+value holds when read, unknown where the source does not say which value of the
+list it is. Without that arm a stub (`sub f { die 'not set' }`) some code fills
+in later reads as never coming back. Another package's sub filled in from this
+file is not reached: only the declaring file's own assignments count.
 
 ### Class-scoped union via `publish_class_accessor_union`
 
@@ -188,6 +198,27 @@ A value travels to other files and a `SymbolId` counts within one, so
 the value holds the sub as `HeldSub`: the id with a mark of the file's
 source. Only that file's bag hands the id out (`WitnessBag::here`);
 in any other file, calling the value has no known type.
+
+### A constant returns what it was declared with
+
+`use constant` mints a return arm on the constant's symbol, so `RD`,
+`MAP->{read}`, `Conf->KIND` and `RD->new` read like any sub's answer. One value is an
+edge to it. Several are the list, whose scalar read is its count, as perl's
+is; one value that is itself a list may be one value or many, and its scalar
+read says nothing.
+
+The value was made once and every caller is handed it, so a hash or list it
+refers to may hold what any of them wrote (`use constant cache => {};
+cache->{x} ||= 1`, which is BMO's request cache). It reads as `my $t = {...}`
+does in a sub below it: each value is the one arm of a `WritesOpen` join, the
+keys written keep their types and any key may be there.
+
+### Calling a value runs every callable it may be
+
+`$cb->()` where `$cb` is one of several subs is the join of what each
+returns (`Value::run_over_arms`). An arm nothing answers for leaves the join
+open, and a call of a value that may be missing dies there, so it adds
+nothing.
 
 ## One evaluator across every call shape
 
@@ -339,14 +370,24 @@ states, exactly as before.
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
-    path and finds the call it is in by the names set aside under it. One
-    that passes an unknown is asked for what it comes to instead
-    (`stored-equations.md` §Calls asked by value).
-  - Two calls read the top whole: one that counts its places otherwise than
-    the round call does (`f(@_, 1)` has no last count), and one inside a
-    round call whose arguments a question of the body has already closed. The
-    second can turn on the order questions come in; no file of the
-    core corpus shows it.
+    path and finds the call it is in by the names set aside under it. A call
+    that passes an unknown and comes back to none is asked for what the
+    unknown comes to (`stored-equations.md` §Calls asked by value).
+  - A recursion that counts its places in more than one way (`f()`, `f(1)`)
+    asks one round call for a call that passes anything, and every call the
+    others don't take in reads that one: `f(@_, 1)` has no last count, so there
+    is no round call for each. It passes no fewer than the calls before it
+    did, and a call that passes fewer asks one more: with none passed, the 1
+    could come first. It is walked for that count, not for the count of the
+    call that happened to ask, which would decide `@_ > 5`. A place that holds
+    anything is `Unknown` and no name: what is passed on from it is then known,
+    and no call waits for it. Such calls read the top before, but only those
+    asked after a call of another count, so the answer went by what was asked
+    first (Math::BigFloat's `bpow`; and 663 of Math::BigInt's 673 answers that
+    differed, 2026-12-29).
+  - One call reads the top whole: one inside a round call whose arguments a
+    question of the body has already closed. It can turn on the order
+    questions come in; no file of the core corpus shows it.
   - Proved in Lean (formalisms, `Solver/OtherArgs.lean`): one solution for
     the join of all the arguments is an answer for each of them
     (`joined_sound`), reading the outer call is sound where its arguments

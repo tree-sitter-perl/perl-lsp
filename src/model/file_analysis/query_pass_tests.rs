@@ -32,7 +32,7 @@ fn add_receivers(fa: &FileAnalysis, idx: &ModuleIndex) -> Vec<Vec<String>> {
     fa.refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).into_iter().collect())
+        .map(|r| fa.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
         .collect()
 }
 
@@ -171,7 +171,7 @@ fn a_cpp_reassignment_chain_types_every_call_at_linear_cost() {
         fa.refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
             .collect()
     };
     let chain = |links| {
@@ -224,7 +224,7 @@ fn a_cpp_chain_past_the_depth_cap_types_every_call_at_linear_cost() {
         fa.refs()
             .iter()
             .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+            .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
             .collect()
     };
     assert_eq!(receivers.len(), links);
@@ -263,7 +263,7 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
 /// A join's value after a statement reads the point its question is asked
 /// at, which the key of a question about a join does not hold: an answer
 /// read at one point is never served to another (HTTP::Tiny's header loop,
-/// `$val or die(...)`, answered `Never` for every point once one had).
+/// `$val or die(...)`).
 #[test]
 fn an_answer_read_at_a_point_is_not_served_at_another() {
     let src = "package T;\nsub headers { my ($self, $headers) = @_; my $val;\n\
@@ -278,7 +278,7 @@ fn an_answer_read_at_a_point_is_not_served_at_another() {
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     use crate::model::witnesses::{FoldMemoScope, JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
     let _scope = FoldMemoScope::enter();
-    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Never), "asked past `$val or die(...)`");
+    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Unknown), "asked past `$val or die(...)`");
     let past = |a: &&WitnessAttachment| matches!(a, WitnessAttachment::Join { role: JoinRole::After, of, .. } if of.start.row == 4);
     let past = fa.witnesses.attachments().find(past).expect("the value past `$val or die(...)`");
     let ctx = fa.bag_context(None);
@@ -506,6 +506,6 @@ sub g {
     }
     assert_eq!(
         fa.expr_type_at_span(call, None).map(|t| fa.render_type(&t)).as_deref(),
-        Some("{ k: Numeric|ArrayRef[μT1. Numeric|{ a3?: T1, k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
+        Some("{ k: Numeric|ArrayRef[Numeric|{ a3?: f(), k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
     );
 }

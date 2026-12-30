@@ -1,22 +1,22 @@
-//! Code actions (auto-import) and pack member-operator diagnostics.
+//! Code actions (auto-import, quick fixes).
 
 use crate::model::checks::Check;
 use super::*;
 
 // ---- Code actions ----
 
-/// Find the position to insert a new `use` statement, scoped to the package at `point`.
-/// Uses line-range approach: finds which package range the cursor is in,
-/// then inserts after the last `use` in that range.
+/// Where a new `use` line lands for code at `point`, for a completion and
+/// for the quick fix alike: under the last `use` of the package `point` is
+/// in, else under its `package` line, and never below `point` where a line
+/// above it will do.
 /// `stable_packages` provides fallback package lines from the stable outline
 /// when the current parse lost packages due to error recovery.
-pub(super) fn find_use_insertion_position(
+pub(super) fn use_insertion_position(
     analysis: &FileAnalysis,
     point: Point,
     stable_packages: Option<&[(String, usize)]>,
 ) -> Position {
-    // Collect package declaration lines from current parse
-    let mut pkg_lines: Vec<usize> = analysis.symbols().every()
+    let mut packages: Vec<usize> = analysis.symbols().every()
         .filter(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class))
         .map(|s| s.selection_span.start.row)
         .collect();
@@ -24,122 +24,35 @@ pub(super) fn find_use_insertion_position(
     // If the stable outline has MORE packages than the current parse,
     // merge them in — the parse lost some due to error recovery.
     if let Some(stable) = stable_packages {
-        if stable.len() > pkg_lines.len() {
-            for (_, line) in stable {
-                if !pkg_lines.contains(line) {
-                    pkg_lines.push(*line);
-                }
-            }
+        if stable.len() > packages.len() {
+            packages.extend(stable.iter().map(|(_, line)| *line));
         }
     }
-    pkg_lines.sort();
+    packages.sort();
+    packages.dedup();
+    let next = packages.partition_point(|&line| line <= point.row);
+    let package = next.checked_sub(1).map(|i| packages[i]);
+    let end = packages.get(next).copied().unwrap_or(usize::MAX);
 
-    // Find the package range containing `point`
-    let pkg_start = pkg_lines.iter().rev()
-        .find(|&&line| line <= point.row)
-        .copied()
-        .unwrap_or(0);
-    let pkg_end = pkg_lines.iter()
-        .find(|&&line| line > point.row)
-        .copied()
-        .unwrap_or(usize::MAX);
-
-    // Find the last import within this package's line range
-    let last_import = analysis.imports.iter().rev().find(|imp| {
-        imp.span.start.row >= pkg_start && imp.span.start.row < pkg_end
-    });
-
-    if let Some(imp) = last_import {
-        Position {
-            line: imp.span.end.row as u32 + 1,
-            character: 0,
-        }
-    } else {
-        // No imports in this package range — insert after the package statement
-        Position {
-            line: pkg_start as u32 + 1,
-            character: 0,
-        }
-    }
-}
-
-/// Mode B: the operator-mismatch diagnostics. One WARNING per
-/// `member_op_mismatches()` entry, each self-describing (range = the operator
-/// token, `data.operator` = the correct token) so the quick-fix needs no
-/// re-analysis. Language-agnostic: Perl's `MethodCall` refs carry no
-/// `member_op` (one operator), so the query is empty by construction — no gate.
-pub fn pack_member_op_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .member_op_mismatches()
-        .into_iter()
-        .map(|m| Finding::new(Check::MemberAccessOperator, m.op_span, DiagnosticSeverity::WARNING, format!(
-                "use `{}` here — the receiver's type requires it (you wrote `{}`)",
-                m.expected.as_str(),
-                m.typed.as_str(),
-            )).with_data(serde_json::json!({ "operator": m.expected.as_str() })))
-        .collect()
-}
-
-/// Mode B (peel half): the DEEP-receiver hints. One WARNING per
-/// `member_op_deep_accesses()` entry — the case a token swap can't express
-/// (`OP** op_p; op_p->m` needs `(*op_p)->m`). Range = the written operator; the
-/// message names the peeled receiver spelling. No auto-fix.
-pub fn pack_member_op_peel_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .member_op_deep_accesses()
-        .into_iter()
-        .map(|p| Finding::new(Check::MemberAccessPeel, p.op_span, DiagnosticSeverity::WARNING, format!(
-                "receiver is {}-level indirect — a single `.`/`->` can't reach its members; dereference first: `{}->`",
-                p.depth, p.wrap,
-            )))
-        .collect()
-}
-
-/// Mode C: use-after-move. One WARNING per `use_after_move_reads()` read —
-/// a variable read after a `std::move` of it, before any reassignment. The
-/// region + cutoff + honesty gates live on `FileAnalysis` (the edge-driven
-/// moved-from window, gates B/C/E); this is the thin LSP projection. Opt-in
-/// via `DiagnosticOptions.use_after_move`.
-pub fn pack_use_after_move_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .use_after_move_reads()
-        .into_iter()
-        .map(|(name, span)| Finding::new(Check::UseAfterMove, span, DiagnosticSeverity::WARNING, format!("use of `{name}` after `std::move` (moved-from state)")))
-        .collect()
-}
-
-/// Every pack-language (non-Perl) diagnostic for an analysis, concatenated.
-/// One seam so a backend dispatch never enumerates the individual checks.
-pub fn pack_diagnostics(
-    analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
-    options: DiagnosticOptions,
-) -> Vec<Diagnostic> {
-    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, analysis.origin());
-    reported(analysis, module_index, pack_findings(analysis, module_index, options), || {
-        pack_findings(analysis, module_index, DiagnosticOptions::every_check())
-    })
-}
-
-fn pack_findings(analysis: &FileAnalysis, module_index: &ModuleIndex, options: DiagnosticOptions) -> Vec<Finding> {
-    // One resolution and one pass of answers serve every lint, as a Perl
-    // file's do (`collect_diagnostics`).
-    let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
-    let _pass = analysis.query_pass(Some(module_index));
-    let mut diags = pack_member_op_diagnostics(analysis);
-    diags.extend(pack_member_op_peel_diagnostics(analysis));
-    diags.extend(super::diagnostics::widening_diagnostics(analysis, module_index));
-    diags.extend(super::diagnostics::readonly_write_diagnostics(analysis, module_index));
-    // use-after-move is OPT-IN (`DiagnosticOptions.use_after_move`): the wired
-    // check is the decidable subset only — gates B/C/E on `use_after_move_reads`
-    // keep it to straight-line, in-function, local moves, verified to emit ZERO
-    // false positives over the spdlog/fmt/onednn headers. The path-sensitive
-    // residuals (cross-branch use, loop-carried move, by-ref reset, subobject
-    // move) stay OUT by design, not flagged. `docs/adr/use-after-move.md`.
-    if options.use_after_move {
-        diags.extend(pack_use_after_move_diagnostics(analysis));
-    }
-    diags
+    // A `use` or `require` inside a sub is that sub's; a new line under it
+    // would land in the sub's body.
+    let uses: Vec<&crate::model::file_analysis::Import> = analysis
+        .imports
+        .iter()
+        .filter(|i| (package.unwrap_or(0)..end).contains(&i.span.start.row))
+        .filter(|i| analysis.enclosing_callable_at(i.span.start).is_none())
+        .collect();
+    let under = |i: &&crate::model::file_analysis::Import| i.span.end.row + 1;
+    let line = uses
+        .iter()
+        .rev()
+        .map(under)
+        .find(|&line| line <= point.row)
+        .or_else(|| package.map(|line| line + 1))
+        // No line of its own above `point` to go under: the file's first
+        // line may be a `#!`, so the second, unless `point` is on the first.
+        .unwrap_or_else(|| point.row.min(1));
+    Position { line: line as u32, character: 0 }
 }
 
 pub fn code_actions(
@@ -193,21 +106,7 @@ fn make_import_actions(analysis: &FileAnalysis, uri: &Url, diag: &Diagnostic) ->
     // Case 2: New import — add `use Module qw(func);` statement
     if let Some(modules) = data.get("modules").and_then(|v| v.as_array()) {
         let diag_point = position_to_point(diag.range.start);
-        let mut insert_pos = find_use_insertion_position(analysis, diag_point, None);
-        // If position is after the diagnostic, fall back to nearest import/package above
-        if insert_pos.line > diag.range.start.line {
-            let last_import_above = analysis.imports.iter().rev()
-                .find(|imp| imp.span.start.row < diag_point.row);
-            if let Some(imp) = last_import_above {
-                insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
-            } else {
-                let last_pkg_above = analysis.symbols().every().rev()
-                    .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < diag_point.row);
-                if let Some(pkg) = last_pkg_above {
-                    insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
-                }
-            }
-        }
+        let insert_pos = use_insertion_position(analysis, diag_point, None);
         for (i, module_val) in modules.iter().enumerate() {
             if let Some(module_name) = module_val.as_str() {
                 let new_text = format!("use {} qw({});\n", module_name, func_name);

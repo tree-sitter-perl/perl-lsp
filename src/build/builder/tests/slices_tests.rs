@@ -97,6 +97,14 @@ fn a_slice_by_a_list_of_keys_holds_any_of_the_values() {
     assert_eq!(returns("my @s = @h{keys %h}; return @s"), "ArrayRef[Maybe<Cart|Dog>]");
 }
 
+/// A key in a variable picks what an element read by it gives.
+#[test]
+fn a_hash_slice_by_a_variable_key_is_that_elements_read() {
+    assert_eq!(returns("my $k = 'b'; my @s = @h{$k, 'a'}; return @s"), "Sequence<Dog, Cart>");
+    assert_eq!(returns("my $k = 'b'; my ($x) = @h{$k}; return $x"), "Dog");
+    assert_eq!(returns("my $k = $in ? 'a' : 'b'; my $r = { a => Cart->new, b => Dog->new, c => 3 }; my ($n, $x) = @{$r}{'c', $k}; return $x"), "Cart|Dog");
+}
+
 /// A bareword is a key where it stands alone in the braces. In a list it is
 /// a call.
 #[test]

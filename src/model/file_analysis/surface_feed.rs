@@ -66,6 +66,10 @@ impl FileAnalysis {
             computed_subs,
             unread_exports,
             reexport_modules,
+            // A reader compares what it read of them, solved
+            // (`index/sub_needs.rs`), so an edit that changes no need it
+            // reads is not a change to it.
+            sub_needs: _sub_needs,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a
@@ -102,6 +106,7 @@ impl FileAnalysis {
                     loads: plugin_loads,
                     rails,
                     diagnostics: _plugin_diagnostics, // own-file diagnostics presentation
+                    check_sites: _check_sites,        // own-file matches asked about when warnings are shown
                     gated_emissions: _gated_emissions, // projected as candidates through the derived-query handle (`gated_candidates`), the mint the rows read
                     receiver_owners: _receiver_owners, // own-file expression spans a reader's view settles; the handlers they own are candidates by name
                     meta_methods: _meta_methods,     // baked registry union — identical for every file under one plugin set, so it is a property of the PLUGIN FINGERPRINT (which already hard-clears the cache), never of this file's cross-file surface
@@ -129,6 +134,7 @@ impl FileAnalysis {
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
             flow_edges: _flow_edges,             // own-file value provenance
+            writes_unnamed_slots: _writes_unnamed_slots, // as `unrowed_attachment_names`: says of the evicted bag what no row does
             unrowed_attachment_names: _unrowed_attachment_names, // derived residency digest for the consult pre-filter; changes only when the bag/tables it derives from change, so it carries no Surface edge of its own
 
             // ---- Consumer-side / own-file enrichment inputs and local

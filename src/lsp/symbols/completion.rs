@@ -134,6 +134,7 @@ pub(crate) fn finish_completion(
     let typed_prefix = match slot {
         Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
         Slot::Variable { sigil, prefix, .. } => format!("{sigil}{prefix}"),
+        Slot::ModulePath { typed, .. } => typed.clone(),
         _ => String::new(),
     };
     let capped = cap_completion_items(&mut items, &typed_prefix);
@@ -340,9 +341,11 @@ pub fn completion_items(
     stable_packages: Option<&[(String, usize)]>,
     types: MethodTypes<'_>,
 ) -> (Vec<CompletionItem>, bool) {
+    // The asker's view: which copy of a module it loads is its own.
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, origin_key.canonical_path());
     let (mut items, is_incomplete) =
-        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
-    finish_method_rows(&mut items, types, analysis, module_index);
+        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, &scoped, stable_packages);
+    finish_method_rows(&mut items, types, analysis, &scoped);
     (items, is_incomplete)
 }
 
@@ -354,7 +357,8 @@ fn completion_items_untyped(
     tree: &Tree,
     source: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
     stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
@@ -365,10 +369,11 @@ fn completion_items_untyped(
     // Minion instance-method firehose).
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
         let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
-        let (uses, parents) = analysis.trigger_view_at(point);
+        let (uses, parents, framework) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
             package_parents: &parents,
+            framework,
         };
         let mut plugin_items: Vec<CompletionItem> = Vec::new();
         let mut exclusive = false;
@@ -393,14 +398,14 @@ fn completion_items_untyped(
             return (plugin_items, false);
         }
         if !plugin_items.is_empty() {
-            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
+            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages);
             let mut out = plugin_items;
             out.extend(native);
             return (out, is_incomplete);
         }
     }
 
-    completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages)
+    completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages)
 }
 
 /// Test-only convenience: completion against a bare analysis with an empty
@@ -430,7 +435,8 @@ fn completion_items_native(
     tree: &Tree,
     source: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
     stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
@@ -444,7 +450,7 @@ fn completion_items_native(
         analysis,
         origin_key.clone(),
         point,
-        Some(module_index),
+        Some(index),
         crate::index::resolve::OverrideScope::default(),
     );
 
@@ -493,7 +499,7 @@ fn completion_items_native(
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
             let dispatch_class = analysis.written_receiver_classes(call_ctx.receiver.as_ref(), Some(module_index));
-            let has_any_handlers = dispatch_class.iter().any(|c|
+            let has_any_handlers = dispatch_class.anywhere().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
             // Debug line for dispatch completion — one-shot diagnoses
@@ -638,7 +644,7 @@ fn completion_items_native(
                     cands
                         .iter()
                         .flat_map(|cached| {
-                            module_index.whole_present(cached).import_list_candidates()
+                            module_index.whole_present(cached).import_list_candidates(name, module_index)
                         })
                         .filter(|c| seen.insert(c.label.clone()))
                         .map(candidate_to_completion_item)
@@ -648,22 +654,65 @@ fn completion_items_native(
             }
             Vec::new()
         }
-        Slot::ModulePath { ref prefix } => {
+        Slot::RuntimeWord(ref at) => {
+            let words = crate::model::conventions::conventions_of(&analysis.language).runtime_words(&at.vocabulary);
+            let items = words.iter().map(|word| replacing(keyword_item(word), at.typed, at.unquoted));
+            return (items.collect(), false);
+        }
+        Slot::Class(ref at) => {
+            let classes = cs.complete_parent_candidates(&at.prefix, at.declared_here);
+            let mut items: Vec<CompletionItem> = classes
+                .into_iter()
+                .map(|c| replacing(candidate_to_completion_item(c), at.typed, at.unquoted))
+                .collect();
+            // A flag quotes itself.
+            let flag = at.flag.filter(|flag| flag.starts_with(&at.prefix));
+            items.extend(flag.map(|flag| replacing(keyword_item(flag), at.typed, false)));
+            return finish_completion(items, &slot, false);
+        }
+        Slot::ModulePath { ref prefix, .. } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
             // mid-expression → the qualified-path drill (subs + sub-packages).
             // Both are candidate-level on the set; this branch is the answer,
             // so it returns directly (the global firehose is suppressed). The
             // arm (not a local field) tells the two renders apart.
             let candidates = if slot_arm == crate::lsp::cursor_slot::DetectorArm::UseModule {
-                cs.complete_module_candidates(prefix)
+                let mut loadable = cs.complete_module_candidates(prefix);
+                loadable.extend(analysis.complete_versions(prefix));
+                loadable
             } else {
-                cs.complete_qualified_path(module_index, prefix)
+                let import_slot = cursor_context::takes_use_line(tree, point);
+                let mut drill = cs.complete_qualified_path(module_index, prefix, import_slot);
+                write_import_edits(&mut drill, analysis, point, stable_packages);
+                drill
             };
             let items: Vec<CompletionItem> =
                 candidates.into_iter().map(candidate_to_completion_item).collect();
-            // The candidate sources already narrowed by the qualifier
-            // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
+        }
+        Slot::Variable { sigil, ref prefix, replaces: Some(replaced), .. } => {
+            let typed = format!("{sigil}{prefix}");
+            let mut variables = analysis.complete_runtime_variables(sigil, &[]);
+            variables.retain(|c| c.label.starts_with(&typed));
+            let range = span_to_range(replaced);
+            let items = variables.into_iter().map(|c| {
+                let new_text = format!("{sigil}{}", c.insert_text.as_deref().unwrap_or_default());
+                CompletionItem {
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                    insert_text: None,
+                    ..candidate_to_completion_item(c)
+                }
+            });
+            return (items.collect(), false);
+        }
+        Slot::Jump { ref labels } => {
+            let items = labels.iter().enumerate().map(|(nearness, label)| CompletionItem {
+                label: label.clone(),
+                kind: Some(CompletionItemKind::REFERENCE),
+                sort_text: Some(format!("{nearness:03}{label}")),
+                ..Default::default()
+            });
+            return (items.collect(), false);
         }
         Slot::Variable { sigil, declaring, .. } => {
             let mut variables = analysis.complete_variables(point, sigil);
@@ -673,7 +722,7 @@ fn completion_items_native(
             }
             variables
         }
-        Slot::Identifier { .. } => {
+        Slot::Identifier { ref prefix } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.
             // (Dispatch-target completions are handled above the match
@@ -707,25 +756,20 @@ fn completion_items_native(
             // at arg-0 (they'd drown in it) — `suppress_firehose` is set
             // above when the cursor is at arg-0 of a known dispatcher
             // call, and withholds the affordance. The candidates carry the
-            // importable-from FACT; the edit is composed HERE, fact + slot
-            // affordance (`auto_import_span` needs the LSP-side stable
-            // outline) — placement is the adapter's, not the model's.
+            // importable-from FACT; the edit is composed here, fact + slot
+            // affordance (`write_import_edits`).
             let mut import_sourced = cs.complete("", !suppress_firehose);
             if !suppress_firehose {
-                let insert_at = auto_import_span(analysis, point, stable_packages);
-                for c in &mut import_sourced {
-                    match &c.import_fact {
-                        Some(crate::model::file_analysis::ImportFact::AddToQw { name, qw_close }) => {
-                            let at = crate::model::file_analysis::Span { start: *qw_close, end: *qw_close };
-                            c.additional_edits.push((at, format!(" {}", name)));
-                        }
-                        Some(crate::model::file_analysis::ImportFact::NewUse { module, name }) => {
-                            c.additional_edits
-                                .push((insert_at, format!("use {} qw({});\n", module, name)));
-                        }
-                        None => {}
+                if cursor_context::takes_use_line(tree, point) {
+                    // The class names scale with what is installed, so they
+                    // wait for a letter, and the client is told to ask again.
+                    if prefix.is_empty() {
+                        held_back = true;
+                    } else {
+                        import_sourced.extend(cs.complete_classes(prefix));
                     }
                 }
+                write_import_edits(&mut import_sourced, analysis, point, stable_packages);
             }
             items.extend(import_sourced);
 
@@ -773,6 +817,21 @@ fn completion_items_native(
     // auto-import firehose is the workspace-scaled tier); the shared
     // finisher owns the prefix rule and the flag composition.
     finish_completion(items, &slot, held_back)
+}
+
+fn keyword_item(word: &str) -> CompletionItem {
+    CompletionItem { label: word.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() }
+}
+
+/// `item` with its label in place of the word `typed` spans, as a string
+/// where the word stands outside quotes.
+fn replacing(item: CompletionItem, typed: crate::model::file_analysis::Span, unquoted: bool) -> CompletionItem {
+    let new_text = if unquoted { format!("'{}'", item.label) } else { item.label.clone() };
+    CompletionItem {
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: span_to_range(typed), new_text })),
+        insert_text: None,
+        ..item
+    }
 }
 
 /// The `use Module qw(|)` "still indexing" affordance — shown while the
@@ -876,40 +935,38 @@ pub fn member_completion_for_type(
 
 // ---- Import resolution helpers ----
 
-/// Where a completion-accepted auto-import `use` edit lands: the standard
-/// insertion position for the package under `point`, clamped to fall at or
-/// above the cursor — an edit below the cursor would import after the call
-/// being completed.
+/// Turn each candidate's `ImportFact` into the edit accepting it makes.
+/// Placement needs the LSP-side stable outline, so it is the adapter's, not
+/// the model's.
+fn write_import_edits(
+    candidates: &mut [CompletionCandidate],
+    analysis: &FileAnalysis,
+    point: Point,
+    stable_packages: Option<&[(String, usize)]>,
+) {
+    use crate::model::file_analysis::{ImportFact, Span};
+    if candidates.iter().all(|c| c.import_fact.is_none()) {
+        return;
+    }
+    let insert_at = auto_import_span(analysis, point, stable_packages);
+    for c in candidates {
+        let edit = match &c.import_fact {
+            Some(ImportFact::AddToQw { name, qw_close }) => (Span { start: *qw_close, end: *qw_close }, format!(" {name}")),
+            Some(ImportFact::NewUse { module, name }) => (insert_at, format!("use {module} qw({name});\n")),
+            Some(ImportFact::Load { module }) => (insert_at, format!("use {module};\n")),
+            None => continue,
+        };
+        c.additional_edits.push(edit);
+    }
+}
+
+/// `use_insertion_position` as the empty span an edit inserts at.
 fn auto_import_span(
     analysis: &FileAnalysis,
     point: Point,
     stable_packages: Option<&[(String, usize)]>,
 ) -> crate::model::file_analysis::Span {
-    let mut insert_pos = find_use_insertion_position(analysis, point, stable_packages);
-
-    // If the computed position is after the cursor, fall back to inserting
-    // after the nearest import or package statement ABOVE the cursor.
-    if insert_pos.line as usize > point.row {
-        // Find the last import above the cursor
-        let last_import_above = analysis.imports.iter().rev()
-            .find(|imp| imp.span.start.row < point.row);
-        if let Some(imp) = last_import_above {
-            insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
-        } else {
-            // Find the last package statement above the cursor
-            let last_pkg_above = analysis.symbols().every().rev()
-                .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < point.row);
-            if let Some(pkg) = last_pkg_above {
-                insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
-            }
-            // else: keep original position (top of file)
-        }
-    }
-
-    let p = tree_sitter::Point {
-        row: insert_pos.line as usize,
-        column: insert_pos.character as usize,
-    };
+    let p = position_to_point(super::code_actions::use_insertion_position(analysis, point, stable_packages));
     crate::model::file_analysis::Span { start: p, end: p }
 }
 
@@ -920,13 +977,7 @@ pub(super) fn format_imported_signature(
     sub_info: &SubInfo<'_>,
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
-    let params_str = sub_info
-        .params()
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut sig = format!("sub {}({})", name, params_str);
+    let mut sig = crate::model::file_analysis::format_cross_file_signature(name, sub_info);
     if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
@@ -971,11 +1022,11 @@ mod cap_tests {
         let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false };
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false, replaces: None };
         let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false };
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false, replaces: None };
         let (narrowed, _) = finish_completion(over, &typed, false);
         assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }
@@ -1033,7 +1084,7 @@ mod cap_tests {
 /// handler, the handler; else the call's own callee.
 fn call_arg_site(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,
@@ -1060,7 +1111,7 @@ fn call_arg_site(
 /// cursor is at no key or the callee declares none.
 fn call_arg_labels(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,

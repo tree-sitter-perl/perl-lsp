@@ -154,7 +154,7 @@ impl<K: Kinds> Fitting<'_, K> {
             // An instance of the class a generic bound names, its arguments
             // unwritten, is one of the bound's.
             (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
-                if !matches!(a, Value::Parametric(_)) && a.class_name() == Some(base.as_str()) =>
+                if !matches!(a, Value::Parametric(_)) && a.facts().iter().any(|f| f.class_name() == Some(base.as_str())) =>
             {
                 Fit::Yes
             }
@@ -165,10 +165,10 @@ impl<K: Kinds> Fitting<'_, K> {
             // TODO(callable-classes): no class sits under `CodeRef`, so
             // `Closure` (or any class with `__invoke`) decidedly misfits a
             // `callable` bound.
-            _ => match (a.class_name(), b.class_name()) {
-                (Some(c), Some(_)) if !self.order.ancestry_closed(c) => Fit::Undecided,
-                _ => Fit::No,
-            },
+            _ if a.is_object() && b.is_object() && a.facts().iter().filter_map(Value::class_name).any(|c| !self.order.ancestry_closed(c)) => {
+                Fit::Undecided
+            }
+            _ => Fit::No,
         })
     }
 
@@ -345,7 +345,7 @@ pub fn written_under<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn T
                 (_, Value::HashWithKeys { .. } | Value::Sequence(_)) => join(a, b, order),
                 // The class a generic bound names, its arguments unwritten.
                 (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
-                    if !matches!(a, Value::Parametric(_)) && a.class_name() == Some(base.as_str()) =>
+                    if !matches!(a, Value::Parametric(_)) && a.facts().iter().any(|f| f.class_name() == Some(base.as_str())) =>
                 {
                     b.clone()
                 }

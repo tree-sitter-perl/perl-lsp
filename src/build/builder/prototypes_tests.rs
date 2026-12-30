@@ -80,6 +80,28 @@ fn a_call_that_swallowed_nothing_is_left_alone() {
 }
 
 #[test]
+fn a_call_on_a_class_written_after_the_method_ends_at_the_comma() {
+    assert_eq!(rewritten("use Foo;\nf(new Foo, $x);\n"), "use Foo;\nf(new( Foo), $x);\n");
+    assert_eq!(rewritten("require Foo;\nf new Foo(1), $x;\n"), "require Foo;\nf new( Foo(1)), $x;\n");
+    assert_eq!(rewritten("package Foo;\nsub one($) {}\none new Foo, 2;\n"), "package Foo;\nsub one($) {}\none( new( Foo)), 2;\n");
+    // With no parentheses its arguments are the whole list.
+    assert_eq!(rewritten("use Foo;\nmy $x = new Foo 1, 2;\n"), "use Foo;\nmy $x = new Foo 1, 2;\n");
+    // A key, a name the file has a sub of, and one no package above has.
+    assert_eq!(rewritten("use Foo;\nf(new Foo => 1);\n"), "use Foo;\nf(new Foo => 1);\n");
+    assert_eq!(rewritten("use Foo;\nsub Foo { 1 }\nf(new Foo, 1);\n"), "use Foo;\nsub Foo { 1 }\nf(new Foo, 1);\n");
+    assert_eq!(rewritten("f(new Foo, 1);\nuse Foo;\n"), "f(new Foo, 1);\nuse Foo;\n");
+}
+
+#[test]
+fn an_object_made_before_a_comma_is_of_its_class() {
+    // The file has a `new` of its own, which `new Foo, $x` does not call.
+    let src = "package Mine;\nuse Foo;\nsub new { bless [], shift }\nsub go {\n    my ($made) = (new Foo, 5);\n    return;\n}\n";
+    let fa = build(&create_parser().parse(src, None).unwrap(), src.as_bytes());
+    let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(5, 0)).and_then(|t| t.class_name().map(str::to_string));
+    assert_eq!(at("$made").as_deref(), Some("Foo"));
+}
+
+#[test]
 fn a_sub_with_no_unary_prototype_keeps_its_list() {
     assert_eq!(planned("sub all { @_ }\nmy @a = (all $x, 2);\n").1, Vec::new());
     assert_eq!(planned("sub two($$) { 1 }\nmy @a = (two $x, 2);\n").1, Vec::new());
@@ -227,6 +249,64 @@ fn the_files_own_sub_then_a_plugin_come_before_another_files_prototype() {
     assert_eq!(
         rewritten_with("use Scalar::Util qw(blessed);\nmy @a = (blessed $x, 2);\n", &[row("main", "blessed", "$$")]),
         "use Scalar::Util qw(blessed);\nmy @a = (blessed( $x), 2);\n",
+    );
+}
+
+/// Which of these calls Perl reads so was checked with perl 5.38.
+#[test]
+fn a_glob_given_a_sub_gives_its_name_the_prototype() {
+    let read = |given: &str, call: &str, as_perl: &str| assert_eq!(rewritten(&format!("{given}\n{call}")), format!("{given}\n{as_perl}"));
+    read("BEGIN { *info = sub (&) { 1 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *info = sub :prototype(&) { 1 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { if ($x) { *info = sub { 1 } } else { *info = sub (&) { 2 } } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *info = $x ? sub (&) { 1 } : sub (&) { 2 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { (*warned, *info) = (sub { 1 }, sub (&) { 2 }) }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("sub body (&) { 1 }\nBEGIN { *info = \\&body }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("sub body (&) { 1 }\nBEGIN { *mid = \\&body; *info = *mid }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("package P; sub body (&) { 1 }\npackage main;\nBEGIN { *info = \\&P::body }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("package P; BEGIN { *{'main::info'} = sub (&) { 1 } }\npackage main;", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *one = sub ($) { 1 } }", "my @a = (one $x, 2);\n", "my @a = (one( $x), 2);\n");
+    read("BEGIN { *kept = sub (\\@) { 1 } }", "kept(@l);\n", "kept(\\@l);\n");
+    // The last sub the name was given while the file compiled.
+    read("BEGIN { *one = sub (&) { 1 } }\nsub one ($) { 2 }", "my @a = (one $x, 2);\n", "my @a = (one( $x), 2);\n");
+    // Given as the program runs, after the calls below it were read.
+    read("*kept = sub (\\@) { 1 };", "kept(@l);\n", "kept(@l);\n");
+    read("BEGIN { sub later { *kept = sub (\\@) { 1 } } }", "kept(@l);\n", "kept(@l);\n");
+    // A call above the `BEGIN`.
+    let above = "kept(@l);\nBEGIN { *kept = sub (\\@) { 1 } }\n";
+    assert_eq!(rewritten(above), above);
+}
+
+/// Which of these is the block's next argument was checked with perl 5.38.
+#[test]
+fn what_follows_a_block_argument_is_the_next_one() {
+    let read = |call: &str| rewritten(&format!("use Log::Contextual::Easy::Default ':dlog';\n{call}\n")).split_once('\n').unwrap().1.trim_end().to_string();
+    assert_eq!(read("my $d = DlogS_trace { \"add $_\" } +{ a => 1 };"), "my $d = DlogS_trace sub { \"add $_\" }, +{ a => 1 };");
+    assert_eq!(read("Dlog_info { \"n\" } %h;"), "Dlog_info sub { \"n\" }, %h;");
+    assert_eq!(read("Dlog_info { \"n\" } && f();"), "Dlog_info sub { \"n\" } && f();");
+    assert_eq!(read("Dlog_info { \"n\" };"), "Dlog_info sub { \"n\" };");
+}
+
+/// The file's row for another file is the sub its glob ends up with, and a
+/// call of a glob given an imported sub asks for that sub's prototype.
+#[test]
+fn a_file_tells_others_of_the_prototypes_its_globs_were_given() {
+    let src = "package P;\nuse Lib;\nsub body (&) { 1 }\n*late = sub (&) { 1 };\n*Q::named = \\&body;\nBEGIN { *lent = \\&once }\nlent { 1 };\n1;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = crate::build::builder::build_with_prototypes(&tree, src.as_bytes(), &[]);
+    assert_eq!(fa.prototypes.declared, vec![row("P", "body", "&"), row("P", "late", "&"), row("Q", "named", "&")]);
+    let calls: Vec<(&str, Vec<&str>)> =
+        fa.prototypes.calls.iter().map(|p| (p.package.as_str(), p.names.iter().map(|c| &*c.name).collect())).collect();
+    assert_eq!(calls, vec![("P", vec!["once"])]);
+    assert_eq!(rewritten_with(src, &[row("P", "once", "&")]), src.replace("lent {", "lent sub {"));
+}
+
+/// Two packages of one file may each have a sub of the name.
+#[test]
+fn a_prototype_is_of_its_packages_sub() {
+    assert_eq!(
+        rewritten("package A;\nsub f ($) { 1 }\npackage B;\nsub f { 2 }\nmy @b = (f $x, 2);\npackage A;\nmy @a = (f $x, 2);\nmy @q = (A::f $x, 2);\n"),
+        "package A;\nsub f ($) { 1 }\npackage B;\nsub f { 2 }\nmy @b = (f $x, 2);\npackage A;\nmy @a = (f( $x), 2);\nmy @q = (A::f( $x), 2);\n",
     );
 }
 
@@ -392,4 +472,47 @@ fn a_kits_use_brings_its_modules_prototypes() {
     let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), std::sync::Arc::new(reg));
     let past = fa.inferred_type_via_bag("$c", Point::new(3, 0)).as_ref().map(crate::model::file_analysis::format_type_shape);
     assert_eq!(past.as_deref(), Some("Maybe<Foo>"));
+}
+
+/// Each argument perl passes by reference in a `\` slot, and a value, which
+/// such a slot refuses.
+#[test]
+fn a_reference_slot_takes_whatever_has_a_sigil() {
+    for (prototype, written, read) in [
+        ("\\@", "f(@l)", "f(\\@l)"),
+        ("\\@", "f(my @l)", "f(\\my @l)"),
+        ("\\%", "f($h->%*)", "f(\\$h->%*)"),
+        ("\\$", "f($h{k})", "f(\\$h{k})"),
+        ("\\$", "f($r->[0])", "f(\\$r->[0])"),
+        ("\\$", "f(my $x)", "f(\\my $x)"),
+        ("\\&", "f(&g)", "f(\\&g)"),
+        ("\\&", "f(&$g)", "f(\\&$g)"),
+        ("\\*", "f(*g)", "f(\\*g)"),
+        ("+", "f(@l)", "f(\\@l)"),
+        ("+", "f($h{k})", "f($h{k})"),
+        ("\\&", "f(&g())", "f(&g())"),
+        ("$", "f(@l)", "f(@l)"),
+    ] {
+        let imported = [row("main", "f", prototype)];
+        assert_eq!(rewritten_with(&format!("{written};\n"), &imported), format!("{read};\n"), "sub f({prototype})");
+    }
+}
+
+/// What a file's calls are written with says which prototypes of another
+/// file it must be read again for.
+#[test]
+fn a_call_with_a_sigil_is_read_again_for_a_reference_prototype() {
+    use crate::model::file_analysis::CallForms;
+    for (call, forms) in [
+        ("f(@l)", CallForms::CONTAINER),
+        ("f($h{k})", CallForms::SCALAR),
+        ("f(&g)", CallForms::SUB_OR_GLOB),
+    ] {
+        let src = format!("{call};\n");
+        let tree = create_parser().parse(&src, None).unwrap();
+        let fa = build(&tree, src.as_bytes());
+        let called = &fa.prototypes.calls[0].names[0];
+        assert_eq!((&*called.name, called.forms), ("f", forms), "{call}");
+        assert!(called.forms.read_by("\\[$@&]"), "{call}");
+    }
 }

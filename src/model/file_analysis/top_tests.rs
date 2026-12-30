@@ -102,6 +102,26 @@ if (defined $t) { print 1 }
     assert_eq!(typed, [0usize; 0]);
 }
 
+/// `$t` was handed out and `$t->{$k} = made()` may land on any key, so what `x`
+/// holds is open and may be that right side. Using `x` as a reference, or
+/// writing under it, types nothing: the use is noted on the right side.
+#[test]
+fn a_use_of_an_open_slot_types_no_value() {
+    for through in ["$t->{x}{y} = 1;", "my @l = @{ $t->{x} };", "$t->{x}{y} = 1; push @{ $t->{x} }, 1;"] {
+        let fa = build(&format!(
+            "use strict; sub made {{ return {{ n => 1 }} }}
+my $t = {{}}; my $k = shift; Other::log($t);
+$t->{{$k}} = made();
+{through}
+if (defined $t) {{ print 1 }}
+"
+        ));
+        let (found, typed) = typing(|| fa.guard_redundancies(None));
+        assert_eq!(found.iter().map(|g| g.verdict.clone()).collect::<Vec<_>>(), [GuardVerdict::AlwaysTrue], "{through}");
+        assert_eq!(typed, [0usize; 0], "{through}");
+    }
+}
+
 /// `$self` as an argument to a hash's slot does not make the hash an
 /// invocant: the hash is defined whoever calls the method.
 #[test]

@@ -1,0 +1,206 @@
+{
+  "capability": "signature-help",
+  "rows": [
+    {
+      "id": "sighelp-php-constructor",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "php",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.php",
+      "line": 3,
+      "col": 20,
+      "expect": {
+        "all": [
+          "* Cart($price",
+          "active param: 1 ($name"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-php-by-place",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "php",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.php",
+      "line": 4,
+      "col": 18,
+      "expect": {
+        "all": [
+          "* add($item",
+          "active param: 1 ($count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-php-by-name",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "php",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.php",
+      "line": 5,
+      "col": 25,
+      "expect": {
+        "all": [
+          "* add($item",
+          "active param: 2 ($gift"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-php-one-too-many",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "php",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.php",
+      "line": 6,
+      "col": 13,
+      "expect": {
+        "all": [
+          "* total($price",
+          "active param: 2 ()",
+          "This is argument 3, and `total` names only 2."
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-php-unclosed",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "php",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.php",
+      "line": 8,
+      "col": 9,
+      "expect": {
+        "all": [
+          "* total($price",
+          "active param: 1 ($count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-python-constructor",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 2,
+      "col": 15,
+      "expect": {
+        "all": [
+          "* Cart(price",
+          "active param: 1 (name"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-python-by-place",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 3,
+      "col": 16,
+      "expect": {
+        "all": [
+          "* add(item",
+          "active param: 1 (count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-python-by-name",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 4,
+      "col": 23,
+      "expect": {
+        "all": [
+          "* add(item",
+          "active param: 2 (gift"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-python-method-on-its-class",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 5,
+      "col": 17,
+      "expect": {
+        "all": [
+          "* add(self, item",
+          "active param: 1 (item"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "`Cart.add(cart, 1)` passes the object itself, so `self` is the first written parameter. A call through the class is read as one through an object, for its type and its keys as well: the callee drops the receiver parameter whichever it is."
+    },
+    {
+      "id": "sighelp-python-one-too-many",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 6,
+      "col": 13,
+      "expect": {
+        "all": [
+          "* total(price",
+          "active param: 2 ()",
+          "This is argument 3, and `total` names only 2."
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-python-unclosed",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "lang": "python",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "checkout.py",
+      "line": 7,
+      "col": 9,
+      "expect": {
+        "all": [
+          "* total(price",
+          "active param: 1 (count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    }
+  ]
+}

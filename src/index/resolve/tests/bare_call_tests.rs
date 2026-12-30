@@ -12,7 +12,10 @@ const E2: (&str, &str) = ("/p/lib/E2.pm", "package E2;\nuse Exporter 'import';\n
 
 /// The type of `$x` at the end of the first of `files`.
 pub(super) fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
-    let index = ModuleIndex::new_for_test();
+    x_by(&ModuleIndex::new_for_test(), files)
+}
+
+pub(super) fn x_by(index: &ModuleIndex, files: &[(&str, &str)]) -> Option<InferredType> {
     let read = |(path, source): &(&str, &str)| {
         let mut analysis = parse(source);
         analysis.set_origin(Some(std::path::Path::new(path)));
@@ -23,7 +26,7 @@ pub(super) fn x_in(files: &[(&str, &str)]) -> Option<InferredType> {
     }
     let asker = read(&files[0]);
     let path = CanonicalPath::resolve(files[0].0);
-    let scoped = origin_scope(&index, &asker, Some(&path));
+    let scoped = origin_scope(index, &asker, Some(&path));
     let end = tree_sitter::Point { row: files[0].1.lines().count() - 1, column: 0 };
     asker.inferred_type_via_bag_ctx("$x", ReadPoint::position(end), Some(&scoped))
 }
@@ -47,7 +50,10 @@ fn the_last_use_of_a_name_wins() {
 #[test]
 fn a_sub_another_file_of_the_package_declares_is_the_package_s() {
     let more = ("/p/lib/P/More.pm", "package P;\nsub foo { return 'a' }\n1;\n");
-    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nmy $x = foo();\n1;\n"), E1, more]), Some(InferredType::text("a")));
+    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nuse P::More;\nmy $x = foo();\n1;\n"), E1, more]), Some(InferredType::text("a")));
+    // Nothing loads `More.pm` beside it, so the sub may be another's.
+    let open = InferredType::Open(Box::new(InferredType::text("a")));
+    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nmy $x = foo();\n1;\n"), E1, more]), Some(open));
 }
 
 #[test]

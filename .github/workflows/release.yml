@@ -175,6 +175,20 @@ jobs:
           body_path: RELEASE_NOTES.md
           generate_release_notes: true
 
+  # Publish the demo page from the tag. Called from here because a release made
+  # with GITHUB_TOKEN starts no other workflow. Needs the release, which the
+  # page's scene labels link to, and none of the platform binaries.
+  publish-demo:
+    name: Publish demo page
+    needs: [tag, release-notes]
+    uses: ./.github/workflows/pages.yml
+    with:
+      ref: ${{ needs.tag.outputs.tag }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
   build:
     name: Build ${{ matrix.target }}
     needs: [tag, release-notes]
@@ -217,11 +231,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install musl toolchain
+      - name: Build (Linux)
         if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        uses: ./.github/actions/linux-download
+        with:
+          target: ${{ matrix.target }}
 
       - name: Build
+        if: ${{ !contains(matrix.target, 'musl') }}
         run: cargo build --release --target ${{ matrix.target }}
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}

@@ -70,14 +70,25 @@ waited on held by name (`InferredType::Pending`, no copy) is its equation, a
 hold of a part is a read of the unknown. Inside the solve a method invocant
 (`FirstParam`) is a constant atom; which class it is, is the asker's to
 settle (`settle_self`), so a frame keyed by its receiver's class hands it
-on unsettled. The solver's bottom (a frame that never ends) comes back as no
+on unsettled. Settling an answer the solver still holds by name is a
+term too (`AuxOp::Settled`, `Core::settled`): done at once it would do
+nothing, since the name holds no invocant to see, and the invocant the answer
+turns out to be would then be read as "or a child" of its class, by the
+question that met the call unsolved only. The term reaches a part of the answer
+only where the equations let an invocant of the class into it
+(`Core::may_hold_invocant`): a recursive method dispatched to its class and
+those below settles its own answer for each, and settling what holds no
+invocant would copy it once for every order of those classes (stress family
+`settled-circle`). The solver's bottom (a frame that never ends) comes back as no
 answer, the wider reading; the engine's "no answer" never enters as bottom.
 
 Nor does what the solver itself can't open. A part read off an object
 (`Core::is_object`: a class, the invocant or a parametric type held
 whole) is anything, however the object is spelled, and a call on a
 receiver no case names (`Guard::Uncased`: open, a string that may name a
-class, a bare reference that may be blessed) may answer anything. Bottom is a
+class, a bare reference that may be blessed) may answer anything. `bless`
+makes an object of the class a string names, so a string still being solved
+is a case of a `bless`, as it is of a call (`Met::of`). Bottom is a
 proof that no value arrives, and it spreads: a write of it, the object
 written into and every caller's result are bottom with it, so one unopened
 read makes a constructor in another file never come back.
@@ -103,7 +114,11 @@ A cyclic group is answered by the solver alone; there are no rounds.
   method call on a held receiver a case term over every class the system can
   reach, closed under what the calls answer (`send`; past 64 classes the
   group bails). A list with an entry holding a held name is a term too
-  (`entries`): it splices or counts one as the entry's solution says.
+  (`entries`): it splices or counts one as the entry's solution says. A
+  part read under a key known by its texts (`$o->{$k}`, `$k` one of `a` and
+  `b`) is one read per text, so each asks the container's classes; only a
+  key that is held itself leaves the lookup to the solver, which reads what
+  containers hold and lets an object's part be anything.
 - **Groups.** A frame whose body names a frame still open above it defers
   its equation into that frame's system, so nested loop heads and mutually
   recursive subs are one system, solved when the outermost frame closes. An
@@ -159,7 +174,11 @@ what it answers now. Lean states the condition (`Solver/Afresh.lean`:
   its printed size fits;
 - a recursion's display name is the question's own. The lowering memo keeps
   the names each entry laid, and a read is served only to a question that
-  gives those cells those names;
+  gives those cells those names. A system solved by
+  its equations keeps the names of the recursions it is handed the same way:
+  both read their answers back through `LowerMemo::read_back`, which takes
+  every name the values brought, and the solve memo serves an answer that
+  holds a recursion only to a system whose recursions go by the same names;
 - a join folds its members exactly and is widened once, at its end
   (`Widening` in `union-types.md`), so the order cells were made in, which
   is what a used store changes, reaches no answer;

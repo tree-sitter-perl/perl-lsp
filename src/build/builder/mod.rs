@@ -50,6 +50,7 @@ pub use crate::build::plugin::plugin_registry;
 /// A child module so its `impl Builder` methods keep private-field access
 /// while the code lives in its own file (rule #1: still driven by `build()`).
 mod narrowing;
+mod sub_needs;
 pub(crate) mod control;
 mod joins;
 mod aliases;
@@ -88,6 +89,7 @@ mod demand;
 mod value_tests;
 use arity::*;
 mod infra;
+use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
 mod plugin_code;
@@ -103,6 +105,7 @@ mod visit_calls;
 mod frameworks;
 mod visit_method;
 mod visit_bless;
+mod constructors;
 mod extract;
 mod fold;
 mod consts;
@@ -189,6 +192,7 @@ struct FrameworkModeGrant {
     base: Option<String>,
     inputs: Vec<crate::build::plugin::InputAlias>,
     ctor_key_option: Option<String>,
+    fills: Option<crate::build::plugin::FillOptions>,
 }
 
 /// One way a sub leaves by falling off its end.
@@ -268,12 +272,40 @@ enum HeldBy {
     Elsewhere,
 }
 
+/// A callable, by where it is written, that wraps a method of `package`: the
+/// method's name and which of its wrappers this is, for one that runs in its
+/// place.
+struct WrappingBody {
+    callable: Span,
+    package: String,
+    around: Option<(String, u32)>,
+}
+
 /// The sub a glob assignment installs under another name.
 enum GlobSource<'a> {
     /// `*a = \&Pkg::b`, as `(package, name)`, and the assignment.
     Named(String, String, Node<'a>),
     /// `*a = sub {…}`.
     Written(SymbolId),
+}
+
+/// `*a = *b`: each glob by its package and name.
+struct GlobCopy<'a> {
+    from: (String, String),
+    to: Vec<(String, String)>,
+    glob: Node<'a>,
+    assign: Node<'a>,
+    /// Under `local`.
+    local: bool,
+}
+
+/// `*f = $h->{f}`: a glob, by its package and name, given a value only a read
+/// can call a sub.
+struct UnreadInstall<'a> {
+    name: (String, String),
+    /// `None` where the source does not say which expression it is.
+    value: Option<Node<'a>>,
+    assign: Node<'a>,
 }
 
 struct Builder<'a> {
@@ -402,6 +434,11 @@ struct Builder<'a> {
     /// The subs a glob installs, each with the one it hands on, joined
     /// post-walk because a sub it names may be declared later in the file.
     glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
+    /// The globs copied from another (`*a = *b`), bound once the walk ends.
+    glob_copies: Vec<GlobCopy<'a>>,
+    /// The globs given a value that may be a sub or not (`*f = $h->{f}`). A
+    /// sub declared by that name may be it no longer (`join_alternates`).
+    unread_installs: Vec<UnreadInstall<'a>>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
     /// The subs a glob installs or the file declares again, by package and
@@ -411,6 +448,9 @@ struct Builder<'a> {
     taken_subs: std::collections::HashMap<usize, (String, String)>,
     /// Whether `settle_declarations` ran: which sub a name runs is known.
     declarations_settled: bool,
+    /// The bodiless declarations (`sub NAME;`) the walk passed, for
+    /// `mint_forward_declarations`.
+    forward_declarations: Vec<ForwardDeclaration>,
     /// What each `has` accessor pair says of its class's member, by the
     /// getter: published once its declaration is known to hold the name.
     accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
@@ -499,8 +539,9 @@ struct Builder<'a> {
     /// paths produce byte-identical witnesses (same span, same
     /// `expression` source tag).
     unresolved_expr_nodes: Vec<Node<'a>>,
-    /// The calls the joins' gates name. Each needs its `Expr` witness, which
-    /// the walk gives only a call something reads; they are emitted with
+    /// The calls the joins' gates name, a bareword (`throw_io;`) and a
+    /// builtin among them, which `state_every_call` passes over. Each needs
+    /// its `Expr` witness; they are emitted with
     /// the forward references, so no pass before the fold types a stored
     /// call's value through a callee the walk had not reached.
     gate_calls: Vec<Node<'a>>,
@@ -706,7 +747,7 @@ struct Builder<'a> {
 
     /// Each call that may write a scalar it is handed, with the variable
     /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
-    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding, crate::model::witnesses::WitnessPayload)>,
 
     /// Each write a second name makes of a scalar (a reference taken to it,
     /// a loop or `map`/`grep` alias of it written, a ternary target arm),
@@ -766,9 +807,25 @@ struct Builder<'a> {
     /// Package → the `has` option spelling its constructor keys
     /// (`FrameworkModeMaker::ctor_key_option`).
     ctor_key_options: std::collections::HashMap<String, String>,
+    /// Package → the `has` options that say what fills its slots
+    /// (`FrameworkModeMaker::fills`).
+    fill_options: std::collections::HashMap<String, crate::build::plugin::FillOptions>,
+    /// Package → the class whose `new` runs its constructor
+    /// (`FrameworkModeMaker::base`).
+    constructor_runners: std::collections::HashMap<String, String>,
+    /// The methods each package has something run around, before or after
+    /// (`EmitAction::WrapMethod`; `around BUILDARGS`).
+    modified_methods: std::collections::HashSet<(String, String)>,
+    /// The slots its classes' constructors fill (`state_constructors`).
+    declared_fills: Vec<constructors::DeclaredFill>,
+    /// By node, the declaration of a `:param` field: its place there.
+    param_fields: std::collections::HashMap<usize, usize>,
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
+    /// The roles each package has composed (`with`), which a later `extends`
+    /// leaves in place.
+    composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked
@@ -786,6 +843,9 @@ struct Builder<'a> {
     /// Plugin-emitted diagnostics (`EmitAction::Diagnostic`), flushed
     /// onto `FileAnalysis.plugin.diagnostics`.
     plugin_diagnostics: Vec<crate::model::file_analysis::PluginDiagnostic>,
+    /// Matches of the patterns plugins' checks are on, flushed onto
+    /// `FileAnalysis.plugin.check_sites`.
+    check_sites: Vec<crate::model::file_analysis::CheckSite>,
 
     /// Topic-route DSL manifests collected from the plugin registry —
     /// see `plugin::TopicRouteDsl`.
@@ -879,6 +939,11 @@ struct Builder<'a> {
     /// `FileAnalysis.guard_sites`.
     guard_sites: Vec<crate::model::file_analysis::GuardSite>,
 
+    /// Every use of a value as a reference, for `mint_sub_needs` to keep the
+    /// ones that are of an argument.
+    reference_uses: Vec<sub_needs::ReferenceUse<'a>>,
+    sub_needs: Vec<crate::model::file_analysis::SubNeeds>,
+
     /// `$x->[i]` / `$x->()` arrow-deref receivers — the forms with no typed
     /// ref. Moved into `FileAnalysis.arrow_deref_sites` for the deref
     /// diagnostics.
@@ -894,14 +959,12 @@ struct Builder<'a> {
     /// placeholders without any per-shape dispatch in the chase
     /// site.
     anon_sub_symbols: std::collections::HashMap<crate::cst::NodeId, SymbolId>,
-
-    /// Invocant parameter index for the next anonymous sub to be visited.
-    /// Set by `visit_function_call` when it detects a Moose/Moo method
-    /// modifier (`around`/`before`/`after`): 1 for `around` (first param
-    /// is `$orig`), 0 for `before`/`after`. Consumed and cleared by
-    /// `visit_anonymous_sub` so it applies only to the immediately
-    /// following anon sub, not to nested lambdas.
-    modifier_invocant_pos: Option<usize>,
+    /// How many callables run in the place of each method of a package so
+    /// far (`EmitAction::WrapMethod`).
+    wrappers: std::collections::HashMap<(String, String), u32>,
+    /// The bodies written here that wrap a method, whose parameters
+    /// `state_wrapping_bodies` states after the walk.
+    wrapping_bodies: Vec<WrappingBody>,
 
     /// Current nesting of expression-shape typing — see
     /// `MAX_EXPR_TYPE_DEPTH`. Post-order type construction cannot be
@@ -951,6 +1014,16 @@ impl FrameworkMode {
             "Moo" => Some(Self::Moo),
             "Moose" => Some(Self::Moose),
             _ => None,
+        }
+    }
+
+    /// The mode as the finished analysis carries it.
+    fn fact(self) -> crate::model::witnesses::FrameworkFact {
+        use crate::model::witnesses::FrameworkFact;
+        match self {
+            Self::Moo => FrameworkFact::Moo,
+            Self::Moose => FrameworkFact::Moose,
+            Self::MojoBase => FrameworkFact::MojoBase,
         }
     }
 

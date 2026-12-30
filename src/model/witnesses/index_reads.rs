@@ -350,6 +350,12 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    }
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.inner().and_then(|i| i.programs_of(asker))
+    }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
@@ -357,6 +363,14 @@ impl CrossFileLookup for IndexReads<'_> {
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
         self.asked("declaring_files", &[package, name]);
         self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
+    }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("bodiless_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.asked("looked_for_in_vain", &[module]);
+        self.inner().is_some_and(|i| i.looked_for_in_vain(module))
     }
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);
@@ -377,39 +391,13 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("imported_elsewhere", &[package, name]);
         self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
-    fn candidate_defining_sub(&self, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.asked("candidate_defining_sub", &[pkg, member]);
-        self.inner().and_then(|i| i.candidate_defining_sub(pkg, member))
-    }
-    fn candidate_defining_sub_in_package(&self, module_key: &str, pkg: &str, member: &str) -> Option<Arc<CachedModule>> {
-        self.asked("candidate_defining_sub_in_package", &[module_key, pkg, member]);
-        self.inner().and_then(|i| i.candidate_defining_sub_in_package(module_key, pkg, member))
-    }
     fn parents_cached(&self, module_name: &str) -> Vec<String> {
         self.asked("parents_cached", &[module_name]);
         self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
     }
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.asked("defining_module_cached", &[entry, name]);
-        self.inner().and_then(|i| i.defining_module_cached(entry, name))
-    }
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.asked("module_declaring_method_in_package", &[name, class]);
-        self.inner().and_then(|i| i.module_declaring_method_in_package(name, class))
-    }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
         self.asked("module_path_cached", &[module_name]);
         self.inner().and_then(|i| i.module_path_cached(module_name))
-    }
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.asked("for_each_reexport_module", &start.iter().map(String::as_str).collect::<Vec<_>>());
-        if let Some(i) = self.inner() {
-            i.for_each_reexport_module(start, visit)
-        }
     }
     fn for_each_entity_bridged_to(
         &self,
@@ -463,6 +451,10 @@ impl CrossFileLookup for IndexReads<'_> {
     fn callable_never_completes(&self, name: &str) -> bool {
         self.asked("callable_never_completes", &[name]);
         self.inner().is_some_and(|i| i.callable_never_completes(name))
+    }
+    fn callable_declared(&self, name: &str) -> bool {
+        self.asked("callable_declared", &[name]);
+        self.inner().is_some_and(|i| i.callable_declared(name))
     }
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {
         self.asked("modules_with_symbol", &[name]);

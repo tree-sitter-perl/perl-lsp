@@ -4,8 +4,8 @@
 //! Set construction/projection, the relational row search, and the
 //! rehydration readers all do real I/O (SQLite + zstd decode on LRU miss,
 //! `fs` reads) — so the blocking decision rides THIS API, not per-handler
-//! memory: a `QueryCx` is minted only inside `run_query`'s
-//! `spawn_blocking`, so holding one proves the code is off the reactor.
+//! memory: a `QueryCx` is minted only inside `run_query`'s hop, so
+//! holding one proves the code is off the reactor.
 //! `layering_tests::query_verbs_route_through_run_query` pins the raw
 //! spellings out of the handler file.
 //!
@@ -18,8 +18,9 @@
 //! workspace took 344 s and made every hover/definition/completion time
 //! out behind it — the post-cold-index availability hole). The rule this
 //! implies: NO synchronous CPU in a handler future, ever — heavy work
-//! goes through `run_query`, `spawn_blocking` (diagnostics derivation:
-//! `DiagCtx::publish`), or a spawned task.
+//! goes through `run_query` or `IndexHandle::read` (diagnostics derivation:
+//! `DiagCtx::publish`). The backend holds the index as an `IndexHandle`, so
+//! code that needs it has no other way to it.
 
 use super::*;
 use crate::util::slow_files::Work;
@@ -60,11 +61,9 @@ impl Backend {
         T: Send + 'static,
     {
         let limit = std::time::Duration::from_millis(self.wait_cap(policy));
-        let cx = QueryCx {
-            open_docs: Arc::clone(&self.open_docs),
-            module_index: Arc::clone(&self.module_index),
-        };
-        let (answer, missed) = tokio::task::spawn_blocking(move || {
+        let open_docs = Arc::clone(&self.open_docs);
+        let (answer, missed) = self.module_index.read(move |module_index| {
+            let cx = QueryCx { open_docs, module_index };
             let _file = current_file_scope(Work::Answering(question.request.into()), question.file.as_deref());
             // One answer memo per request: every reader the verb runs asks
             // the same cross-file key owners (`docs/adr/answer-memo.md`).
@@ -86,7 +85,8 @@ impl Backend {
 
     /// The one way a verb answers on the handler's own thread, from the open
     /// document. Every other request waits meanwhile (see the module doc), so
-    /// a verb that walks other files belongs in `run_query`.
+    /// this is for what a walk of the one document answers. It has no index,
+    /// so a verb that types anything or reads another file is a `run_query`.
     pub(super) fn answer_open<T>(
         &self,
         request: &'static str,
@@ -101,24 +101,24 @@ impl Backend {
 
 /// What a blocking query closure reaches the stores through. Only
 /// `run_query` constructs one.
-pub(super) struct QueryCx {
+pub(super) struct QueryCx<'i> {
     open_docs: Arc<OpenDocs>,
-    module_index: Arc<ModuleIndex>,
+    module_index: &'i ModuleIndex,
 }
 
-impl QueryCx {
+impl QueryCx<'_> {
     pub(super) fn open_docs(&self) -> &OpenDocs {
         &self.open_docs
     }
 
     pub(super) fn index(&self) -> &ModuleIndex {
-        &self.module_index
+        self.module_index
     }
 
     /// The process index as the lookup trait `set()` and the slot-shaped
     /// pre-set lanes (include tokens, raw-word fallbacks) consume.
     pub(super) fn lookup(&self) -> &dyn crate::model::file_analysis::CrossFileLookup {
-        &*self.module_index
+        self.module_index
     }
 
     /// The one set-construction spelling behind the blocking hop.
@@ -169,13 +169,17 @@ impl QueryCx {
         let path = uri.to_file_path().ok()?;
         let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
         let analysis =
-            crate::index::resolve::analysis_for_key(&self.open_docs, Some(&*self.module_index), &key)?;
+            crate::index::resolve::analysis_for_key(&self.open_docs, Some(self.module_index), &key)?;
         Some((analysis, key))
     }
 
-    /// workspace/symbol's relational pass (SQLite over the served language's rows).
-    pub(super) fn sym_rows(&self, query: &str) -> Vec<crate::index::module_cache::SymRowHit> {
-        self.module_index.sym_search(query)
+    /// workspace/symbol's hits, of those `wanted`.
+    pub(super) fn search_symbols(
+        &self,
+        query: &str,
+        wanted: impl Fn(&crate::index::symbol_search::SymbolHit) -> bool,
+    ) -> crate::index::symbol_search::SymbolSearch {
+        crate::index::symbol_search::search(query, &self.open_docs, self.module_index, wanted)
     }
 }
 

@@ -826,6 +826,11 @@ bitflags::bitflags! {
         /// It may hold the name in place of the one that answers for it (a
         /// redefinition some call makes).
         const ALTERNATE = 1 << 36;
+        /// A callable declared without a body (Perl's `sub f;`, an XS sub's
+        /// declaration): a definition of the same name, in any file, is
+        /// where it lands; the declaration answers only when none exists.
+        /// Minted by the walker, never spelled as an attribute.
+        const BODILESS = 1 << 37;
     }
 }
 
@@ -1334,10 +1339,8 @@ pub struct FlowEdge {
     /// ordering).
     #[serde(with = "PointDef")]
     pub target_at: Point,
-    /// The token the write names its target by, where its producer states
-    /// it (the pack extractor; the Perl builder states none,
-    /// `TODO(perl-write-token)`): what the token denotes is the value the
-    /// write leaves at `target_at` (`FileAnalysis::write_lands_at`).
+    /// The token the write names its target by: what it denotes is the value
+    /// the write leaves at `target_at` (`FileAnalysis::write_lands_at`).
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
@@ -1520,6 +1523,14 @@ impl Symbol {
         match &self.detail {
             SymbolDetail::Sub { doc: Some(d), .. } => Some(d),
             _ => self.presentation.doc.as_deref(),
+        }
+    }
+
+    /// The prototype a sub's declaration states, without its parentheses.
+    pub fn prototype(&self) -> Option<&str> {
+        match &self.detail {
+            SymbolDetail::Sub { prototype, .. } => prototype.as_deref(),
+            _ => None,
         }
     }
 
@@ -2063,6 +2074,15 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
+        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
+        /// `*f = sub {…}`), where this file declares it: the one whose body a
+        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        #[serde(default)]
+        installs: Option<SymbolId>,
+        /// The prototype the declaration states (`&@` for `sub first(&@)`,
+        /// `$$` for `:prototype($$)`), without its parentheses.
+        #[serde(default)]
+        prototype: Option<Box<str>>,
     },
     Class {
         parent: Option<String>,
@@ -2369,6 +2389,8 @@ pub struct CountedCall {
     pub span: Span,
     /// Before the argument (its `from_start` counted it), else after it.
     pub before: bool,
+    /// Written as a key's value (`k => f()`), so a pair whoever is called.
+    pub after_arrow: bool,
 }
 
 impl ArgPlace {
@@ -2395,6 +2417,20 @@ impl ArgPlace {
         ArgPlace { from_start, from_end, as_one: Box::default() }
     }
 
+    /// Whether the calls counted as one move this argument by an even number
+    /// of values, so a key stays one: a hash's pairs give no fixed count, but
+    /// two of them never part a key from its value.
+    pub fn keeps_pairs(&self, mut values: impl FnMut(Span) -> crate::model::file_analysis::ListValues) -> bool {
+        use crate::model::file_analysis::ListValues;
+        let from_start = self.from_start.is_some();
+        let moved = self.as_one.iter().filter(|c| c.before == from_start).try_fold(0, |moved, c| match values(c.span) {
+            ListValues::Exactly(n) => Some(moved + n + 1),
+            ListValues::Even => Some(moved + 1),
+            ListValues::Any => None,
+        });
+        moved.is_some_and(|moved| moved % 2 == 0)
+    }
+
     pub fn is_key(&self, names_at: u32) -> bool {
         match (self.from_start, self.from_end) {
             (Some(s), _) => s >= names_at && (s - names_at) % 2 == 0,
@@ -2417,12 +2453,46 @@ pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Opt
     Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
+/// How a call passes one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passed<'a> {
+    /// By place, with this many passed by place before it.
+    Place(usize),
+    /// By name.
+    Name(&'a str),
+    /// By a name still to be written, beside the ones the call has used.
+    NewName { used: Vec<&'a str> },
+}
+
+/// Which of `params` an argument fills, a rest parameter taking what no
+/// other does; `None` for one argument too many, or a name nothing takes.
+/// `params` are the ones the call writes arguments for: a receiver the call
+/// supplies is not among them.
+pub fn parameter_filled(params: &[ParamInfo], passed: &Passed<'_>) -> Option<usize> {
+    let rest = |takes: fn(ParamPass) -> bool| params.iter().position(|p| p.pass.is_rest() && takes(p.pass));
+    match passed {
+        Passed::Place(n) => {
+            let placed = |p: &ParamInfo| p.pass.takes_position() && !p.pass.is_rest();
+            let own = params.iter().enumerate().filter(|(_, p)| placed(p)).nth(*n).map(|(i, _)| i);
+            own.or_else(|| rest(ParamPass::takes_position))
+        }
+        Passed::Name(name) => {
+            let own = params.iter().position(|p| p.label() == Some(*name));
+            own.or_else(|| rest(ParamPass::takes_name))
+        }
+        Passed::NewName { used } => {
+            let open = |p: &ParamInfo| p.pass == ParamPass::Named && p.label().is_none_or(|l| !used.contains(&l));
+            rest(ParamPass::takes_name).or_else(|| params.iter().position(open))
+        }
+    }
+}
+
 /// The parameters a call's written arguments fill, with their index in
 /// the whole list: every one but the receiver's. `receiver` is the
 /// language's rule when the call has a receiver (a member call), `None`
 /// when it has none — a declared receiver is set aside either way, since
 /// whoever calls it supplies it.
-fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
+pub(super) fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
     let first_is_receiver =
         receiver == Some(ReceiverParam::First) && !params.iter().any(ParamInfo::is_invocant);
     params.iter().enumerate().filter(move |(j, p)| !p.is_invocant() && !(first_is_receiver && *j == 0))
@@ -2917,12 +2987,14 @@ pub struct SymRowSeed {
     pub container: Option<String>,
     /// bit 0: linkage-visible (the `is_linkage_visible` scope-kind gate,
     /// baked at shred time so the registration feed never needs scopes).
-    /// bit 1: hidden-in-outline; bit 2: lexical sub — the two
-    /// `symbol_to_workspace_info` suppressions, baked so the rows-backed
-    /// workspace/symbol filters identically to the resident sweep.
+    /// bit 1: hidden-in-outline; bit 2: lexical sub — what
+    /// a symbol search leaves out, baked so its rows filter as a resident
+    /// copy does.
     /// bit 3: exported — the name is in this file's `@EXPORT` / `@EXPORT_OK`
     /// surface (`exports_name`), baked so the unused-exports query selects the
     /// export set straight from the rows, no blob rehydrate.
+    /// bit 4: bodiless — `SymbolFlags::BODILESS`, so the rows-backed
+    /// workspace/symbol prefers a definition as the resident sweep does.
     pub flags: u8,
 }
 
@@ -2931,6 +3003,7 @@ impl SymRowSeed {
     pub const FLAG_HIDDEN_IN_OUTLINE: u8 = 1 << 1;
     pub const FLAG_LEXICAL_SUB: u8 = 1 << 2;
     pub const FLAG_EXPORTED: u8 = 1 << 3;
+    pub const FLAG_BODILESS: u8 = 1 << 4;
 }
 
 /// Inverse of `sym_kind_code` — rehydrating a row's kind for consumers

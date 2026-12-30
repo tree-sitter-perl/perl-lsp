@@ -336,6 +336,12 @@ impl<'a> Builder<'a> {
                     }
                 }
 
+                if name == crate::model::conventions::EXPORT_TO_LEVEL {
+                    let module = invocant_node.filter(|n| matches!(n.kind_of(), Kind::Bareword | Kind::Package)).and_then(|n| n.text(self.source));
+                    let module = module.map(str::to_string);
+                    self.note_exports_of_another(module);
+                }
+
                 if name == crate::model::conventions::IMPORT_SUB {
                     if let Some(class) = invocant_node {
                         self.record_import_call(node, class, args_node);
@@ -512,6 +518,8 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
+                    prototype: None,
                 },
             );
         }
@@ -534,9 +542,6 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn visit_hash_element(&mut self, node: Node<'a>) {
-        // Infer HashRef on the operand variable (e.g. $x in $x->{key})
-        self.infer_deref_type(node, crate::model::witnesses::RefRep::Hash);
-
         // Record the hash variable access. Container form (`$h{k}`,
         // grammar field `hash:`) reads `%h`, not scalar `$h` — use the
         // canonical name so the key ref, the shape witness, and the

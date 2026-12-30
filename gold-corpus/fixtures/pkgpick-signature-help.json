@@ -1,0 +1,124 @@
+{
+  "capability": "signature-help",
+  "rows": [
+    {
+      "id": "pkgpick-signature-help-class-method",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "`Two::Inner` shares Two.pm with `Two`, which has a `make` of its own.",
+      "file": "lib/User.pm",
+      "line": 7,
+      "col": 21,
+      "expect": {
+        "all": [
+          "make($inner_a, $inner_b)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-split-method",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "SplitB.pm declares `Other::b_one` above `Split::b_one`, and SplitA.pm declares `Split` too.",
+      "file": "lib/User.pm",
+      "line": 9,
+      "col": 14,
+      "expect": {
+        "all": [
+          "b_one($bb, $cc)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-imported",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "Exp.pm declares `Exp::Private::run` above the `run` that `Exp` exports.",
+      "file": "lib/User.pm",
+      "line": 10,
+      "col": 8,
+      "expect": {
+        "all": [
+          "run($pub_a, $pub_b)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-qualified-import",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "The same `run`, called by its full name.",
+      "file": "lib/User.pm",
+      "line": 11,
+      "col": 13,
+      "expect": {
+        "all": [
+          "Exp::run($pub_a, $pub_b)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-qualified-inner",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "The inner package's `make`, called by its full name: nothing supplies `$class`, so the first argument fills it.",
+      "file": "lib/User.pm",
+      "line": 12,
+      "col": 21,
+      "expect": {
+        "all": [
+          "Two::Inner::make($class, $inner_a, $inner_b)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-use-lib-import",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "`use lib 't/lib'` puts t/lib/Dup.pm (line 6) ahead of lib/Dup.pm (line 4).",
+      "file": "t/x.t",
+      "line": 2,
+      "col": 2,
+      "expect": {
+        "all": [
+          "f($mock_a, $mock_b)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "pkgpick-signature-help-use-lib-method",
+      "difficulty": "hard",
+      "semantic_area": "package-identity",
+      "root": "gold-corpus/pkgpick-fixture",
+      "comment": "The same two files, asked for a method: t/lib/Dup.pm's is on line 7.",
+      "file": "t/x.t",
+      "line": 3,
+      "col": 7,
+      "expect": {
+        "all": [
+          "m($mock)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    }
+  ]
+}

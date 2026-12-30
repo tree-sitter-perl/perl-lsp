@@ -7,12 +7,17 @@
 use super::registry::{fold_memo_entries, query_rec_bodies, FoldMemoScope};
 use super::*;
 use crate::model::file_analysis::{FileAnalysis, InferredType};
+use crate::build::plugin::PluginRegistry;
 use crate::util::query_budget::{self as budget, Budgets, Cost, UNBOUNDED};
+use std::sync::Arc;
 
+/// `src` built without plugins: no file here names a framework, and loading
+/// them (their scripts and the queries their patterns compile) cost most of
+/// these tests more than their own questions.
 fn analyze(src: &str) -> FileAnalysis {
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(src, None).expect("parse");
-    crate::build::builder::build(&tree, src.as_bytes())
+    crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::new(PluginRegistry::new()))
 }
 
 /// A list built round a loop and returned through a recursive call: a pass
@@ -64,7 +69,7 @@ const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word
 /// read: `my @left` came back as a list, and may be more.
 const PARSE_CUT: &str = "ArrayRef|…";
 
-/// Under what `RECURSIVE`'s `parse` costs, about 3,900.
+/// Under what `RECURSIVE`'s `parse` costs, about 3,400.
 const TIGHT: u64 = 1_500;
 
 /// What a person is shown of a returned type.
@@ -83,7 +88,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3884, bytes: 91893 };
+const PARSE_COST: Cost = Cost { work: 3400, bytes: 91381 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -99,7 +104,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_602, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_640, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -210,7 +215,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1996, bytes: 48054 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 1761, bytes: 47926 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -319,7 +324,7 @@ sub rest {
 fn a_write_fold_cut_short_is_folded_again_by_a_later_query() {
     let fa = analyze(MUTUAL);
     let _scope = FoldMemoScope::enter();
-    assert!(ask_returns(&fa, "M", "pong", work(1_000)).1.cut, "it costs 1,335");
+    assert!(ask_returns(&fa, "M", "pong", work(750)).1.cut, "it costs 991");
     let (whole, effect, _) = ask_returns(&fa, "M", "ping", Budgets::UNBOUNDED);
     assert!(!effect.cut);
     assert_eq!(shown(&whole), "μT1. Sequence<{ at: Numeric, back: μT2. Maybe<Sequence<'pong', T1, μT3. { kids: Sequence<T3>, up: T2 }>> }…>");
@@ -340,7 +345,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let _scope = FoldMemoScope::enter();
     let before = budget::cuts();
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(700));
-    assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 5,880");
+    assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 3,734");
     let cuts = budget::cuts() - before;
     assert_eq!(cuts, 9, "walks run to the budget");
 }
@@ -412,7 +417,8 @@ const CYCLE_CHARGE_SLACK: u64 = 25;
 /// Every sub of `src` asked after every other, under a budget at every
 /// 47th unit of work up to the dearer one's whole cost. A budget may cut the
 /// question on one side alone only where it lies between what the two are
-/// charged, and those may be `slack` apart.
+/// charged, and those may be `slack` apart. One that finishes answers what it
+/// does with no budget.
 fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
     let fa = analyze(src);
     let whole = |s: &str| ask_returns(&fa, package, s, Budgets::UNBOUNDED).2.work;
@@ -428,7 +434,16 @@ fn sweep_order(src: &str, package: &str, subs: &[&str], slack: u64) {
                     };
                     let _scope = FoldMemoScope::enter();
                     let _ = ask_returns(&fa, package, first, work(w));
-                    (w, alone, whole(target))
+                    // Under `w` a shared answer it cannot pay for is walked,
+                    // reading the shared answers beneath it, which charges
+                    // less than the answer does: the charge is the one it
+                    // finished on.
+                    let after = ask_returns(&fa, package, target, work(w));
+                    if after.1.cut {
+                        return (w, alone, whole(target));
+                    }
+                    assert_eq!(after.0, ask_returns(&fa, package, target, Budgets::UNBOUNDED).0, "{target} after {first}, finished on {w}");
+                    (w, alone, after.2.work)
                 })
                 .filter(|&(w, alone, after)| alone.abs_diff(after) > slack || !(alone.min(after)..alone.max(after)).contains(&w))
                 .collect();
@@ -495,7 +510,7 @@ fn fold(arms: usize) -> FileAnalysis {
     let mut src = String::from("package Tree;\nsub parse {\n  my ($self, $tokens) = @_;\n  my @left;\n  while (@$tokens) {\n    my $token = shift @$tokens;\n");
     for i in 0..arms {
         let word = if i == 0 { "if" } else { "elsif" };
-        src.push_str(&format!("    {word} ($token eq 'AND{i}') {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
+        src.push_str(&format!("    {word} ($token =~ /^AND{i}$/) {{\n      my @right = $self->parse($tokens);\n      @left = [ $token => [ @left, @right ] ];\n    }}\n"));
     }
     src.push_str("    else { push @left, [ -LITERAL => [ $token ] ] }\n  }\n  return @left;\n}\n1;\n");
     analyze(&src)
@@ -511,7 +526,7 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!((some - few, many - some), (6_833, 6_831));
+    assert_eq!((some - few, many - some), (3_248, 3_248));
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
@@ -559,6 +574,6 @@ fn a_write_below_a_slot_costs_no_more_past_any_number_of_writes() {
         let (few, some, many) = (cost(16, write), cost(32, write), cost(64, write));
         ((some - few) as f64 / 16.0, (many - some) as f64 / 32.0)
     };
-    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (14.0, 10.0));
-    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (282.8125, 278.75));
+    assert_eq!(each(|i| format!("  $s->{{d}}{{k{i}}} = {i};\n")), (11.0, 9.0));
+    assert_eq!(each(|i| format!("  push @{{ $s->{{d}}{{k{i}}} }}, {i};\n")), (241.8125, 239.75));
 }

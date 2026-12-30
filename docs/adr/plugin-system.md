@@ -70,7 +70,9 @@ argument, a place that names several is refused at load.
 
 ### Triggers are filters, not logic
 
-Four shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Always`.
+Five shapes: `UsesModule(M)`, `ClassIsa(C)`, `ClassUnder(N)`, `Flavor(F)`,
+`Always`. `Flavor` asks what the modules a package uses make of it, so a rule
+about Moo's words holds for a house module another plugin declares Moo-like.
 `ClassIsa` is inheritance and nothing else; `ClassUnder` asks a class the
 package inherits for its name, so a framework that ships a family of bases
 (`DBIx::Class::Core`, `Catalyst::View::TT`) is recognised where its own files
@@ -130,11 +132,20 @@ on cached files with no publish-path special-casing.
 A diagnostic's `code` is a name from the plugin's `checks()` manifest. An
 ignore comment names checks (`ignore-comments.md`), and it can be told from a
 typo only if every name is known before anything is found. The list is
-checked where each fact is in hand: a name of core's, or one no comment can
-write, in the manifest's own decode; one another plugin has, at `register`; a
-code that is not listed, where the emission is decoded. The first plugin to
-list a name keeps it: bundled ones first, then each directory's in name order.
-Two plugins with one `id` count as one.
+checked where each fact is in hand: a name no comment can write, or one listed
+twice, when the plugin loads; a code that is not listed, where the emission is
+decoded.
+
+A finding that turns on a value can't be decided by `on_match`, which runs at
+the build. Such a check names its pattern and its questions in `checks()` and
+decides in `on_check` (`checks-declare-inputs.md`).
+
+A name is shared, not owned. Core or a bundled plugin may take one in a later
+release that a project's plugin has used for a year, and refusing that plugin
+would take its types with it. So both load, both report, and an ignore of the
+name covers both. A diagnostic's source says whose it is, so a quick fix of
+core's is never offered on a plugin's finding. `--plugin-check` warns about a
+shared name, while it is still cheap to pick another.
 
 ### Presentation: the outline name leads with the registering verb
 

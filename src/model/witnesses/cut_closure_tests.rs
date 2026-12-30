@@ -24,7 +24,7 @@ fn witness(row: usize, col: usize, payload: WitnessPayload) -> Witness {
 /// lands before its value. `read(0)` is the `A`.
 fn self_cycling_chain(links: usize) -> WitnessBag {
     let mut bag = WitnessBag::new();
-    bag.push(witness(0, 0, WitnessPayload::InferredType(BagType(InferredType::ClassName("A".into())))));
+    bag.push(witness(0, 0, WitnessPayload::InferredType(BagType::of(InferredType::ClassName("A".into())))));
     for i in 1..=links {
         bag.push(witness(i, 0, WitnessPayload::Edge(expr(i, 4))));
         bag.push(witness(i, 4, WitnessPayload::Edge(expr(i, 0))));
@@ -79,7 +79,7 @@ fn frame_taint(st: &mut QueryState, inner: impl FnOnce(&mut QueryState)) -> u32 
 fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
     let mut st = QueryState::new(None);
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!()));
+        st.fan_out_node(None, fan_out("f"), None, None, None, None, |st, _| st.fan_out_node(None, fan_out("f"), None, None, None, None, |_, _| unreachable!()));
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -90,9 +90,9 @@ fn a_fan_out_cycle_beneath_a_frame_leaves_it_clean() {
 fn a_fan_out_cycle_above_a_frame_taints_it() {
     let mut st = QueryState::new(None);
     let mut inner = None;
-    st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| {
+    st.fan_out_node(None, fan_out("f"), None, None, None, None, |st, _| {
         inner = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, None, None, |_, _| unreachable!());
         }));
         None
     });
@@ -100,7 +100,7 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
     // The fan-out's own answer closed its cycle itself, and a later reach of
     // it replays that: the enclosing frame stays clean.
     let taint = frame_taint(&mut st, |st| {
-        st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!());
+        st.fan_out_node(None, fan_out("f"), None, None, None, None, |_, _| unreachable!());
     });
     assert_eq!(taint, Taint::CLEAN);
 }
@@ -111,14 +111,14 @@ fn a_fan_out_cycle_above_a_frame_taints_it() {
 #[test]
 fn a_memoized_fan_out_settles_with_its_frame() {
     let mut st = QueryState::new(None);
-    st.fan_out_node(None, fan_out("g"), None, None, None, |st, _| {
-        st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, |_, _| unreachable!()));
+    st.fan_out_node(None, fan_out("g"), None, None, None, None, |st, _| {
+        st.fan_out_node(None, fan_out("f"), None, None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, None, |_, _| unreachable!()));
         None
     });
     let mut replayed = None;
     let root = frame_taint(&mut st, |st| {
         replayed = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, None, None, |_, _| unreachable!());
         }));
     });
     assert_eq!(replayed, Some(Taint::CLEAN));
@@ -131,10 +131,10 @@ fn a_memoized_fan_out_settles_with_its_frame() {
 fn a_memoized_fan_out_replays_its_frames_cut() {
     let mut st = QueryState::new(None);
     let mut replayed = None;
-    st.fan_out_node(None, fan_out("g"), None, None, None, |st, _| {
-        st.fan_out_node(None, fan_out("f"), None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, |_, _| unreachable!()));
+    st.fan_out_node(None, fan_out("g"), None, None, None, None, |st, _| {
+        st.fan_out_node(None, fan_out("f"), None, None, None, None, |st, _| st.fan_out_node(None, fan_out("g"), None, None, None, None, |_, _| unreachable!()));
         replayed = Some(frame_taint(st, |st| {
-            st.fan_out_node(None, fan_out("f"), None, None, None, |_, _| unreachable!());
+            st.fan_out_node(None, fan_out("f"), None, None, None, None, |_, _| unreachable!());
         }));
         None
     });

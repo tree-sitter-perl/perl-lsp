@@ -83,6 +83,18 @@ fn test_use_parent_norequire() {
     );
 }
 
+/// The import list of `parent` and `base` gives a parent edge and a reference
+/// to each class it names, and brings in no sub of that name.
+#[test]
+fn a_parent_list_names_classes() {
+    for line in ["use parent 'Shop::Thing';", "use parent -norequire, 'Shop::Thing';", "use base 'Shop::Thing';"] {
+        let fa = build_fa(&format!("package Item;\n{line}\n"));
+        assert_eq!(fa.declared_parents("Item"), ["Shop::Thing"], "{line}");
+        let named: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "Shop::Thing").map(|r| &r.kind).collect();
+        assert!(matches!(named[..], [RefKind::PackageRef]), "{line}: {named:?}");
+    }
+}
+
 #[test]
 fn a_bareword_parent_is_the_class_it_spells() {
     let fa = build_fa(
@@ -897,14 +909,15 @@ fn a_next_method_call_returns_what_the_next_class_does() {
     assert_eq!(fa.find_method_return_type("Kid", "find", None, None).filter(|t| t.is_known()), None);
 }
 
-/// The class below a constructor that types nothing is still what the
-/// constructor builds.
+/// The class below a constructor that types nothing is what it may build,
+/// beside whatever it does return.
 #[test]
 fn an_inherited_constructor_that_types_nothing_builds_the_class_asked() {
     let fa = build_fa(
         "package Par;\nsub new { return Settings->load }\npackage Kid;\nour @ISA = ('Par');\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
+    let k = fa.inferred_type_via_bag("$k", Point::new(6, 0));
+    assert_eq!(k.map(|t| crate::model::file_analysis::format_type_shape(&t)).as_deref(), Some("Kid|…"));
 }
 
 fn parents_of(fa: &FileAnalysis, pkg: &str) -> Vec<String> {

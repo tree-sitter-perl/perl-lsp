@@ -23,9 +23,13 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
+### Inferred bounds
+
+`method-params`
+
 ### Callables
 
-`callable-classes`, `callable-values`
+`callable-classes`, `callable-values`, `wrapped-ends`, `wrapper-order`
 
 ### PHP's next round
 
@@ -34,23 +38,30 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Solver follow-ups
 
-`begin-order`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
-`escape-own-read`, `held-list-splice`, `list-any-positions`,
-`list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
+`escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
+`list-context-builtins`, `list-of-top`, `lookup-by-index`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
-`open-stored-rest`, `partly-known-constructor`, `recursion-normal-form`,
+`open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `write-spelling`
+`shared-print`, `slot-guard-value`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `waited-concat`,
+`waited-marks`, `write-spelling`
 
 ### C/C++ macros
 
 `macro-control-spans`
 
+### Type gaps from the Jedi comparison
+
+`changed-attributes`
+
 ### False warnings
 
 `element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
-`own-question-guards`, `tied-variables`
+`glob-prototype-computed-name`, `indirect-list-unnamed-class`,
+`kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
+`tied-variables`
 
 ### Epic 13 (pack languages)
 
@@ -82,8 +93,8 @@ commitment.
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
 `evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
-`kept-key-after-death`, `nested-modifier-skips`, `prototypes`,
-`ref-of-an-exact-class`, `solver-cycle-none`
+`kept-key-after-death`, `nested-modifier-skips`, `ref-of-an-exact-class`,
+`solver-cycle-none`
 
 ### Would fit: Whole program
 
@@ -115,5 +126,4 @@ commitment.
 
 ### Would fit: Not in an epic (small)
 
-`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`,
-`perl-write-token`
+`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`

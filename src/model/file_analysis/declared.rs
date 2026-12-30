@@ -1,0 +1,147 @@
+//! A symbol another file declares, and the one way to find it.
+//!
+//! A package lives in any number of files and a file holds any number of
+//! packages, so neither a package's name nor a file is enough to say which
+//! symbol a name runs. Whoever finds the symbol hands it on as a `Declared`,
+//! and a reader reads that one: nobody picks a file by the package's name, or
+//! a symbol by its name in a file, a second time
+//! (`docs/adr/program-boundaries.md`).
+
+use super::*;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
+/// A symbol another file declares: the file, and which of its symbols.
+#[derive(Debug, Clone)]
+pub struct Declared {
+    pub module: Arc<CachedModule>,
+    /// The package the symbol is declared in.
+    pub package: Option<String>,
+    pub name: String,
+    kind: SymKind,
+    /// Only declared there (`sub NAME;`): a definition in any file answers
+    /// before it.
+    bodiless: bool,
+    /// The declaration whose body a call runs (`FileAnalysis::body_of`).
+    pub decl_span: Span,
+    /// Its name.
+    pub span: Span,
+}
+
+impl Declared {
+    /// `sym` of `view`, a copy of `module`'s file.
+    pub fn new(module: &Arc<CachedModule>, view: &FileAnalysis, sym: &Symbol) -> Self {
+        Declared {
+            module: Arc::clone(module),
+            package: sym.package.clone(),
+            name: sym.name.clone(),
+            kind: sym.kind,
+            bodiless: sym.flags.contains(SymbolFlags::BODILESS),
+            decl_span: view.body_of(sym).span,
+            span: sym.selection_span,
+        }
+    }
+
+    pub fn is_callable(&self) -> bool {
+        matches!(self.kind, SymKind::Sub | SymKind::Method)
+    }
+
+    pub fn is_bodiless(&self) -> bool {
+        self.bodiless
+    }
+
+    /// The symbol in `view`, the copy of its file a reader asked the index
+    /// for with the axes it reads (`symbols_present`, `whole_present`, …).
+    /// `None` when the file was read again since and no longer declares it
+    /// there.
+    pub fn symbol<'a>(&self, view: &'a FileAnalysis) -> Option<&'a Symbol> {
+        view.symbols()
+            .declared_at(self.span.start)
+            .find(|s| s.selection_span == self.span && s.kind == self.kind && s.name == self.name && s.package == self.package)
+    }
+
+    /// `symbol`, as the callable it is.
+    pub fn sub_info<'a>(&self, view: &'a FileAnalysis) -> Option<SubInfo<'a>> {
+        self.is_callable().then(|| self.symbol(view)).flatten().map(|sym| view.sub_info(sym))
+    }
+}
+
+/// The callable `name` that `package` itself declares, in the first file the
+/// asker reads that defines it, else the first that only declares it
+/// (`sub NAME;`).
+pub fn declared_in_package(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {
+    // A gated emission files its name before anyone knows that it applies, so
+    // the file's own view has the last word.
+    let first = |files: Vec<std::sync::Arc<CachedModule>>| {
+        files.iter().find_map(|file| {
+            let view = index.symbols_present(file);
+            let sym = view.symbols().qualified_callables(name, package).next()?;
+            Some(Declared::new(file, &view, sym))
+        })
+    };
+    first(index.declaring_files(package, name)).or_else(|| first(index.bodiless_files(package, name)))
+}
+
+/// Whether a call `asker` makes of `package`'s own `name` is sure to run one
+/// of the declarations the index holds: a copy of the module, or files one of
+/// which runs in every program the asker does. What an unsure one says holds
+/// for a reader to look at, and proves nothing of the call.
+pub fn surely_declared(index: &dyn CrossFileLookup, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
+    let Some(asker) = asker else { return true };
+    let files = index.declaring_files(package, name);
+    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files)
+}
+
+/// The callable `package::name` runs, where it is declared: by `package`, by
+/// a module it re-exports, or by the one it has the name from. A definition
+/// any of them holds answers before a bodiless declaration.
+pub fn declaration_of(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {
+    let (mut found, mut bodiless) = (None, None);
+    walk_reexports(index, [package.to_string()], &mut |module, _| match declared_in_package(index, module, name) {
+        Some(at) if !at.is_bodiless() => {
+            found = Some(at);
+            ControlFlow::Break(())
+        }
+        at => {
+            bodiless = bodiless.take().or(at);
+            ControlFlow::Continue(())
+        }
+    });
+    found
+        .or_else(|| declared_in_package(index, &declaring_package(index, package, name)?, name))
+        .or(bodiless)
+}
+
+/// Breadth-first over the modules `start` names and whatever each re-exports
+/// (`FileAnalysis::reexport_modules`), every module once with its files as
+/// the asker sees them. A module of a split package re-exports what any of
+/// its files does. Bounded by the modules seen and a cap on how many.
+pub fn walk_reexports(
+    index: &dyn CrossFileLookup,
+    start: impl IntoIterator<Item = String>,
+    visit: &mut dyn FnMut(&str, &[Arc<CachedModule>]) -> ControlFlow<()>,
+) {
+    const MAX: usize = 256;
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut queue: std::collections::VecDeque<String> = start.into_iter().collect();
+    while let Some(module) = queue.pop_front() {
+        if seen.contains(&module) {
+            continue;
+        }
+        if seen.len() == MAX {
+            break;
+        }
+        // `main` is no module: nothing loads it, and whose `main` the asker
+        // shares is its scope's to say (`CrossFileLookup::declaring_files`).
+        let files = match module == crate::model::conventions::PERL_ROOT_PACKAGE {
+            true => Vec::new(),
+            false => index.visible_def_candidates(&module, Acquire::Land),
+        };
+        if visit(&module, &files).is_break() {
+            return;
+        }
+        let next = files.iter().flat_map(|f| &f.analysis.reexport_modules);
+        queue.extend(next.filter(|m| !seen.contains(*m)).cloned());
+        seen.insert(module);
+    }
+}

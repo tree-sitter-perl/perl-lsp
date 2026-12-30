@@ -2,7 +2,7 @@ use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
-pub(super) fn parse_analysis(source: &str) -> FileAnalysis {
+pub(in crate::lsp::symbols) fn parse_analysis(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_parser_perl::LANGUAGE.into())
@@ -141,6 +141,26 @@ fn unresolved_dispatch_silent_on_does_not_apply() {
         "DoesNotApply (typed, unrelated receiver) must never diagnose; got {:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>(),
     );
+}
+
+/// A class put in for the unknown part of a constructor's answer is never
+/// warned about, and one that has the method speaks for the rest.
+#[test]
+fn a_constructor_known_in_part_raises_no_guess() {
+    let source = "package Kid1;\nsub new { my $class = shift; return Thing::Unseen::build($class) }\nsub title { return [1] }\n\
+        package Kid2;\nsub new { my $class = shift; return Meta2->new->mk($class) }\nsub title { return [1] }\n\
+        package Meta2;\nsub new { my $c = shift; return bless {}, $c }\nsub mk { my ($s, $k) = @_; return $s->{x} if $s->{y}; return Meta2->new }\nsub describe { return 'd' }\n\
+        package Lib;\nsub new { my $c = shift; return bless {}, $c }\npackage Holder;\nuse Moo;\nuse Types::Standard qw(InstanceOf);\nhas lib => (is => 'ro', isa => InstanceOf['Lib']);\n\
+        package Part;\nour @ISA = ('Lib');\nsub new { my ($class, $o) = @_; return Thing::Unseen::f() if $o; return Holder->new->lib }\nsub only { return [1] }\n\
+        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\nmy $part = Part->new;\n$part->only;\n";
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(lacking, ["'nowhere' is not defined in Meta2, which $two may be"]);
 }
 
 #[test]
@@ -982,6 +1002,42 @@ fn a_symbolic_reference_reads_values_nothing_types() {
     }
 }
 
+/// What takes a sub without calling it looks a string up as the sub's name,
+/// under `strict refs` too, so the string goes on past it. A call dies on
+/// one. Each answer was checked against perl 5.38.
+#[test]
+fn a_string_passes_what_names_its_sub_and_dies_where_it_is_called() {
+    for (used, dies) in [
+        ("my $r = \\&$n;", false),
+        ("my $r = \\&{ $n };", false),
+        ("my @r = \\(&$n);", false),
+        ("my @r = \\(&$n, &$n);", false),
+        ("my $ok = defined &$n;", false),
+        ("my $ok = defined(&{ $n });", false),
+        ("my $ok = exists &$n;", false),
+        ("undef &$n;", false),
+        ("goto &$n if $_[0];", false),
+        ("&$n;", true),
+        ("&{ $n }();", true),
+        ("$n->();", true),
+        ("my $r = \\&$n();", true),
+        ("my $ok = defined &$n();", true),
+    ] {
+        let src = format!("use strict;\nsub f {{ my $n = 'main'; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
+/// Naming a sub takes an undef too, and leaves it one; `goto` and a call
+/// die on it.
+#[test]
+fn an_undef_passes_what_names_its_sub() {
+    for (used, dies) in [("my $r = \\&$n;", false), ("my $ok = defined &$n;", false), ("undef &$n;", false), ("goto &$n;", true), ("&$n;", true)] {
+        let src = format!("use strict;\nsub f {{ my $n; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
 /// The `never-runs` warnings a file raises, by 0-based line.
 fn never_runs_lines(source: &str) -> Vec<u32> {
     let analysis = parse_analysis(source);
@@ -991,6 +1047,39 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "never-runs"))
         .map(|d| d.range.start.line)
         .collect()
+}
+
+/// `while () { … }` tests nothing, so it goes round until a `last`: the
+/// second loop has what the first one put in `@held`.
+#[test]
+fn a_loop_with_an_empty_test_goes_round() {
+    let src = "my @in = ({ a => 1 }, { a => 2 });\nmy @held;\nwhile () { my $t = shift @in; last unless defined $t; push @held, $t }\nwhile () {\n  my $x = pop @held;\n  last unless defined $x;\n  print $x->{a};\n}\n";
+    assert_eq!(never_runs_lines(src), [0u32; 0]);
+}
+
+/// Checked against a tied variable in perl 5.38: which of these reads it.
+#[test]
+fn a_comment_in_a_pattern_names_no_variable() {
+    let read = |pattern: &str| undeclared_with(&[], &format!("use strict;\nmy $s = 'a';\nprint 1 if $s =~ {pattern};\n"));
+    let none: [&str; 0] = [];
+    assert_eq!(read("m{a # $gone @gone\n}x"), none);
+    assert_eq!(read("s/a # $gone\n/$read/x"), ["$read"]);
+    assert_eq!(read("qr/(?# $gone )$read/"), ["$read"]);
+    assert_eq!(read("m{a # it is\n $read # $gone\n}xi"), ["$read"]);
+    assert_eq!(read("/a # $read/"), ["$read"]);
+    assert_eq!(read("/[#$read]/x"), ["$read"]);
+    assert_eq!(read("/\\#$read/x"), ["$read"]);
+    // Perl forgets it is inside `[…]` past a value it put in.
+    assert_eq!(read("/[$read#$gone]/x"), ["$read"]);
+}
+
+/// `use File::stat;` puts an object where Perl's `stat` gives a list, whose
+/// index a scalar has none of. `use File::stat ();` puts nothing.
+#[test]
+fn a_bare_use_puts_the_modules_function_where_perls_was() {
+    let read = |line: &str| never_runs_lines(&format!("{line}\nif (my $st = stat $0) {{\n  if (my $at = $st->[9] // $st->[8]) {{ print 1; }}\n}}\n"));
+    assert_eq!(read("use File::stat;"), [0u32; 0]);
+    assert_eq!(read("use File::stat ();"), [2]);
 }
 
 /// A block a prototype reads as a sub runs when its callee calls it, so it
@@ -1737,6 +1826,55 @@ fn a_method_no_arm_answers_names_every_arm() {
     assert_eq!(union_pet_diags("bark"), ["'bark' is not defined in Bird or Cat, which $pet may be"]);
 }
 
+/// The warnings on `$pet->{call}` where `$pet` passed a test for each class.
+fn both_pets_diags(call: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}sub g {{ my ($pet) = @_; if ($pet->isa('Cat') && $pet->isa('Bird')) {{ $pet->{call}; }} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn an_object_of_two_classes_has_a_method_either_has() {
+    assert!(both_pets_diags("purr").is_empty());
+}
+
+#[test]
+fn a_method_neither_class_of_an_object_has_names_both() {
+    assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
+/// What warns on `$pet`, a `Cat`, over the statement `code`.
+fn cat_diags(code: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}use Scalar::Util qw(blessed reftype); sub g {{ my $pet = Cat->new; {code} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn a_pattern_that_picked_the_class_may_have_picked_a_child() {
+    for code in [
+        "$pet->bark if ref($pet) =~ /Loud$/;",
+        "$pet->bark if blessed $pet && blessed($pet) =~ $re;",
+        "return unless ref($pet) =~ /Loud$/; $pet->bark;",
+        "return if ref($pet) !~ /Loud$/; $pet->bark;",
+    ] {
+        assert!(cat_diags(code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_speaks_only_for_the_value_it_was_asked_of_where_it_matched() {
+    let warned = ["'bark' is not defined in Cat"];
+    for code in [
+        "$pet->bark if ref($other) =~ /Loud$/;",
+        "$pet->bark if ref($pet) !~ /Loud$/;",
+        "if (ref($pet) =~ /Loud$/) { 1 } $pet->bark;",
+        "$pet->bark if reftype($pet) =~ /HASH/;",
+    ] {
+        assert_eq!(cat_diags(code), warned, "{code}");
+    }
+}
+
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
 /// cached the valve keeps the file silent, so the lint's tests seed them the
 /// way @INC resolution does in the server.
@@ -1938,6 +2076,61 @@ fn missing_declaration_knows_use_env() {
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(names[0].contains("'$OTHER'"), "{names:?}");
     assert!(names[1].contains("'@WEBWORK_ROOT'"), "{names:?}");
+}
+
+/// The names `src`'s undeclared variables are reported under, with `modules`
+/// (name, source) to use.
+fn undeclared_with(modules: &[(&str, &str)], src: &str) -> Vec<String> {
+    let module_index = pragma_index();
+    for (name, source) in modules {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{name}.pm")));
+        module_index.insert_cache(
+            name,
+            Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(path, std::sync::Arc::new(parse_analysis(source))))),
+        );
+    }
+    missing_declarations(&collect_diagnostics(&parse_analysis(src), &module_index, Default::default()))
+        .into_iter()
+        .map(|(_, m)| m.split('\'').nth(1).unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn a_variable_a_modules_import_installs_is_declared() {
+    let common = "package Common;\nour %RE;\nsub import { *{caller() . '::RE'} = \\%RE; }\n1;\n";
+    let used = |line: &str| undeclared_with(&[("Common", common)], &format!("use strict; {line}\nprint $RE{{net}}, $OTHER{{x}}, $RE;\n"));
+    // `%RE` alone: the scalar `$RE` is another variable.
+    assert_eq!(used("use Common;"), ["%OTHER", "$RE"]);
+    // `net` is an argument, and what `import` installs comes with it.
+    assert_eq!(used("use Common 'net';"), ["%OTHER", "$RE"]);
+    assert_eq!(used("use Common ();"), ["%RE", "%OTHER", "$RE"]);
+}
+
+#[test]
+fn a_tag_of_the_module_an_import_exports_brings_its_variables() {
+    let sock = "package Sock;\nour @EXPORT_OK = qw($CRLF $LF);\nour %EXPORT_TAGS = (crlf => [qw($CRLF)]);\n1;\n";
+    let io = "package IO;\nrequire Exporter;\nour @EXPORT_OK = qw(at);\nsub import { my $to = caller; Exporter::export 'Sock', $to, @_; }\n1;\n";
+    assert_eq!(undeclared_with(&[("Sock", sock), ("IO", io)], "use strict; use IO qw(:crlf);\nprint $CRLF, $LF;\n"), ["$LF"]);
+}
+
+#[test]
+fn a_test2_target_declares_the_variable_that_holds_it() {
+    let test2 = [
+        ("Test2::Tools::Target", "package Test2::Tools::Target;\nsub import {}\n1;\n"),
+        ("Test2::V0", "package Test2::V0;\nsub import {}\n1;\n"),
+    ];
+    let used = |line: &str| undeclared_with(&test2, &format!("use strict; {line}\nprint $CLASS, $pkg;\n"));
+    assert_eq!(used("use Test2::Tools::Target 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::Tools::Target pkg => 'My::Class';"), ["$CLASS"]);
+    assert_eq!(used("use Test2::V0 -target => 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::V0;"), ["$CLASS", "$pkg"]);
+}
+
+#[test]
+fn a_variable_rex_shares_is_declared() {
+    let rex = [("Rex::Shared::Var", "package Rex::Shared::Var;\nour @EXPORT = qw(share);\nsub share { }\n1;\n")];
+    let src = "use strict;\nBEGIN { use Rex::Shared::Var; share qw($count @hosts); }\nprint $count, @hosts, %left;\n";
+    assert_eq!(undeclared_with(&rex, src), ["%left"]);
 }
 
 /// Log::Log4perl installs its exports from tags at runtime; the bundled
@@ -2540,4 +2733,19 @@ fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
         [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
     );
     assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
+}
+
+/// A builder a class names and does not write may be a child's, or that of a
+/// class a role goes into.
+#[test]
+fn a_builder_nobody_wrote_yet_is_no_missing_method() {
+    let src = "package Shape;\nuse Moo;\nhas area => (is => 'ro', builder => '_measure');\nsub ask { my ($self) = @_; return $self->gone }\n1;\n";
+    let index = ModuleIndex::new_for_test();
+    index.insert_cache("Moo::Object", Some(super::chain_tests::cached_under("Moo::Object", "package Moo::Object;\nsub new { my $class = shift; return bless {}, $class }\n1;\n")));
+    let found: Vec<u32> = collect_diagnostics(&parse_analysis(src), &index, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(found, [3], "a method the code calls is still missing");
 }

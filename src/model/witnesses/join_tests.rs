@@ -27,10 +27,10 @@ fn bag_with_join(taken_arm: Option<InferredType>) -> WitnessBag {
     let mut bag = WitnessBag::new();
     let p = WitnessAttachment::Place(Box::new(place()));
     push(&mut bag, p.clone(), WitnessPayload::Reset, at(1, 0));
-    push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType(InferredType::ClassName("Foo".into()))), at(1, 0));
+    push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Foo".into()))), at(1, 0));
     push(&mut bag, p.clone(), WitnessPayload::Reset, at(3, 0));
     if let Some(t) = taken_arm {
-        push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType(t)), at(3, 0));
+        push(&mut bag, p.clone(), WitnessPayload::InferredType(BagType::of(t)), at(3, 0));
     }
     let join = WitnessAttachment::Join {
         place: Box::new(place()),
@@ -63,6 +63,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
     let packages: crate::model::file_analysis::PackageTable = Default::default();
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),

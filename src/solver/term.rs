@@ -22,6 +22,8 @@ pub enum Term {
     Extend(T, Vec<Step>, T),
     /// `then` where the guard may hold on `subject`, else bottom.
     When(T, Guard, T),
+    /// The first, each invocant of the class it holds replaced by the last.
+    Settled(T, String, T),
 }
 
 /// A term is as deep as the value it was lowered from: each level hands
@@ -42,7 +44,7 @@ impl Drop for Term {
             }
             Term::Seq { slots, .. } => kids = std::mem::take(slots),
             Term::Read(b, _) | Term::Object(_, b) => kids.push(std::mem::replace(b, leaf())),
-            Term::Extend(b, _, v) | Term::When(b, _, v) => {
+            Term::Extend(b, _, v) | Term::When(b, _, v) | Term::Settled(b, _, v) => {
                 kids.push(std::mem::replace(b, leaf()));
                 kids.push(std::mem::replace(v, leaf()));
             }
@@ -117,7 +119,7 @@ impl Fv {
                 }
             }
             Term::Read(b, _) | Term::Object(_, b) => s.extend(self.of(b).iter()),
-            Term::Extend(b, _, v) | Term::When(b, _, v) => {
+            Term::Extend(b, _, v) | Term::When(b, _, v) | Term::Settled(b, _, v) => {
                 s.extend(self.of(b).iter());
                 s.extend(self.of(v).iter());
             }
@@ -157,6 +159,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
             Term::Object(on, b) => Rc::new(Term::Object(on.clone(), g(b, fv, memo))),
             Term::Extend(b, p, v) => Rc::new(Term::Extend(g(b, fv, memo), p.clone(), g(v, fv, memo))),
             Term::When(s, gd, v) => Rc::new(Term::When(g(s, fv, memo), gd.clone(), g(v, fv, memo))),
+            Term::Settled(b, own, v) => Rc::new(Term::Settled(g(b, fv, memo), own.clone(), g(v, fv, memo))),
         };
         memo.insert(ptr(t), r.clone());
         r
@@ -167,7 +170,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
 
 /// [`build`] with unknowns bound to nodes (an SCC's holes). One node per
 /// term node, so a recursion is a cycle through a hole.
-pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N {
+pub fn build_in(t: &T, bound: &HashMap<u32, N>, store: &mut Store, fv: &mut Fv) -> N {
     fn go(t: &T, env: &HashMap<u32, N>, store: &mut Store, fv: &mut Fv, memo: &mut HashMap<usize, N>) -> N {
         crate::util::stack::with_stack_headroom(|| go_node(t, env, store, fv, memo))
     }
@@ -216,12 +219,16 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
                 let v = go(v, env, store, fv, memo);
                 store.when(s, g.clone(), v)
             }
+            Term::Settled(b, own, v) => {
+                let b = go(b, env, store, fv, memo);
+                let v = go(v, env, store, fv, memo);
+                store.settle_invocants(b, &own.as_str().into(), v)
+            }
         };
         memo.insert(ptr(t), n);
         n
     }
-    let env: HashMap<u32, N> = bound.iter().copied().collect();
     let mut memo = HashMap::default();
     let _ = fv;
-    go(t, &env, store, fv, &mut memo)
+    go(t, bound, store, fv, &mut memo)
 }

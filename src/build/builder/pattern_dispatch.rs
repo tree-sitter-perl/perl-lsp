@@ -17,7 +17,7 @@ use tree_sitter::{
     CaptureQuantifier, Node, Query, QueryPredicateArg,
 };
 
-use crate::model::file_analysis::{AncestorTest, ReceiverIsa, RefBinding, Span, TriggerGate};
+use crate::model::file_analysis::{AncestorTest, AskedCapture, CheckSite, ReceiverIsa, RefBinding, Span, TriggerGate};
 use crate::build::plugin::{self, ArgBinding, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
 
 use super::{node_to_span, Builder};
@@ -167,6 +167,56 @@ fn with_bound_args<'t>(spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>
         out.extend(bound_args(bind, *args).map(|(i, n)| (own + i as u32, n)));
     }
     out
+}
+
+/// The index a capture `spec` speaks of has in a match: the query's own, or
+/// the one `with_bound_args` gave a bound argument.
+fn capture_index(spec: &PatternSpec, query: &Query, name: &str) -> Option<u32> {
+    query.capture_index_for_name(name).or_else(|| {
+        let place = spec.bind_args.as_ref()?.names.keys().position(|bound| bound == name)?;
+        Some((query.capture_names().len() + place) as u32)
+    })
+}
+
+/// The checks of `p` that are on the pattern `spec`.
+fn checks_on<'p>(p: &'p dyn plugin::FrameworkPlugin, spec: &'p PatternSpec) -> impl Iterator<Item = &'p plugin::PluginCheck> {
+    p.checks().iter().filter(|c| c.on.as_ref() == Some(&spec.name))
+}
+
+/// Each captured node a check of `p` asks something about.
+fn asked_captures<'t>(p: &dyn plugin::FrameworkPlugin, spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>)]) -> Vec<(u32, Node<'t>)> {
+    let asked: Vec<u32> = checks_on(p, spec)
+        .flat_map(|c| &c.asks)
+        .filter(|(_, asks)| !asks.is_empty())
+        .filter_map(|(name, _)| capture_index(spec, query, name))
+        .collect();
+    caps.iter().copied().filter(|(ix, _)| asked.contains(ix)).collect()
+}
+
+/// This match, for each check of `p` that is on its pattern.
+fn check_sites(p: &dyn plugin::FrameworkPlugin, spec: &PatternSpec, query: &Query, pattern_index: usize, caps: &[(u32, Node<'_>)]) -> Vec<CheckSite> {
+    let asked = |name: &String| {
+        let index = capture_index(spec, query, name)?;
+        let repeats = repeats(query, pattern_index, index);
+        let at: Vec<Span> = caps.iter().filter(|(ix, _)| *ix == index).map(|(_, n)| node_to_span(*n)).collect();
+        (repeats || !at.is_empty()).then(|| AskedCapture { name: name.clone(), repeats, at })
+    };
+    checks_on(p, spec)
+        .map(|c| CheckSite {
+            plugin_id: p.id().to_string(),
+            check: c.name.clone(),
+            asked: c.asks.keys().filter_map(asked).collect(),
+        })
+        .collect()
+}
+
+/// Whether a capture may hold several nodes of one match, so a plugin reads
+/// it as a list.
+fn repeats(query: &Query, pattern_index: usize, index: u32) -> bool {
+    matches!(
+        query.capture_quantifiers(pattern_index).get(index as usize),
+        Some(CaptureQuantifier::ZeroOrMore) | Some(CaptureQuantifier::OneOrMore)
+    )
 }
 
 /// The nodes a match's emission reads. A pattern that binds arguments by
@@ -683,6 +733,7 @@ impl<'a> Builder<'a> {
                     let tq = plugin::TriggerQuery {
                         package_uses: &uses,
                         package_parents: &parents,
+                        framework: self.framework_modes.get(&pkg).map(|m| m.fact()),
                     };
                     let triggers = spec.triggers.as_deref().unwrap_or(p.triggers());
                     let fires = plugin::trigger_fires(triggers, &tq);
@@ -739,6 +790,7 @@ impl<'a> Builder<'a> {
                     drop(c);
                     let actions =
                         crate::util::ghost_stats::timed("pd.on_match", || p.on_match(&spec.name, &mctx));
+                    let check_sites = check_sites(p, spec, query, pattern_index, caps);
                     if !actions.is_empty() {
                         self.framework_read.extend(framework_reads(spec, query, caps).map(|n| n.id()));
                     }
@@ -762,6 +814,9 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
+                    for (_, node) in asked_captures(p, spec, query, caps) {
+                        self.emit_expr_witness(node);
+                    }
                     self.scope_stack.pop();
                     // A #receiver-isa? gate holds the match's emissions on
                     // the gated capture's value, read at query time with the
@@ -780,10 +835,12 @@ impl<'a> Builder<'a> {
                             pkg_for_gate,
                             mspan.start,
                             actions,
+                            check_sites,
                         );
                         self.current_package = saved;
                         continue;
                     }
+                    self.check_sites.extend(check_sites);
                     // Emissions attach to the scope AND package open
                     // at the match site — the same context a
                     // walk-time hook emission would have gotten
@@ -836,7 +893,7 @@ impl<'a> Builder<'a> {
     ///
     /// Symbol-emitting actions (`Method`/`HashKeyDef`/`Handler`/`Symbol`) and
     /// the reference actions that link call sites to them
-    /// (`DispatchCall`/`HashKeyAccess`) are captured; other kinds under a
+    /// (`DispatchCall`/`HashKeyAccess`) are captured, and so are warnings; other kinds under a
     /// deferred gate are logged and skipped (out of scope — none are emitted
     /// by the bundled class-triggered plugins on this path).
     fn record_gated_pattern_emission(
@@ -847,13 +904,15 @@ impl<'a> Builder<'a> {
         package: String,
         scope_point: tree_sitter::Point,
         actions: Vec<plugin::EmitAction>,
+        check_sites: Vec<CheckSite>,
     ) {
         use crate::model::file_analysis::{
-            GatedEmission, GatedRef, GatedSymbol, RefKind, SymKind, SymbolDetail,
+            GatedEmission, GatedRef, GatedSymbol, PluginDiagnostic, RefKind, SymKind, SymbolDetail,
         };
         use plugin::EmitAction;
         let mut symbols: Vec<GatedSymbol> = Vec::new();
         let mut refs: Vec<GatedRef> = Vec::new();
+        let mut diagnostics: Vec<PluginDiagnostic> = Vec::new();
         for a in actions {
             match a {
                 // Marks gate themselves on the value's class, so they need no
@@ -879,6 +938,8 @@ impl<'a> Builder<'a> {
                             is_constant: false,
                             lexical: false,
                             returns_own_keys: false,
+                            installs: None,
+                            prototype: None,
                         },
                         presentation: crate::model::file_analysis::Presentation {
                             hide_in_outline,
@@ -993,6 +1054,9 @@ impl<'a> Builder<'a> {
                         declared_class: None,
                     });
                 }
+                EmitAction::Diagnostic { message, span, severity, code } => {
+                    diagnostics.push(PluginDiagnostic { message, span, severity, code, plugin_id: plugin_id.to_string() });
+                }
                 other => {
                     log::debug!(
                         "plugin `{}`: deferred cross-file emission drops \
@@ -1003,7 +1067,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if symbols.is_empty() && refs.is_empty() {
+        if symbols.is_empty() && refs.is_empty() && diagnostics.is_empty() && check_sites.is_empty() {
             return;
         }
         self.gated_emissions.push(GatedEmission {
@@ -1014,6 +1078,8 @@ impl<'a> Builder<'a> {
             plugin_id: plugin_id.to_string(),
             symbols,
             refs,
+            diagnostics,
+            check_sites,
         });
     }
 
@@ -1045,7 +1111,6 @@ impl<'a> Builder<'a> {
         package_parents: Vec<String>,
     ) -> MatchContext {
         let names = query.capture_names();
-        let quants = query.capture_quantifiers(pattern_index);
         // Group nodes per capture index, preserving first-seen order.
         let mut order: Vec<u32> = Vec::new();
         let mut grouped: HashMap<u32, Vec<Node<'a>>> = HashMap::new();
@@ -1072,11 +1137,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|n| self.project_capture(*n, projections))
                 .collect();
-            let many = matches!(
-                quants.get(idx as usize),
-                Some(CaptureQuantifier::ZeroOrMore) | Some(CaptureQuantifier::OneOrMore)
-            );
-            let value = if many {
+            let value = if repeats(query, pattern_index, idx) {
                 CaptureValue::Many(datas)
             } else {
                 // Scalar position: last node wins (there is normally

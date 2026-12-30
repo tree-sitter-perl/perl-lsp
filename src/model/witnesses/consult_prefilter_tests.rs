@@ -28,7 +28,9 @@ struct RowsSay(bool);
 impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
         declaring_files,
+        bodiless_files,
         files_computing_subs,
+        looked_for_in_vain,
         project_file_at,
         exports_of,
         program_of,
@@ -38,7 +40,7 @@ impl CrossFileLookup for RowsSay {
         ancestry_identity,
         resolution_epoch,
         callable_ends,
-        callable_never_completes,
+        callable_never_completes, callable_declared,
         member_ends,
         get_cached_scoped,
         def_candidates,
@@ -47,9 +49,9 @@ impl CrossFileLookup for RowsSay {
         visible_def_candidates,
         visible_declarers,
         by_program,
+            always_runs_one_of,
+            programs_of,
         visible_def_candidates_widening,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
         bag_present,
         enriched_present,
         serves_enriched,
@@ -89,19 +91,7 @@ impl CrossFileLookup for RowsSay {
     fn find_exporters(&self, _n: &str) -> Vec<String> {
         Vec::new()
     }
-    fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
-        None
-    }
-    fn module_declaring_method_in_package(&self, _p: &str, _m: &str) -> Option<String> {
-        None
-    }
     fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
-    fn for_each_reexport_module(
-        &self,
-        _s: Vec<String>,
-        _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-    }
     fn for_each_entity_bridged_to(
         &self,
         _c: &str,

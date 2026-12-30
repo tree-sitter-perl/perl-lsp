@@ -375,7 +375,7 @@ fn a_write_to_a_joined_hash_replaces_its_number_key() {
     let of = |nine: T| hash(vec![("9", nine), ("10", T::Numeric), ("11", T::Bool)]);
     let mut t = join(&of(T::String), &of(T::Regexp), &Unordered);
     assert_eq!(t, of(union(vec![T::Regexp, T::String])), "{}", show(&t));
-    extend_in_place(&mut t, &[WriteKey::Hash("9".into())], Some(&T::Numeric), true, &Unordered);
+    extend_in_place(&mut t, &[WriteKey::Hash("9".into())], Some(&T::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered);
     assert_eq!(t, of(T::Numeric), "{}", show(&t));
 }
 
@@ -540,7 +540,7 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
         for write in &writes {
             let written = |t: &InferredType| {
                 let mut t = t.clone();
-                extend_in_place(&mut t, std::slice::from_ref(write), Some(&InferredType::Numeric), true, order);
+                extend_in_place(&mut t, std::slice::from_ref(write), Some(&InferredType::Numeric), crate::model::witnesses::Lands::by_reference(true), order);
                 t
             };
             let (wa, wab) = (written(&a), written(&ab));
@@ -599,7 +599,7 @@ fn a_write_is_laid_wherever_the_place_may_take_it() {
     ] {
         assert!(lays_writes(&place, || true) && takes_writes(&place), "{}", show(&place));
         let mut t = place.clone();
-        extend_in_place(&mut t, &[WriteKey::Hash("k".into())], Some(&T::Numeric), true, &Unordered);
+        extend_in_place(&mut t, &[WriteKey::Hash("k".into())], Some(&T::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered);
         assert_eq!(t, written, "{} written reads {}", show(&place), show(&t));
     }
     for place in [T::HashRef, T::ArrayRef, T::Unknown, T::Open(Box::new(T::String))] {
@@ -629,7 +629,7 @@ fn a_named_write_adds_no_more_than_what_it_makes() {
                 let made = vivify(&hops, Some(&T::Bool), true).expect("a write that makes a hash");
                 let slot = join(t, &made, order);
                 let mut written = slot.clone();
-                extend_in_place(&mut written, &hops, Some(&T::Bool), false, order);
+                extend_in_place(&mut written, &hops, Some(&T::Bool), crate::model::witnesses::Lands::by_reference(false), order);
                 assert_eq!(join(&slot, &written, order), slot, "{} written at {hops:?} reads {}", show(&slot), show(&written));
             }
         }

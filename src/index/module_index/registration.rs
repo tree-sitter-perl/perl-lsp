@@ -402,6 +402,29 @@ impl Drop for SweepMemoGuard {
     }
 }
 
+/// A file whose open document closed, and what is left to do about it.
+#[must_use = "until it is reconciled, readers of the file keep what the buffer said"]
+pub struct ClosedDoc(crate::util::canonical_path::CanonicalPath);
+
+impl ClosedDoc {
+    /// Consumers flip back to reading the indexed DISK copy, so re-record it
+    /// (whole view: the resident copy may be stripped) and hand back whoever
+    /// that flip dirtied. `None` when no indexed copy exists (never indexed,
+    /// or deleted — the watcher's delete arm owns record removal): the
+    /// open-doc record stays as the last truth until a background write
+    /// corrects it. A document open again by now keeps its own record.
+    pub fn reconcile(self, index: &ModuleIndex) -> Option<SurfaceDirty> {
+        let ClosedDoc(canon) = self;
+        // Either tier's copy: a landed dependency is recorded like a project
+        // file, so an installed module opened and closed hands its record
+        // back to the disk state its row describes.
+        index.core.records.role_of(&canon)?;
+        let cm = index.core.all_files.get(&canon).map(|e| e.value().clone())?;
+        let whole = crate::model::file_analysis::CrossFileLookup::whole_present(index, &cm);
+        Some(index.record_and_dirty(&canon, &whole, SurfaceWrite::Background))
+    }
+}
+
 impl ModuleIndex {
     /// Land a resolved module as a dependency — a thin front over
     /// `IndexCore::land_providers`, the one spelling shared
@@ -634,7 +657,14 @@ impl ModuleIndex {
             SurfaceVerdict::Changed => self.stale_after(&canon),
             SurfaceVerdict::FirstSeen | SurfaceVerdict::Unchanged => Default::default(),
         };
-        SurfaceDirty { verdict, dirty }
+        SurfaceDirty { verdict, dirty: Stale { saved: write == SurfaceWrite::Background, ..dirty } }
+    }
+
+    /// `record_and_dirty` for the open document at `path`: what its build
+    /// shows, worked out here if nothing asked before.
+    pub fn record_open_doc(&self, path: &std::path::Path, built: &crate::index::document::BuiltSurface) -> SurfaceDirty {
+        let (surface, answers) = built.read();
+        self.record_and_dirty_value(path, surface, || Some(answers), SurfaceWrite::OpenDoc)
     }
 
     /// Project + record `fa`'s span-free surface for `path` — the
@@ -725,26 +755,35 @@ impl ModuleIndex {
         // Background write still lands. A re-open legitimately resets this —
         // `did_close` re-recorded the disk state on the way out.
         let registered = self.core.freshness.mark_of(&canon);
-        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered });
+        self.core.open_doc_paths.insert(canon, super::index_core::OpenDocRecord { recorded: false, registered, needs_read: None });
     }
 
-    /// didClose: release the record to background writers and reconcile —
-    /// consumers flip back to reading the indexed DISK copy, so re-record it
-    /// (whole view: the resident copy may be stripped) and hand back whoever
-    /// that flip dirtied. `None` when no indexed copy exists (never indexed,
-    /// or deleted — the watcher's delete arm owns record removal): the
-    /// open-doc record stays as the last truth until a background write
-    /// corrects it.
-    pub fn mark_doc_closed(&self, path: &std::path::Path) -> Option<SurfaceDirty> {
+    /// didClose: release the record to background writers. What is left to do
+    /// is `ClosedDoc::reconcile`, which reads the file and may take seconds.
+    pub fn mark_doc_closed(&self, path: &std::path::Path) -> ClosedDoc {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
         self.core.open_doc_paths.remove(canon.as_path());
-        // Either tier's copy: a landed dependency is recorded like a project
-        // file, so an installed module opened and closed hands its record
-        // back to the disk state its row describes.
-        self.core.records.role_of(&canon)?;
-        let cm = self.core.all_files.get(&canon).map(|e| e.value().clone())?;
-        let whole = crate::model::file_analysis::CrossFileLookup::whole_present(self, &cm);
-        Some(self.record_and_dirty(&canon, &whole, SurfaceWrite::Background))
+        ClosedDoc(canon)
+    }
+
+    /// The check of `fa`'s calls held them to `read`; kept where `fa` is an
+    /// open document, whose warnings are on screen.
+    pub fn note_needs_read(&self, fa: &FileAnalysis, read: u64) {
+        let Some(path) = fa.origin().map(crate::util::canonical_path::CanonicalPath::resolve) else { return };
+        if let Some(mut open) = self.core.open_doc_paths.get_mut(path.as_path()) {
+            open.needs_read = Some(read);
+        }
+    }
+
+    /// Whether the open document at `path`, whose build is `fa`, was checked
+    /// against needs its calls are no longer held to. One not checked yet
+    /// may be reading what is there no more.
+    pub fn needs_moved(&self, path: &crate::util::canonical_path::CanonicalPath, fa: &FileAnalysis) -> bool {
+        let Some(before) = self.core.open_doc_paths.get(path.as_path()).map(|open| open.needs_read) else { return false };
+        crate::util::ghost_stats::count("needs.open_docs_asked");
+        let _pass = fa.query_pass(Some(self));
+        let scope = crate::index::resolve::origin_scope(self, fa, Some(path));
+        before != Some(crate::index::sub_needs::needs_read(fa, self, &scope))
     }
 
     /// Every registration bumps this — the enrichment key's freshness
@@ -1020,6 +1059,25 @@ impl ModuleIndex {
             + self.core.freshness.write_count()
     }
 
+    /// The needs solved so far under the epoch in force. A solve files its
+    /// answers in the memo it was handed, so one the index moved under files
+    /// them where nobody looks again.
+    pub(crate) fn needs_memo(&self) -> Arc<crate::index::sub_needs::NeedsMemo> {
+        let epoch = self.enrichment_epoch();
+        {
+            let held = self.needs_memo.read().unwrap_or_else(|e| e.into_inner());
+            if held.0 == epoch {
+                return held.1.clone();
+            }
+        }
+        let mut held = self.needs_memo.write().unwrap_or_else(|e| e.into_inner());
+        if held.0 != epoch {
+            crate::util::ghost_stats::count("needs.memo_dropped");
+            *held = (epoch, Default::default());
+        }
+        held.1.clone()
+    }
+
     /// What `module` exports, behind the same epoch memo and the same
     /// read-before, check-after order as `enrichment_key_memoized`.
     pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
@@ -1263,7 +1321,7 @@ impl ModuleIndex {
         let packages = consumers.iter().map(|p| p.as_path()).chain([canon.as_path()]).flat_map(|p| freshness.filled_by(p));
         // Whose `main` a file shares is the load graph's to say.
         let packages = packages.filter(|p| p != crate::model::conventions::PERL_ROOT_PACKAGE).collect();
-        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages }
+        Stale { dependents: consumers.into_iter().map(CanonicalPath::from_stored).collect(), changed: [canon].into(), packages, saved: true }
     }
 
     fn runs_with_any(&self, file: &crate::util::canonical_path::CanonicalPath, others: &std::collections::HashSet<crate::util::canonical_path::CanonicalPath>) -> bool {
@@ -1455,14 +1513,16 @@ impl ModuleIndex {
         Some(cache.raise_cap(cap))
     }
 
-    pub fn set_stored_rows(&self, rows: Arc<crate::index::stored_rows::StoredRows>) {
-        if let Ok(mut g) = self.core.stored_rows.write() {
-            *g = Some(rows);
-        }
+    /// Where this index keeps its files' stored rows, once its store is known.
+    pub fn set_stored_rows(&self, rows: crate::index::stored_rows::StoredRows) {
+        *self.core.stored_rows.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(rows);
     }
 
-    pub(super) fn stored_rows_ref(&self) -> Option<Arc<crate::index::stored_rows::StoredRows>> {
-        self.core.stored_rows.read().ok().and_then(|g| g.clone())
+    /// The row lane. Every tier keeps rows: a row is stamped with its
+    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
+    /// to the file moves.
+    pub(super) fn stored_rows(&self) -> Arc<crate::index::stored_rows::StoredRows> {
+        Arc::clone(&self.core.stored_rows.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Install the relational ref index's read-connection opener (once).

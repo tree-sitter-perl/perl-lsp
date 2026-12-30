@@ -65,6 +65,13 @@ a bug, and the `list-in-pairs` lint says so where it moves a key the code
 was written with. A list of values gives its length and a reference one
 value (`InferredType::list_values`, `docs/adr/sequence-types.md` §Reads).
 
+Where nothing says at which value the callee's names begin (an unknown
+callee, `$es->search(where(), size => 5)`), a call beside the pairs may be a
+pair or more of its own, so it is no evidence. One written as a key's value
+(`size => count()`, `CountedCall::after_arrow`) is: whoever is called, the
+writer meant it as one. `=>` is asked for what the writer meant here and
+nowhere decides what the list holds.
+
 ## A callable's input keys are their own owner
 
 `HashKeyOwner::Input { package, name, slot }` owns the keys a callable

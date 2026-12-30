@@ -1,7 +1,7 @@
 use super::*;
 
 fn open(work: Work, path: &str, since: Instant) -> Open {
-    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None }
+    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None, doing: None, asked: Arc::default() }
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn a_file_of_many_quick_symbols_is_listed_by_their_sum() {
     let mut slow = Slow::default();
     let mut count = |path: &str, millis, reads: &str| {
         let mut samples = Samples::default();
-        samples.note(Path::new(path), Path::new(reads));
+        samples.note(Path::new(path), Path::new(reads), None);
         slow.add(Work::Counting, path.into(), Duration::from_millis(millis), samples);
     };
     count("big.pm", 2_000, "big.pm");
@@ -108,4 +108,72 @@ fn a_slow_request_is_named() {
     let start = Instant::now();
     let mut w = Worker(vec![open(Work::Answering("hover".into()), "app.pl", start)]);
     assert_eq!(w.look(start + Duration::from_secs(5)), ["[slow] 5s and still answering hover in app.pl"]);
+}
+
+#[test]
+fn a_slow_check_names_the_part_it_was_on() {
+    let start = Instant::now();
+    let mut w = Worker(vec![open(Work::Checking, "big.pm", start)]);
+    w.0[0].doing = Some("input.derefs");
+    assert_eq!(w.look(start + Duration::from_secs(1)), Vec::<String>::new());
+    w.0[0].asking = Some("other.pm".into());
+    assert_eq!(
+        w.look(start + Duration::from_secs(5)),
+        ["[slow] 5s and still checking big.pm: 50% in other.pm; 100% on input.derefs"]
+    );
+}
+
+#[test]
+fn a_part_inside_another_hands_the_outer_part_back() {
+    let _pass = pass(Work::Checking, Path::new("parts.pl"));
+    let on = || WORKER.with(|w| lock(w).0[0].doing);
+    let _outer = doing("never-runs");
+    {
+        let _inner = doing("input.derefs");
+        assert_eq!(on(), Some("input.derefs"));
+    }
+    assert_eq!(on(), Some("never-runs"));
+}
+
+#[test]
+fn a_thread_that_is_asked_is_asked_until_it_says() {
+    let _pass = pass(Work::Checking, Path::new("asked.pl"));
+    assert!(!asked());
+    WORKER.with(|w| lock(w).look(Instant::now() + Duration::from_secs(3600)));
+    assert!(asked());
+    answer(|_| None);
+    assert!(asked(), "it could not say");
+    let mut of = None;
+    answer(|path| {
+        of = Some(path.to_path_buf());
+        Some(Vec::new())
+    });
+    assert_eq!(of, Some("asked.pl".into()));
+    assert!(!asked());
+}
+
+#[test]
+fn a_pass_that_ends_before_it_says_leaves_nothing_asked() {
+    let done = pass(Work::Checking, Path::new("done.pl"));
+    WORKER.with(|w| lock(w).look(Instant::now() + Duration::from_secs(3600)));
+    drop(done);
+    assert!(!asked());
+}
+
+#[test]
+fn a_place_is_written_under_its_file() {
+    let lines = ["$view, line 13".to_string(), "line 9".to_string()];
+    assert_eq!(answered(Path::new("esx.pm"), &lines), Some("[slow] esx.pm is working out:\n  $view, line 13\n  line 9".into()));
+    assert_eq!(answered(Path::new("esx.pm"), &[]), None);
+}
+
+#[test]
+fn a_slow_file_names_what_it_asked_most_often() {
+    let mut slow = Slow::default();
+    let calls = tally::Most { total: 3159, named: vec![("round (Math::BigInt)".to_string(), 900), ("new (Math::BigInt)".to_string(), 1)] };
+    slow.add(Work::Checking, "JSON/PP.pm".into(), Duration::from_secs(32), Samples { calls, ..Samples::default() });
+    assert_eq!(
+        slow.report(Duration::from_secs(5)),
+        ["Slow files:", "  32.0s checking JSON/PP.pm; 3159 calls asked: round (Math::BigInt) 900 times, new (Math::BigInt) once"]
+    );
 }

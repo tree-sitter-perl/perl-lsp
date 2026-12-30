@@ -56,7 +56,7 @@ sub fire {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("sig help should surface handler sig");
     assert_eq!(sig.signatures.len(), 1, "one registered handler");
 
@@ -132,7 +132,7 @@ sub go {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx).expect("sig help should fire");
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx).expect("sig help should fire");
     assert_eq!(
         sig.signatures.len(),
         2,
@@ -186,7 +186,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("empty arg slot after comma should offer handler sig");
     let s = &sig.signatures[0];
     assert!(
@@ -239,7 +239,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("sig help must follow const folding like hover does");
     let s = &sig.signatures[0];
     assert!(
@@ -297,7 +297,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("cursor in 2nd string arg should still surface handler sig");
     let s = &sig.signatures[0];
     assert!(
@@ -1120,7 +1120,7 @@ sub fire {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx);
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx);
     assert!(
         sig.is_none(),
         "no handler_params → no string-dispatch sig; also no local ->emit def"
@@ -1304,7 +1304,7 @@ fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let idx = ModuleIndex::new_for_test();
     let col = after.lines().nth(3).unwrap().find(", s)").unwrap() + 3;
     let pos = Position { line: 3, character: col as u32 };
-    let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
+    let sig = signature_help_for_test(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
     assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
     // The third argument lands in `%o`, which collects them all.
     assert_eq!(sig.active_parameter, Some(0));
@@ -1390,7 +1390,7 @@ fn sig_help_a_rest_parameter_takes_every_later_argument() {
     let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let active = |line: u32, character: u32| {
-        signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
+        signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
             .expect("sig help")
             .active_parameter
     };
@@ -1411,7 +1411,7 @@ fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
     let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let sig = |line: u32, character: u32| {
-        let s = signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
+        let s = signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
         (s.signatures[0].label.split('(').next().unwrap().to_string(), s.active_parameter)
     };
     assert_eq!(sig(5, 1), ("foo".into(), Some(2)), "on foo's name");
@@ -1429,7 +1429,7 @@ fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
     let src = "use v5.36;\nsub foo ($a, $b) { }\nfoo(nope(3), 2);\n";
     let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
-    let s = signature_help(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
+    let s = signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
     assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);
     assert_eq!(s.active_parameter, Some(0));
 }

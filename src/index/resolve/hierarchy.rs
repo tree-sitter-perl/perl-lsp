@@ -111,23 +111,21 @@ impl<'a> CandidateSet<'a> {
     /// answer is empty (a name-only fallback would re-introduce the
     /// constructor-flood class of wrong answers goto-def already retired).
     pub fn type_definitions(&self) -> Vec<RefLocation> {
-        let Some(class) = self.cursor_value_class() else {
-            return Vec::new();
-        };
-        self.type_defs_of(&class)
+        self.cursor_value_classes().unwrap_or_default().iter().flat_map(|class| self.type_defs_of(class)).collect()
     }
 
-    /// The class of the value the expression under the cursor produces, via the two
+    /// The class of the value the expression under the cursor produces, or
+    /// the classes it is of at once, via the two
     /// canonical query entries (variables through the bag's scope walk,
     /// everything else through the span-attached `Expr` witnesses).
-    fn cursor_value_class(&self) -> Option<String> {
+    fn cursor_value_classes(&self) -> Option<Vec<String>> {
         let table = self.origin.classes_in_reach(self.idx());
         if let Some(r) = self.origin.ref_at(self.point) {
             return match &r.kind {
                 RefKind::Variable => {
                     self.origin
                         .variable_top(&r.target_name, r.read_point(), self.idx())
-                        .and_then(|t| t.dispatch_class(&table))
+                        .and_then(|t| t.dispatch_classes(&table))
                 }
                 // A value read: the receiver's type, then the stored
                 // member's value on it; the bare span's own witnesses when
@@ -139,10 +137,10 @@ impl<'a> CandidateSet<'a> {
                         self.origin.field_value_type(&t, member, self.idx(), MemberKind::of_ref(&r.kind)?)
                     })
                     .map_or_else(
-                        || self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_class(&table)),
-                        |t| t.dispatch_class(&table),
+                        || self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_classes(&table)),
+                        |t| t.dispatch_classes(&table),
                     ),
-                _ => self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_class(&table)),
+                _ => self.origin.expr_top(r.span, self.idx()).and_then(|t| t.dispatch_classes(&table)),
             };
         }
         // A variable DECLARATION site (`my $obj = ...` with the cursor on
@@ -153,7 +151,7 @@ impl<'a> CandidateSet<'a> {
             return self
                 .origin
                 .variable_top(&sym.name, crate::model::witnesses::ReadPoint::position(sym.span.end), self.idx())
-                .and_then(|t| t.dispatch_class(&table));
+                .and_then(|t| t.dispatch_classes(&table));
         }
         None
     }
@@ -178,7 +176,8 @@ impl<'a> CandidateSet<'a> {
                 return Some(r.target_name.clone());
             }
         }
-        self.cursor_value_class()
+        // One item: a value of several classes at once opens on its first.
+        self.cursor_value_classes()?.into_iter().next()
     }
 
     /// typeHierarchy/prepare: the class item at the cursor, or nothing —

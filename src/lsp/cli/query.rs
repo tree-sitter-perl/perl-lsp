@@ -94,6 +94,7 @@ pub(crate) fn cli_check(args: &[String]) {
     } else {
         eprintln!("{} diagnostics in {} files", total, module_index.registered_file_count());
     }
+    symbols::report_check_timings();
 
     if total > 0 {
         // `exit` skips `EmitOnDrop`, and this verb is the one that walks and
@@ -605,12 +606,12 @@ fn run_one(
             resolve_imports_blocking(idx, &source, &tree, &mut analysis);
             let scope = crate::index::resolve::origin_scope(idx, &analysis, Some(&CanonicalPath::resolve(file)));
             if let Some(r) = analysis.ref_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&r.target_name, r.read_point(), Some(&scope)) {
+                if let Some(ty) = analysis.variable_type_whole(&r.target_name, analysis.denoted_at(r.read_point()), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
             if let Some(sym) = analysis.symbol_at(point) {
-                if let Some(ty) = analysis.variable_type_whole(&sym.name, crate::model::witnesses::ReadPoint::position(point), Some(&scope)) {
+                if let Some(ty) = analysis.variable_type_whole(&sym.name, analysis.denoted_at(crate::model::witnesses::ReadPoint::position(point)), Some(&scope)) {
                     return Ok(file_analysis::format_inferred_type(&ty));
                 }
             }
@@ -654,7 +655,8 @@ fn run_one(
         }
         "signature-help" => {
             let doc = cli_open_document(file, idx)?;
-            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, idx) {
+            let scope = crate::index::resolve::origin_scope(idx, &doc.analysis, Some(&doc.canonical_path));
+            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scope, Some(&doc.canonical_path), Some(&doc.cursor)) {
                 Some(sh) => {
                     let active = sh.active_signature.unwrap_or(0) as usize;
                     let mut out = String::new();
@@ -672,6 +674,11 @@ fn run_one(
                                     })
                                     .unwrap_or_default();
                                 out.push_str(&format!("    active param: {} ({})\n", p, plabel));
+                            }
+                            if let Some(tower_lsp::lsp_types::Documentation::String(said)) = &sig.documentation {
+                                for line in said.lines().filter(|l| !l.is_empty()) {
+                                    out.push_str(&format!("    {line}\n"));
+                                }
                             }
                         }
                     }
@@ -772,63 +779,19 @@ fn run_one(
             Ok(outline_json(&analysis, idx))
         }
         "workspace-symbol" => {
-            let q = req.query.clone().unwrap_or_default().to_lowercase();
-            let mut results = Vec::new();
-            // Same identity-tuple dedup as the LSP handler's
-            // `dedup_workspace_symbols`: twin accessor synthesis (getter +
-            // fluent-writer) mints two symbols at one span, and a path can be
-            // seen by both the resident sweep and the rows pass.
-            let mut seen: std::collections::HashSet<(String, String, String, usize, usize)> =
-                std::collections::HashSet::new();
-            let mut push = |name: &str, kind: &file_analysis::SymKind, file: String, span: file_analysis::Span| {
-                if name.to_lowercase().contains(&q) {
-                    let key = (
-                        name.to_string(), format!("{:?}", kind), file.clone(),
-                        span.start.row, span.start.column,
-                    );
-                    if !seen.insert(key) {
-                        return;
-                    }
-                    results.push(serde_json::json!({
-                        "name": name, "kind": format!("{:?}", kind),
-                        "file": file,
-                        "line": span.start.row, "col": span.start.column,
-                    }));
-                }
-            };
-            // Same resident + rows composition as the LSP handler: a
-            // symbols-present copy answers residently; evicted copies are
-            // rows-guaranteed and answer from the store.
-            let mut covered: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-            idx.for_each_registered_file(&mut |cached| {
-                let (path, analysis) = (cached.path.as_path(), &cached.analysis);
-                let file = path.display().to_string();
-                if !analysis.symbols_are_evicted() {
-                    covered.insert(path.to_path_buf());
-                }
-                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
-                    if sym.hidden_in_outline() {
-                        continue;
-                    }
-                    push(&sym.name, &sym.kind, file.clone(), sym.selection_span);
-                }
-            });
-            for hit in idx.sym_search(&q) {
-                let path = std::path::PathBuf::from(&hit.path);
-                if covered.contains(&path) {
-                    continue;
-                }
-                if hit.flags & file_analysis::SymRowSeed::FLAG_HIDDEN_IN_OUTLINE != 0 {
-                    continue;
-                }
-                let Some(kind) = file_analysis::sym_kind_from_code(hit.kind) else { continue };
-                let span = file_analysis::Span {
-                    start: tree_sitter::Point::new(hit.start_row, hit.start_col),
-                    end: tree_sitter::Point::new(hit.end_row, hit.end_col),
-                };
-                push(&hit.name, &kind, hit.path.clone(), span);
-            }
+            let query = req.query.as_deref().unwrap_or_default();
+            let found = crate::index::symbol_search::search(query, ws, idx, |_| true);
+            let results: Vec<serde_json::Value> = found
+                .symbols
+                .iter()
+                .map(|hit| {
+                    serde_json::json!({
+                        "name": hit.name, "kind": format!("{:?}", hit.kind),
+                        "file": key_display(&hit.file),
+                        "line": hit.span.start.row, "col": hit.span.start.column,
+                    })
+                })
+                .collect();
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "rename" => {
@@ -1078,15 +1041,15 @@ fn sweep_one_file(
     // from the inside is worth nothing if the caller is outside every region.
     // The guard lives in ITS OWN block: it must drop while `CURRENT_FILE` is
     // still set, or the per-file lane never sees diag.0 — the region that
-    // holds the volume. (Exclusive time makes this guard honest: diag.1-6
-    // subtract out as children, so diag.0's self-time IS enrichment, and a
+    // holds the volume. (Exclusive time makes this guard honest: the checks'
+    // parts subtract out as children, so diag.0's self-time IS enrichment, and a
     // large self-time here is the signal that something inside it is
     // uninstrumented.)
     let diags = if !hub {
         // A pack language's file is not cross-file-enriched: its
         // diagnostics read the whole copy, as the server publishes them.
         let whole = file_analysis::CrossFileLookup::whole_present(idx, &cached);
-        symbols::pack_diagnostics(&whole, idx, options)
+        symbols::collect_diagnostics(&whole, idx, options)
     } else {
         // The overlay's stamp and the lints share receiver resolutions.
         let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(idx);

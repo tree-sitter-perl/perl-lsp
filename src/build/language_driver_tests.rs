@@ -1066,13 +1066,13 @@ fn driver_caps_axes_are_reviewed_exhaustively() {
             file_cap,
         } = d.caps();
         assert!(file_cap > 0, "driver {} would refuse every file", d.id());
+        assert_eq!(signature_help, ["perl", "php", "python"].contains(&d.id()), "driver {}", d.id());
         // The hub lanes (enrichment, native cursor/hover/rebuild verbs) and
         // the pack lanes (invalidator, gather, bare words) are disjoint
         // architectures today — one driver never straddles both.
         let hub_family = hub_enrichment
             || cursor_context
             || hover_info
-            || signature_help
             || selection_range
             || synchronous_rebuild;
         let pack_family = pack_invalidation
@@ -1104,6 +1104,8 @@ fn admits_refuses_files_another_driver_claims() {
     let perl = LanguageRegistry::compiled().for_id("perl").unwrap();
     assert!(LanguageRegistry::admits(perl, std::path::Path::new("Foo.pm")).is_ok());
     assert!(LanguageRegistry::admits(perl, std::path::Path::new("script")).is_ok());
+    // Not on disk yet, so nothing says it is another language's.
+    assert!(LanguageRegistry::admits(perl, std::path::Path::new("new.cgi")).is_ok());
     #[cfg(feature = "cpp")]
     {
         let err = LanguageRegistry::admits(perl, std::path::Path::new("x.cpp")).unwrap_err();

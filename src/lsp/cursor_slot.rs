@@ -86,7 +86,9 @@ pub enum Slot {
     /// language has no sigil. The variable candidates' labels carry the
     /// sigil, so the list narrows by `sigil` + `prefix`. `declaring` when
     /// it is a new lexical's name (`my $|`), which no runtime variable is.
-    Variable { sigil: char, prefix: String, declaring: bool },
+    /// `replaces` is a caret name's span (`${^MA|}`), which only the runtime's
+    /// own caret variables fill.
+    Variable { sigil: char, prefix: String, declaring: bool, replaces: Option<crate::model::file_analysis::Span> },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -96,13 +98,23 @@ pub enum Slot {
     Label { prefix: String, labels: Vec<crate::model::file_analysis::CompletionCandidate> },
     /// `use Foo qw(|` — the named module's import surface.
     Import { module: Option<String> },
+    /// `use feature '|'` — a word of the runtime's own closed vocabulary,
+    /// which the language's conventions list.
+    RuntimeWord(cursor_context::RuntimeWordAt),
+    /// `use parent '|'` — a class, in a slot the language declares to take one.
+    Class(cursor_context::ClassAt),
+    /// `next |` — the labels the jump reaches, the nearest first.
+    Jump { labels: Vec<String> },
     /// `use |` (typing the module name) or `Foo::|` (a qualified-path
     /// drill; pack languages' `ns::|` detects here too) — loadable modules
     /// and/or the qualifier's members/sub-packages. The two behaviors this
     /// prefix-shaped slot folds together are told apart by the slot's
     /// `DetectorArm` (`UseModule` vs `QualifiedPath`), not a local field —
     /// the arm is the generic "which detector fired" fact every slot carries.
-    ModulePath { prefix: String },
+    /// `typed` is the word after a drill's qualifier (`Foo::Ba|` → `Ba`),
+    /// which its labels start with; empty for a loadable name, whose whole
+    /// spelling is `prefix`.
+    ModulePath { prefix: String, typed: String },
     /// A type is expected here. No current detector populates this —
     /// reserved for pack languages' declaration positions.
     #[expect(dead_code, reason = "no detector finds one yet")]
@@ -139,6 +151,9 @@ pub enum DetectorArm {
     Member,
     HashKey,
     ImportList,
+    RuntimeWord,
+    Class,
+    Jump,
     /// `use Foo::|` / pack `use Vendor\Pa|` — typing a loadable module name.
     UseModule,
     /// `Foo::|` / pack `ns::|` — a qualified-path drill into an owner.
@@ -188,8 +203,10 @@ impl Slot {
         let types: Vec<_> = analysis
             .signatures_for_call(&c.name, c.is_method, c.receiver.as_ref(), point, module_index)
             .iter()
-            .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
-            .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
+            .filter_map(|sig| {
+                let i = crate::model::file_analysis::parameter_filled(&sig.params, &c.site.passed(&sig.params, *index))?;
+                (!sig.params[i].is_invocant()).then(|| analysis.taken_type(sig, i, module_index)).flatten()
+            })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
     }
@@ -207,6 +224,16 @@ pub fn syntax_doc_at(
 ) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
     let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
     crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
+}
+
+/// The driver's own analysis of a buffer finished at the cursor. A keystroke
+/// never waits for a cold include gather; the document's own rebuild makes
+/// the same bargain (`spawn_debounced_rebuild`).
+pub(crate) fn finished_buffer<'a>(
+    driver: &'a dyn crate::build::language_driver::LanguageDriver,
+    path: Option<&'a std::path::Path>,
+) -> impl Fn(&str) -> FileAnalysis + 'a {
+    move |patched| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path))
 }
 
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
@@ -237,16 +264,13 @@ pub fn detect_slot(
         return bare_identifier();
     };
     if driver.caps().cursor_context {
-        return detect_slot_tree_native(analysis, tree, source, point, module_index);
+        return detect_slot_tree_native(analysis, driver, tree, source, point, module_index);
     }
     let Some(lang_pack) = driver.lang_pack() else {
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    // A keystroke never waits for a cold include gather; the document's own
-    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
-    let completed =
-        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
+    let completed = finished_buffer(driver, path);
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {
@@ -276,7 +300,7 @@ pub fn detect_slot(
     // global pool.
     if let Some(owner) = crate::index::resolve::qualifier_at_point(source, point) {
         return DetectedSlot {
-            slot: Slot::ModulePath { prefix: owner.to_string() },
+            slot: Slot::ModulePath { prefix: owner.to_string(), typed: identifier_prefix(source, cursor).to_string() },
             arm: DetectorArm::QualifiedPath,
         };
     }
@@ -284,7 +308,7 @@ pub fn detect_slot(
     // whole (an import, or a reference written absolute) names a module the
     // dependency map may place unparsed, so it completes from the listing.
     if let Some(prefix) = sp.as_ref().and_then(|sp| crate::build::cursor_sentinel::identity_prefix(sp, &lang_pack)) {
-        return DetectedSlot { slot: Slot::ModulePath { prefix }, arm: DetectorArm::UseModule };
+        return DetectedSlot { slot: Slot::ModulePath { prefix, typed: String::new() }, arm: DetectorArm::UseModule };
     }
     // `f(ti|` — a bare word in a call's arguments may be a label; the
     // identifier universe still answers, the callee's named inputs join it.
@@ -319,24 +343,33 @@ pub fn detect_slot(
 /// name.
 fn detect_slot_tree_native(
     analysis: &FileAnalysis,
+    driver: &dyn crate::build::language_driver::LanguageDriver,
     tree: &Tree,
     source: &str,
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> DetectedSlot {
-    let ctx = cursor_context::detect_cursor_context_tree_with_index(
-        tree, source.as_bytes(), point, analysis, module_index,
-    )
-    .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
-    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
+    let bytes = source.as_bytes();
+    let position = driver.cursor_positions().and_then(|doc| {
+        crate::build::cursor_positions::cursor_position(doc, &mut driver.make_parser(), source, tree, point)
+    });
+    let conventions = crate::model::conventions::conventions_of(&analysis.language);
+    let exports_nothing =
+        |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
+    let ctx = position
+        .map(|position| cursor_context::context_of_position(position, conventions))
+        // The list of a module nobody has a name for completes as any code.
+        .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
+        .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
+        .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
     slot_from_cursor_context(ctx, typed)
 }
 
 fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil, prefix, declaring } => {
-            (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
+        CursorContext::Variable { sigil, prefix, declaring, replaces } => {
+            (Slot::Variable { sigil, prefix, declaring, replaces }, DetectorArm::Variable)
         }
         CursorContext::Method { invocant_type, receiver } => (
             Slot::Member {
@@ -361,11 +394,14 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             if in_import_list {
                 (Slot::Import { module: module_name }, DetectorArm::ImportList)
             } else {
-                (Slot::ModulePath { prefix: module_prefix }, DetectorArm::UseModule)
+                (Slot::ModulePath { prefix: module_prefix, typed: String::new() }, DetectorArm::UseModule)
             }
         }
+        CursorContext::RuntimeWord(at) => (Slot::RuntimeWord(at), DetectorArm::RuntimeWord),
+        CursorContext::Class(at) => (Slot::Class(at), DetectorArm::Class),
+        CursorContext::Jump { labels } => (Slot::Jump { labels }, DetectorArm::Jump),
         CursorContext::QualifiedPath { package } => {
-            (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
+            (Slot::ModulePath { prefix: package, typed: typed.to_string() }, DetectorArm::QualifiedPath)
         }
         CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };

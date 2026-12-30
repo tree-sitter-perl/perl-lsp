@@ -184,6 +184,9 @@ for my $n (40, 320) {
     # What `ref` gives is another value at each test.
     emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
         . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));
+    # Each line returns for a reference, so holds over all the lines after it.
+    emit("SaidRefs$n", "sub refs { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m;\n" }) . "    return 0 }\n"
+        . "sub refs_of { my \$r = refs({}); return \$r->{x} }\n");
 }
 
 # One list or one chain N long, of each kind a language has: which of its
@@ -280,6 +283,22 @@ for my $n (16, 128) {
     for my $i (0 .. $n - 1) {
         open my $fh, '>', "$lib/OnePackage$n/m$i.pm" or die $!;
         print $fh "package main;\n", (map { "sub m${i}_$_ { m@{[($i + 1) % $n]}_$_() }\n" } 1 .. 10), "1;\n";
+    }
+}
+
+# One condition of N tests: of N variables, of one again and again, of one for
+# N classes, and of N fields of one object. A test holds over all of the condition past it, so
+# saying so once per later test holds N times N.
+for my $n (100, 800) {
+    my $tests = sub { my ($join, $test) = @_; join $join, map { $test->($_) } 1 .. $n };
+    my $vars = join ', ', map { "v$_" } 1 .. $n;
+    my %php = (vars => sub { "\$v$_[0] instanceof A" }, same => sub { '$x instanceof A' }, classes => sub { "\$x instanceof C$_[0]" }, fields => sub { "\$x->f$_[0] instanceof A" });
+    my %python = (vars => sub { "isinstance(v$_[0], A)" }, same => sub { 'isinstance(x, A)' }, classes => sub { "isinstance(x, C$_[0])" }, fields => sub { "isinstance(x.f$_[0], A)" });
+    for my $kind (sort keys %php) {
+        emit_as("LongAnd\u${kind}Php$n.php", "<?php\nclass A {}\nfunction all(\$x, " . ($vars =~ s/v/\$v/gr) . ") {\n    if ("
+            . $tests->(' && ', $php{$kind}) . ") { return 1; }\n    if (" . $tests->(' || ', sub { '!(' . $php{$kind}->(@_) . ')' }) . ") { return 2; }\n    return 3;\n}\n");
+        emit_as("LongAnd\u${kind}Py$n.py", "class A:\n    pass\ndef every(x, $vars):\n    if "
+            . $tests->(' and ', $python{$kind}) . ":\n        return 1\n    if " . $tests->(' or ', sub { 'not ' . $python{$kind}->(@_) }) . ":\n        return 2\n    return 3\n");
     }
 }
 
@@ -385,4 +404,60 @@ for my $n (40, 160) {
         . join('', map { "    \$h->{k} = { a$_ => f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return f(\$_[0])->go }\n");
     emit("MethodKeys$n", "sub f {\n    my (\$self, \$h, \$c) = \@_;\n$given"
         . join('', map { "    \$h->{k} = { a$_ => \$self->f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return \$_[0]->f->go }\n");
+}
+
+# N pieces that each give every input of the checks something to look at
+# (`docs/adr/checks-declare-inputs.md`).
+for my $n (8, 32) {
+    my $body = "use strict;\nuse warnings;\nuse NotInstalled;\nsub go { return 1 }\nsub pairs { return (1, 2) }\n";
+    for my $i (1 .. $n) {
+        $body .= <<"PIECE" =~ s/__N__/Checks$n/gr;
+sub f$i {
+    my (\$id, \$given) = \@_;
+    my \$x = \$id ? __N__->new : undef;
+    \$x->go;
+    my \$y = __N__->new;
+    \$y->go if defined \$h;
+    \$y->isa('__N__s');
+    my \$h = { a => 1 };
+    \$h->{b};
+    \$y->go(a => pairs(), b => 1);
+    \$given->enqueue('job');
+    \$undeclared$i = brought$i();
+    wants$i(\$y, \$h);
+}
+sub wants$i { my (\$o, \$l) = \@_; return \$l->[0] + \$o->go }
+sub twice$i { return 1 }
+sub twice$i { return 2 }
+PIECE
+    }
+    for my $i (1 .. $n) {
+        $body .= <<"PIECE";
+package Parent$i;
+sub new { return bless {}, shift }
+sub run { my (\$self) = \@_; return \$self->make->go }
+sub make { return Parent$i->new }
+sub go { return 1 }
+sub blessed { return 1 }
+package Child$i;
+our \@ISA = ('Parent$i');
+use Scalar::Util qw(blessed);
+sub make { return undef }
+package Role$i;
+use Role::Tiny;
+requires 'need';
+package Taker$i;
+use Role::Tiny::With;
+with 'Role$i';
+PIECE
+    }
+    emit("Checks$n", $body);
+}
+
+# The same for the inputs of the C++ and the PHP checks.
+for my $n (16, 64) {
+    emit_as("ChecksCpp$n.cpp", "struct W { int v; void use(); };\nvoid sink(W);\n"
+        . join('', map { "void f$_(W* p, W** q) {\n    W x;\n    p.use();\n    q->use();\n    sink(std::move(x));\n    x.use();\n}\n" } 1 .. $n));
+    emit_as("ChecksPhp$n.php", "<?php\nnamespace App;\n"
+        . join('', map { "class Point$_ { public readonly int \$x; }\nfunction f$_(Point$_ \$p, \\Other\\Point$_ \$q) { \$p->x = 1; \$q->go(); }\n" } 1 .. $n));
 }

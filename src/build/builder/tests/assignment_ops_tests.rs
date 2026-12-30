@@ -61,15 +61,21 @@ fn an_assignment_is_worth_the_value_it_stores() {
         ("/=", InferredType::Numeric),
         ("%=", InferredType::Numeric),
         ("**=", InferredType::Numeric),
-        ("|=", InferredType::Numeric),
-        ("&=", InferredType::Numeric),
-        ("^=", InferredType::Numeric),
         ("<<=", InferredType::Numeric),
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
         assert_eq!(returns(&body), Some(want), "{body}");
     }
+    // Neither side is a number: Perl works on the characters.
+    for op in ["|=", "&=", "^="] {
+        let body = format!("return cache->{{k}} {op} Bar->new;");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
+    }
+}
+
+fn number_or_text() -> InferredType {
+    InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
 }
 
 #[test]
@@ -85,10 +91,10 @@ fn a_compound_operator_types_its_target_by_its_result() {
     ] {
         assert_eq!(returns(body), Some(want), "{body}");
     }
-    // Two strings are a per-character string op, which nothing types.
+    // Two strings give a string, or a number under `use feature 'bitwise'`.
     for op in ["|=", "&=", "^="] {
         let body = format!(r#"my $s = "a"; $s {op} "b"; return $s"#);
-        assert_eq!(returns(&body), Some(InferredType::Unknown), "{body}");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
     }
     assert_eq!(class(returns("my $s; $s ||= Baz->new; return $s")).as_deref(), Some("Baz"));
     assert_eq!(class(returns("my $s = Bar->new; $s &&= Baz->new; return $s")).as_deref(), Some("Baz"));
@@ -248,7 +254,11 @@ sub c { my $x = maybe(1) || return; $x }\n\
     let fa = build_fa(src);
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None);
     let bar = || Some(InferredType::ClassName(ObjectOf::exactly("Bar")));
-    assert!(!ret("a").is_some_and(|t| t.is_undef()), "{:?}", ret("a"));
+    // `a` only ever leaves through `return ()`, which a scalar call reads as
+    // undef; `$x` itself never holds it.
+    assert_eq!(ret("a"), Some(InferredType::Undef));
+    let x = fa.inferred_type_via_bag("$x", tree_sitter::Point::new(4, src.lines().nth(4).unwrap().rfind("$x").unwrap()));
+    assert!(!x.as_ref().is_some_and(|t| t.is_undef()), "{x:?}");
     assert_eq!(ret("b"), bar());
     // `c` also returns from the bare `return`.
     assert_eq!(ret("c"), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))));

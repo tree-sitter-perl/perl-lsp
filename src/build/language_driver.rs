@@ -44,7 +44,9 @@ pub struct DriverCaps {
     /// analysis-native renderer: POD docs, sigil semantics). Off = hover is
     /// the CandidateSet's language-agnostic projection (`pack_hover`).
     pub hover_info: bool,
-    /// The signatureHelp verb is served (the cursor-context handler).
+    /// The signatureHelp verb is served: for a pack, where its document says
+    /// which argument is passed by name (`@arity.label`), since one read by
+    /// place alone lights the wrong parameter.
     pub signature_help: bool,
     /// The selectionRange verb is served (the tree-shape handler).
     pub selection_range: bool,
@@ -145,6 +147,12 @@ pub trait LanguageDriver: Send + Sync {
     fn lang_pack(&self) -> Option<crate::build::query_extract::LangPack> {
         None
     }
+    /// Whether a file at `path`, which has one of `extensions`, is this
+    /// language's. False only of an ending languages share, where the file
+    /// says it is another's.
+    fn reads(&self, _path: &Path) -> bool {
+        true
+    }
     /// Fingerprint of the EXTERNAL inputs this driver's analyses depend on
     /// beyond the source files themselves (C++: the probed toolchain — its
     /// system include roots decide what a gather reaches). The persist tier
@@ -161,6 +169,12 @@ pub trait LanguageDriver: Send + Sync {
     /// tokens name which documented construct, and where it is documented
     /// (`build::syntax_docs`). `None` = no keyword hover.
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
+        None
+    }
+    /// The document completion finds the positions with that only a word of
+    /// the language's own fits, compiled once per process
+    /// (`build::cursor_positions`). `None` = the language marks none.
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
         None
     }
     fn module_marker(&self) -> Option<&'static str> {
@@ -255,7 +269,18 @@ impl LanguageDriver for PerlDriver {
         crate::model::conventions::PERL_LANGUAGE
     }
     fn extensions(&self) -> &[&'static str] {
-        &["pm", "pl", "t"]
+        &["pm", "pl", "t", "cgi"]
+    }
+    /// Any language writes a `.cgi` file, and its `#!` line, by which the web
+    /// server runs it, says which.
+    fn reads(&self, path: &Path) -> bool {
+        use crate::build::source_files::{opening, Opening};
+        path.extension().is_none_or(|e| e != "cgi")
+            || match opening(path) {
+                Opening::RunBy(line) => line.contains("perl"),
+                Opening::Text => true,
+                Opening::Binary => false,
+            }
     }
     fn make_parser(&self) -> tree_sitter::Parser {
         crate::build::builder::create_parser()
@@ -303,6 +328,9 @@ impl LanguageDriver for PerlDriver {
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         perl_syntax_docs().as_ref().ok()
     }
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
+        perl_cursor_positions().as_ref().ok()
+    }
 }
 
 /// Perl's keyword-hover documents, compiled on the first ask.
@@ -314,6 +342,18 @@ pub(crate) fn perl_syntax_docs() -> &'static Result<crate::build::syntax_docs::S
             include_str!("../../queries/perl/syntax-docs.scm"),
             include_str!("../../queries/perl/syntax-docs.json"),
             crate::build::core_pods::syntax_section,
+        )
+    })
+}
+
+/// Perl's cursor positions, compiled on the first ask.
+pub(crate) fn perl_cursor_positions() -> &'static Result<crate::build::cursor_positions::CursorPositions, String> {
+    static POSITIONS: std::sync::OnceLock<Result<crate::build::cursor_positions::CursorPositions, String>> =
+        std::sync::OnceLock::new();
+    POSITIONS.get_or_init(|| {
+        crate::build::cursor_positions::CursorPositions::compile(
+            &ts_parser_perl::LANGUAGE.into(),
+            include_str!("../../queries/perl/cursor-positions.scm"),
         )
     })
 }
@@ -479,6 +519,7 @@ impl LanguageDriver for PackDriver {
             // a cached-only open is already full quality, nothing to heal.
             context_gather: self.gather_macros.is_some() || self.include_closure.is_some(),
             pack_invalidation: true,
+            signature_help: LanguageRegistry::states_labels(self.id()),
             entrypoint_symbols: pack.entrypoint_symbols,
             ..Default::default()
         }
@@ -1429,7 +1470,7 @@ fn remap_spans(
         | WitnessAttachment::Symbol(_)
         | WitnessAttachment::HeldSub(_)
         | WitnessAttachment::HashKey { .. }
-        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
+        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns | crate::model::witnesses::MemberAspect::Beneath(_), .. }
         | WitnessAttachment::SymbolReturnArm(_)
         | WitnessAttachment::TypeName(_)
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
@@ -1817,8 +1858,9 @@ impl LanguageRegistry {
     }
 
     /// May `driver` analyze `path`? Refused only when ANOTHER compiled driver
-    /// claims it — an unclaimed path (an extensionless script, a `.def`
-    /// handed over by the client) is the driver's to try. A refused file
+    /// claims it, or the file says it is not this one's (`reads`) — an
+    /// unclaimed path (an extensionless script, a `.def` handed over by the
+    /// client) is the driver's to try. A refused file
     /// answers nothing rather than being read in the wrong language.
     pub fn admits(driver: &dyn LanguageDriver, path: &Path) -> Result<(), String> {
         match Self::compiled().for_path(path) {
@@ -1829,6 +1871,7 @@ impl LanguageRegistry {
                 Self::display_name(driver.id()),
                 owner.id(),
             )),
+            None if !driver.reads(path) => Err(format!("{} says another language runs it, not {}", path.display(), Self::display_name(driver.id()))),
             _ => Ok(()),
         }
     }
@@ -1842,7 +1885,7 @@ impl LanguageRegistry {
             }
         }
         let ext = path.extension()?.to_str()?;
-        self.drivers.iter().find(|d| d.extensions().contains(&ext)).map(|d| d.as_ref())
+        self.drivers.iter().find(|d| d.extensions().contains(&ext) && d.reads(path)).map(|d| d.as_ref())
     }
 
     pub fn for_id(&self, id: &str) -> Option<&dyn LanguageDriver> {
@@ -1922,6 +1965,13 @@ impl LanguageRegistry {
     pub fn has_preprocessor_macros(id: &str) -> bool {
         use crate::build::query_extract::{Capture, DefCap, DefPart};
         Self::document_mints(id, Capture::Def { kind: DefCap::Macro, part: DefPart::Node })
+    }
+
+    /// Whether `id`'s document says which call arguments are passed by name.
+    #[cfg(feature = "pack-langs")]
+    fn states_labels(id: &str) -> bool {
+        use crate::build::query_extract::{ArityCap, Capture};
+        Self::document_mints(id, Capture::Arity(ArityCap::Label))
     }
 
     /// Does `id`'s query document mint `capture`? A capability the document

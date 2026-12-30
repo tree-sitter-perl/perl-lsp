@@ -421,8 +421,20 @@ impl ModuleIndex {
         self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
     }
 
+    fn load_graph(&self) -> Arc<load_graph::LoadGraph> {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots())
+    }
+
     pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
         load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
+    }
+}
+
+impl ModuleIndex {
+    /// The held files at `paths`, in that order.
+    fn files_at(&self, paths: Vec<std::path::PathBuf>) -> Vec<Arc<CachedModule>> {
+        let held = |path| self.core.all_files.get(&crate::util::canonical_path::CanonicalPath::from_stored(path)).map(|f| f.clone());
+        paths.into_iter().filter_map(held).collect()
     }
 }
 
@@ -434,8 +446,6 @@ impl CrossFileLookup for ModuleIndex {
         visible_declarers,
         by_program,
         visible_def_candidates_widening,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
         parents_cached,
         is_scoped,
         include_scope,
@@ -455,6 +465,18 @@ impl CrossFileLookup for ModuleIndex {
 
     fn callable_never_completes(&self, name: &str) -> bool {
         self.core.edges.callable_never_completes(name)
+    }
+
+    fn callable_declared(&self, name: &str) -> bool {
+        self.core.edges.declared(name)
+    }
+
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.load_graph().always_runs_one_of(asker, files)
+    }
+
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.load_graph().programs_of(asker)
     }
 
     fn member_ends(&self, class: &str, name: &str) -> crate::model::file_analysis::MemberEnds {
@@ -682,11 +704,11 @@ impl CrossFileLookup for ModuleIndex {
         stamp: u64,
         key: &crate::model::witnesses::solver::stored::StoredKey,
     ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
-        self.stored_rows_for()?.get(path, key, stamp)
+        self.stored_rows().get(path, key, stamp)
     }
 
     fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
-        self.stored_rows_for().is_some_and(|rows| rows.reserve(path, key, stamp))
+        self.stored_rows().reserve(path, key, stamp)
     }
 
     fn record_stored_row(
@@ -696,9 +718,7 @@ impl CrossFileLookup for ModuleIndex {
         key: &crate::model::witnesses::solver::stored::StoredKey,
         row: crate::model::witnesses::solver::stored::StoredRow,
     ) {
-        if let Some(rows) = self.stored_rows_for() {
-            rows.record(path, key, stamp, row);
-        }
+        self.stored_rows().record(path, key, stamp, row);
     }
 
 
@@ -742,14 +762,6 @@ impl CrossFileLookup for ModuleIndex {
         self.find_exporters(func_name)
     }
 
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.defining_module_cached(entry, name)
-    }
-
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.module_declaring_method_in_package(name, class)
-    }
-
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {
         self.for_each_cached(f)
     }
@@ -765,14 +777,15 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
-        let mut out = Vec::new();
-        for path in self.core.edges.declaring(package, name) {
-            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
-            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
-                out.push(file);
-            }
-        }
-        out
+        self.files_at(self.core.edges.declaring(package, name))
+    }
+
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.files_at(self.core.edges.declaring_bodiless(package, name))
+    }
+
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.core.looked_for_in_vain(module)
     }
 
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
@@ -831,11 +844,8 @@ impl CrossFileLookup for ModuleIndex {
                 // load meant than a file that only opens the package.
                 rest.into_iter().partition(|c| c.loads_as(name))
             }
-            // No workspace candidates: fall back to the name-slot winner.
-            // The @INC tier lands here — single-provider by CURRENT
-            // construction (one resolve per name), not by Perl semantics:
-            // @INC is per-entrypoint, so the honest shape there is the same
-            // candidate relation scoped by the asker's @INC.
+            // No candidate held: what the name slot answers, the ask above
+            // included, is all there is.
             _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
@@ -871,14 +881,6 @@ impl CrossFileLookup for ModuleIndex {
         for file in &files {
             f(file);
         }
-    }
-
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.for_each_reexport_module(start, visit)
     }
 
     fn for_each_entity_bridged_to(
@@ -1074,14 +1076,5 @@ mod member_prefilter_tests {
             !member_prefilter_may_declare(Some(Some(false))),
             "covered and provably absent: the one skip"
         );
-    }
-}
-
-impl ModuleIndex {
-    /// The row lane. Every tier keeps rows: a row is stamped with its
-    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
-    /// to the file moves.
-    fn stored_rows_for(&self) -> Option<std::sync::Arc<crate::index::stored_rows::StoredRows>> {
-        self.stored_rows_ref()
     }
 }

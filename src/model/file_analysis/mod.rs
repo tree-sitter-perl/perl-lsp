@@ -12,6 +12,8 @@ use tree_sitter::Point;
 
 mod cross_file;
 pub use cross_file::*;
+mod declared;
+pub use declared::*;
 mod use_map;
 pub use use_map::*;
 mod core_types;
@@ -43,17 +45,20 @@ mod solver_lower;
 mod solver_rules;
 pub use solver_rules::SOLVER_RULES;
 pub use solver_lower::{projection_step, write_hop as solver_write_hop};
+pub(crate) use solver_lower::use_needs;
 pub use crate::solver::value::lower::{opaque_text, printed_size, Const as SolverConst, Unlowered};
 pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
-pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, GoesBy, Naming, RecName, Recursion};
 pub use top::Top;
 pub use types::*;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;
 pub use dispatch::*;
+mod check_sites;
+pub use check_sites::*;
 mod imports;
 pub use imports::*;
 mod loads;
@@ -84,6 +89,8 @@ mod laid;
 pub use laid::Laid;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod sub_needs;
+pub use sub_needs::*;
 mod child_contracts;
 pub use child_contracts::*;
 mod enrichment;
@@ -299,6 +306,11 @@ pub struct FileAnalysis {
     /// other field.
     #[serde(default)]
     pub guard_sites: Vec<GuardSite>,
+    /// What each sub's body needs of its arguments, in source order
+    /// (`docs/adr/argument-needs.md`). Never stripped: a call in another file
+    /// is checked against it.
+    #[serde(default)]
+    pub sub_needs: Vec<SubNeeds>,
 
     /// Arrow-deref receivers for `$x->[i]` / `$x->()` — the forms with no
     /// typed ref. `deref_receiver_sites` merges these with the method-call /
@@ -359,6 +371,12 @@ pub struct FileAnalysis {
     /// it speaks for the evicted bag).
     #[serde(default)]
     pub unrowed_attachment_names: Vec<String>,
+    /// Whether code here writes a slot it does not name on what may be an
+    /// object (`$s->{$k} = …`, `%$s = ()`; `WitnessBag::touches`). No row can
+    /// say so, and a reader of an object asks it of every file whose code runs
+    /// on one: kept beside the bag, for when the bag is not.
+    #[serde(default)]
+    pub writes_unnamed_slots: bool,
 
     /// This analysis was produced from degraded inputs — a parse/extract
     /// failure, or a skipped cross-file macro gather (the on-open
@@ -519,15 +537,26 @@ impl FileAnalysis {
         self.packages.every().map(|(pkg, f)| (pkg, f.parents.as_slice()))
     }
 
-    /// Every identity this file names across files, first-named first: what
-    /// it imports, the parents it declares, and the classes and packages its
-    /// references name (`referenced_identities`). What a file asks the
-    /// dependency tier for; every lane it reads survives a strip.
+    /// Whether the package `name` is there with no further `use`: this file
+    /// declares it, names it on a `use` / `require` line or as a parent, or a
+    /// plugin load brings it. Loading is the program's, so which package said
+    /// so doesn't matter.
+    pub fn has_package_loaded(&self, name: &str) -> bool {
+        self.namespace_ranges.iter().any(|r| r.namespace == name)
+            || self.imports.iter().any(|i| i.module_name == name)
+            || self.package_parent_edges().any(|(_, parents)| parents.iter().any(|p| p == name))
+            || self.plugin_load_modules().any(|m| m == name)
+    }
+
     /// The modules this file's plugin loads name.
     pub fn plugin_load_modules(&self) -> impl Iterator<Item = &str> {
         self.plugin.loads.iter().map(|l| l.module.as_str()).filter(|m| !m.is_empty())
     }
 
+    /// Every identity this file names across files, first-named first: what
+    /// it imports, the parents it declares, and the classes and packages its
+    /// references name (`referenced_identities`). What a file asks the
+    /// dependency tier for; every lane it reads survives a strip.
     pub fn used_identities(&self) -> Vec<String> {
         let mut seen: HashSet<&str> = HashSet::new();
         let imports = self.imports.iter().map(|i| i.module_name.as_str());
@@ -693,6 +722,7 @@ pub struct FileAnalysisParts {
     pub witnesses: crate::model::witnesses::WitnessBag,
     pub provisional_dispatches: Vec<ProvisionalDispatch>,
     pub guard_sites: Vec<GuardSite>,
+    pub sub_needs: Vec<SubNeeds>,
     pub arrow_deref_sites: Vec<ArrowDerefSite>,
     pub attr_projections: AttrProjections,
     pub reassigned_vars: HashSet<SymbolId>,
@@ -972,6 +1002,9 @@ mod join_law_tests;
 #[cfg(test)]
 mod dispatch_tests;
 
+#[cfg(test)]
+#[path = "big_numbers_tests.rs"]
+mod big_numbers_tests;
 #[cfg(test)]
 #[path = "dbic_tests.rs"]
 mod dbic_tests;

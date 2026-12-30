@@ -14,10 +14,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::settings::Instrument;
+use super::tally;
 
 /// How often the open passes are looked at.
 const TICK: Duration = Duration::from_millis(50);
@@ -72,11 +74,19 @@ fn limit() -> Duration {
 struct Samples {
     looks: u32,
     elsewhere: HashMap<PathBuf, u32>,
+    /// The part of the work under way, where it names its parts.
+    parts: HashMap<&'static str, u32>,
+    /// What it asked most often. Not said of work that adds up: its
+    /// passes' largest are not the sum's largest.
+    calls: tally::Most,
 }
 
 impl Samples {
-    fn note(&mut self, own: &Path, at: &Path) {
+    fn note(&mut self, own: &Path, at: &Path, doing: Option<&'static str>) {
         self.looks += 1;
+        if let Some(part) = doing {
+            *self.parts.entry(part).or_default() += 1;
+        }
         if at == own {
             return;
         }
@@ -86,22 +96,44 @@ impl Samples {
         }
     }
 
+    /// The largest shares of the looks, as percentages.
+    fn shares<'s, K: Ord>(&self, of: &'s HashMap<K, u32>) -> Vec<(u32, &'s K)> {
+        let mut all: Vec<_> = of.iter().map(|(k, n)| (n * 100 / self.looks.max(1), k)).filter(|(share, _)| *share >= LEAST_SHARE).collect();
+        all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        all.truncate(NAMED);
+        all
+    }
+
     fn append(&mut self, more: Samples) {
         self.looks += more.looks;
         for (path, n) in more.elsewhere {
             *self.elsewhere.entry(path).or_default() += n;
         }
+        for (part, n) in more.parts {
+            *self.parts.entry(part).or_default() += n;
+        }
     }
 }
 
-/// `: 40% in a.pm, 12% in b.pm`, or nothing when the time was the file's own.
+/// `: 40% in a.pm, 12% in b.pm; 80% on input.derefs; 9 calls asked: …`,
+/// each part only when
+/// there is something to name.
 impl fmt::Display for Samples {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut files: Vec<(u32, &PathBuf)> =
-            self.elsewhere.iter().map(|(p, n)| (n * 100 / self.looks.max(1), p)).filter(|(share, _)| *share >= LEAST_SHARE).collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-        for (i, (share, path)) in files.iter().take(NAMED).enumerate() {
+        let files = self.shares(&self.elsewhere);
+        for (i, (share, path)) in files.iter().enumerate() {
             write!(f, "{}{share}% in {}", if i == 0 { ": " } else { ", " }, path.display())?;
+        }
+        for (i, (share, part)) in self.shares(&self.parts).iter().enumerate() {
+            let lead = match (i, files.is_empty()) {
+                (0, true) => ": ",
+                (0, false) => "; ",
+                _ => ", ",
+            };
+            write!(f, "{lead}{share}% on {part}")?;
+        }
+        if !self.calls.named.is_empty() {
+            write!(f, "; {}", self.calls)?;
         }
         Ok(())
     }
@@ -115,6 +147,38 @@ struct Open {
     samples: Samples,
     /// The other file a question of this pass is reading.
     asking: Option<PathBuf>,
+    /// The part of the work under way.
+    doing: Option<&'static str>,
+    /// Its thread's [`ASKED`], which the watcher sets.
+    asked: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The watcher wants to know where this thread is, and it has not said
+    /// (`answer`): what the thread looks at, so that no work takes a lock.
+    static ASKED: Arc<AtomicBool> = Arc::default();
+}
+
+/// Whether this thread was asked where it is and has not said.
+#[inline]
+pub fn asked() -> bool {
+    ASKED.with(|a| a.load(Ordering::Relaxed))
+}
+
+/// Print where this thread is. `None`: it can't say just now, and is still
+/// asked.
+pub fn answer(place: impl FnOnce(&Path) -> Option<Vec<String>>) {
+    let path = WORKER.with(|w| lock(w).0.last().map(|open| open.path.clone()));
+    let Some(lines) = path.as_ref().map_or(Some(Vec::new()), |path| place(path)) else { return };
+    ASKED.with(|a| a.store(false, Ordering::Relaxed));
+    if let Some(text) = path.and_then(|path| answered(&path, &lines)) {
+        eprintln!("{text}");
+    }
+}
+
+/// `lines` under the file they are about, as one text: threads print at once.
+fn answered(path: &Path, lines: &[String]) -> Option<String> {
+    (!lines.is_empty()).then(|| format!("[slow] {} is working out:\n  {}", path.display(), lines.join("\n  ")))
 }
 
 /// One thread's open passes, the innermost last.
@@ -126,15 +190,20 @@ impl Worker {
     fn look(&mut self, now: Instant) -> Vec<String> {
         let Some(last) = self.0.last() else { return Vec::new() };
         let at = last.asking.clone().unwrap_or_else(|| last.path.clone());
-        let mut lines = Vec::new();
+        let (mut lines, mut due) = (Vec::new(), false);
         for pass in &mut self.0 {
-            pass.samples.note(&pass.path, &at);
+            pass.samples.note(&pass.path, &at, pass.doing);
             let held = now.saturating_duration_since(pass.since);
             if held >= pass.warn_at {
                 lines.push(format!("[slow] {}s and still {} {}{}", held.as_secs(), pass.work, pass.path.display(), pass.samples));
                 // Doubling, so an hour on one file is a handful of lines.
                 pass.warn_at = held * 2;
+                due = true;
             }
+        }
+        // The thread itself knows where it is: it says so once it looks.
+        if let Some(last) = self.0.last().filter(|_| due) {
+            last.asked.store(true, Ordering::Relaxed);
         }
         lines
     }
@@ -190,7 +259,10 @@ fn watch() {
 
 /// A pass over one file, from here to drop.
 #[must_use]
-pub struct Pass(());
+pub struct Pass {
+    /// Ends after `drop` has read it.
+    _tally: tally::Counting,
+}
 
 /// `None` when the innermost open pass is over the same file: one clock runs,
 /// from the outer start.
@@ -207,6 +279,8 @@ pub fn pass(work: Work, path: &Path) -> Option<Pass> {
             warn_at: limit(),
             samples: Samples::default(),
             asking: None,
+            doing: None,
+            asked: ASKED.with(Arc::clone),
         });
         Some(())
     })?;
@@ -216,16 +290,21 @@ pub fn pass(work: Work, path: &Path) -> Option<Pass> {
     if *open == 1 {
         OPENED.notify_one();
     }
-    Some(Pass(()))
+    Some(Pass { _tally: tally::counting() })
 }
 
 impl Drop for Pass {
     fn drop(&mut self) {
         *lock(&OPEN) -= 1;
         let done = WORKER.with(|w| lock(w).0.pop());
-        if let Some(done) = done {
+        // Asked of the pass that ends here, not of the next one.
+        ASKED.with(|a| a.store(false, Ordering::Relaxed));
+        if let Some(mut done) = done {
             let took = done.since.elapsed();
             if took >= limit() || done.work.adds_up() {
+                if !done.work.adds_up() {
+                    done.samples.calls = tally::most(NAMED);
+                }
                 lock(slow()).add(done.work, done.path, took, done.samples);
             }
         }
@@ -246,6 +325,24 @@ impl Drop for Asking {
         WORKER.with(|w| {
             if let Some(open) = lock(w).0.last_mut() {
                 open.asking = outer;
+            }
+        });
+    }
+}
+
+/// The part of its work the pass open here is on, until drop.
+#[must_use]
+pub struct Doing(Option<&'static str>);
+
+pub fn doing(part: &'static str) -> Doing {
+    Doing(WORKER.with(|w| lock(w).0.last_mut().and_then(|open| open.doing.replace(part))))
+}
+
+impl Drop for Doing {
+    fn drop(&mut self) {
+        WORKER.with(|w| {
+            if let Some(open) = lock(w).0.last_mut() {
+                open.doing = self.0;
             }
         });
     }

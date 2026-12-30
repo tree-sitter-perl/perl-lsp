@@ -6,7 +6,7 @@
 
 use super::control::{join_arms, JoinArm, Landings};
 use super::{Binding, BranchJoin, JoinPlan, Place, Proofs, Span, Stored, Touches};
-use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
+use crate::model::witnesses::{Proves, Witness, WitnessAttachment, WitnessPayload, WitnessSource, JOIN_SOURCE};
 use std::collections::HashMap;
 use tree_sitter::Point;
 
@@ -56,9 +56,13 @@ impl<'p, 'v> Laid<'p, 'v> {
         if over.is_empty() && !join.role.names_ways() {
             return;
         }
+        // It states a type where every path that ran no arm is one whose test did.
+        let mut untaken = join.arms.iter().filter_map(|a| self.proofs.of(&a.untaken?.of, place)).peekable();
+        let states = untaken.peek().is_some() && untaken.all(|p| p.proof() == WitnessPayload::Proof(Proves::States));
+        let proof = WitnessPayload::Proof(if states { Proves::States } else { Proves::Narrows });
         for region in over {
             self.over(place, joined.clone(), region);
-            self.facts.push(fact(WitnessAttachment::Place(Box::new(place.clone())), WitnessPayload::Proof, region));
+            self.facts.push(fact(WitnessAttachment::Place(Box::new(place.clone())), proof.clone(), region));
         }
         self.arms(joined, place, None, &join.arms);
     }

@@ -63,11 +63,27 @@ So the files declaring a package come in two kinds (`Declarers`):
   member. A group's answer is the join of what each of its files says; a file
   that defines the member with a body nothing types leaves the answer open.
 
+**What an opener says is proof only where it is sure to run.** A test that
+writes `package cron; sub list_jobs { () }` stands in for the real `cron`, and
+the loop over `cron::list_jobs()` in the library it tests is not dead. An
+answer from openers is closed when every program the asking file runs in runs
+one of the files that hold the member (`always_runs_one_of`), and otherwise
+says what they say with `…` beside it. The same rule holds for how a call ends
+and for what a sub needs of its arguments (`surely_declared`). Hover, go to
+definition and completion show the opener's answer either way.
+
+The file asking is the one whose text holds the call (`BagContext::asked_in`),
+not the one a reader started from. So what a file's sub returns is one answer,
+whoever reads it, and a sweep over the project shares it. Which files a member
+is given by is another matter: a helper a framework hands to a class is there
+for every asker, and stays proof.
+
+An installed file is in no program, so it counts as sure on both sides.
+
 A package's own copies come before its openers. A helper several files bridge
 to a class (`$app->helper(pick => ...)`) is read the same way. How a call ends
 (`member_ends`) joins every file that declares the member, whichever program
-it is in: it can keep a line alive that this program never reaches, and never
-the reverse.
+it is in: it can keep a line alive that this program never reaches.
 
 In the languages that find a class by a table, each file declaring a name is a
 copy (`FileIdentity::loads_from`), so nothing there is joined.
@@ -75,8 +91,10 @@ copy (`FileIdentity::loads_from`), so nothing there is joined.
 ## Which file a path names
 
 A complete relative path is looked for beside the loader, then in the loader's
-`use lib` directories, the search roots, and the workspace root; a module name
-in the same places with the loader's own directory last. The first base that
+`use lib` directories, the search roots, and each directory above the loader,
+nearest first: `users/t/run.t` run from `users/` finds `./save.cgi` there. A
+module name is looked for in the `use lib` directories, the search roots, the
+workspace root, and beside the loader. The first base that
 has the file wins. When none has it, the program is started from a directory
 the source does not name, and every file whose path ends that way is taken: a
 missed edge is a page of false warnings, a spare one hides a warning. A path
@@ -130,6 +148,33 @@ stops there.
 
 A scanned file asks through its own scope (`callee_scope` in
 `resolve/collect.rs`), because its `main` and its joined packages are its own.
+
+## A symbol, not a file
+
+A package lives in any number of files and a file holds any number of
+packages, so neither says which symbol a name runs: `Two::Inner->make` is not
+the first `make` of Two.pm, and `Split->b_one` is not in the first file that
+opens `Split`. Whoever finds the symbol hands it on as a `Declared` (the file,
+and which of its symbols), and every reader reads that one: go to definition,
+hover, signature help, completion, a call's arguments.
+
+- `declaration_of(package, name)` is where a call lands: the package's own
+  declaration, one a module it re-exports has, or the one `declaring_package`
+  leads to.
+- `declared_in_package` asks one package, through the scope of the asker, so a
+  test that says `use lib 't/lib'` reads `t/lib/Dup.pm` and an app file reads
+  `lib/Dup.pm`. The files come from the (package, name) table, in memory: a
+  name nobody declares costs no file read, however many files the package has.
+- A name no file declares lands on the package, in every file that opens it.
+
+A sub a typeglob hands a name (`*DateTime::_ymd2rd = \&_ymd2rd`,
+`= __PACKAGE__->can('_ymd2rd')`) is that sub under a second name.
+`SymbolDetail::Sub` keeps which one (`installs`), and `FileAnalysis::body_of` reads it: its
+line, its parameters and its documentation are the name's.
+
+`get_cached(name)`, one file of a package, is the index's own. The readers left
+are counted, with why any file of the package will do, by
+`layering_tests::a_file_is_never_picked_by_its_package_name`.
 
 ## The C++ sibling
 

@@ -191,13 +191,10 @@ pub struct ModuleEdgeIndexes {
     /// cross-file half; member resolution never reads it.
     pub(super) specs: DashMap<String, ModuleBucket>,
     /// package → modules with a sub/method ATTRIBUTED to it
-    /// (`FileAnalysis::provided_packages`). Distinct from `names`, which is
-    /// keyed by the member's own name: the class-keyed question ("who
-    /// declares a method for class C") has no answer in a name-keyed index,
-    /// which is why `module_declaring_method_in_package` used to fetch every
-    /// module declaring a sub of that name — for `new`, most of a corpus.
-    /// Cross-package typeglob installs are the reason the key can differ
-    /// from the module's registration name.
+    /// (`FileAnalysis::provided_packages`): what the enrichment key of a
+    /// file that reads the package is made of. A cross-package typeglob
+    /// install is why the key can differ from the module's registration
+    /// name. Who declares one name of a package is `declaring`'s.
     pub(super) providers: DashMap<String, ModuleBucket>,
     /// header path → paths of the files whose directives resolve to it
     /// (inverse `IncludeDirective::target`): "who includes this header"
@@ -340,6 +337,10 @@ pub(crate) struct FileEdges {
     /// there), which are among the first package's `names`, and the variables
     /// declared for a whole package, which no edge map holds.
     fills: std::collections::BTreeMap<String, Vec<String>>,
+    /// The callables the file only declares (`sub NAME;`), by package. Kept
+    /// out of every edge map: those say what a file defines, and a
+    /// declaration answers only where no file does.
+    bodiless: std::collections::BTreeMap<String, Vec<String>>,
     /// The analysis content these were read from: a file fed under each of
     /// its packages is read once.
     content: Option<crate::model::file_analysis::Content>,
@@ -354,6 +355,9 @@ impl FileEdges {
         }
         for (p, names) in &self.fills {
             out.entry(p).or_default()[1] = names;
+        }
+        for (p, names) in &self.bodiless {
+            out.entry(p).or_default()[2] = names;
         }
         out
     }
@@ -572,15 +576,32 @@ impl ModuleEdgeIndexes {
         self.fill.note(path, &before, &now.shared());
     }
 
-    /// The files declaring `name`, a callable or a variable of the whole
+    /// The files defining `name`, a callable or a variable of the whole
     /// package, in `package`, in path order.
     pub(crate) fn declaring(&self, package: &str, name: &str) -> Vec<std::path::PathBuf> {
-        self.fill.declaring(package, name, |path, read| {
+        self.stating(super::package_fill::Stating::Defined, package, name)
+    }
+
+    /// The files that only declare the callable `name` in `package`
+    /// (`sub NAME;`), in path order.
+    pub(crate) fn declaring_bodiless(&self, package: &str, name: &str) -> Vec<std::path::PathBuf> {
+        self.stating(super::package_fill::Stating::Bodiless, package, name)
+    }
+
+    fn stating(&self, how: super::package_fill::Stating, package: &str, name: &str) -> Vec<std::path::PathBuf> {
+        use super::package_fill::Stating;
+        self.fill.stating(how, package, name, |path, read| {
             if let Some(rec) = self.name_records.get(path) {
                 let own = rec.by_package.get(package).map_or(&[][..], |own| &own.callables);
-                own.iter().chain(rec.fills.get(package).into_iter().flatten()).for_each(|name| read(name));
+                own.iter().chain(rec.fills.get(package).into_iter().flatten()).for_each(|name| read(Stating::Defined, name));
+                rec.bodiless.get(package).into_iter().flatten().for_each(|name| read(Stating::Bodiless, name));
             }
         })
+    }
+
+    /// Whether any file says `name`.
+    pub fn declared(&self, name: &str) -> bool {
+        self.names.contains_key(name)
     }
 
     /// Whether some module's callable named `name` never comes back.
@@ -676,8 +697,16 @@ impl ModuleEdgeIndexes {
         }
 
         let mut fills: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut bodiless: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let gated = analysis.gated_candidates();
         for sym in analysis.symbols().every().chain(&gated.symbols) {
+            if sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS) {
+                if analysis.definition_of_declaration(sym).is_none() {
+                    let package = sym.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+                    bodiless.entry(package.to_string()).or_default().push(sym.name.clone());
+                }
+                continue;
+            }
             let package = match sym.kind {
                 SymKind::Package | SymKind::Class => Some(sym.name.as_str()),
                 SymKind::Variable => {
@@ -736,12 +765,13 @@ impl ModuleEdgeIndexes {
                 own.ends.entry(name.clone()).or_default();
             }
         }
-        for names in fills.values_mut() {
+        for names in fills.values_mut().chain(bodiless.values_mut()) {
             names.sort_unstable();
             names.dedup();
         }
         FileEdges {
             fills,
+            bodiless,
             by_package: by_package.into_iter().map(|(p, own)| (p.to_string(), Arc::new(own))).collect(),
             content: analysis.content_generation(),
         }
@@ -896,6 +926,10 @@ pub struct Stale {
     /// The packages all of these fill: another file of one sees their names
     /// without naming anything.
     pub(super) packages: std::collections::HashSet<String>,
+    /// A copy other files read was replaced, whether or not what it shows
+    /// moved: what its subs need of their arguments may have
+    /// (`ModuleIndex::needs_moved`).
+    pub(super) saved: bool,
 }
 
 impl Stale {
@@ -903,9 +937,15 @@ impl Stale {
         self.changed.is_empty()
     }
 
+    /// Whether what subs need of their arguments may have moved.
+    pub fn may_move_needs(&self) -> bool {
+        self.saved
+    }
+
     pub fn extend(&mut self, more: Stale) {
         self.changed.extend(more.changed);
         self.dependents.extend(more.dependents);
         self.packages.extend(more.packages);
+        self.saved |= more.saved;
     }
 }

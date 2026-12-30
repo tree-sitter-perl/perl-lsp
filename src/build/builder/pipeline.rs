@@ -518,10 +518,13 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
+        unread_installs: Vec::new(),
+        glob_copies: Vec::new(),
         glob_installs: Default::default(),
         taken_subs: Default::default(),
         name_histories: Default::default(),
         declarations_settled: false,
+        forward_declarations: Vec::new(),
         accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
@@ -605,13 +608,20 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         role_maker_modules: std::collections::HashSet::new(),
         framework_mode_modules: std::collections::HashMap::new(),
         framework_bases: std::collections::HashMap::new(),
+        composed_roles: std::collections::HashMap::new(),
         ctor_key_options: std::collections::HashMap::new(),
+        fill_options: std::collections::HashMap::new(),
+        constructor_runners: std::collections::HashMap::new(),
+        modified_methods: std::collections::HashSet::new(),
+        declared_fills: Vec::new(),
+        param_fields: std::collections::HashMap::new(),
         extended_packages: std::collections::HashSet::new(),
         role_packages: std::collections::HashSet::new(),
         topic_group_spans: Vec::new(),
         topic_verb_calls: Vec::new(),
         route_bases: Vec::new(),
         plugin_diagnostics: Vec::new(),
+        check_sites: Vec::new(),
         topic_dsls,
         reassigning_refs: Vec::new(),
         key_writes: Vec::new(),
@@ -652,9 +662,12 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         value_writes: Default::default(),
         filled_undefs: Default::default(),
         guard_sites: Vec::new(),
+        reference_uses: Vec::new(),
+        sub_needs: Vec::new(),
         arrow_deref_sites: Vec::new(),
         anon_sub_symbols: std::collections::HashMap::new(),
-        modifier_invocant_pos: None,
+        wrappers: Default::default(),
+        wrapping_bodies: Vec::new(),
         expr_type_depth: 0,
         walk_stack: Vec::new(),
     };
@@ -676,7 +689,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         .filter_map(|m| match FrameworkMode::from_flavor(&m.flavor) {
             Some(mode) => Some((
                 m.module.clone(),
-                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone() },
+                FrameworkModeGrant { mode, imports: m.imports.clone(), base: m.base.clone(), inputs: m.inputs.clone(), ctor_key_option: m.ctor_key_option.clone(), fills: m.fills.clone() },
             )),
             None => {
                 log::error!(
@@ -728,6 +741,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // the synthesized symbols attach to the file scope, like every other
     // top-level sub.
     b.synthesize_autoloader_data_subs(tree);
+    b.bind_glob_copies();
 
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
@@ -747,6 +761,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // Before the invocants: an exported sub is called without one.
     b.fold_export_writes();
     b.bind_callback_contracts();
+    b.state_wrapping_bodies();
     b.guess_invocants();
     b.flag_receiver_symbols();
 
@@ -771,6 +786,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     b.lay_conditional_target_writes();
     b.lay_reference_writes();
     b.lay_call_argument_part_writes();
+    b.lay_string_edits();
     b.lay_untraced_writes();
     b.lay_element_alias_writes();
     bphase!("narrowing_cutoffs", b.apply_narrowing_cutoffs());
@@ -779,6 +795,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
     // member naming a local sub gets a FunctionCall ref back to it. Runs
@@ -796,14 +813,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     b.package_framework = b
         .framework_modes
         .iter()
-        .map(|(pkg, mode)| {
-            let ff = match mode {
-                FrameworkMode::Moo => crate::model::witnesses::FrameworkFact::Moo,
-                FrameworkMode::Moose => crate::model::witnesses::FrameworkFact::Moose,
-                FrameworkMode::MojoBase => crate::model::witnesses::FrameworkFact::MojoBase,
-            };
-            (pkg.clone(), ff)
-        })
+        .map(|(pkg, mode)| (pkg.clone(), mode.fact()))
         .collect();
 
     // Plugin `overrides()` manifests run first. They pin return
@@ -819,6 +829,9 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // (branch arms, arity gating) are already in `b.bag` — pushed
     // live during the walk.
     bphase!("populate_witness_bag", b.populate_witness_bag());
+    // Past the write surveys, since an argument written over is no longer the
+    // one the call passed, and past the typeglobs, which say what a name runs.
+    bphase!("sub_needs", b.mint_sub_needs());
     // From here the scopes and frameworks are settled, so the fold's queries
     // can share answers until the build returns.
     let _fold_memo = crate::model::witnesses::FoldMemoScope::enter();
@@ -860,6 +873,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
 
     // A registered callback's keys are its registration's.
     bphase!("adopt_registered_inputs", b.adopt_registered_inputs());
+
+    b.mint_forward_declarations();
 
     // Post-pass 5: fill in tail POD docs for subs that didn't get preceding doc
     bphase!("resolve_tail_pod_docs", b.resolve_tail_pod_docs());
@@ -931,6 +946,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
             namespaces: b.plugin_namespaces,
             loads: b.plugin_loads,
             diagnostics: b.plugin_diagnostics,
+            check_sites: b.check_sites,
             receiver_owners,
             gated_emissions: b.gated_emissions,
             rails: b.rails,
@@ -947,6 +963,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         witnesses: b.bag.with_code(b.plugin_code.analysed()),
         provisional_dispatches: b.provisional_dispatches,
         guard_sites: b.guard_sites,
+        sub_needs: b.sub_needs,
         arrow_deref_sites: b.arrow_deref_sites,
         attr_projections: b.attr_projections,
         reassigned_vars,
@@ -1148,6 +1165,16 @@ impl<'a> Builder<'a> {
                 },
             };
             let Some(source) = source else { continue };
+            // A source that is an install itself hands on what it was handed.
+            let body = match self.symbols[source.0 as usize].detail {
+                SymbolDetail::Sub { installs: Some(body), .. } => body,
+                _ => source,
+            };
+            self.symbols.edit(*alias, |s| {
+                if let SymbolDetail::Sub { installs, .. } = s.detail {
+                    *installs = (body != *alias).then_some(body);
+                }
+            });
             let span = self.symbols[alias.0 as usize].span;
             self.push_return_arm(*alias, span, WitnessPayload::Edge(WitnessAttachment::Symbol(source)), every);
             self.push_witness(Witness {
@@ -1213,24 +1240,44 @@ impl<'a> Builder<'a> {
     /// sub {…}` some call makes) runs whichever was given last, and when that
     /// was is not ours to order: a call reaches the callable that answers for
     /// the name, so each alternate is one more way out of it. An install that
-    /// states nothing leaves the answer open, never what the others say.
+    /// states nothing leaves the answer open, never what the others say, and
+    /// so does one given a value that is no sub when read.
     fn join_alternates(&mut self) {
-        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Callee, StatedType, WitnessAttachment, WitnessPayload};
         let every = super::ArmRuns::always();
+        for super::UnreadInstall { name: (package, name), value, assign } in std::mem::take(&mut self.unread_installs) {
+            let Some(held) = self.symbols.callables_in(&name, Some(&package)).next().map(|s| s.id) else { continue };
+            let gives = value.map_or_else(
+                || StatedType::unknown().into(),
+                |value| {
+                    self.emit_expr_witness(value);
+                    let held = WitnessAttachment::Expr(node_to_span(value));
+                    WitnessPayload::Invoke { callee: Callee::Runs(held), receiver: None, args: None, demand: None }
+                },
+            );
+            self.join_alternate(held, node_to_span(assign), gives);
+        }
         for (held, other) in self.symbols.alternates() {
             let arms = WitnessAttachment::SymbolReturnArm(held);
             if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {
-                self.push_return_arm(held, self.symbols[held.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+                self.push_return_arm(held, self.symbols[held.0 as usize].span, StatedType::unknown().into(), every);
             }
             let span = self.symbols[other.0 as usize].span;
-            self.push_return_arm(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)), every);
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::SymbolEffects(held),
-                source: WitnessSource::Builder("glob_install".into()),
-                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
-                span,
-            });
+            self.join_alternate(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)));
         }
+    }
+
+    /// `held` may be the sub installed at `span` instead, which gives `gives`
+    /// and may end any way.
+    fn join_alternate(&mut self, held: SymbolId, span: Span, gives: crate::model::witnesses::WitnessPayload) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        self.push_return_arm(held, span, gives, super::ArmRuns::always());
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::SymbolEffects(held),
+            source: WitnessSource::Builder("glob_install".into()),
+            payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+            span,
+        });
     }
 
     /// File every write through a value read out of storage on its slot's
@@ -1258,7 +1305,7 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
+                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), how: crate::model::witnesses::Lands::by_reference(w.replaces), weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {
@@ -1288,6 +1335,7 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &self.key_writes,
             &bindings,
+            crate::model::conventions::variable_form,
             false,
         );
         // A closed alias group's writes, laid on its other members weakly.
@@ -1305,6 +1353,7 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &laid,
             &laid_bindings,
+            crate::model::conventions::variable_form,
             true,
         );
 
@@ -1480,6 +1529,8 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
+                    prototype: None,
                 },
             );
             self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);

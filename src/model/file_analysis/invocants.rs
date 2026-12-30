@@ -71,7 +71,7 @@ impl FileAnalysis {
                     // Inheritance-aware resolution first, on each class the
                     // receiver may be; the first arm with a local anchor
                     // answers (the CandidateSet groups the arms cross-file).
-                    for cn in classes.iter() {
+                    for cn in classes.anywhere() {
                         if let Some(MethodResolution::Local { sym_id, .. }) =
                             self.resolve_method_in_ancestors(cn, method, module_index)
                         {
@@ -103,7 +103,7 @@ impl FileAnalysis {
                     // The value walk only, and no name-match fallback: an
                     // unpinned receiver is an honest miss for a field.
                     let field = r.unqualified_target_name(self.names());
-                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).iter().find_map(|cn| {
+                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).anywhere().find_map(|cn| {
                         match self.resolve_field_in_ancestors(cn, field, module_index) {
                             Some(MethodResolution::Local { sym_id, .. }) => Some((sym_id, true)),
                             _ => None,
@@ -167,7 +167,7 @@ impl FileAnalysis {
     pub fn column_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
         let table = self.classes_in_reach(module_index);
         let mut classes: Vec<String> = Vec::new();
-        for arm in t.receiver_arms() {
+        for arm in t.each_object() {
             let class = self.contained_in(arm, module_index).as_ref().unwrap_or(arm).dispatch_class(&table);
             classes.extend(class.filter(|c| !classes.contains(c)));
         }
@@ -192,7 +192,7 @@ impl FileAnalysis {
             let slot = [WriteKey::Hash(container.holds.clone())];
             let reads = crate::model::witnesses::Reads::Under(&slot);
             let Some(t) = self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, reads) else { continue };
-            for arm in t.receiver_arms() {
+            for arm in t.each_object() {
                 let keyed = arm.class_name().is_some_and(|class| on.iter().any(|c| self.class_isa(class, c, module_index)));
                 let class = keyed.then(|| self.contained_in(arm, module_index)).flatten().and_then(|held| held.dispatch_class(&table));
                 classes.extend(class.filter(|c| !classes.contains(c)));
@@ -308,6 +308,39 @@ impl FileAnalysis {
         match (policy, source) {
             (ReceiverPolicy::Stated, ReceiverSource::EnclosingClass) => ReceiverClasses::default(),
             _ => classes,
+        }
+    }
+
+    /// The classes of its receiver a member access may run in: of each value
+    /// the receiver may be, those that have the member, and all of its
+    /// classes where none does. An object that is several classes at once
+    /// runs a method of the one that has it, which says nothing of the rest.
+    pub fn classes_answering<'c>(&self, r: &Ref, classes: &'c ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> Vec<&'c str> {
+        let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
+        let has = |class: &&String| self.resolve_member_key_in_ancestors(class, r.member_key(self.names()), module_index, want).is_some();
+        let mut out: Vec<&str> = Vec::new();
+        for value in classes.each_value() {
+            let having: Vec<&String> = match value {
+                [_] => Vec::new(),
+                several => several.iter().filter(has).collect(),
+            };
+            let of = if having.is_empty() { value.iter().collect() } else { having };
+            for class in of {
+                if !out.contains(&class.as_str()) {
+                    out.push(class);
+                }
+            }
+        }
+        out
+    }
+
+    /// The one class a member access may run in ([`Self::classes_answering`]),
+    /// where it is one.
+    pub fn class_answering(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>, policy: ReceiverPolicy) -> Option<String> {
+        let classes = self.receiver_classes(r, module_index, policy);
+        match self.classes_answering(r, &classes, module_index).as_slice() {
+            [class] => Some(class.to_string()),
+            _ => None,
         }
     }
 
@@ -891,21 +924,28 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         let res = self.resolve_method_in_ancestors(class, name, module_index)?;
-        let MethodResolution::CrossFile { class: on_class, def_module: Some(module), .. } = res
-        else {
+        let MethodResolution::CrossFile { class: on_class, at: Some(at), .. } = res else {
             return None;
         };
-        // CrossFile{def_module: Some} covers typeglob installs too —
-        // bridge-classify by the providing module's own declaration. The
-        // provider may be a losing candidate of its own name slot — pick
-        // the candidate that defines the sub.
+        // An inherited method, a typeglob install and a rail's method are
+        // found the same way and are no bridges: the providing file says
+        // which it is. Its namespaces are never evicted, so a file with none
+        // on the class, as nearly every one is, is not read again.
         let idx = module_index?;
-        let cached = idx
-            .candidate_defining_sub_in_package(&module, &on_class, &name)
-            .or_else(|| idx.get_cached(&module, Acquire::Land))?;
-        let whole = idx.whole_present(&cached);
-        let is_bridge = whole.bridges_callable(&on_class, &name);
-        is_bridge.then_some(module)
+        if !at.module.analysis.namespaces_bridge_to(&on_class)
+            || !idx.symbols_present(&at.module).bridges_callable(&on_class, name)
+        {
+            return None;
+        }
+        let mut provider = None;
+        idx.for_each_entity_bridged_to_named(&on_class, name, &mut |module, cached, sym| {
+            if cached.path != at.module.path || sym.selection_span != at.span || sym.name != name {
+                return std::ops::ControlFlow::Continue(());
+            }
+            provider = Some(module.to_string());
+            std::ops::ControlFlow::Break(())
+        });
+        provider
     }
 
     /// Is `pkg` a role? Single source of the property — consumers ask
@@ -984,6 +1024,10 @@ impl FileAnalysis {
                 .map(|cached| cached.analysis.role_requires(c).to_vec())
         };
 
+        // Whether a file defines a name anywhere is asked again by every
+        // package that takes a role requiring it, and reads each marker of
+        // that name.
+        let mut anywhere: HashMap<(crate::util::canonical_path::CanonicalPath, String), bool> = HashMap::new();
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
         let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
@@ -1041,7 +1085,9 @@ impl FileAnalysis {
                                 if package_bound {
                                     whole.provides_method_in_package(&name, a)
                                 } else {
-                                    whole.provides_method_anywhere(&name)
+                                    *anywhere
+                                        .entry((c.path.clone(), name.clone()))
+                                        .or_insert_with(|| whole.provides_method_anywhere(&name))
                                 }
                             })
                         })
@@ -1053,14 +1099,9 @@ impl FileAnalysis {
                             // re-check the home module package-attributed
                             // and contract-excluded, or every requires
                             // satisfies itself.
-                            idx.module_declaring_method_in_package(&name, a)
-                                .is_some_and(|home| {
-                                    // The definer may be a losing candidate
-                                    // of its own name slot.
-                                    idx.visible_def_candidates(&home, Acquire::Land).iter().any(|c| {
-                                        idx.whole_present(c).provides_method_in_package(&name, a)
-                                    })
-                                }) || {
+                            idx.declaring_files(a, &name)
+                                .iter()
+                                .any(|c| idx.symbols_present(c).provides_method_in_package(&name, a)) || {
                                 let mut hit = false;
                                 idx.for_each_entity_bridged_to_named(a, &name, &mut |_m, _c, sym| {
                                     if matches!(sym.kind, SymKind::Sub | SymKind::Method)
@@ -1425,10 +1466,20 @@ impl FileAnalysis {
     /// `sym`'s parameters as a reader with no call in hand takes them: a
     /// guessed head is the invocant. A call binds a guessed head by what
     /// it passes (`ParamInfo::is_invocant`).
-    pub fn params_of<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
-        match &sym.detail {
+    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        match &self.body_of(sym).detail {
             SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
             _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// The parameters signature help shows for `sym`: those its own file
+    /// reads (`params_of`), else its prototype's slots.
+    pub fn signature_params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        let params = self.params_of(sym);
+        match sym.prototype() {
+            Some(proto) if params.is_empty() => std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto)),
+            _ => params,
         }
     }
 
@@ -1475,7 +1526,7 @@ fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
 impl ClassTable for crate::model::witnesses::BagContext<'_> {
     fn declares(&self, class: &str) -> bool {
         self.symbols.types_named(class).next().is_some()
-            || self.index.lookup().is_some_and(|mi| mi.get_cached(class, Acquire::Land).is_some())
+            || self.index.lookup().is_some_and(|mi| mi.holds_class(class, Acquire::Land))
     }
 
     /// This file's `specializes` edges, then the index's spec map. A

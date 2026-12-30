@@ -365,22 +365,45 @@ fn test_bless_into_ref_invocant_types_clone_return() {
 }
 
 #[test]
-fn test_forward_declaration_does_not_duplicate_symbol() {
-    // `sub foo;` is a forward declaration, not a definition: only the bodied
-    // `sub foo { ... }` should produce a symbol (no outline dup / goto-def shadow).
-    let fa = build_fa("package P;\nsub foo;\nsub foo { my ($self, $x) = @_; $x }\n");
-    let foos: Vec<_> = fa
-        .symbols()
-        .iter()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == "foo")
-        .collect();
-    assert_eq!(
-        foos.len(),
-        1,
-        "expected one `foo` symbol (the definition), got {:?}",
-        foos.iter().map(|s| s.span.start.row).collect::<Vec<_>>()
+fn bodiless_declaration_is_a_symbol_marked_bodiless() {
+    // `sub foo;` states that `P::foo` exists: a symbol, marked as having no
+    // body, beside the bodied `sub foo { ... }` it may precede. Which of the
+    // two a query lands on is resolution's call, not the build's.
+    let fa = build_fa(
+        "package P;\nsub foo;\nsub foo { my ($self, $x) = @_; $x }\nsub first(&@);\nsub pick :prototype($$);\nmethod m;\n",
     );
-    assert_eq!(foos[0].span.start.row, 2, "the symbol should be the bodied def on line 2");
+    let subs = |name: &str| -> Vec<(usize, bool)> {
+        let mut rows: Vec<_> = fa
+            .symbols()
+            .iter()
+            .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name == name)
+            .map(|s| (s.span.start.row, s.flags.contains(SymbolFlags::BODILESS)))
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(subs("foo"), vec![(1, true), (2, false)]);
+    assert_eq!(subs("first"), vec![(3, true)]);
+    assert_eq!(subs("m"), vec![(5, true)]);
+    let first = fa.symbols().iter().find(|s| s.name == "first").unwrap();
+    assert_eq!(first.package.as_deref(), Some("P"));
+    assert_eq!(first.prototype(), Some("&@"));
+    let pick = fa.symbols().iter().find(|s| s.name == "pick").unwrap();
+    assert_eq!(pick.prototype(), Some("$$"), "the attribute spelling is the same fact");
+    let m = fa.symbols().iter().find(|s| s.name == "m").unwrap();
+    assert_eq!(m.kind, SymKind::Method);
+}
+
+#[test]
+fn bodied_sub_keeps_its_prototype() {
+    let fa = build_fa(
+        "sub mymax(\\@) { my $r = shift; $r }\nsub plain { 1 }\nsub none :prototype() { 1 }\nsub bare :prototype { 1 }\n",
+    );
+    let proto = |name: &str| fa.symbols().iter().find(|s| s.name == name).and_then(|s| s.prototype().map(str::to_string));
+    assert_eq!(proto("mymax").as_deref(), Some("\\@"));
+    assert_eq!(proto("plain"), None);
+    assert_eq!(proto("none").as_deref(), Some(""), "`:prototype()` is the empty prototype");
+    assert_eq!(proto("bare"), None, "a bare `:prototype` states none");
 }
 
 #[test]
@@ -509,6 +532,34 @@ fn an_escape_reaches_what_the_value_holds() {
     let fa = build_fa("sub g { my %h = (inner => { k => 1 }); f(\\%h); my $k = $h{inner}{k}; return $k }\n");
     let k = fa.sub_return_type_at_arity("g", None).expect("typed");
     assert_eq!(format_type_shape(&k), "Numeric|…");
+}
+
+/// Opening what `%args` holds types the value `find` was called on, and that
+/// asks for `%host`, which `$args{host}` leads back to: the value typed is one
+/// still being solved. The answer is the hash with the key the test proved.
+#[test]
+fn an_escape_past_a_value_still_being_solved_is_answered() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        r"my (%host, %guest);
+sub scan {
+    foreach my $h (keys %host) {
+        foreach my $n (keys %{ $host{$h}->{nodes} }) { $guest{$n}->{conn} = $host{$h}->{conn}; }
+    }
+}
+sub show {
+    my %args = @_;
+    if (not defined $args{view}) { $args{view} = $guest{ $args{node} }->{conn}->find(name => $args{node}); }
+    if (not $args{view}->{config}) { return; }
+    my $view = $args{view};
+    foreach (@{ $view->layout->file }) {
+        if ($_->type eq 'config') { $_->name =~ /(x)/; my $c = $host{ $args{host} }->{map}->{$1}; last; }
+    }
+}
+",
+    );
+    let args = fa.inferred_type_via_bag("%args", Point::new(12, 80)).expect("typed");
+    assert_eq!(format_type_shape(&args), "{ node?: unknown, view: HashRef, … }");
 }
 
 /// A list in a hash's slot opens where it is handed on, whether the hash
@@ -782,6 +833,22 @@ fn deref_spellings_type_the_operand() {
     for v in ["$h1", "$h2", "$h3", "$h4"] {
         assert_eq!(at(v), Some(InferredType::HashRef), "{v}");
     }
+}
+
+/// The same through an arrow: whole, element, slice, `$#*` and call.
+#[test]
+fn arrow_deref_spellings_type_the_operand() {
+    let fa = build_fa(
+        "sub f {\nmy ($a1, $a2, $a3, $a4, $h1, $h2, $h3, $h4, $c1) = @_;\nprint $a1->[0], $a2->@[0, 1], $a3->%[1], $a4->$#*;\nprint $h1->{k}, $h2->@{qw(a b)}, $h3->%{a}, $h4->%*, $c1->&*;\nreturn;\n}\n",
+    );
+    let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(4, 0));
+    for v in ["$a1", "$a2", "$a3", "$a4"] {
+        assert_eq!(at(v), Some(InferredType::ArrayRef), "{v}");
+    }
+    for v in ["$h1", "$h2", "$h3", "$h4"] {
+        assert_eq!(at(v), Some(InferredType::HashRef), "{v}");
+    }
+    assert!(matches!(at("$c1"), Some(InferredType::CodeRef { .. })), "{:?}", at("$c1"));
 }
 
 /// A deref in a conditionally-run arm (postfix modifier, ternary branch,

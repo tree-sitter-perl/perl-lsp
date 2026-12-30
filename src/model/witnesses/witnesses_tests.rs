@@ -33,12 +33,12 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     bag.push(wvar(
         "$self",
         0,
-        WitnessPayload::InferredType(BagType(InferredType::FirstParam {
+        WitnessPayload::InferredType(BagType::of(InferredType::FirstParam {
             package: "Foo".into(),
         })),
     ));
     bag.push(wvar("$self", 0, WitnessPayload::Reset));
-    bag.push(wvar("$other", 0, WitnessPayload::InferredType(BagType(InferredType::Numeric))));
+    bag.push(wvar("$other", 0, WitnessPayload::InferredType(BagType::of(InferredType::Numeric))));
 
     let att = WitnessAttachment::Variable {
         name: "$self".into(),
@@ -56,7 +56,7 @@ fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
     let keys = (0..200).map(|i| (format!("a{i:03}"), Some(Held::new(InferredType::ArrayRef)))).collect();
     let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref };
-    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), true, &Unordered) else {
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered) else {
         panic!("the write was refused");
     };
     assert_eq!(keys.len(), 201);
@@ -78,7 +78,7 @@ fn a_computed_key_write_lands_on_each_of_many_keys() {
     };
     let base = shape((0..200).map(|i| (format!("a{i:03}"), InferredType::Numeric)).collect());
     let value = shape(vec![("name".into(), InferredType::String)]);
-    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::AnyKey], Some(&value), true, &Unordered) else {
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::AnyKey], Some(&value), crate::model::witnesses::Lands::by_reference(true), &Unordered) else {
         panic!("the write was refused");
     };
     let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
@@ -198,7 +198,7 @@ fn fluent_chain_get_to_resolves_via_edge_chase() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(get_sid),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::ClassName(
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ClassName(
             "Mojolicious::Routes::Route".into(),
         ))),
         span: span(0, 0, 0, 0),
@@ -269,7 +269,7 @@ fn edge_chase_resolves_transitively() {
     bag.push(Witness {
         attachment: b.clone(),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -295,7 +295,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("outer".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::HashRef)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::HashRef)),
         span: span(0, 0, 0, 0), // zero = outer / unconstrained
     });
     bag.push(Witness {
@@ -304,7 +304,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("narrowing".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::ArrayRef)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ArrayRef)),
         span: span(4, 0, 8, 0),
     });
 
@@ -342,7 +342,7 @@ fn wbranch(t: InferredType) -> Witness {
     Witness {
         attachment: WitnessAttachment::BranchArm(span(0, 0, 0, 0)),
         source: WitnessSource::Builder("branch_arm".into()),
-        payload: WitnessPayload::InferredType(BagType(t)),
+        payload: WitnessPayload::InferredType(BagType::of(t)),
         span: span(0, 0, 0, 0),
     }
 }
@@ -388,7 +388,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -397,7 +397,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -451,7 +451,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType::of(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -507,7 +507,7 @@ fn a_scalar_use_names_the_untyped_part() {
     assert_eq!(read(&bag, 0), ReducedValue::None, "before any use");
     assert_eq!(read(&bag, 2), open(InferredType::String));
     assert_eq!(read(&bag, 4), open(InferredType::Numeric), "the greater use names it");
-    bag.push(wvar("$n", 0, WitnessPayload::InferredType(BagType(InferredType::ClassName("Foo".into())))));
+    bag.push(wvar("$n", 0, WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Foo".into())))));
     assert_eq!(read(&bag, 4), ReducedValue::Type(InferredType::ClassName("Foo".into())), "a typed value stands");
 }
 
@@ -528,13 +528,13 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::HashRef)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::HashRef)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Plugin("test-plugin".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::ClassName("Baz".into()))),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Baz".into()))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -573,7 +573,7 @@ fn plugin_override_reducer_declines_builder_priority_witnesses() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(BagType(InferredType::String)),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -597,7 +597,7 @@ fn return_expr_concrete_resolves_directly() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType(InferredType::HashRef))),
+        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType::of(InferredType::HashRef))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
@@ -672,7 +672,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::READER, ReturnExpr::Concrete(BagType(InferredType::String))),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType::of(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -743,6 +743,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let scopes = Default::default();
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
@@ -771,12 +772,12 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
     let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
-    let foo_result = reg.query_rec(&bag, &foo_q, &mut state);
+    let foo_result = reg.query_rec(&bag, &foo_q, &mut state).filed();
 
     let bar_att = WitnessAttachment::returns_of("Bar", "m");
     let bar_q = ReducerQuery::new(&bar_att, Some(&ctx))
         .with_receiver(Some(InferredType::ClassName("Bar".into())));
-    let bar_result = reg.query_rec(&bag, &bar_q, &mut state);
+    let bar_result = reg.query_rec(&bag, &bar_q, &mut state).filed();
 
     assert_eq!(
         *foo_result,
@@ -925,8 +926,8 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
-    push(&mut bag, var("v"), WitnessPayload::InferredType(BagType(InferredType::Numeric)));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
+    push(&mut bag, var("v"), WitnessPayload::InferredType(BagType::of(InferredType::Numeric)));
     push(
         &mut bag,
         WitnessAttachment::holds_of("S", crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, "v"),
@@ -935,7 +936,7 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "v"),
-        WitnessPayload::InferredType(BagType(InferredType::String)),
+        WitnessPayload::InferredType(BagType::of(InferredType::String)),
     );
     push(
         &mut bag,
@@ -979,11 +980,11 @@ fn value_hop_on_a_method_only_name_answers_nothing() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "m"),
-        WitnessPayload::InferredType(BagType(InferredType::String)),
+        WitnessPayload::InferredType(BagType::of(InferredType::String)),
     );
     push(
         &mut bag,
@@ -1018,7 +1019,7 @@ fn callee_aliasing_position_one(bag: &mut WitnessBag, typed: bool) {
         push(
             bag,
             WitnessAttachment::Variable { name: "$output".into(), scope: body },
-            WitnessPayload::InferredType(BagType(InferredType::String)),
+            WitnessPayload::InferredType(BagType::of(InferredType::String)),
         );
     }
     push(
@@ -1051,7 +1052,7 @@ fn param_of_binds_the_argument_through_the_receiver_and_only_at_aliased_position
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$p"), WitnessPayload::InferredType(BagType(InferredType::ClassName("S".into()))));
+    push(&mut bag, var("$p"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
     for (name, index) in [("$cmd", 0u32), ("$out", 1u32)] {
         push(
             &mut bag,
@@ -1099,7 +1100,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$c"), WitnessPayload::InferredType(BagType(InferredType::ClassName("Child".into()))));
+    push(&mut bag, var("$c"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Child".into()))));
     push(
         &mut bag,
         var("$out"),
@@ -1133,6 +1134,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     ]);
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
@@ -1170,7 +1172,7 @@ fn an_element_of_a_mixed_sequence_is_any_of_its_values() {
     };
     let cat = InferredType::ClassName("Cat".into());
     let bird = InferredType::ClassName("Bird".into());
-    push(&mut bag, var("@pets"), WitnessPayload::InferredType(BagType(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values)))));
+    push(&mut bag, var("@pets"), WitnessPayload::InferredType(BagType::of(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values)))));
     push(&mut bag, var("$p"), WitnessPayload::Projected { base: var("@pets"), step: ProjectionStep::Element });
     let p = var("$p");
     let q = ReducerQuery::new(&p, None);

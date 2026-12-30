@@ -312,8 +312,7 @@ impl LanguageServer for Backend {
                 .collect();
         // The manifests the dependency map was read from: a moved one moves
         // the map (`note_map_input_changed`).
-        let mi = Arc::clone(&self.module_index);
-        let inputs = tokio::task::spawn_blocking(move || mi.dependency_map_inputs()).await.unwrap_or_default();
+        let inputs = self.module_index.read(|index| index.dependency_map_inputs()).await.unwrap_or_default();
         watchers.extend(inputs.into_iter().map(|p| FileSystemWatcher {
             glob_pattern: GlobPattern::String(p.to_string_lossy().into_owned()),
             kind: None,
@@ -421,29 +420,7 @@ impl LanguageServer for Backend {
                     .hub_enrichment
                 {
                     self.module_index.mark_doc_open(&path);
-                    // Record the buffer's surface NOW rather than waiting for
-                    // the debounced refresh. Until this lands the file
-                    // declares no dependencies, so a watcher-driven wave over
-                    // one of its providers finds no consumer edge and marks
-                    // nobody — a real window, 150 ms wide, that opens on every
-                    // didOpen. `Document::baseline_surface` is the value the
-                    // architecture already designates: build-time and
-                    // pre-enrichment, which keeps the record
-                    // enrichment-invariant exactly as the debounced write is.
-                    //
-                    // Through `DiagCtx::record_surface`, not a second
-                    // spelling: it owns the hub-language gate, the canonical
-                    // key and the record→verdict→dirty seam.
-                    //
-                    // The dirty set is acted on HERE, not left to the
-                    // scheduled refresh: this record consumes the transition,
-                    // so by the time the refresh runs the surface is already
-                    // recorded and its verdict is `Unchanged` with an empty
-                    // set. Dropping it strands the open-after-external-change
-                    // case it looks like it defers.
-                    if let Some(sd) = self.diag.record_surface(&uri) {
-                        self.diag.republish_dirty(sd.dirty);
-                    }
+                    self.diag.record_opened(uri.clone());
                 }
             }
         }
@@ -567,9 +544,12 @@ impl LanguageServer for Backend {
         // with unsaved contract changes, whoever enriched against it is
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
-            if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                self.diag.republish_dirty(sd.dirty);
-            }
+            let (dirtied, diag) = (self.module_index.doc_closed(&path), self.diag.clone());
+            tokio::spawn(async move {
+                if let Some(sd) = dirtied.await {
+                    diag.republish_dirty(sd.dirty);
+                }
+            });
         }
     }
 
@@ -1257,13 +1237,27 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        self.answer_open("signatureHelp", uri, |doc| {
-            // The verb is declared per language.
-            crate::build::language_driver::LanguageRegistry::caps(doc.language)
-                .signature_help
-                .then(|| symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
-                .flatten()
+        // Snapshot + drop the store guard; see `Document::analysis`.
+        let (analysis, tree, text, language, path, cursor) = match self.open_docs.get_open(uri) {
+            Some(doc) => (
+                Arc::clone(&doc.analysis),
+                doc.tree.clone(),
+                doc.text.clone(),
+                doc.language,
+                doc.canonical_path.clone(),
+                doc.cursor.clone(),
+            ),
+            None => return self.not_ready_or_null(uri),
+        };
+        // The verb is declared per language.
+        if !crate::build::language_driver::LanguageRegistry::caps(language).signature_help {
+            return Ok(None);
+        }
+        self.run_query(Question::about("signatureHelp", uri), WaitPolicy::Interactive, move |cx| {
+            let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, Some(&path));
+            symbols::signature_help(&analysis, &tree, &text, pos, &scoped, Some(&path), Some(&cursor))
         })
+        .await
     }
 
     async fn document_highlight(
@@ -1439,86 +1433,12 @@ impl LanguageServer for Backend {
         &self,
         params: WorkspaceSymbolParams,
     ) -> Result<Option<Vec<SymbolInformation>>> {
-        let query = params.query.to_lowercase();
+        let query = params.query;
         self.await_index_ready(WaitPolicy::Partial).await?;
-        // The resident sweeps read whole stores and the rows pass reads
-        // SQLite — the whole verb runs behind the blocking hop.
+        // The search reads whole stores and SQLite, so it runs behind the
+        // blocking hop.
         self.run_query(Question::of_the_workspace("workspace/symbol"), WaitPolicy::Partial, move |cx| {
-            let mut results = Vec::new();
-            // Paths a symbols-present resident copy already answered — the
-            // rows pass skips these (open docs and un-evicted copies are
-            // fresher than their persisted rows; evicted copies are
-            // rows-guaranteed).
-            let mut covered: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-
-            // Open docs first — the fresher text — then every index copy
-            // they don't shadow.
-            let mut open_paths: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-            let mut visit = |uri: Url,
-                             canon: &crate::util::canonical_path::CanonicalPath,
-                             analysis: &crate::model::file_analysis::FileAnalysis,
-                             gated: &[crate::model::file_analysis::Symbol]| {
-                if !analysis.symbols_are_evicted() {
-                    if let Ok(p) = uri.to_file_path() {
-                        // Claim the canonical spelling too: rows are keyed
-                        // canonical, and an open doc reached through a
-                        // symlinked root must shadow its own persisted rows.
-                        covered.insert(canon.to_path_buf());
-                        covered.insert(p);
-                    }
-                }
-                for sym in analysis.symbols().every().chain(gated) {
-                    if sym.name.to_lowercase().contains(&query) {
-                        if let Some(info) = symbols::symbol_to_workspace_info(sym, uri.clone()) {
-                            results.push(info);
-                        }
-                    }
-                }
-                // Plugin namespaces — match on both id and kind so users
-                // can find "the minion tasks in this workspace" via either
-                // "minion" or "tasks".
-                for ns in &analysis.plugin.namespaces {
-                    let hay = format!("{} {}", ns.id.to_lowercase(), ns.kind.to_lowercase());
-                    if hay.contains(&query) {
-                        results.push(symbols::plugin_namespace_to_workspace_info(ns, uri.clone()));
-                    }
-                }
-            };
-            cx.open_docs().for_each_open(|url, doc| {
-                if url.to_file_path().is_ok() {
-                    open_paths.insert(doc.canonical_path.to_path_buf());
-                }
-                visit(url.clone(), &doc.canonical_path, &doc.analysis, &[]);
-            });
-            cx.index().for_each_registered_file(&mut |cached| {
-                if open_paths.contains(cached.path.as_path()) {
-                    return;
-                }
-                let uri = Url::from_file_path(&cached.path).unwrap_or_else(|_| {
-                    Url::parse(&format!("file://{}", cached.path.display())).unwrap()
-                });
-                // The stored copy holds no gated content, and neither do
-                // its rows; the gates that fire now add theirs.
-                visit(uri, &cached.path, &cached.analysis, &cx.index().shown_gated_symbols(cached, &query));
-            });
-
-            // Rows pass: symbol-evicted copies (the served language's
-            // workspace, plus @INC for Perl) answer from the relational store — the resident sweep
-            // above saw empty vecs for them. Same containment test, same
-            // kind/visibility filters as `symbol_to_workspace_info`.
-            for hit in cx.sym_rows(&query) {
-                let path = std::path::PathBuf::from(&hit.path);
-                if covered.contains(&path) {
-                    continue;
-                }
-                if let Some(info) = symbols::sym_row_to_workspace_info(&hit) {
-                    results.push(info);
-                }
-            }
-
-            symbols::dedup_workspace_symbols(&mut results);
+            let results = symbols::workspace_symbols(cx.search_symbols(&query, symbols::workspace_search_visible));
             (!results.is_empty()).then_some(results)
         })
         .await
