@@ -114,7 +114,9 @@ A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
 past it. A `try` a module provides (Try::Tiny's, off its source; Error's, in
 `frameworks/try-blocks.rhai`) is such a callee, though the grammar reads it as Perl's own `try`
 statement: `::` before the word makes it a name, so `try { … } catch { … };`
-reads as `::try sub { … }, catch sub { … };`. Each block then has its own
+reads as `::try sub { … }, catch sub { … };`. What follows the block is its
+next argument wherever a term can start: `DlogS_trace { … } +{ a => 1 }` is two
+arguments, not a sum. Each block then has its own
 `@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
 the language's, module or not.
 

@@ -37,6 +37,11 @@ pub const PERL_CORE: &str = "CORE";
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
 
+/// `Exporter`'s own ways to export into a package an `import` picks: the sub
+/// takes the module whose lists to read, the method reads its invocant's.
+pub const EXPORTER_EXPORT: &str = "Exporter::export";
+pub const EXPORT_TO_LEVEL: &str = "export_to_level";
+
 /// How a call writes a named argument after its key: Perl's fat comma.
 pub const NAMED_ARG_WRITTEN: &str = " => ";
 

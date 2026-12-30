@@ -36,7 +36,7 @@ Once you've added one of them, install it by name:
 /plugin install perl-lsp@<marketplace>
 ```
 
-The server starts lazily — the first time you open a `.pl`, `.pm`, or `.t`
+The server starts lazily — the first time you open a `.pl`, `.pm`, `.t`, or `.cgi`
 file in a session — and speaks stdio. No flags, no configuration.
 
 ### Try it before it's published (local)

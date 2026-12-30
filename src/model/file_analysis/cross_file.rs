@@ -513,6 +513,12 @@ impl Declarers {
         let openers = self.openers.iter().enumerate().flat_map(|(g, files)| files.iter().map(move |f| (Some(g), f)));
         self.copies.iter().map(|f| (None, f)).chain(openers)
     }
+
+    /// Whether an answer can turn on which programs the asker runs in: some
+    /// file only opens the package.
+    pub fn turn_on_programs(&self) -> bool {
+        self.openers.iter().any(|group| !group.is_empty())
+    }
 }
 
 /// What the index answers a cross-file read. No method has a default: an
@@ -638,6 +644,14 @@ pub trait CrossFileLookup {
     /// `files` in the groups `Declarers::openers` holds: those that run with
     /// the asker, then the others. One group where no asker is known.
     fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>>;
+    /// Whether every program `asker` runs in runs one of `files`. Where one
+    /// doesn't, what `files` declare is a guess there: a test's stand-in for
+    /// a sub says nothing of the sub the rest of the project runs. True of a
+    /// file no program is known for, an installed one say.
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>]) -> bool;
+    /// The programs `asker` runs in, as one number: two files with the same
+    /// are told the same by `always_runs_one_of`.
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the
     /// same-leaf classes of other namespaces — the over-approximation dirty
@@ -1089,6 +1103,16 @@ macro_rules! lookup_defaults {
             vec![files]
         }
     };
+    (@one always_runs_one_of) => {
+        fn always_runs_one_of(&self, _asker: &std::path::Path, _files: &[std::sync::Arc<$crate::model::file_analysis::CachedModule>]) -> bool {
+            true
+        }
+    };
+    (@one programs_of) => {
+        fn programs_of(&self, _asker: &std::path::Path) -> Option<u64> {
+            None
+        }
+    };
     (@one visible_def_candidates_widening) => {
         fn visible_def_candidates_widening(
             &self,
@@ -1411,6 +1435,10 @@ pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, 
 /// in another; a package with a name of its own is one package everywhere.
 pub trait Program: Send + Sync {
     fn runs(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool;
+    /// Whether every program that runs this file runs one of `files`.
+    fn always_runs_one_of(&self, files: &[std::sync::Arc<CachedModule>]) -> bool;
+    /// The programs that run this file (`CrossFileLookup::programs_of`).
+    fn number(&self) -> Option<u64>;
     /// Whether a project file loads this one.
     fn is_loaded(&self) -> bool;
     /// Those of `files` tied to this one: a program runs both, or runs this
@@ -2140,6 +2168,19 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
                 vec![near, far]
             }
             _ => vec![files],
+        }
+    }
+    // The scope's own file runs in the program its text says now.
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>]) -> bool {
+        match &self.program {
+            Some(program) if self.self_path.as_deref() == Some(asker) => program.always_runs_one_of(files),
+            _ => self.inner.always_runs_one_of(asker, files),
+        }
+    }
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        match &self.program {
+            Some(program) if self.self_path.as_deref() == Some(asker) => program.number(),
+            _ => self.inner.programs_of(asker),
         }
     }
     fn bag_present(

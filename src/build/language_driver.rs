@@ -147,6 +147,12 @@ pub trait LanguageDriver: Send + Sync {
     fn lang_pack(&self) -> Option<crate::build::query_extract::LangPack> {
         None
     }
+    /// Whether a file at `path`, which has one of `extensions`, is this
+    /// language's. False only of an ending languages share, where the file
+    /// says it is another's.
+    fn reads(&self, _path: &Path) -> bool {
+        true
+    }
     /// Fingerprint of the EXTERNAL inputs this driver's analyses depend on
     /// beyond the source files themselves (C++: the probed toolchain — its
     /// system include roots decide what a gather reaches). The persist tier
@@ -257,7 +263,18 @@ impl LanguageDriver for PerlDriver {
         crate::model::conventions::PERL_LANGUAGE
     }
     fn extensions(&self) -> &[&'static str] {
-        &["pm", "pl", "t"]
+        &["pm", "pl", "t", "cgi"]
+    }
+    /// Any language writes a `.cgi` file, and its `#!` line, by which the web
+    /// server runs it, says which.
+    fn reads(&self, path: &Path) -> bool {
+        use crate::build::source_files::{opening, Opening};
+        path.extension().is_none_or(|e| e != "cgi")
+            || match opening(path) {
+                Opening::RunBy(line) => line.contains("perl"),
+                Opening::Text => true,
+                Opening::Binary => false,
+            }
     }
     fn make_parser(&self) -> tree_sitter::Parser {
         crate::build::builder::create_parser()
@@ -1820,8 +1837,9 @@ impl LanguageRegistry {
     }
 
     /// May `driver` analyze `path`? Refused only when ANOTHER compiled driver
-    /// claims it — an unclaimed path (an extensionless script, a `.def`
-    /// handed over by the client) is the driver's to try. A refused file
+    /// claims it, or the file says it is not this one's (`reads`) — an
+    /// unclaimed path (an extensionless script, a `.def` handed over by the
+    /// client) is the driver's to try. A refused file
     /// answers nothing rather than being read in the wrong language.
     pub fn admits(driver: &dyn LanguageDriver, path: &Path) -> Result<(), String> {
         match Self::compiled().for_path(path) {
@@ -1832,6 +1850,7 @@ impl LanguageRegistry {
                 Self::display_name(driver.id()),
                 owner.id(),
             )),
+            None if !driver.reads(path) => Err(format!("{} says another language runs it, not {}", path.display(), Self::display_name(driver.id()))),
             _ => Ok(()),
         }
     }
@@ -1845,7 +1864,7 @@ impl LanguageRegistry {
             }
         }
         let ext = path.extension()?.to_str()?;
-        self.drivers.iter().find(|d| d.extensions().contains(&ext)).map(|d| d.as_ref())
+        self.drivers.iter().find(|d| d.extensions().contains(&ext) && d.reads(path)).map(|d| d.as_ref())
     }
 
     pub fn for_id(&self, id: &str) -> Option<&dyn LanguageDriver> {

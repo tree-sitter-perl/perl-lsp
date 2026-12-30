@@ -2,14 +2,38 @@
 // `try_ok { … } 'name'`). Each runs its block once, before it returns, so
 // what the block writes holds past the call; the exception tools catch a
 // death in it and return.
+//
+// And the class a test is about: `use Test2::Tools::Target 'My::Class'` puts
+// it in the caller as `$CLASS` and `CLASS()`, or under the names given
+// (`pkg => 'My::Class'`). The bundles take the same after `-target`.
 
 fn id() { "test2" }
 
 fn api() { 2 }
 fn language() { "perl" }
 
-// Manifest hooks are global (consulted by name), so triggers are irrelevant.
-fn triggers() { [] }
+// `callback_contracts` is global (consulted by name); these are for `on_use`.
+fn triggers() {
+    ["Test2::Tools::Target", "Test2::V0", "Test2::V1", "Test2::Bundle::Extended"].map(|m| #{ UsesModule: m })
+}
+
+fn on_use(ctx) {
+    if ctx.negated { return []; }
+    let given = words(ctx.args);
+    let targets = [];
+    if ctx.module_name == "Test2::Tools::Target" {
+        if given.len() == 1 { targets.push("CLASS"); }
+        if given.len() > 1 {
+            for i in range(0, given.len(), 2) { targets.push(given[i]); }
+        }
+    } else if "-target" in given {
+        targets.push("CLASS");
+    }
+    if targets.len() == 0 { return []; }
+    let names = [];
+    for t in targets { names += [#{ local_name: "$" + t }, #{ local_name: t }]; }
+    [#{ Import: #{ module_name: "Test2::Tools::Target", imported_symbols: names, span: ctx.span } }]
+}
 
 // The block in argument 0 (argument 1 for `subtest`) runs once, during
 // the call. Compare's `filter_items` keeps its block for the comparison,
