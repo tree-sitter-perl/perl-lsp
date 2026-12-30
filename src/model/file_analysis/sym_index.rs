@@ -51,7 +51,7 @@ impl FileAnalysis {
     /// The callable this file defines with a body for `sym`, a bodiless
     /// declaration (`sub NAME;`), in the same package. `None` when `sym`
     /// is no declaration or nothing here defines it. The in-file half of
-    /// the declaration rule; `prefer_definitions` is the half across hits.
+    /// the declaration rule; `index::symbol_search` has the half across files.
     pub fn definition_of_declaration(&self, sym: &Symbol) -> Option<&Symbol> {
         if !sym.flags.contains(SymbolFlags::BODILESS) {
             return None;
@@ -230,24 +230,4 @@ impl FileAnalysis {
         self.symbols.named(key.name).filter(move |s| self.handler_answers(s, key, module_index))
     }
 
-}
-
-/// The declaration rule across a set of hits (`definition_of_declaration`
-/// is the in-file half). A bodiless declaration (`sub NAME;`) is dropped
-/// when another hit defines the same callable with a body, and kept when
-/// nothing does. `hits` pairs each hit with whether it is bodiless;
-/// `callable` names a callable hit by `(package, name)`, `None` for any
-/// other kind.
-pub fn prefer_definitions<T>(hits: &mut Vec<(T, bool)>, callable: impl Fn(&T) -> Option<(Option<&str>, &str)>) {
-    let defined: std::collections::HashSet<(Option<String>, String)> = hits
-        .iter()
-        .filter(|(_, bodiless)| !bodiless)
-        .filter_map(|(h, _)| callable(h).map(|(p, n)| (p.map(str::to_string), n.to_string())))
-        .collect();
-    if defined.is_empty() {
-        return;
-    }
-    hits.retain(|(h, bodiless)| {
-        !bodiless || callable(h).is_none_or(|(p, n)| !defined.contains(&(p.map(str::to_string), n.to_string())))
-    });
 }

@@ -984,7 +984,7 @@ fn slot_detection_dispatches_on_driver_caps_not_language_names() {
 }
 
 /// D4: the blocking decision rides the query API, not per-handler memory.
-/// Handlers reach set construction, the relational row search, and the
+/// Handlers reach set construction, the symbol search, and the
 /// rehydration readers only through `run_query`'s `QueryCx` (minted on the
 /// blocking pool) — the raw spellings appearing in the handler file mean a
 /// verb grew an inline I/O path on the reactor.
@@ -995,7 +995,7 @@ fn query_verbs_route_through_run_query() {
     let text = fs::read_to_string(&path).unwrap();
     let forbidden = [
         "index::resolve::resolve(", // set construction → QueryCx::set
-        ".sym_search(",             // relational rows → QueryCx::sym_rows
+        "symbol_search::search(",   // resident copies + rows → QueryCx::search_symbols
         ".whole_present(",          // rehydration reader → QueryCx lanes
     ];
     let mut violations = Vec::new();
@@ -2251,6 +2251,7 @@ fn query_paths_never_canonicalize() {
         ("index/module_index/lookup.rs", 5, "ref-row retrieval hands back the paths registration shredded the rows under; \
           the included-by and module-member edges and the package fill hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
+        ("index/symbol_search.rs", 1, "a stored row's file is the path registration shredded the row under"),
         ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
     drift.extend(allowlist_drift("CanonicalPath::from_stored", &seen, allow));

@@ -173,9 +173,13 @@ impl QueryCx<'_> {
         Some((analysis, key))
     }
 
-    /// workspace/symbol's relational pass (SQLite over the served language's rows).
-    pub(super) fn sym_rows(&self, query: &str) -> Vec<crate::index::module_cache::SymRowHit> {
-        self.module_index.sym_search(query)
+    /// workspace/symbol's hits, of those `wanted`.
+    pub(super) fn search_symbols(
+        &self,
+        query: &str,
+        wanted: impl Fn(&crate::index::symbol_search::SymbolHit) -> bool,
+    ) -> crate::index::symbol_search::SymbolSearch {
+        crate::index::symbol_search::search(query, &self.open_docs, self.module_index, wanted)
     }
 }
 
