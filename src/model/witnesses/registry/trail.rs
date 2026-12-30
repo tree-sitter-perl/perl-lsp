@@ -8,8 +8,10 @@
 
 use super::*;
 use crate::model::file_analysis::Binding;
+use crate::util::tally;
 use crate::util::where_now::{tells, Step, Tells, Told};
 use std::cell::RefCell;
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -48,8 +50,8 @@ enum What {
     Callable(SymbolId),
     /// or its class and name.
     Method(String, String),
-    /// A call, on the row it is written on.
-    Call,
+    /// A call, on the row it is written on, by its number in the tally.
+    Call(u64),
     Other,
 }
 
@@ -103,19 +105,44 @@ impl Trail {
         Within(self.open.clone())
     }
 
-    /// The callee of the call at `site` is looked up.
-    pub(super) fn calls(&self, bag: super::super::BagId, site: Point) -> Within {
+    /// The callee of the call at `site` is looked up on an object of `class`.
+    pub(super) fn calls(&self, bag: super::super::BagId, site: Point, callee: &Callee, class: Option<&str>) -> Within {
         // A call another file asks for stands nowhere in this one, and says
         // so with the start of the file.
         let row = (site != Point::new(0, 0)).then_some(site.row);
-        self.open.0.borrow_mut().asked.push(Asked { bag, what: What::Call, row });
+        self.open.0.borrow_mut().asked.push(Asked { bag, what: What::Call(asks(callee, class)), row });
         Within(self.open.clone())
     }
 }
 
+/// `callee` is asked on an object of `class`, whether or not an answer is at
+/// hand: asks answered from memory are what grows most in a slow run. Gives
+/// its number in the tally.
+pub(super) fn asks(callee: &Callee, class: Option<&str>) -> u64 {
+    let class = match callee {
+        Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver } => class,
+        Callee::Method { lookup: Lookup::Named(class), .. } | Callee::Construct { lookup: Lookup::Named(class) } => Some(class.as_str()),
+        // The class it finds is above the one it is written in.
+        Callee::Method { .. } | Callee::Construct { .. } => None,
+        Callee::Package { package, .. } | Callee::Bare { package, .. } => Some(package.as_str()),
+        Callee::Function { member_of, .. } => member_of.as_deref(),
+        Callee::Value(_) | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } => None,
+    };
+    let name = match callee {
+        Callee::Construct { .. } => "a constructor",
+        _ => callee.name().unwrap_or("a callable with no name"),
+    };
+    let key = crate::solver::FixedState.hash_one((name, class));
+    tally::count(key, || match class {
+        Some(class) => format!("{name} ({class})"),
+        None => name.to_string(),
+    });
+    key
+}
+
 impl Tells for Open {
     fn steps(&self) -> Option<Vec<Step>> {
-        Some(self.0.try_borrow().ok()?.steps())
+        Some(self.0.try_borrow().ok()?.steps(tally::times))
     }
 
     fn on_itself(&self) -> Option<Option<String>> {
@@ -124,7 +151,8 @@ impl Tells for Open {
 }
 
 impl Records {
-    fn steps(&self) -> Vec<Step> {
+    /// `times`: how often a call was asked, by its number in the tally.
+    fn steps(&self, times: impl Fn(u64) -> Option<u32>) -> Vec<Step> {
         let of = |bag, sid| self.declared.get(&(bag, sid)).and_then(Option::as_ref);
         // Which file a bag is of is on the symbols read in it.
         let file = |bag| self.declared.iter().find(|((b, _), d)| *b == bag && d.as_ref().is_some_and(|d| d.file.is_some())).and_then(|(_, d)| d.as_ref()?.file.clone());
@@ -146,9 +174,10 @@ impl Records {
                         callable = Some((name.clone(), Some(class)));
                     }
                 }
-                What::Call => {
+                What::Call(key) => {
+                    let often = times(*key).map(|n| format!(", asked {}", tally::so_often(n))).unwrap_or_default();
                     if let Some(called) = callable.take() {
-                        steps.push(Step { what: Some(format!("the call of {}", named(called))), row: a.row, file: file(a.bag) });
+                        steps.push(Step { what: Some(format!("the call of {}{often}", named(called))), row: a.row, file: file(a.bag) });
                     }
                 }
                 What::Variable(sid) => steps.push(Step { what: of(a.bag, *sid).map(|d| d.name.clone()), row: a.row, file: file(a.bag) }),

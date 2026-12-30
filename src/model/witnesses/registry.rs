@@ -3838,14 +3838,19 @@ impl QueryState {
         };
         let lives = |n: &u32| self.settled.contains_key(n) || eng::is_deferred(*n) || eng::is_aux(*n) || eng::frame_open(*n);
         match self.entries.get_mut(&asking) {
-            Some(Entry::Nothing) => return None,
+            Some(Entry::Nothing) => {
+                trail::asks(&call.callee, receiver.class_name());
+                return None;
+            }
             Some(Entry::Asked { name, met }) if eng::frame_open(*name) => {
                 crate::util::ghost_stats::count("entry.met");
+                trail::asks(&call.callee, receiver.class_name());
                 *met = true;
                 return Some(InferredType::pending(*name));
             }
             Some(Entry::Named(name)) if lives(name) => {
                 crate::util::ghost_stats::count("entry.met");
+                trail::asks(&call.callee, receiver.class_name());
                 let name = InferredType::pending(*name);
                 return self.settled_case(Some(name), q);
             }
@@ -3853,6 +3858,7 @@ impl QueryState {
             // on it goes by one name.
             Some(Entry::Answered(t)) if t.passes_named().iter().all(lives) => {
                 crate::util::ghost_stats::count("entry.met");
+                trail::asks(&call.callee, receiver.class_name());
                 let t = t.clone();
                 let answer = self.settled_case(Some(t), q)?;
                 let name = match &answer {
@@ -3937,7 +3943,10 @@ impl QueryState {
     fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> Option<InferredType> {
         let order = class_order(q);
         match self.round_taking_in(&outer, key, call, order) {
-            Some(TakenIn::By(name)) => return self.settled_case(Some(name), q),
+            Some(TakenIn::By(name)) => {
+                trail::asks(&call.callee, receiver.class_name());
+                return self.settled_case(Some(name), q);
+            }
             Some(TakenIn::Again(with)) => return reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), with, call.passes, call.demand),
             None => {}
         }
@@ -10382,7 +10391,7 @@ impl ReducerRegistry {
         arity: ArgCount,
         demand: super::reducers::Handed,
     ) -> Option<InferredType> {
-        let _call = state.trail.calls(bag.id(), site);
+        let _call = state.trail.calls(bag.id(), site, callee, recv.as_ref().and_then(|on| on.class_name()));
         self.dispatch_as(bag, q, state, site, callee, recv, None, arg_types, arity, demand)
     }
 
