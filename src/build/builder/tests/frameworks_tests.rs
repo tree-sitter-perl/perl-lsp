@@ -1823,6 +1823,16 @@ fn moo_extends_replaces_the_base() {
 }
 
 #[test]
+fn extends_replaces_the_parents_the_package_had() {
+    let fa = build_fa("package Row;\nuse parent 'Core';\nuse Moose;\nwith 'My::Role';\nextends 'Jobs';\n1;\n");
+    assert_eq!(
+        fa.declared_parents("Row"),
+        ["Jobs".to_string(), "My::Role".to_string()].as_slice(),
+        "`extends` assigns @ISA; a role is composed, so it stays",
+    );
+}
+
+#[test]
 fn moo_base_follows_the_roles() {
     let fa = build_fa("package Foo;\nuse Moo;\nwith 'My::Role';\n1;\n");
     assert_eq!(
