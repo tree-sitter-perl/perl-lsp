@@ -221,9 +221,9 @@ impl<'s> Spelling<'s> {
 /// at its site.
 fn named_type(name: &str) -> Option<WrittenType> {
     let says = match name.to_ascii_lowercase().as_str() {
-        "self" => return Some(WrittenType::Relative(RelativeClass::Enclosing)),
-        "static" => return Some(WrittenType::Relative(RelativeClass::Called)),
-        "parent" => return Some(WrittenType::Relative(RelativeClass::Super)),
+        "self" => return Some(WrittenType::relative(RelativeClass::Enclosing)),
+        "static" => return Some(WrittenType::relative(RelativeClass::Called)),
+        "parent" => return Some(WrittenType::relative(RelativeClass::Super)),
         "int" | "float" => StatedType::number(),
         "string" => StatedType::string(),
         "bool" | "true" | "false" => StatedType::boolean(),

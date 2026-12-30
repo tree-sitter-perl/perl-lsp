@@ -790,19 +790,11 @@ pub enum RelativeClass {
     Super,
 }
 
-impl RelativeClass {
-    /// What a callable declaring this return returns, given the class the
-    /// mark resolves to.
-    pub fn returns(self, class: String) -> StatedReturn {
-        class_by_site(class, self == RelativeClass::Called)
-    }
-}
-
 /// A class named by where it is written: that class, or, late-bound, the
 /// receiver of the call that runs the code (`StatedReturn::Receiver`, as Perl's
 /// `$self` and a receiver `bless` are), that class where no call supplies
 /// one.
-fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
+pub(super) fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
     let named = StatedType::class(class);
     match late_bound {
         true => StatedReturn::Receiver(named),
