@@ -23,6 +23,7 @@ fn lazy(row: usize) -> InferredType {
         receiver: None,
         args: CallArgs::default(),
         opened: false,
+        admits: Default::default(),
     }))
 }
 
