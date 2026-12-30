@@ -564,10 +564,19 @@ pub enum Step {
 }
 
 impl Step {
-    /// Whether this read keeps some of its base and builds nothing, so that
-    /// reading its own answer again gives it back.
-    fn is_filter(&self) -> bool {
-        matches!(self, Step::P(PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present))
+    /// Whether this read of what the read `last` answered gives that answer
+    /// back: each keeps some of its base and builds nothing, and `last` left
+    /// out all this one would. Then the read is named by no cell of its own,
+    /// so a loop that stores a slot, reads it where it is there and stores it
+    /// again names one cell and not one each round.
+    fn adds_nothing_after(&self, last: &Step) -> bool {
+        let Step::P(st) = self else { return false };
+        let Step::P(last) = last else { return false };
+        match st {
+            PStep::Stored | PStep::Present => last.leaves_no_absence(),
+            PStep::Defined | PStep::Unblessed => st == last,
+            _ => false,
+        }
     }
 
     /// Whether this read answers a part of its base (a slot's content, which
@@ -789,6 +798,12 @@ pub enum PStep {
 }
 
 impl PStep {
+    /// Whether what this read answers is there, whatever its base: undef may
+    /// stand in it, absence never.
+    fn leaves_no_absence(&self) -> bool {
+        matches!(self, PStep::Stored | PStep::Present | PStep::Defined)
+    }
+
     /// Whether the answer is the base itself, some of its arms or marks
     /// left out: a value read through it is the same container. The one
     /// list of such steps, for the graph (`held_in`) and the terms
@@ -3312,7 +3327,7 @@ impl Core {
                 return self.bottom;
             }
             // read twice is read once: a loop's own copy of a copy is one node
-            if st.is_filter() && matches!(&self.ops[b as usize], Op::Read(_, of) if of == st) {
+            if matches!(&self.ops[b as usize], Op::Read(_, last) if st.adds_nothing_after(last)) {
                 n = b;
                 continue;
             }
