@@ -4934,7 +4934,8 @@ impl ReducerRegistry {
                             .map(|m| (m.key.clone(), m.value.clone()))
                             .collect(),
                         // TODO(waited-marks): what marks it carries is its
-                        // system's to say, and no term lays them.
+                        // system's to say, and no term lays them. Rule: the marks are
+                        // laid on the value once that system is solved.
                         Some(Operand::Waits(_)) | None => Vec::new(),
                     };
                     if !set.is_empty() {
@@ -9688,7 +9689,9 @@ impl ReducerRegistry {
                         super::Composite::Concat(parts) => {
                             // How many values a part still waited for gives
                             // is not known, so it is any number of them.
-                            // TODO(waited-concat): no term splices one.
+                            // TODO(waited-concat): no term splices one. Rule:
+                            // the list holds the part's own values, in its
+                            // place, once its system is solved.
                             let held = |t: Option<Operand>| match t {
                                 Some(Operand::Known(t)) => t,
                                 Some(Operand::Waits(_)) | None => InferredType::Unknown,
@@ -11547,7 +11550,8 @@ fn wraps_method(ctx: &BagContext, package: &str, name: &str, nth: u32) -> bool {
 /// declares, or else what its parents run.
 // TODO(wrapper-order): a class that writes `around` above its `with` runs
 // the role's outside its own. The order is the source's; a role is taken to
-// be composed first, as the manuals write it.
+// be composed first, as the manuals write it. Rule: a class's wrappers and its
+// roles' nest in the order their statements run.
 fn wrappers_of(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Vec<(String, u32)> {
     let mut out = Vec::new();
     // Most names are wrapped nowhere, and answer here.

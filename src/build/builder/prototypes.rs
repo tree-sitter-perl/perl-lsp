@@ -131,7 +131,9 @@ pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<
 /// The name of the glob at `node`, where the source spells all of it: `*name`,
 /// `*{"Pkg::name"}`.
 /// TODO(glob-prototype-computed-name): `*$name = sub (&) { … }` over a list of
-/// names folds only in the walk, after this pass.
+/// names folds only in the walk, after this pass. Rule: a glob whose name is
+/// one of a list of strings the file spells gives each of them the prototype,
+/// as `*name = sub (&) { … }` does.
 fn glob_name<'t>(node: Node<'t>, src: &'t [u8]) -> Option<&'t str> {
     let head = Some(node).filter(|n| n.is(Kind::Glob))?.elements().next()?;
     let Some(inner) = head.elements().next() else { return head.text(src) };
@@ -516,7 +518,9 @@ impl<'t> InForce<'_, 't, '_> {
     /// Whether the file alone says perl reads `meth Class` as a method call: it
     /// names the package above the call and has no sub `Class`.
     /// TODO(indirect-list-unnamed-class): a class only another file names keeps
-    /// the grammar's reading here.
+    /// the grammar's reading here. Rule: the build records the call, and the
+    /// file is read again where the index has the class, as it is for a
+    /// prototype another file declares (`owed_prototypes`).
     fn runs_on_its_class(&self, site: crate::cst::IndirectObjectCall<'t>, package: &str, src: &[u8]) -> bool {
         let (Some(verb), Some(class)) = (site.method.text(src), site.class.text(src)) else { return false };
         builtin_kind(verb).is_none()

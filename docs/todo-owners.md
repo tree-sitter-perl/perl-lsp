@@ -23,9 +23,13 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
+### Inferred bounds
+
+`method-params`
+
 ### Callables
 
-`callable-classes`, `callable-values`
+`callable-classes`, `callable-values`, `wrapped-ends`, `wrapper-order`
 
 ### PHP's next round
 
@@ -36,21 +40,28 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
-`escape-own-read`, `held-list-splice`, `list-any-positions`,
+`escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
 `list-context-builtins`, `list-of-top`, `lookup-by-index`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `write-spelling`
+`shared-print`, `slot-guard-value`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `waited-concat`,
+`waited-marks`, `write-spelling`
 
 ### C/C++ macros
 
 `macro-control-spans`
 
+### Type gaps from the Jedi comparison
+
+`changed-attributes`
+
 ### False warnings
 
 `element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
-`own-question-guards`, `tied-variables`
+`glob-prototype-computed-name`, `indirect-list-unnamed-class`,
+`kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
+`tied-variables`
 
 ### Epic 13 (pack languages)
 
@@ -81,10 +92,9 @@ commitment.
 ### Would fit: Solver follow-ups
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
-`evaluation-order-later-writes`, `falsy-part`, `held-key-asks-no-class`,
-`held-sub-elsewhere`, `kept-key-after-death`, `nested-modifier-skips`, `ref-of-an-exact-class`,
-`sliced-reference-argument`, `slot-guard-value`, `solver-cycle-none`,
-`waited-concat`, `waited-marks`
+`evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
+`kept-key-after-death`, `nested-modifier-skips`, `ref-of-an-exact-class`,
+`solver-cycle-none`
 
 ### Would fit: Whole program
 
@@ -93,18 +103,9 @@ commitment.
 `next-method-siblings`, `replaced-elsewhere`, `replaced-methods`,
 `slot-owner-deferred`
 
-### Would fit: Inferred bounds
-
-`method-params`
-
-### Would fit: Callables
-
-`wrapped-ends`, `wrapper-order`
-
 ### Would fit: False warnings
 
-`bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`,
-`indirect-list-unnamed-class`, `kept-tag-pattern`, `noreturn-callee`
+`bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`, `noreturn-callee`
 
 ### Would fit: PHP's next round
 
@@ -125,5 +126,4 @@ commitment.
 
 ### Would fit: Not in an epic (small)
 
-`catalyst-attribute-words`, `changed-attributes`, `do-loop-node`,
-`glob-prototype-computed-name`, `method-token-modifiers`
+`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`
