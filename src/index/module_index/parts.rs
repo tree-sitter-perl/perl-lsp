@@ -898,6 +898,10 @@ pub struct Stale {
     /// The packages all of these fill: another file of one sees their names
     /// without naming anything.
     pub(super) packages: std::collections::HashSet<String>,
+    /// A copy other files read was replaced, whether or not what it shows
+    /// moved: what its subs need of their arguments may have
+    /// (`ModuleIndex::needs_moved`).
+    pub(super) saved: bool,
 }
 
 impl Stale {
@@ -905,9 +909,15 @@ impl Stale {
         self.changed.is_empty()
     }
 
+    /// Whether what subs need of their arguments may have moved.
+    pub fn may_move_needs(&self) -> bool {
+        self.saved
+    }
+
     pub fn extend(&mut self, more: Stale) {
         self.changed.extend(more.changed);
         self.dependents.extend(more.dependents);
         self.packages.extend(more.packages);
+        self.saved |= more.saved;
     }
 }

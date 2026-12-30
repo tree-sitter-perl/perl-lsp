@@ -183,6 +183,9 @@ pub(crate) struct OpenDocRecord {
     /// The build REGISTERED last. Other files' types are read off that copy,
     /// which only a save moves.
     pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
+    /// What its calls were last held to (`sub_needs::needs_read`); none where
+    /// nothing checked them.
+    pub(crate) needs_read: Option<u64>,
 }
 
 /// The kinds of answer to a name, best first.

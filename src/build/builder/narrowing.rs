@@ -1867,6 +1867,7 @@ impl<'a> Builder<'a> {
             undef,
             objects: true,
         };
+        self.reference_uses.push(super::sub_needs::ReferenceUse { operand, context, needs });
         let Some(after) = super::control::runs_after(self.syntax, self.control_roles(), context) else { return };
         let end = extent.end_position();
         let regions = after.within.into_iter().chain([Span { start: after.past, end }]);

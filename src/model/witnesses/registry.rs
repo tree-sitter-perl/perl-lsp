@@ -1,7 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
-use crate::model::file_analysis::{Acquire, DispatchTarget, SymbolTable};
+use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
 use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
@@ -255,6 +255,11 @@ impl<'a> ClassLadder<'a> {
             },
             _ => return None,
         })
+    }
+
+    /// The ladder of a value written at one place, which no class answers for.
+    fn of_a_value() -> ClassLadder<'static> {
+        ClassLadder { owner: "", rows_member: None, callable: None, cross_file: false, rekey: None, untyped_settles: true, site: "written", fetch_tag: "mocsite.written" }
     }
 
     /// The arity a rung is asked under: the caller's, handed down, when the
@@ -596,6 +601,11 @@ pub enum Reads<'a> {
     /// key nothing writes, so it takes no write to a named one, and may lack
     /// any key.
     Top,
+    /// The value as the writes of its whole leave it (`Part::Identity`): no
+    /// write to a part of it is taken, not even one under a computed key,
+    /// which `Top` takes. Such a write leaves what is there as it is, but
+    /// makes a container of an undef, so an undef told here may be one.
+    Kind,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
     /// other key, and holds the top at those it has. `WriteKey::Remove` last
@@ -610,6 +620,7 @@ impl Reads<'_> {
         match self {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
+            Reads::Kind => Part::Identity,
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -5569,7 +5580,59 @@ impl ReducerRegistry {
         Some((v, std::sync::Arc::new(effect)))
     }
 
+    /// The value the file `cached` holds writes at `at`, read off its stored
+    /// row for it: the file itself is read the first time alone, or where no
+    /// row can say it. `ctx` is the file's own, with the asker's index.
+    pub fn written_in(&self, cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>, at: crate::model::file_analysis::Span, ctx: &BagContext, reads: Reads) -> ReducedValue {
+        let Some(idx) = ctx.index.lookup() else { return ReducedValue::None };
+        let ladder = ClassLadder::of_a_value();
+        let att = WitnessAttachment::Expr(at);
+        let whole = |full: &FileAnalysis| self.query_reading(&full.witnesses, &ReducerQuery::new(&att, Some(&full.bag_context(Some(idx)))), reads);
+        let Some(stamp) = cached.analysis.equations_stamp() else { return whole(&idx.bag_present(cached)) };
+        let key = stored::written_at(at);
+        let row = match idx.reserve_stored_row(&cached.path, stamp, &key) {
+            true => {
+                crate::util::ghost_stats::count("needs.receiver_solved");
+                let full = idx.bag_present(cached);
+                let ctx = full.bag_context(None);
+                let row = self.residual_row(&full.witnesses, &ctx, &ReducerQuery::new(&att, Some(&ctx)), &ladder);
+                idx.record_stored_row(&cached.path, stamp, &key, row.clone());
+                Some(std::sync::Arc::new(row))
+            }
+            false => idx.stored_row(&cached.path, stamp, &key),
+        };
+        let q = ReducerQuery::new(&att, Some(ctx));
+        let bag = WitnessBag::of_rows(&cached.path, stamp);
+        let answered = row.and_then(|row| {
+            let mut held = true;
+            let (v, _) = self.query_effect_by(&bag, &q, reads, |state| {
+                let v = self.answer_stored(&bag, &q, &ladder, state, &row, None, CallArgs::default());
+                held = v.is_some();
+                std::sync::Arc::new(v.unwrap_or(ReducedValue::None))
+            });
+            held.then_some(v)
+        });
+        match answered {
+            Some(ReducedValue::Type(t)) => ReducedValue::Type(t.for_reader(class_order(&q))),
+            Some(v) => v,
+            None => {
+                crate::util::ghost_stats::count("needs.receiver_read_back");
+                whole(&idx.bag_present(cached))
+            }
+        }
+    }
+
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
+        self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
+            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
+            Part::Identity => self.query_rec(bag, &q.whole().for_identity(), state).filed(),
+            Part::Whole | Part::Written => self.query_rec(bag, q, state).filed(),
+        })
+    }
+
+    /// A query from outside the chase: what `ask` answers, told to a reader of
+    /// `reads`.
+    fn query_effect_by(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads, ask: impl FnOnce(&mut QueryState) -> std::sync::Arc<ReducedValue>) -> (ReducedValue, ChaseTrace) {
         // A query with no scope open answers through one of its own, so a
         // slot read resolves the bucket's owners by the same index a scoped
         // query does: an index-free answer does not depend on where it is asked.
@@ -5600,10 +5663,7 @@ impl ReducerRegistry {
         }
         // Sole boundary where an owned `ReducedValue` is required; the
         // internal recursion threads `Arc` to avoid deep clones per hop.
-        let answered = match bag.part_named(q.attachment, &reads.part()) {
-            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), &mut state).filed(),
-            Part::Whole | Part::Identity | Part::Written => self.query_rec(bag, q, &mut state).filed(),
-        };
+        let answered = ask(&mut state);
         // The right sides forced below are other questions, asked in what
         // this one left of the budget: one cut there is asked again on a
         // lane of its own, never filed as if it had had the whole budget.
@@ -8390,12 +8450,12 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         let told = |t: InferredType| match reads {
             Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
-            Reads::Keys | Reads::Top => t.classes_alone(order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => t.classes_alone(order_in(ctx)),
         };
         let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Keys | Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
         told(t)
@@ -11331,7 +11391,12 @@ pub(super) fn runs_wrapped(bag: &WitnessBag, ctx: Option<&BagContext>, att: &Wit
         }
         _ => return None,
     };
-    (!wrappers_of(bag, ctx, class, name).is_empty()).then(|| (class.to_string(), name.to_string()))
+    is_wrapped(bag, ctx, class, name).then(|| (class.to_string(), name.to_string()))
+}
+
+/// Whether a call of `name` on an object of `class` runs a wrapper first.
+pub(crate) fn is_wrapped(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
+    !wrappers_of(bag, ctx, class, name).is_empty()
 }
 
 /// Whether `package` itself has an `nth` callable that runs in the place of
@@ -13985,6 +14050,11 @@ mod stored {
             arity: if callable { q.arity_hint() } else { super::ArgCount::NoCall },
             demand: if callable { q.keyed().demand } else { None },
         })
+    }
+
+    /// The row of what is written at `at`: asked by nobody's call.
+    pub(super) fn written_at(at: crate::model::file_analysis::Span) -> StoredKey {
+        StoredKey { key: ConclusionKey::Written(at), receiver: false, nargs: 0, passed_as: Vec::new(), arity: super::ArgCount::NoCall, demand: None }
     }
 
     /// The rows of a bag the index holds no copy of, for the memo scope: an
