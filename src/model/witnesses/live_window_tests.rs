@@ -171,6 +171,34 @@ fn a_window_stands_on_the_latest_of_writes_that_are_all_regions() {
     assert_eq!(seen, vec![0, 10, 10]);
 }
 
+/// Each guard that returns holds over the rest of the body and read the value
+/// under the one before: a read takes the last one's facts and none of the
+/// others', past an inner region the outer one's. A guard that states a type of
+/// its own speaks for no other.
+#[test]
+fn a_window_holds_the_facts_of_the_last_guard_alone() {
+    use super::types::{ProjectionStep, Unstripped};
+    let mut bag = WitnessBag::new();
+    bag.push(witness(var(), WitnessPayload::Reset, at(0, 0), at(0, 0)));
+    bag.push(witness(var(), WitnessPayload::InferredType(BagType(InferredType::String)), at(0, 0), at(0, 0)));
+    for row in 1..20 {
+        let ends = if row == 10 { at(12, 0) } else { at(30, 0) };
+        let read = WitnessAttachment::Expr(Span { start: at(row - 1, 8), end: at(row - 1, 9) });
+        let fact = match row {
+            5 => WitnessPayload::InferredType(BagType(InferredType::Numeric)),
+            _ => WitnessPayload::Projected { base: read, step: ProjectionStep::Defined(Unstripped::Itself) },
+        };
+        let proof = fact.proof();
+        bag.push(witness(var(), fact, at(row, 0), ends));
+        bag.push(witness(var(), proof, at(row, 0), ends));
+    }
+    let seen = |row| -> Vec<usize> { bag.live_at(&var(), ReadPoint::position(at(row, 5))).unwrap().iter().map(|w| w.span.start.row).collect() };
+    assert_eq!(seen(5), vec![0, 0, 4, 4, 5, 5]);
+    assert_eq!(seen(9), vec![0, 0, 9, 9]);
+    assert_eq!(seen(10), vec![0, 0, 10, 10]);
+    assert_eq!(seen(25), vec![0, 0, 19, 19]);
+}
+
 /// Every write in a block holds to the block's end. A read in the block
 /// stands on the latest of them and is told of none before it; a read past
 /// the block is told once that the block ended.

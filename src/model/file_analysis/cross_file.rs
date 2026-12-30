@@ -50,6 +50,22 @@ impl CachedModule {
             .loads_from(self.path.as_path(), name)
     }
 
+    /// The module whose load brings `name`, which this file declares: `name`
+    /// itself where the file is found by it, else the package the file is
+    /// found by (`Shop` for the `Shop::Line` that `Shop.pm` also declares).
+    /// `None` for a file no load finds by a name it declares (a script).
+    pub fn loader_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.loads_as(name) {
+            return Some(name);
+        }
+        self.analysis
+            .namespace_ranges
+            .iter()
+            .map(|r| r.namespace.as_str())
+            .filter(|n| self.loads_as(n))
+            .max_by_key(|n| n.len())
+    }
+
     /// The search root that load would have to start from
     /// (`FileIdentity::load_root`).
     pub fn load_root(&self, name: &str) -> Option<&std::path::Path> {

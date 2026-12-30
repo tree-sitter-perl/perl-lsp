@@ -320,6 +320,30 @@ overload says, so a true subject is defined (the same strip as `defined`),
 but a false one may be `0` or `''`, so a failed truth test says nothing of
 definedness, and D3/D4 never judge one.
 
+A test of a string's text (`$m eq 'read'`, `$m eq 'r' || $m eq 'w'`) states
+`Compared { read, texts }` on both sides: the value as the test read it, less
+what can't be one of the texts let through (`ProjectionStep::Compared`,
+`Core::compared`). Each arm is judged alone. A string is the texts of the test
+it may be, and so is what nothing types, which is taken to be a string: an
+untyped `$m` is exactly `'read'` where the test held. That is a choice, not a
+proof, since an untyped value may be an object that overloads `eq`. A typed
+object may too, so it stands, as does a number; `undef` stands only where `''`
+is let through. Where the test fails, only a string known to be one of the
+texts goes. Proved in Lean (`Solver/TextTest.lean`): sound for typed arms and
+monotone; a value past its cap must stay the top. The rule there keeps a `ref
+$x` string as it is; here it becomes the text, as `String` does, so that a
+value growing from one to the other only gains.
+
+A body of N lines `return … if $m eq 'k'` states N regions, each inside the one
+before. Each guard read `$m` under those before it and answers all it read, so a
+read takes the last one's facts alone (`Witness::restates_from`,
+`LiveWindow::is_dead`): N lines cost N. A guard that states a type of its own, or
+may answer nothing, leaves its neighbours speaking.
+
+`TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
+and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
+the slot's `Expr`, stored or passed on, reads the guards of its place too.
+
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
 where it counted as many as the list holds, each passed. The subject is the
@@ -531,8 +555,8 @@ an inline call is its own tag; a variable is whatever tag its value is.
 The variable form is decided at the read, since which tag `$ref` holds
 is a query: `emit_tag_narrowing_witnesses` pairs the guard with every
 tag the sub computes before it and files a `TagGuard` on each tag's
-subject, and the registry keeps the one whose site `$ref`, read at the
-region's start, holds. A tag guards its subject only while it is still
+subject, and the registry keeps the one whose site `$ref` holds as the guard
+read it (past the guard `$ref` is the text it was found equal to). A tag guards its subject only while it is still
 true:
 
 - **Same sub.** A tag returned from another sub names that sub's

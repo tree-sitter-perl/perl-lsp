@@ -2118,20 +2118,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Infer a type on the first named child (the operand) of a dereference expression.
-    /// An arrow deref (`$x->{k}`, `$x->[0]`, `$x->()`, `$x->@*`) observes
-    /// its operand's representation.
-    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: crate::model::witnesses::RefRep) {
-        if let Some(operand) = node.named_child(0) {
-            self.use_as_reference(operand, node, rep);
-            // A postfix whole deref (`$r->@*`) vivifies as `@{$r}` does; an
-            // element access lays its own (`record_read_vivify`).
-            if matches!(node.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) && self.deref_vivifies(node) {
-                self.lay_vivify(operand, rep, node);
-            }
-        }
-    }
-
     /// Record a `$x->[i]` / `$x->()` deref whose receiver is a plain
     /// variable, for the deref diagnostics (the array/code analog of the
     /// method-call / hash-deref refs). A receiver that is a part of a
