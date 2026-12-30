@@ -279,7 +279,7 @@ fn a_glob_given_a_sub_gives_its_name_the_prototype() {
 /// Which of these is the block's next argument was checked with perl 5.38.
 #[test]
 fn what_follows_a_block_argument_is_the_next_one() {
-    let read = |call: &str| rewritten(&format!("use Log::Contextual ':dlog';\n{call}\n")).split_once('\n').unwrap().1.trim_end().to_string();
+    let read = |call: &str| rewritten(&format!("use Log::Contextual::Easy::Default ':dlog';\n{call}\n")).split_once('\n').unwrap().1.trim_end().to_string();
     assert_eq!(read("my $d = DlogS_trace { \"add $_\" } +{ a => 1 };"), "my $d = DlogS_trace sub { \"add $_\" }, +{ a => 1 };");
     assert_eq!(read("Dlog_info { \"n\" } %h;"), "Dlog_info sub { \"n\" }, %h;");
     assert_eq!(read("Dlog_info { \"n\" } && f();"), "Dlog_info sub { \"n\" } && f();");
