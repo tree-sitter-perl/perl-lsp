@@ -1157,11 +1157,15 @@ impl<'a> Builder<'a> {
         Vec::new()
     }
 
-    /// The variables a parameter unpack declares, by place: `None` where the
-    /// list drops its argument (`my (undef, $x) = @_`).
+    /// The variables a parameter unpack assigns, by place: `None` where the
+    /// list drops its argument (`my (undef, $x) = @_`) or keeps it in no
+    /// variable: `($self->{a}, @$b) = @_` gives neither `$self` nor `$b` one.
     fn unpacked_targets(&self, left: Node<'a>) -> Vec<Option<(String, Span)>> {
-        let var = |n: Node<'a>| self.collect_vars_from_decl(n).into_iter().next();
-        match self.lhs_list_elements(left) {
+        let var = |n: Node<'a>| {
+            let var = self.lhs_variable(n)?;
+            Some((self.build_var_name(var)?, node_to_span(var)))
+        };
+        match self.lhs_list_elements(crate::cst::localized_target(left)) {
             Some(targets) => targets.into_iter().map(var).collect(),
             None => var(left).into_iter().map(Some).collect(),
         }

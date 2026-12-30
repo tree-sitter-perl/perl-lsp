@@ -363,3 +363,30 @@ sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
     let found = broken(src);
     assert!(matches!(&found[..], [one] if one.ends_with("and 'list' dies on it, using it as an array reference")), "{found:?}");
 }
+
+/// An argument stored in a part of a value leaves the variable that holds the
+/// value as it was. perl dies in `keeps` and `locals`, on the second argument.
+#[test]
+fn an_argument_stored_in_a_part_of_a_value_is_not_the_value() {
+    let src = r#"our ($n, $h);
+sub element { my $this = shift; my $self = {}; ($self->{a}, $self->{b}) = @_; return $self->{a} }
+element({}, 'test', 1);
+sub single { my $l = []; ($l->[0]) = @_; return $l->[0] }
+single('test');
+sub sliced { my $o = {}; (@$o{qw(a b)}, my $z) = @_; return $o->{a} }
+sliced('test', 1);
+sub localized { my $o = {}; local ($o->{a}) = @_; return $o->{a} }
+localized('test');
+sub keeps { my $o = {}; ($o->{a}, my $x) = @_; return $x->{k} }
+keeps('test', 'ann');
+sub locals { local ($n, $h) = @_; return $h->{k} }
+locals('test', 'ann');
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "10: 'ann': argument 2 is 'ann', and 'keeps' dies on it, using it as a hash reference",
+            "12: 'ann': argument 2 is 'ann', and 'locals' dies on it, using it as a hash reference",
+        ]
+    );
+}
