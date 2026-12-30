@@ -362,6 +362,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("bodiless_files", &[package, name]);
         self.inner().map_or_else(Vec::new, |i| i.bodiless_files(package, name))
     }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.asked("looked_for_in_vain", &[module]);
+        self.inner().is_some_and(|i| i.looked_for_in_vain(module))
+    }
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
