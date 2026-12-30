@@ -95,21 +95,6 @@ marked otherwise; the drain re-derived each rationale against current code.
   rails. Not a `parents_of` drift to fix. [re-ratified 2026-07-17;
   T2-A consolidated all three isa walks onto one `walk_ancestry` — the
   seam distinction is now a parameter, not a copy]
-- **CLI workspace-symbol dedup inlines the identity tuple**
-  (`lsp/cli/query.rs` `workspace-symbol` vs
-  `index::symbol_search`):
-  type-forced duplicate, leave-alone (mirrors the two-rankers precedent).
-  The LSP handler dedups a `Vec<SymbolInformation>` as a post-pass
-  (`retain`); the CLI gates inline while building `serde_json` rows from
-  raw `(name, kind, span)` before any typed Vec exists. Same 5-field
-  identity, different pipeline stage and value shape (u32 uri/line vs
-  usize path/row). A shared key helper would be a bare tuple literal each
-  caller still populates from different fields — no gatherer to factor.
-  [re-ratified 2026-07-17; re-checked 2026-08-17: TWO inline
-  `seen.insert` dedups remain in `lsp/cli/query.rs`, deliberately
-  different keys — the second at the single-file outline gates framework
-  twin accessors on `(kind,name,row,col)` — neither a shared-helper
-  candidate]
 - **`load_components` DBIC-namespace default lives in core**
   (`build/builder/frameworks.rs::visit_load_components`, bare names default
   to `DBIx::Class`):
