@@ -64,6 +64,7 @@ rows! { PERL:
     // every value it could have.
     NeverRuns               WARNING     on(|_| true)                            reads(Derefs) => derefs::never_runs;
     OverrideBreaksParent    WARNING     on(|o| o.override_breaks_parent)        reads(ParentUses) => classes::override_breaks_parent;
+    ArgumentBreaksSub       WARNING     on(|o| !o.disable_argument_breaks_sub)  reads(BrokenArguments) => values::argument_breaks_sub;
     MisspelledClass         INFORMATION on(|o| o.misspelled_class)              reads(ClassTests) => values::misspelled_class;
     RedundantGuard          INFORMATION on(|o| o.redundant_guard)               reads(Guards) => values::redundant_guard;
     ContradictoryGuard      INFORMATION on(|o| o.redundant_guard)               reads(Guards) => values::contradictory_guard;

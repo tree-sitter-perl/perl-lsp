@@ -82,6 +82,7 @@ impl FileAnalysis {
             mut witnesses,
             provisional_dispatches,
             guard_sites,
+            sub_needs,
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
@@ -124,6 +125,7 @@ impl FileAnalysis {
             equations_stamp: None,
             provisional_dispatches,
             guard_sites,
+            sub_needs,
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
@@ -1033,6 +1035,8 @@ impl FileAnalysis {
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
+            + vcap(&self.sub_needs)
+            + self.sub_needs.iter().map(|s| std::mem::size_of_val(&*s.uses) + std::mem::size_of_val(&*s.hands) + s.hands.iter().map(|h| std::mem::size_of_val(&*h.args)).sum::<usize>() + std::mem::size_of_val(&*s.names)).sum::<usize>()
             + vcap(&self.arrow_deref_sites)
             + self.attr_projections.heap_bytes()
             + vcap(&self.flow_edges)

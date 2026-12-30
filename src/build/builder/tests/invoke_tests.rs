@@ -155,6 +155,30 @@ fn a_free_call_is_an_invoke_on_its_arguments() {
 }
 
 #[test]
+fn a_call_nothing_reads_states_what_it_passes() {
+    use crate::model::witnesses::{CallArg, WitnessAttachment, WitnessPayload};
+    let src = "sub save { }\nsub save_all { save([1]) for @_; push @_, save([2]); return }\nmy $o = Base->new;\n$o->keep([3]);\nif (@ARGV) { save([4]) }\n1;\n";
+    let fa = build_fa(src);
+    let mut passed: Vec<_> = fa
+        .witnesses
+        .all()
+        .iter()
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Invoke { args: Some(args), .. } => Some(args.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|a| match a {
+            CallArg::One(WitnessAttachment::Expr(at)) => Some((at.start.row, at.start.column, fa.expr_type_whole(at, None).is_some_and(|t| t.is_array_shaped()))),
+            _ => None,
+        })
+        .collect();
+    passed.sort();
+    passed.dedup();
+    assert_eq!(passed, vec![(1, 20, true), (1, 47, true), (3, 9, true), (4, 18, true)]);
+}
+
+#[test]
 fn a_callee_this_file_never_defines_is_looked_up_across_files() {
     let src = "my $x = imported(2);\nmy $y = Other::qualified(3);\nmy $z = join(',', 4);\n1;\n";
     assert_eq!(

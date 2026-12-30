@@ -70,6 +70,9 @@ pub struct DiagnosticOptions {
     /// Turn OFF `sub-defined-again` (a sub that never runs because the file
     /// defines its name again further down), which is on by default.
     pub disable_sub_defined_again: bool,
+    /// Turn OFF `argument-breaks-sub` (a call passes what the body of the sub
+    /// it runs dies on, `docs/adr/argument-needs.md`), which is on by default.
+    pub disable_argument_breaks_sub: bool,
     /// Fire `unchecked-index`: an unguarded deref of a value read at an
     /// index the list may not reach (`Hopefully<T>` from a rest slot). Off
     /// by default; the type says `Hopefully` either way.
@@ -97,6 +100,7 @@ impl DiagnosticOptions {
             deref_shape: true,
             disable_missing_declaration: false,
             disable_sub_defined_again: false,
+            disable_argument_breaks_sub: false,
             unchecked_index: true,
             unchecked_key: true,
             override_breaks_parent: true,
@@ -119,6 +123,7 @@ impl DiagnosticOptions {
             deref_shape: has("--deref-shape"),
             disable_missing_declaration: has("--disable-missing-declaration"),
             disable_sub_defined_again: has("--disable-sub-defined-again"),
+            disable_argument_breaks_sub: has("--disable-argument-breaks-sub"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
             override_breaks_parent: has("--override-breaks-parent"),

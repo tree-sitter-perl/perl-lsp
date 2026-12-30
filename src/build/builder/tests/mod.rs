@@ -27,6 +27,7 @@ fn escaped_empty_hash_shape() -> InferredType {
 mod key_names_tests;
 mod core_tests;
 mod invoke_tests;
+mod sub_needs_tests;
 mod refs_types_tests;
 mod queries_recovery_tests;
 mod inheritance_tests;
