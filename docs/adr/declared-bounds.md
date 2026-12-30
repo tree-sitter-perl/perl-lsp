@@ -314,14 +314,26 @@ its parameters with the same binding site
   `contradicts-bound` diagnostic are the next part of this design: a
   query-time verdict over the writes the producer already mints, with
   severity from the evidence.
-- **Declared returns.** A function's declared return is still its
-  `Symbol`'s value (`member_writeback`), and the return arms of a declared
-  function are not minted at all
-  (`SkeletonAnalysis::into_file_analysis`'s undeclared gate). Bounding the
-  return needs the arms always minted, which is the same next part; until
-  then the declaration wins by being the only fact, and narrowing a
-  declared return to its arms would be unsound for an overridable method
-  anyway.
+- **Declared returns.** A function's declared return is its `Symbol`'s
+  value and wins over its body: narrowing it to what the body returns
+  (`: Animal` whose body gives a `Dog`) would be unsound for a method a
+  child overrides. The body answers only what the declaration leaves out
+  (`ReturnExpr::Filled`, `registry/filled.rs`):
+  - a list or map named without its contents (`: array`, `-> dict`) holds
+    what the lists and maps the body returns hold;
+  - a class that takes type arguments, named without them (`: HasMany`),
+    has those the body's object is one under
+    (`return $this->hasMany(Dog::class)` is a `HasMany<Dog>`, and under
+    `: Relation` a `Relation<Dog>`).
+
+  The arms are minted only for a declaration that may leave something out,
+  and read only where the declared type does. A body one of whose values
+  nothing types, or that gives an empty list alone, adds nothing. A body
+  that yields is no evidence: what it returns is not what a call gives. An
+  answer that comes back round to the callable adds nothing to it. A stored
+  row holds the question where the class, or the body, is another file's.
+  The same rule reads `new Box($dog)`: the class is what is said, the
+  documented constructor what fills it in.
 - **Other evidence.** A plugin's type override still short-circuits
   through `PluginOverrideReducer` and the source-priority axis; its target
   form is a bound with its own evidence. A bound the whole-program engine

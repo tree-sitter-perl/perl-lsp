@@ -372,14 +372,41 @@ impl StatedReturn {
 
     /// What a callable declaring this returns, its class's template having
     /// `params`: a mention of one is the receiver's argument.
-    pub fn declared(self, params: &[String]) -> WitnessPayload {
-        match self {
-            StatedReturn::Type(t) => match ReturnExpr::over_params(&t, params) {
-                Some(of_receiver) => WitnessPayload::ReturnExpr(of_receiver),
-                None => WitnessPayload::declared(t),
-            },
-            late => late.value(),
+    /// What it leaves out is read off `body`, where it has one.
+    pub fn declared(self, params: &[String], body: Option<WitnessAttachment>) -> WitnessPayload {
+        let body = body.filter(|_| self.may_leave_out());
+        let of_receiver = match &self {
+            StatedReturn::Type(t) => ReturnExpr::over_params(t, params),
+            _ => None,
+        };
+        match (of_receiver, body, self) {
+            (Some(of_receiver), ..) => WitnessPayload::ReturnExpr(of_receiver),
+            (None, Some(body), says) => {
+                let says = match says {
+                    StatedReturn::Type(t) => alias_edge(t).map_or_else(ReturnExpr::stated, ReturnExpr::Of),
+                    late => late.of_the_call(),
+                };
+                WitnessPayload::ReturnExpr(ReturnExpr::Filled { says: Box::new(says), body: Box::new(ReturnExpr::Of(body)) })
+            }
+            (None, None, StatedReturn::Type(t)) => WitnessPayload::declared(t),
+            (None, None, late) => late.value(),
         }
+    }
+
+    /// Whether a body may say more of what is returned than this does: it
+    /// names a list or a map and nothing of what is in it, or a class and no
+    /// type arguments. Whether the class takes any is its own file's to say.
+    fn may_leave_out(&self) -> bool {
+        match self {
+            StatedReturn::Type(t) => t.may_leave_out(),
+            StatedReturn::AnyOf(arms) => arms.iter().any(StatedReturn::may_leave_out),
+            StatedReturn::Refined { says, under } => says.may_leave_out() || under.may_leave_out() && says.says_nothing(),
+            StatedReturn::Receiver(_) | StatedReturn::OfCall { .. } => false,
+        }
+    }
+
+    fn says_nothing(&self) -> bool {
+        matches!(self, StatedReturn::Type(t) if !t.is_known())
     }
 
     /// The type as its site's class names resolve through `f`.

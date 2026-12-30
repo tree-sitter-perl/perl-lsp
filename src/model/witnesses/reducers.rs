@@ -2496,7 +2496,7 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
     };
     let projects = match re {
         ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::When { of, .. } => free(of),
-        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
+        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
         _ => false,
     };
     projects || re.parts().into_iter().any(|p| projects_free_value(p, q))
@@ -2526,6 +2526,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // Resolved by the registry under the call it reads; one left here was
         // read outside one.
         ReturnExpr::Called(_) => None,
+        // Resolved by the registry; one left here says no more than is declared.
+        ReturnExpr::Filled { says, .. } => eval_return_expr(says, q),
         // Resolved by the registry; one left here is of no such class.
         ReturnExpr::As { .. } => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.handed_on().clone())),

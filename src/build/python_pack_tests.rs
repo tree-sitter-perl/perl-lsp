@@ -3457,3 +3457,17 @@ fn a_call_through_a_value_runs_what_it_holds() {
     assert_eq!(returned("    pick = lambda: Cat()\n    return pick()\n"), "Cat");
     assert_eq!(returned("    return pick()\n"), "Dog");
 }
+
+/// `-> list` says a list and nothing of what is in it: the body does. A
+/// declaration that says all of it is read alone.
+#[cfg(feature = "python")]
+#[test]
+fn a_body_fills_in_what_its_declared_return_leaves_out() {
+    let returned = |f: &str| {
+        let fa = py_in(&format!("class Dog: pass\nclass Puppy(Dog): pass\n{f}"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("def f() -> dict:\n    return {'a': Dog()}\n"), "{ a: Dog }");
+    assert_eq!(returned("def f() -> list:\n    return [Dog()]\n"), "tuple[Dog]");
+    assert_eq!(returned("def f() -> Dog:\n    return Puppy()\n"), "Dog");
+}

@@ -8597,6 +8597,59 @@ $it = $again(1, $dog);
     assert_eq!(ws.held("Call.php"), [cat, cat, dog, dog, cat, "callable", dog, cat, dog, cat, dog]);
 }
 
+/// A declared return is what a call gives; what it leaves out (a list's
+/// contents, a class's type arguments) is read off the body, from another file
+/// too.
+#[cfg(feature = "php")]
+#[test]
+fn a_body_fills_in_what_its_declared_return_leaves_out() {
+    const OWNER: &str = r#"<?php
+class Dog {}
+class Cat {}
+/** @template T */
+class Rel { /** @return T */ public function first() {} }
+/** @template T
+ * @extends Rel<T> */
+class Many extends Rel { /** @param T $x */ public function __construct($x) {} }
+class Owner {
+  /** @template R
+   * @param class-string<R> $c
+   * @return Many<R> */
+  public function has($c) {}
+  public function dogs(): Many { return $this->has(Dog::class); }
+  public function above(): Rel { return $this->has(Dog::class); }
+  public function made(): Many { return new Many(new Dog); }
+  public function maybe($x): ?Many { if ($x) { return null; } return $this->has(Dog::class); }
+  public function either($x): Many|Cat { return $x ? new Cat : $this->has(Dog::class); }
+  public function pair(): array { return [new Dog, new Cat]; }
+  public function again($n): array { if ($n) { return $this->again($n - 1); } return [new Dog]; }
+  /** @return array */
+  public function keyed() { return ['a' => new Dog]; }
+  public function nothing(): array { return []; }
+  public function some(): array { if (unknown()) { return unknown(); } return [new Dog]; }
+  public function yields(): iterable { yield new Dog; return [new Cat]; }
+}
+"#;
+    const USE: &str = r#"<?php
+$o = new Owner;
+$it = $o->dogs();
+$it = $o->dogs()->first();
+$it = $o->above();
+$it = $o->made();
+$it = $o->maybe(1);
+$it = $o->either(1);
+$it = $o->pair()[1];
+$it = $o->again(3)[0];
+$it = $o->keyed()['a'];
+$it = $o->nothing();
+$it = $o->some();
+$it = $o->yields();
+"#;
+    let ws = Workspace::new(&[("/w/Owner.php", OWNER), ("/w/Use.php", USE)]);
+    let filled = ["Many<Dog>", "Dog", "Rel<Dog>", "Many<Dog>", "Many<Dog>|null", "Cat|Many<Dog>", "Cat", "Dog", "Dog"];
+    assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array"]].concat());
+}
+
 /// What a callable written in a function captured is what a call of it
 /// returns there.
 #[cfg(feature = "php")]

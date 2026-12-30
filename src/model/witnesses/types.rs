@@ -1050,7 +1050,7 @@ impl ReturnExpr {
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
             ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => vec![of],
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
-            ReturnExpr::Refined { says, under } => vec![says, under],
+            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } => vec![says, under],
             ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
             ReturnExpr::Picked { picks, otherwise } => picks.iter().chain([&**otherwise]).collect(),
             ReturnExpr::When { of, then, otherwise, is: _ } => vec![of, then, otherwise],
@@ -1088,7 +1088,7 @@ impl ReturnExpr {
             }
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
-            ReturnExpr::Refined { says, under } => {
+            ReturnExpr::Refined { says, under } | ReturnExpr::Filled { says, body: under } => {
                 says.for_each_attachment_mut(f);
                 under.for_each_attachment_mut(f);
             }
@@ -2885,6 +2885,12 @@ pub enum ReturnExpr {
     /// above it states (`WitnessAttachment::seen_as`). The registry resolves
     /// it before a reducer sees it.
     As { class: String, of: Box<ReturnExpr> },
+    /// What a callable declares it returns, with what that leaves out read
+    /// off what its body gives: the contents of a list or map it names no
+    /// further, the type arguments of a class it names without them. The
+    /// body is read only where something is left out. The registry resolves
+    /// it before a reducer sees it.
+    Filled { says: Box<ReturnExpr>, body: Box<ReturnExpr> },
 }
 
 /// What [`ReturnExpr::Read`] reads off a value.
@@ -2912,6 +2918,15 @@ pub enum ArgTest {
     Among(BagType),
     /// Something no reader answers.
     Unread,
+}
+
+/// A part of a `ReturnExpr` only the registry can read
+/// (`ReturnExpr::map_seen`).
+pub enum Seen<'r> {
+    /// [`ReturnExpr::As`].
+    As { class: &'r str, of: &'r ReturnExpr },
+    /// [`ReturnExpr::Filled`].
+    Filled { says: &'r ReturnExpr, body: &'r ReturnExpr },
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -2944,28 +2959,33 @@ impl ReturnExpr {
             },
             // The registry reads its inner expression under the call.
             ReturnExpr::Called(_) => self.clone(),
+            // The registry reads the body where what is declared leaves
+            // something out, which only it can tell.
+            ReturnExpr::Filled { says, body } => ReturnExpr::Filled { says: Box::new(says.map_of(f)), body: body.clone() },
             _ => self.over_parts(&mut |p| p.map_of(f)),
         }
     }
 
-    /// Resolve every [`ReturnExpr::As`], the innermost first, through `f`,
-    /// handed the class and the expression of the value seen as one. `None`
-    /// leaves it unresolved, which a reducer reads as no answer.
-    pub fn map_seen(&self, f: &mut dyn FnMut(&str, &ReturnExpr) -> Option<InferredType>) -> ReturnExpr {
+    /// Resolve every part only the registry can read, the innermost first,
+    /// through `f`. `None` leaves it unresolved, which a reducer reads as no
+    /// answer.
+    pub fn map_seen(&self, f: &mut dyn FnMut(Seen<'_>) -> Option<InferredType>) -> ReturnExpr {
         // Another call's: the registry comes back to it under that one.
         if let ReturnExpr::Called(_) = self {
             return self.clone();
         }
         let read = self.over_parts(&mut |p| p.map_seen(f));
         match &read {
-            ReturnExpr::As { class, of } => f(class, of).map_or(read.clone(), |t| ReturnExpr::Concrete(BagType::of(t))),
-            _ => read,
+            ReturnExpr::As { class, of } => f(Seen::As { class, of }),
+            ReturnExpr::Filled { says, body } => f(Seen::Filled { says, body }),
+            _ => None,
         }
+        .map_or(read.clone(), |t| ReturnExpr::Concrete(BagType::of(t)))
     }
 
     /// Whether [`ReturnExpr::map_seen`] has anything to resolve.
     pub fn sees_as(&self) -> bool {
-        matches!(self, ReturnExpr::As { .. }) || self.parts().into_iter().any(ReturnExpr::sees_as)
+        matches!(self, ReturnExpr::As { .. } | ReturnExpr::Filled { .. }) || self.parts().into_iter().any(ReturnExpr::sees_as)
     }
 
     /// The expression with each of its [`parts`](ReturnExpr::parts) as `f`
@@ -2980,6 +3000,7 @@ impl ReturnExpr {
             ReturnExpr::Refined { says, under } => {
                 ReturnExpr::Refined { says: Box::new(f(says)), under: Box::new(f(under)) }
             }
+            ReturnExpr::Filled { says, body } => ReturnExpr::Filled { says: Box::new(f(says)), body: Box::new(f(body)) },
             ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(f(inner))),
             ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(f(inner))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
@@ -3034,7 +3055,7 @@ impl ReturnExpr {
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
-        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. }) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
+        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. } | ReturnExpr::Filled { .. }) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
     }
 }
 

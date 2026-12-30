@@ -8,6 +8,7 @@ use super::solver::listed::{Calls, Listed};
 use super::*;
 
 mod constructed;
+mod filled;
 mod operand;
 use operand::{Operand, Read};
 
@@ -6613,13 +6614,18 @@ impl ReducerRegistry {
         }
     }
 
-    /// `re`, each value it reads as an object of a class seen as one
-    /// ([`ReturnExpr::As`]).
+    /// `re`, each part only the registry can read ([`super::Seen`]) read.
     fn seen<'r>(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, re: &'r ReturnExpr) -> std::borrow::Cow<'r, ReturnExpr> {
         if !re.sees_as() {
             return std::borrow::Cow::Borrowed(re);
         }
-        std::borrow::Cow::Owned(re.map_seen(&mut |class, of| self.as_class(bag, q, state, super::reducers::eval_return_expr(of, q)?, class)))
+        std::borrow::Cow::Owned(re.map_seen(&mut |part| match part {
+            super::Seen::As { class, of } => self.as_class(bag, q, state, super::reducers::eval_return_expr(of, q)?, class),
+            super::Seen::Filled { says, body } => {
+                let says = super::reducers::eval_return_expr(says, q)?;
+                Some(self.filled(bag, q, state, says, body))
+            }
+        }))
     }
 
     /// The object `t` as one of `class`, under the type arguments it is one
@@ -10444,13 +10450,13 @@ impl ReducerRegistry {
                 // A class this file declares says here what it is made with.
                 let said_here = bag.iter_attachment(&made).next().is_some();
                 let elsewhere = !q.context.is_some_and(|c| c.symbols.types_named(&class).next().is_some());
-                let object = (said_here || elsewhere).then(|| looked_up(made)).and_then(|made| {
+                let made = (said_here || elsewhere).then(|| looked_up(made)).and_then(|made| {
                     self.query_rec(bag, &q.calling(&made, arg_types.clone(), arity).handed(demand), state).handed_on()
                 });
                 // One whose arguments decide nothing is the class alone, which
                 // keeps that it is exactly that class.
-                let object = object.filter(|t| t.type_arguments().iter().any(|t| t.is_known()));
-                return Some(InferredType::branded(object.unwrap_or(InferredType::ClassName(ObjectOf { class, exact, supposed: false })), marks));
+                let object = ObjectOf { class, exact, supposed: false };
+                return Some(InferredType::branded(self.filled_from(bag, q, state, InferredType::ClassName(object), made), marks));
             }
             Callee::Method { name, lookup, .. } => {
                 // A call with no typed receiver still blesses into the class

@@ -365,7 +365,8 @@ pub(super) fn unify_assigned(st: &mut ExtractState) {
 
 /// Template params joined to their owner class — the owner shaped like a
 /// def name (a partial spec's spelling canonicalizes) so the key matches
-/// the Class symbol's identity. Source order = the `ParamOf` index axis.
+/// the Class symbol's identity, beside the ones a class's documentation
+/// declares. Source order = the `ParamOf` index axis.
 pub(super) fn join_template_params(st: &mut ExtractState) {
     let ad = st.adorned;
     let mut rows: Vec<(String, String, usize)> = ad
@@ -377,6 +378,7 @@ pub(super) fn join_template_params(st: &mut ExtractState) {
             Some(((st.pack.shape_name)(&owner.text), p.text.to_string(), ad.start_byte(p)))
         })
         .collect();
+    rows.append(&mut st.out.template_params);
     rows.sort_by_key(|&(_, _, pos)| pos);
     rows.dedup();
     st.out.template_params = rows;

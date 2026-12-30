@@ -575,7 +575,7 @@ impl TypeSite<'_> {
     fn of_the_object(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::witnesses::{ParametricOp, ReturnExpr};
         let class = self.on?;
-        let index = self.out.type_params.get(class)?.iter().position(|p| p == name)? as u32;
+        let index = self.out.params_of(class)?.iter().position(|p| p == name)? as u32;
         let of = Box::new(ReturnExpr::As { class: class.to_string(), of: Box::new(ReturnExpr::Receiver) });
         Some(ReturnExpr::Operator(ParametricOp::ParamOf { index, of }))
     }

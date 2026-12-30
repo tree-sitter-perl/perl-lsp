@@ -1238,8 +1238,6 @@ fn remap_spans(
         template_params: _,
         // name/scope-keyed — no spans to fix.
         field_types: _,
-        #[cfg(any(test, feature = "php"))]
-        type_params: _,
         field_gives: _,
         decl_facts,
         return_sites,

@@ -242,6 +242,12 @@ impl<K: Kinds> Stated<K> {
         self.0.is_known()
     }
 
+    /// One of the values it may be is a list or a map it says nothing in, or
+    /// a class it gives no type arguments.
+    pub fn may_leave_out(&self) -> bool {
+        self.0.receiver_arms().iter().any(|a| matches!(a, Value::HashRef | Value::ArrayRef | Value::ClassName(_)))
+    }
+
     /// The value may be the null value.
     pub fn may_be_undef(&self) -> bool {
         self.0.may_be_undef()

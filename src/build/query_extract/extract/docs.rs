@@ -92,10 +92,10 @@ pub(super) fn construct(st: &mut ExtractState) {
     for (row, doc) in std::mem::take(&mut st.constructors) {
         let constructor = &st.out.symbols[row];
         let Some(class) = constructor.package.clone() else { continue };
-        let Some(params) = st.out.type_params.get(&class) else { continue };
+        let Some(params) = st.out.params_of(&class) else { continue };
         let of = Callable {
             doc: &doc,
-            picks: params,
+            picks: &params,
             params: constructor.params.as_deref().unwrap_or_default(),
             shape_name: st.pack.shape_name,
         };
@@ -163,7 +163,8 @@ pub(super) fn declare_members(st: &mut ExtractState, def: usize, body: ScopeId) 
         state_above(st, &class, comment, &doc);
         if !doc.templates.is_empty() {
             st.generic.insert(body, class.clone());
-            st.out.type_params.insert(class.clone(), doc.templates.clone());
+            let at = st.adorned.start_byte(&st.adorned.events()[def]);
+            st.out.template_params.extend(doc.templates.iter().map(|t| (class.clone(), t.clone(), at)));
         }
     }
     let mut members: Vec<&DocMember> = doc.members.iter().collect();

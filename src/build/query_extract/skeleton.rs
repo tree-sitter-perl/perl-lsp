@@ -273,16 +273,13 @@ pub struct SkeletonAnalysis {
     pub specializations: Vec<(String, String)>,
     /// (owner class, param name, param position) triples from
     /// `@tmpl.owner`/`@tmpl.param` — one per template parameter, joined per
-    /// match. Sorted by position into `FileAnalysis.pack.template_params`
+    /// match — or a class's documentation (`@template`). Sorted by position into `FileAnalysis.pack.template_params`
     /// (declaration order is the `ParamOf` index axis).
     pub template_params: Vec<(String, String, usize)>,
     /// A data member's declared type, keyed by its (name, scope), for the
     /// slot's value edge: a type that mentions its class's template
     /// parameters substitutes the receiver's arguments.
     pub field_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
-    /// The type parameters a class's documentation declares, in order.
-    #[cfg(any(test, feature = "php"))]
-    pub type_params: std::collections::HashMap<String, Vec<String>>,
     /// What a data member documented over them holds, by the object it is
     /// read on; keyed as `field_types`.
     pub field_gives: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::witnesses::ReturnExpr)>,
@@ -712,6 +709,13 @@ impl SkeletonAnalysis {
         SkeletonAnalysis { language: pack.id, names: pack.names.clone(), free_names: pack.free_names, ..Default::default() }
     }
 
+    /// The type parameters `class` declares, in order; `None` where it has none.
+    #[cfg(any(test, feature = "php"))]
+    pub fn params_of(&self, class: &str) -> Option<Vec<String>> {
+        let params: Vec<String> = self.template_params.iter().filter(|(c, ..)| c == class).map(|(_, p, _)| p.clone()).collect();
+        (!params.is_empty()).then_some(params)
+    }
+
     /// A fresh node id, for a node no row has named yet.
     pub fn mint_expr(&mut self) -> ExprId {
         self.exprs += 1;
@@ -1133,6 +1137,14 @@ impl SkeletonAnalysis {
         let mut receiver_class: Vec<Option<String>> = vec![None; self.exprs as usize];
         // Of those, the receivers whose token can be nothing but that class.
         let mut names_class = vec![false; self.exprs as usize];
+        // The callables whose `return`s say what they give: a body that yields
+        // gives its generator, whatever it returns.
+        let returning: std::collections::HashSet<SymbolId> = {
+            let owner = |scope: &crate::model::file_analysis::ScopeId| owning_callable(&self.scopes, *scope);
+            let yields: std::collections::HashSet<SymbolId> = self.class_returns.iter().filter_map(|(scope, ..)| owner(scope)).collect();
+            self.return_sites.iter().filter_map(|(scope, _)| owner(scope)).filter(|sid| !yields.contains(sid)).collect()
+        };
+        let mut filled: std::collections::HashSet<SymbolId> = Default::default();
         // Writeback-lite: route method returns through Member so
         // `box.getInner().` chains, inherited returns, and cross-file all
         // resolve via the SAME chase Perl uses — no bypass. Declared
@@ -1180,7 +1192,10 @@ impl SkeletonAnalysis {
                         .package
                         .as_deref()
                         .and_then(|p| template_params.get(p));
-                    let pay = ret.clone().declared(class_params.map_or(&[], Vec::as_slice));
+                    let pay = ret.clone().declared(class_params.map_or(&[], Vec::as_slice), returning.contains(&sym.id).then_some(WA::SymbolReturnArm(sym.id)));
+                    if matches!(pay, WP::ReturnExpr(crate::model::witnesses::ReturnExpr::Filled { .. })) {
+                        filled.insert(sym.id);
+                    }
                     bag.push(mk(WA::Symbol(sym.id), pay, sym.span));
                 }
                 if matches!(sym.kind, SymKind::Method) {
@@ -2260,7 +2275,9 @@ impl SkeletonAnalysis {
         // Implicit return: a callable whose syntax declares no return takes
         // its type from what it returns. `return_sites` is the extractor's
         // language-blind record (enclosing scope, returned expression); each
-        // site becomes an arm of the nearest owning callable.
+        // site becomes an arm of the nearest owning callable. One whose
+        // declaration may leave something out has arms too, which only that
+        // declaration reads.
         {
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
             // Decided once per callable, from the bag as the declarations left
@@ -2292,7 +2309,7 @@ impl SkeletonAnalysis {
                 let open = *undeclared
                     .entry(sid)
                     .or_insert_with(|| bag.for_attachment(&WA::Symbol(sid)).is_empty());
-                if !open {
+                if !open && !filled.contains(&sid) {
                     continue;
                 }
                 bag.push(Witness {
@@ -2302,7 +2319,7 @@ impl SkeletonAnalysis {
                     span: *ret_span,
                 });
                 // One chain edge per callable; its arms accumulate under it.
-                if first {
+                if first && open {
                     bag.push(Witness {
                         attachment: WA::Symbol(sid),
                         source: WitnessSource::Builder("return_arm_chain".into()),
