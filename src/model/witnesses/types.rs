@@ -1843,10 +1843,8 @@ pub struct KeyExtension {
     /// before the statement, as Perl evaluates it, so it sees the shape
     /// without this key.
     pub value: Option<WrittenValue>,
-    /// The write stores `value` whatever it is (`KeyWrite::replaces`): an
-    /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
-    pub replaces: bool,
+    pub how: Lands,
     /// The write may land on what this place holds, or on a container
     /// another name holds instead (a closed alias group's member,
     /// `build/builder/aliases.rs`): the place keeps what it had, joined.
@@ -1859,6 +1857,25 @@ pub struct KeyExtension {
     /// Boxed: a witness carries this inline (`row_types_keep_their_size`).
     #[serde(default)]
     pub written_by: Option<Box<WitnessAttachment>>,
+}
+
+/// How a write lands, whatever keys it goes through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Lands {
+    /// The write stores its value whatever it is (`KeyWrite::replaces`): an
+    /// unknown one leaves the key untyped rather than as it was.
+    pub replaces: bool,
+    /// What the write makes where nothing stands: a reference to a container
+    /// under a scalar or a slot (`$x->[0] = 1`), the container's own values
+    /// under an array or hash (`push @a, 1`).
+    pub form: crate::model::file_analysis::ListForm,
+}
+
+impl Lands {
+    /// A write through a scalar or a slot.
+    pub fn by_reference(replaces: bool) -> Lands {
+        Lands { replaces, form: crate::model::file_analysis::ListForm::Ref }
+    }
 }
 
 /// The value a write stores.

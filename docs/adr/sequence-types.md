@@ -317,6 +317,14 @@ edit writes below. What a delta does to the list it lands on
   container is not there, nothing changes (Perl's `delete $h{n}{m}` still
   makes `n`, because the delete reads through it, `lay_vivify`).
 
+Where nothing stands under a write, or something the file does not know, the
+write makes the container, and what it goes through says in which form
+(`Lands::form`, stated where the write is minted): an array or hash is its
+values (`push @a, 1` on a global another file may have filled leaves a
+list), a scalar, a slot or an element holds a reference to one
+(`push @$r, 1`). The value under the write cannot say it, since it is
+unknown exactly where the question comes up.
+
 A store lands where its statement ends (`cst::value_end`), past everything
 its right side reads and writes. That is also where the join of a construct
 the statement closes lands (`for (…) { push @l, (3) }`), and there the join

@@ -1272,7 +1272,7 @@ impl<'a> Builder<'a> {
                 }
                 let Some(root) = self.stored_aliases.get(sym) else { continue };
                 let hops = root.hops.iter().cloned().chain(std::iter::once(w.key.clone())).chain(w.path.iter().cloned()).collect();
-                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), replaces: w.replaces, weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
+                filed.push((root.clone(), KeyExtension { hops, value: w.rhs.clone(), how: crate::model::witnesses::Lands::by_reference(w.replaces), weak: false, written_by: w.written_by.clone().map(Box::new) }, w.span));
             }
         }
         for (root, ext, span) in filed {
@@ -1302,6 +1302,7 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &self.key_writes,
             &bindings,
+            crate::model::conventions::variable_form,
             false,
         );
         // A closed alias group's writes, laid on its other members weakly.
@@ -1319,6 +1320,7 @@ impl<'a> Builder<'a> {
             &self.scopes,
             &laid,
             &laid_bindings,
+            crate::model::conventions::variable_form,
             true,
         );
 

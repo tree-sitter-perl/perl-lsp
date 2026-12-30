@@ -1856,7 +1856,7 @@ struct HeldRun {
 #[derive(Clone)]
 struct HeldPart {
     hops: Vec<crate::model::file_analysis::WriteKey>,
-    replaces: bool,
+    how: Lands,
     value: Option<InferredType>,
     on: Calls,
 }
@@ -7167,7 +7167,7 @@ impl ReducerRegistry {
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
             .filter_map(|w| match &w.payload {
-                WitnessPayload::Extend(x) => Some((x.hops.clone(), x.replaces)),
+                WitnessPayload::Extend(x) => Some((x.hops.clone(), x.how.replaces)),
                 _ => None,
             })
             .collect();
@@ -7201,7 +7201,7 @@ impl ReducerRegistry {
                 // A right side put off is typed where the escape goes through
                 // it, or it would stay closed.
                 let mut open = t.clone();
-                if super::mutation_extension::extend_in_place_typing(&mut open, hops, None, *replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                if super::mutation_extension::extend_in_place_typing(&mut open, hops, None, Lands::by_reference(*replaces), order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
                     t = crate::model::file_analysis::join(&t, &open, order);
                 }
             }
@@ -7385,7 +7385,7 @@ impl ReducerRegistry {
                 let slot = InferredType::pending(state.frame_name(pos));
                 let value = x.value.as_ref().and_then(|v| self.laid_value(bag, writers, state, &x.hops, Some(&slot), v));
                 let value = held_if(waits, Default::default(), value);
-                let laid = mint_aux(slot, AuxOp::Extend { hops: x.hops.clone(), value: value.clone(), replaces: false });
+                let laid = mint_aux(slot, AuxOp::Extend { hops: x.hops.clone(), value: value.clone(), how: x.how });
                 match super::vivify(&x.hops, value.as_ref(), true) {
                     Some(made) => crate::model::file_analysis::join(&made, &laid, class_order(q)),
                     None => laid,
@@ -7782,7 +7782,7 @@ impl ReducerRegistry {
                 state.settle_in_hand(base, order);
             }
             if let (true, true, Some(call), Some(base)) = (temporal, x.weak, waits.only(), current.as_mut()) {
-                let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.replaces == x.replaces && p.value == value));
+                let known = run.as_ref().and_then(|r| r.parts.iter().position(|p| p.hops == x.hops && p.how == x.how && p.value == value));
                 let laid = match (known, &mut run) {
                     // One more call of a part: every part again, over what
                     // stood before the first.
@@ -7796,14 +7796,14 @@ impl ReducerRegistry {
                             *r = Some(HeldRun { under: base.clone(), parts: Vec::new() });
                         }
                         let parts = &mut r.as_mut().expect("just set").parts;
-                        parts.push(HeldPart { hops: x.hops.clone(), replaces: x.replaces, value, on: Calls::from_iter([call]) });
+                        parts.push(HeldPart { hops: x.hops.clone(), how: x.how, value, on: Calls::from_iter([call]) });
                         &parts[parts.len() - 1..]
                     }
                 };
                 for part in laid {
                     let held = held_under(super::solver::engine::Question::HoldsIfAny(part.on.clone()), Default::default(), part.value.clone());
                     let mut next = base.clone();
-                    if super::mutation_extension::extend_in_place_typing(&mut next, &part.hops, Some(&held), part.replaces, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
+                    if super::mutation_extension::extend_in_place_typing(&mut next, &part.hops, Some(&held), part.how, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l))) {
                         *base = crate::model::file_analysis::join(base, &next, order);
                         last_effective = Some(i);
                     }
@@ -7817,13 +7817,6 @@ impl ReducerRegistry {
                 continue;
             }
             let Some(base) = current.as_mut() else {
-                // Nothing stands under the write, so it creates the container
-                // its first hop names (Perl autovivifies `$o->{s}{$k} = …`),
-                // open because other writes may fill it too.
-                current = super::vivify(&x.hops, value.as_ref(), true);
-                if current.is_some() {
-                    last_effective = Some(i);
-                }
                 continue;
             };
             let changed = match x.weak {
@@ -7832,12 +7825,12 @@ impl ReducerRegistry {
                 // the top beside the old value.
                 true => {
                     let mut next = base.clone();
-                    super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
+                    super::mutation_extension::extend_in_place_typing(&mut next, &x.hops, value.as_ref(), x.how, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))) && {
                         *base = crate::model::file_analysis::join(base, &next, class_order(q));
                         true
                     }
                 }
-                false => super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))),
+                false => super::mutation_extension::extend_in_place_typing(base, &x.hops, value.as_ref(), x.how, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l))),
             };
             if changed {
                 last_effective = Some(i);
@@ -8201,7 +8194,7 @@ impl ReducerRegistry {
             t = self.read_step(bag, &fq, state, t, &step).unwrap_or(InferredType::Unknown);
         }
         if l.opened {
-            super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, false, class_order(&fq));
+            super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, Lands::default(), class_order(&fq));
         }
         t
     }
@@ -9311,7 +9304,7 @@ impl ReducerRegistry {
                                 match merged.as_mut() {
                                     None => merged = Some(l),
                                     Some(shape) => {
-                                        super::mutation_extension::extend_in_place_typing(shape, &[WriteKey::Merge], Some(&l), false, order, Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
+                                        super::mutation_extension::extend_in_place_typing(shape, &[WriteKey::Merge], Some(&l), Lands::default(), order, Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
                                     }
                                 }
                             }
@@ -12864,10 +12857,10 @@ impl ReducerRegistry {
                         // The registry's write, as a read that saw the base
                         // closed lays it: a value still held goes in by its
                         // name (`extend_in_place` mints the aux it needs).
-                        eng::AuxOp::Extend { hops, value, replaces } => {
+                        eng::AuxOp::Extend { hops, value, how } => {
                             let mut shape = a.base.clone();
                             if super::mutation_extension::takes_writes(&shape) {
-                                super::mutation_extension::extend_in_place_typing(&mut shape, hops, value.as_ref(), *replaces, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
+                                super::mutation_extension::extend_in_place_typing(&mut shape, hops, value.as_ref(), *how, class_order(q), Some(&mut |l| self.force_lazy(bag, q.context, state, l)));
                             }
                             shape
                         }
