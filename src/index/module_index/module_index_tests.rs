@@ -2089,6 +2089,26 @@ fn a_session_memo_drops_when_the_index_moves() {
     );
 }
 
+/// What `apart` counts for a limit is counted since the index last moved: the
+/// answers a move made it drop are not counted twice.
+#[test]
+fn a_count_for_a_limit_starts_again_when_the_index_moves() {
+    use crate::model::witnesses::ResolutionSession;
+    let src = "package Prov;\nsub make { return bless {}, 'Res' }\nsub more { return bless {}, 'Res' }\n1;\n";
+    let provider = parse_source_to_cached(src, "Prov");
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached("package Caller;\nuse Prov;\n1;\n", "Caller");
+    let ask = |sub: &str| caller.analysis.find_method_return_type("Prov", sub, Some(&idx), None).is_some();
+    let counts = ResolutionSession::apart(&idx, |worked_out| {
+        let before = (ask("make"), ask("more"), worked_out());
+        let other = parse_source_to_cached("package Other;\nsub o { 1 }\n1;\n", "Other");
+        idx.register_workspace_module(other.path.to_path_buf(), Arc::clone(&other.analysis));
+        [before, (ask("make"), true, worked_out()), (true, ask("more"), worked_out())]
+    });
+    assert_eq!(counts, [(true, true, 2), (true, true, 1), (true, true, 2)]);
+}
+
 /// An answer read partly before an index mutation and partly after belongs to
 /// no index state, so it is not kept: the next ask works it out afresh.
 #[test]
