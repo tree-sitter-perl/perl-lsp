@@ -169,9 +169,10 @@ impl FileAnalysis {
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
             let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c), sites))).collect();
-            // One memo for all of them: calls of one name share receivers.
+            // One memo for all of them: calls of one name share receivers. It
+            // keeps whole answers alone, where a session's turn on what it
+            // was asked before, so each call has a session of its own.
             let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
-            let _session = crate::model::witnesses::ResolutionSession::enter(Some(index));
             passed = self.passed_by(&callers, target, index);
         });
         passed
@@ -188,9 +189,11 @@ impl FileAnalysis {
             every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object)
         };
         for (caller, site) in calls(false).chain(calls(true)).take(CALLS_PER_QUESTION) {
-            if self.site_runs(caller, &site.runs, target, index, &mut runs) {
-                passed.call(caller, site, index);
-            }
+            crate::model::witnesses::ResolutionSession::apart(index, || {
+                if self.site_runs(caller, &site.runs, target, index, &mut runs) {
+                    passed.call(caller, site, index);
+                }
+            });
         }
         passed
     }

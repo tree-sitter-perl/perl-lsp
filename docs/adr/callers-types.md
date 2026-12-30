@@ -56,10 +56,15 @@ rest by path. It counts calls and not the work they take. Work depends on what
 the server remembers and on files landing meanwhile, so a limit on it gave the
 same question two answers.
 
+Each call is read in a session of its own (`ResolutionSession::apart`). A
+session keeps answers that a cycle cut short, so in one session for all of them
+`$user->can_see_bug($bug->bug_id)` read as nothing after some calls and as a
+type after others. The fold memo, which refuses such answers, is shared.
+
 In 250 parameters each of Bugzilla and Znuny (2026-12-30), no name but `new`
-has more than 500 calls. The slowest first question is 3.8 s
+has more than 500 calls. The slowest first question is 3.5 s
 (`Bugzilla::User::can_see_bug`, 60 calls on objects made far away), the median
-0.03 s and the 99th percentile 1.8 s on two cores. An argument is solved with
+0.03 s and the 99th percentile 1.4 s on two cores. An argument is solved with
 all that came before it in its file, so one script passing the same variable in
 480 calls takes 3 s the first time.
 
