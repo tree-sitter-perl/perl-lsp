@@ -225,16 +225,51 @@ impl<'a> CandidateSet<'a> {
             .collect()
     }
 
+    /// The classes an expression can name whole (`Data::Pr|` typed from its
+    /// first letter), each with the `use` it still needs: every loadable
+    /// module the typed `prefix` starts. A project file's package no `use`
+    /// reaches (a script's) is left out, and so is one the origin declares,
+    /// which `complete()` already offers.
+    pub fn complete_classes(&self, prefix: &str) -> Vec<CompletionCandidate> {
+        let Some(idx) = self.module_index else { return Vec::new() };
+        self.complete_module_candidates(prefix)
+            .into_iter()
+            .filter(|c| self.origin.symbols().types_named(&c.label).next().is_none())
+            .filter_map(|mut c| {
+                if self.origin.has_package_loaded(&c.label) {
+                    c.sort_priority = crate::model::file_analysis::PRIORITY_BARE_IMPORT;
+                    return Some(c);
+                }
+                let module = loader_of(idx, &c.label)?;
+                c.sort_priority = c.sort_priority.max(crate::model::file_analysis::PRIORITY_UNIMPORTED);
+                self.needs_load(module, &mut c);
+                Some(c)
+            })
+            .collect()
+    }
+
+    /// Say on `c` that accepting it needs `module` loaded, unless the origin
+    /// has it.
+    fn needs_load(&self, module: String, c: &mut CompletionCandidate) {
+        if !self.origin.has_package_loaded(&module) {
+            c.detail = Some(format!("{module} (auto-import)").into());
+            c.import_fact = Some(crate::model::file_analysis::ImportFact::Load { module });
+        }
+    }
+
     /// Candidates for a `Package::<cursor>` drill: the subs declared in (or
     /// inherited by) `package` — bare-name inserts so the typed prefix stays
     /// put (tier 10) — plus the sub-packages nested under it, both the
     /// loadable modules the set's module universe knows and the in-file
     /// `package Package::Other` names its OPEN tier holds (tier 20, labelled
     /// by the suffix so the client's `Package::<typed>` filter matches).
+    /// `import_slot` is as in `complete`: with it, a sub-package the origin
+    /// has not loaded carries the `use` it needs.
     pub fn complete_qualified_path(
         &self,
         module_index: &dyn CrossFileLookup,
         package: &str,
+        import_slot: bool,
     ) -> Vec<CompletionCandidate> {
         // Pack routing: the qualifier names a namespace/class owner; the
         // candidates are its members, gathered through the SAME
@@ -304,7 +339,7 @@ impl<'a> CandidateSet<'a> {
             if !seen.insert(suffix.clone()) {
                 continue;
             }
-            out.push(CompletionCandidate {
+            let mut c = CompletionCandidate {
                 label: suffix.clone(),
                 is_static: false,
                 kind: SymKind::Module,
@@ -315,7 +350,13 @@ impl<'a> CandidateSet<'a> {
                 import_fact: None,
                 display_override: None,
                 member_rank: None,
-            });
+            };
+            if import_slot && !self.origin.has_package_loaded(&name) {
+                if let Some(module) = loader_of(module_index, &name) {
+                    self.needs_load(module, &mut c);
+                }
+            }
+            out.push(c);
         }
         out
     }
@@ -404,4 +445,15 @@ impl<'a> CandidateSet<'a> {
         }
         out
     }
+}
+
+/// The module whose load brings the class `name`: read off the file that
+/// declares it (`CachedModule::loader_of`), or `name` itself while the
+/// dependency map only lists it.
+fn loader_of(idx: &dyn CrossFileLookup, name: &str) -> Option<String> {
+    let held = idx.visible_def_candidates(name, Acquire::Held);
+    if held.is_empty() {
+        return Some(name.to_string());
+    }
+    held.iter().find_map(|c| c.loader_of(name)).map(str::to_string)
 }
