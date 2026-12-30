@@ -64,9 +64,11 @@ fn a_request_names_the_file_it_is_about() {
     assert_eq!(listed("outline", "--outline", &["app.pl"]), ["answering outline in project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
 }
 
+/// `Dep->new` calls a `Dep` of the script if there is one, so that is asked;
+/// what `new` gives, no check reads.
 #[test]
 fn a_file_is_listed_with_the_calls_it_asked() {
     let lines = lines("calls", "--check", &[]);
     let checked = lines.iter().find(|l| l.starts_with("checking project/app.pl")).expect("the script is checked");
-    assert!(checked.ends_with("; 1 call asked: new (Dep) once"), "{checked}");
+    assert!(checked.ends_with("; 1 call asked: Dep (main) once"), "{checked}");
 }
