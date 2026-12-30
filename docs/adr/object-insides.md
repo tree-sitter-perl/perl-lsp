@@ -189,6 +189,15 @@ what it holds: `Art->new->one` is `$_[0]->cds->first`, and `first` needs the
 box `cds` made. A receiver still being solved is asked by its class alone: it
 would hold more at each reading, and its case is asked once.
 
+Which classes a call may be made on, while its receiver is still being solved,
+is read off the equations the receiver comes from (`Dispatched`,
+`engine::value_terms`). That walk keeps the place it is after
+(`solver::reach::Reach`): for `my ($n, $by) = $x->scaled; $n->round` it takes
+what stands first in the list, wherever a write or a read moved it from, and
+never the class of `$by`. A class met in another place would have `round` asked
+of it, and all that calls in turn. The place is kept three steps down, then
+everything below it is taken, so a loop that reads a part of itself ends.
+
 ## What is shown
 
 Hover, completion and warnings show the class, and a class a plugin calls a
