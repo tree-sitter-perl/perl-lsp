@@ -574,16 +574,13 @@ impl DiagCtx {
                 .await
                 .unwrap_or_default()
             }
-            // Pack languages stay honest-silent EXCEPT the always-on
-            // member-access operator mismatch and the opt-in use-after-move
-            // (gated by `DiagnosticOptions.use_after_move`).
             Some(_) => {
                 // The analysis, not the document: an edit waits for whoever
                 // holds the document.
                 match self.open_docs.get_open(uri).map(|doc| Arc::clone(&doc.analysis)) {
                     Some(analysis) => self
                         .module_index
-                        .read(move |index| symbols::pack_diagnostics(&analysis, index, options))
+                        .read(move |index| symbols::collect_diagnostics(&analysis, index, options))
                         .await
                         .unwrap_or_default(),
                     None => vec![],

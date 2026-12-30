@@ -189,6 +189,27 @@ the value holds the sub as `HeldSub`: the id with a mark of the file's
 source. Only that file's bag hands the id out (`WitnessBag::here`);
 in any other file, calling the value has no known type.
 
+### A constant returns what it was declared with
+
+`use constant` mints a return arm on the constant's symbol, so `RD`,
+`MAP->{read}`, `Conf->KIND` and `RD->new` read like any sub's answer. One value is an
+edge to it. Several are the list, whose scalar read is its count, as perl's
+is; one value that is itself a list may be one value or many, and its scalar
+read says nothing.
+
+The value was made once and every caller is handed it, so a hash or list it
+refers to may hold what any of them wrote (`use constant cache => {};
+cache->{x} ||= 1`, which is BMO's request cache). It reads as `my $t = {...}`
+does in a sub below it: each value is the one arm of a `WritesOpen` join, the
+keys written keep their types and any key may be there.
+
+### Calling a value runs every callable it may be
+
+`$cb->()` where `$cb` is one of several subs is the join of what each
+returns (`Value::run_over_arms`). An arm nothing answers for leaves the join
+open, and a call of a value that may be missing dies there, so it adds
+nothing.
+
 ## One evaluator across every call shape
 
 A declared count is `ReturnExpr::UnionOnArgs`, evaluated by
@@ -339,13 +360,18 @@ states, exactly as before.
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
-    path and finds the call it is in by the names set aside under it. One
-    that passes an unknown is asked for what it comes to instead
-    (`stored-equations.md` §Calls asked by value).
+    path and finds the call it is in by the names set aside under it. A call
+    that passes an unknown and comes back to none is asked for what the
+    unknown comes to (`stored-equations.md` §Calls asked by value).
   - A recursion that counts its places in more than one way (`f()`, `f(1)`)
     asks one round call for a call that passes anything, and every call the
     others don't take in reads that one: `f(@_, 1)` has no last count, so there
-    is no round call for each. Such calls read the top before, but only those
+    is no round call for each. It passes no fewer than the calls before it
+    did, and a call that passes fewer asks one more: with none passed, the 1
+    could come first. It is walked for that count, not for the count of the
+    call that happened to ask, which would decide `@_ > 5`. A place that holds
+    anything is `Unknown` and no name: what is passed on from it is then known,
+    and no call waits for it. Such calls read the top before, but only those
     asked after a call of another count, so the answer went by what was asked
     first (Math::BigFloat's `bpow`; and 663 of Math::BigInt's 673 answers that
     differed, 2026-12-29).

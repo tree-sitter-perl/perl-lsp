@@ -1,0 +1,58 @@
+{
+  "capability": "signature-help",
+  "rows": [
+    {
+      "id": "sighelp-builtin-bare",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "file": "Email/MIME/ContentType.pm",
+      "line": 321,
+      "col": 25,
+      "expect": {
+        "all": [
+          "* substr(EXPR, OFFSET, LENGTH, REPLACEMENT)",
+          "active param: 2 (LENGTH)",
+          "get or alter a portion of a string"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-builtin-handle",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "lib/Checkout.pm",
+      "line": 9,
+      "col": 20,
+      "expect": {
+        "all": [
+          "* print(FILEHANDLE LIST)",
+          "active param: 1 (LIST)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-builtin-inside-another",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "comment": "`splice @new, pop @new_i, 2`: the innermost call is `pop`.",
+      "file": "URI/_query.pm",
+      "line": 120,
+      "col": 32,
+      "expect": {
+        "all": [
+          "* pop(ARRAY)",
+          "active param: 0 (ARRAY)"
+        ],
+        "none": [
+          "splice"
+        ]
+      },
+      "status": "gold"
+    }
+  ]
+}

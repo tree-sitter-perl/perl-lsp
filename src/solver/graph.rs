@@ -266,9 +266,9 @@ pub trait EngineRules: Sync {
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
-    /// A right side nobody has typed yet, once an escape opened it: what it
-    /// is typed as is opened then.
-    fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
+    /// A right side nobody has typed yet, past a use that looks into nothing:
+    /// what it is typed as is taken past the use then.
+    fn lazy_past(&self, v: &super::ty::OpaqueValue, by: LazyUse) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
     /// Every class the value is an object of, at once
@@ -285,6 +285,9 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
     /// What the value says, where it is a text (`Value::Text`).
     fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// The string that says `said`, held whole; `None` where it is held as
+    /// any string (`StatedType::text`).
+    fn text(&self, said: &str) -> Option<super::ty::Opaque>;
     /// Whether the value may be a text `texts` lets through
     /// (`Value::may_be_text`).
     fn may_be_text(&self, v: &super::ty::OpaqueValue, texts: &super::value::join::Texts) -> bool;
@@ -351,7 +354,7 @@ impl Arm {
     pub fn key(&self) -> String {
         match self {
             Arm::Atom(a) => format!("0{a}"),
-            Arm::Class(c) => format!("1{}{}", c.class, if c.exact { "\0" } else { "" }),
+            Arm::Class(c) => format!("1{}{}{}", c.class, if c.exact { "\0" } else { "" }, if c.supposed { "\u{1}" } else { "" }),
             Arm::Hash { form, keys, rest } => {
                 let mut s = format!("2{form}{{");
                 for (k, _) in keys {
@@ -573,7 +576,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -768,6 +771,9 @@ pub enum PStep {
     /// `ProjectionStep::Named`: the base, or where it is a string the
     /// container it names, which nothing types.
     Named,
+    /// `ProjectionStep::Compared`: the base where a test of its text let
+    /// these through ([`Core::compared`]).
+    Compared(super::value::join::Texts),
     /// What an object holds, as a read of a part of it meets it: any method
     /// of the class may have added to it, so a hash has keys it does not name
     /// and a list may go on.
@@ -789,7 +795,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
@@ -803,6 +809,16 @@ pub struct EveryPassed {
     pub refers: bool,
     pub admits: Option<Needs>,
     pub refuses: Option<NeedTest>,
+}
+
+/// A use of a slot that a right side put off can wait out, noted on it and
+/// applied once it is typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyUse {
+    /// Someone who may write to what the slot holds was handed it.
+    Escape,
+    /// It was used as a reference: the values the use dies on are gone.
+    Admits(Needs),
 }
 
 /// `UseNeeds`, as the lab spells it.
@@ -881,6 +897,10 @@ pub enum Hop {
     Remove,
     /// `replaces: true` (an assignment, undef): last on the path
     Replaces,
+    /// The place is an array or hash itself (`@a`, `%h`), so what a write
+    /// makes where nothing stands is its values, not a reference to them:
+    /// last on the path.
+    ByValue,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -996,6 +1016,10 @@ enum Op {
     /// round, what it would with every member spelled out (Lean:
     /// Solver/PartCells.lean, `round_same`, `lag_wrong`).
     Part(Vec<N>),
+    /// An unknown of a store that stays open (`Store::stay_open`): the join
+    /// of what it was given so far. It may be given more, so nothing finds
+    /// it by its members and no join spells them out in its place.
+    Grows(Vec<N>),
     Read(N, Step),
     Extend(N, Vec<Step>, N),
     When(N, Guard, N),
@@ -1010,7 +1034,7 @@ impl Op {
             Op::Const | Op::Hole => vec![],
             Op::Alias(m) => vec![*m],
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
-            Op::Join(set) | Op::Part(set) => set.clone(),
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.clone(),
             Op::Read(b, _) => vec![*b],
             Op::Extend(b, _, v) | Op::When(b, _, v) => vec![*b, *v],
             Op::Below(site) => {
@@ -1120,6 +1144,12 @@ pub struct Core {
     /// Per write cell and value: whether the value is the write's own
     /// result (`holds_itself_at`).
     holds_itself: HashMap<(N, N, Hold), bool>,
+    /// Whether the evaluation under way was told that a value does not hold
+    /// its cell itself, and, of a store that stays open, the cells whose last
+    /// one was: what they read may come to hold them yet.
+    said_no: bool,
+    not_held: HashSet<N>,
+    stays_open: bool,
     /// The cycle of holding each cell is on (`holding_cycle`), for every
     /// cell read from one whose holdings are all built.
     holding_cycles: HashMap<N, u32>,
@@ -1202,6 +1232,28 @@ pub struct Store {
     chaos: Option<super::solve::Rng>,
     /// The table `reached` marks, kept between walks.
     marks: Reach,
+    /// The one settle of a store that stays open (`Store::stay_open`).
+    open: Option<Run>,
+}
+
+/// The cells of a settle and what its rounds know of them.
+struct Run {
+    /// The cells it began with: what they reach is the system.
+    roots: Vec<N>,
+    cells: Vec<N>,
+    rd: Readers,
+    /// The cells a change made due while nothing reached them.
+    due: HashSet<N>,
+    /// Every cell below this one is among `cells`, or never changes.
+    known: usize,
+    /// What unknowns were given since the last settle, each with the unknown.
+    gained: Vec<(N, N)>,
+}
+
+impl Run {
+    fn of(core: &Core, cells: Vec<N>) -> Run {
+        Run { rd: Readers::of(core, &cells), roots: cells.clone(), cells, due: HashSet::default(), known: core.ops.len(), gained: vec![] }
+    }
 }
 
 /// The cells one walk of `Store::reached` met.
@@ -1343,30 +1395,55 @@ impl SolveConfig {
     }
 }
 
-/// Each list form counts once (its lists merge past the cap), and so do the
-/// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
-/// `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
-    let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
-    let tags = arms.iter().any(tag) as usize;
-    let objects = arms.iter().any(object) as usize;
-    let other = |a: &&Arm| !matches!(a, Arm::Seq { .. }) && !tag(a) && !object(a) && !matches!(a, Arm::Atom(x) if placeholder(x));
-    forms + tags + objects + arms.iter().filter(other).count()
+/// What one arm of a union counts as, where a cut counts its kinds.
+pub enum CountsAs {
+    /// A list of the form: the lists of one merge past the cap.
+    List(u8),
+    /// A string that says what it is.
+    Tag,
+    Object,
+    Itself,
+    /// It stands for a value still to come, or left out of the question.
+    Nothing,
+}
+
+/// The kinds `arms` are of. Each list form counts once, and so do the strings
+/// that say what they are and the objects, whichever their classes
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts
+/// itself. Past `width_cap` kinds a value is Top.
+pub fn kinds(arms: impl Iterator<Item = CountsAs>) -> usize {
+    let (mut lists, mut tags, mut objects, mut others) = ([false; 2], false, false, 0);
+    for a in arms {
+        match a {
+            CountsAs::List(form) => lists[usize::from(form)] = true,
+            CountsAs::Tag => tags = true,
+            CountsAs::Object => objects = true,
+            CountsAs::Itself => others += 1,
+            CountsAs::Nothing => {}
+        }
+    }
+    lists.iter().chain([&tags, &objects]).filter(|met| **met).count() + others
 }
 
 impl Core {
-    /// `kinds_of`, an atom standing for a value still being solved counted
-    /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| !self.objects_of(a).is_empty())
+        kinds(arms.iter().map(|a| match a {
+            Arm::Seq { form, .. } => CountsAs::List(*form),
+            a if self.is_tag(a) => CountsAs::Tag,
+            a if !self.objects_of(a).is_empty() => CountsAs::Object,
+            Arm::Atom(x) if self.placeholders.contains(x) => CountsAs::Nothing,
+            _ => CountsAs::Itself,
+        }))
     }
 }
 
-
-
-
 impl Store {
+    /// What a read back may print (`SolveConfig::print_budget`), of a store
+    /// brought more since it was made.
+    pub fn print_within(&mut self, budget: usize) {
+        self.core.cfg.print_budget = budget;
+    }
+
     /// Whether the asker's query budget ran out: the rounds stopped short
     /// of the fixed point, so no value in the store is an answer.
     pub fn spent(&self) -> bool {
@@ -1376,7 +1453,7 @@ impl Store {
     pub fn with_config(cfg: SolveConfig) -> Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
         let core = Core::new(cfg);
-        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default() }
+        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default(), open: None }
     }
 
     /// A closed hash handed in from outside, by the literal's own rule: a
@@ -1467,10 +1544,86 @@ impl Store {
 
     /// Settles every cell not yet final; the rounds taken (0: nothing to settle).
     pub fn settle(&mut self) -> u64 {
+        if self.open.is_some() {
+            return self.settle_open();
+        }
         let cells: Vec<N> = (self.settled as N..self.core.ops.len() as N).filter(|&c| self.live(c)).collect();
         let r = self.rounds(cells);
         self.settled = self.core.ops.len();
         r
+    }
+
+    /// Keeps the store open: its unknowns are cells that can be given more
+    /// (`unknown_that_grows`, `gives`) after they were read, and each settle
+    /// goes on from the values of the last. What the unknowns were given only
+    /// grows, so the values are the ones a store given all of it at once
+    /// settles to (Lean: Solver/Grown.lean, `grown_exact`,
+    /// `batches_any_order`). No cell is final, as what it reads may be given
+    /// more yet (`frozen_wrong`).
+    pub fn stay_open(&mut self) {
+        assert!(self.vals.is_empty(), "a store that settled cells for good can't stay open");
+        self.core.stays_open = true;
+        self.open = Some(Run { known: 0, ..Run::of(&self.core, vec![]) });
+        self.flush();
+    }
+
+    /// An unknown that has been given nothing yet, of a store that stays open.
+    pub fn unknown_that_grows(&mut self) -> N {
+        self.core.thunk(Op::Grows(vec![]))
+    }
+
+    /// Gives the unknown `x` one more value it may be.
+    pub fn gives(&mut self, x: N, value: N) {
+        let value = self.core.resolve(value);
+        let Op::Grows(of) = &mut self.core.ops[x as usize] else { unreachable!("only an unknown that grows is given more") };
+        if value != x && value != self.core.bottom && !of.contains(&value) {
+            of.push(value);
+            self.open.as_mut().expect("a store that stays open").gained.push((x, value));
+        }
+    }
+
+    /// Settles what was made and given since the last time.
+    fn settle_open(&mut self) -> u64 {
+        self.flush();
+        let mut run = self.open.take().expect("a store that stays open");
+        let made: Vec<N> = (run.known as N..self.core.ops.len() as N).filter(|&c| self.live(c)).collect();
+        run.known = self.core.ops.len();
+        let gained = std::mem::take(&mut run.gained);
+        if made.is_empty() && gained.is_empty() {
+            self.open = Some(run);
+            return 0;
+        }
+        let outer = std::mem::replace(&mut self.core.settling, true);
+        // what holds what may have grown: a "no" said of it is asked again
+        self.core.holds_itself.retain(|_, held| *held);
+        self.core.holding_cycles.clear();
+        let mut woken: Vec<N> = std::mem::take(&mut self.core.not_held).into_iter().collect();
+        for (x, value) in gained {
+            run.rd.gains(x, value);
+            woken.push(x);
+        }
+        run.roots.extend(&made);
+        run.cells.extend(&made);
+        let mut turns = Turns::of(&self.core, &run.cells);
+        let first = run.cells.len();
+        woken.extend(self.bring_parts_current(&[], &made, &mut run.rd, &mut run.cells).readers);
+        run.cells[first..].iter().for_each(|&m| turns.made(m, None));
+        made.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
+        for c in woken {
+            run.due.remove(&c);
+            turns.wake(c);
+        }
+        let rounds = self.take_turns(&mut run, turns);
+        self.core.stats.rounds += rounds;
+        if cfg!(any(test, debug_assertions)) && !self.core.spent {
+            let reach = self.reached(&run.roots, &run.rd.deps);
+            self.check_idempotent(&run.cells, false, &reach);
+        }
+        self.seen = (0, 0);
+        run.known = self.core.ops.len();
+        self.core.settling = outer;
+        self.open = Some(run);
+        rounds
     }
 
     /// The least cell `n` with `n = body(n)`, settled.
@@ -1569,7 +1722,7 @@ impl Store {
         r
     }
 
-    fn settle_rounds(&mut self, mut cells: Vec<N>) -> u64 {
+    fn settle_rounds(&mut self, cells: Vec<N>) -> u64 {
         self.flush();
         if cells.is_empty() {
             return 0;
@@ -1580,16 +1733,36 @@ impl Store {
             self.chaos = Some(rng);
             return r;
         }
-        let roots = cells.len();
+        let whole = self.core.cfg.check_mono;
+        let turns = Turns::of(&self.core, &cells);
+        let mut run = Run::of(&self.core, cells);
+        self.bring_parts_current(&[], &run.roots, &mut run.rd, &mut run.cells);
+        let mut turns = turns;
+        run.cells[run.roots.len()..].iter().for_each(|&m| turns.made(m, None));
+        run.cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
+        let rounds = self.take_turns(&mut run, turns);
+        if self.core.spent {
+            self.core.stats.rounds += rounds;
+            return rounds;
+        }
+        let reach = self.reached(&run.roots, &run.rd.deps);
+        if cfg!(any(test, debug_assertions)) {
+            self.check_idempotent(&run.cells, whole, &reach);
+        }
+        self.close_rounds(&run.cells, &reach);
+        self.core.stats.rounds += rounds;
+        rounds
+    }
+
+    /// Takes the cells of `run` that wait, and those a change wakes, until
+    /// none the system reaches does; the rounds taken.
+    fn take_turns(&mut self, run: &mut Run, mut turns: Turns) -> u64 {
+        let Run { roots, cells, rd, due, .. } = run;
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
-        let mut rd = Readers::of(&self.core, &cells);
-        let mut turns = Turns::of(&self.core, &cells);
-        // the cells a change made due while nothing reached them
-        let mut due: HashSet<N> = HashSet::default();
         // evaluation work since the last walk of what is reached, and what
         // that walk cost (a first walk costs a mark per cell at the least)
-        let (mut worked, mut walk_cost) = (0u64, roots as u64);
+        let (mut worked, mut walk_cost) = (0u64, roots.len() as u64);
         // evaluations not above the last one by `==`, judged by meaning once
         // the cells they name hold their final values: a write below names
         // a moved slot by another cell than before (`at`), and that cell may
@@ -1601,15 +1774,12 @@ impl Store {
         // end evaluates every cell whole against the settled store.
         let incremental = !check_mono;
         let mut rounds = 1u64;
-        self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
-        cells[roots..].iter().for_each(|&m| turns.made(m, None));
-        cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
         loop {
             // The walk is paid by the evaluations since the last one, so
             // walks at most double the rounds' work: a change that wakes a
             // few cells evaluates them all, whoever names them.
             if worked >= walk_cost || turns.none_waits() {
-                let reach = self.reached(&cells[..roots], &rd.deps);
+                let reach = self.reached(&roots[..], &rd.deps);
                 (worked, walk_cost) = (0, reach.cost);
                 due.extend(turns.set_aside(|c| !reach.has(c)));
                 due.retain(|&c| {
@@ -1638,11 +1808,11 @@ impl Store {
                     continue;
                 }
                 let (op, work) = match (&self.core.ops[c as usize], incremental) {
-                    (Op::Join(_), true) if rd.joins.met(c) => {
+                    (Op::Join(_) | Op::Grows(_), true) if rd.joins.met(c) => {
                         let moved = rd.joins.take(c);
                         (self.core.join_members(&self.vals, c, &moved), 1 + moved.len() as u64)
                     }
-                    (Op::Join(set), true) => {
+                    (Op::Join(set) | Op::Grows(set), true) => {
                         let mut members: Vec<N> = set.iter().map(|&b| self.core.resolve(b)).collect();
                         let op = self.core.join_members(&self.vals, c, &members);
                         members.sort_unstable();
@@ -1686,7 +1856,6 @@ impl Store {
                 }
             }
             if self.core.spent {
-                self.core.stats.rounds += rounds;
                 return rounds;
             }
             // a cell made here is the SCC's from now on
@@ -1695,9 +1864,9 @@ impl Store {
             let moved: Vec<N> = now.iter().map(|(c, _)| *c).collect();
             let mut woken: Vec<N> = vec![];
             for (c, v) in now {
-                woken.extend(self.commit(c, v, &mut rd));
+                woken.extend(self.commit(c, v, rd));
             }
-            woken.extend(self.bring_parts_current(&moved, &parts, &mut rd, &mut cells).readers);
+            woken.extend(self.bring_parts_current(&moved, &parts, rd, cells).readers);
             cells[first..].iter().for_each(|&m| turns.made(m, Some(c)));
             for r in woken {
                 due.remove(&r);
@@ -1705,12 +1874,6 @@ impl Store {
             }
         }
         self.judge_mono(unmono);
-        let reach = self.reached(&cells[..roots], &rd.deps);
-        if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, !incremental, &reach);
-        }
-        self.close_rounds(&cells, &reach);
-        self.core.stats.rounds += rounds;
         rounds
     }
 
@@ -1758,6 +1921,7 @@ impl Store {
     /// `op_c(S)`, the cells the evaluation read whole, and the cells it
     /// read one key of.
     fn eval_logged(&mut self, c: N) -> (Val, Vec<N>, Vec<(N, String)>) {
+        self.core.said_no = false;
         self.core.read_log = Some(vec![]);
         self.core.key_log = Some(vec![]);
         let op = self.core.eval(&self.vals, c);
@@ -1767,6 +1931,12 @@ impl Store {
         read.dedup();
         keyed.sort_unstable();
         keyed.dedup();
+        if self.core.stays_open {
+            match self.core.said_no {
+                true => self.core.not_held.insert(c),
+                false => self.core.not_held.remove(&c),
+            };
+        }
         (op, read, keyed)
     }
 
@@ -2281,6 +2451,18 @@ impl Readers {
         self.keyed.insert(c, keyed);
     }
 
+    /// The unknown `x` was given `value`: it takes that in as a member that
+    /// moved.
+    fn gains(&mut self, x: N, value: N) {
+        let held = self.read.entry(x).or_default();
+        if let Err(at) = held.binary_search(&value) {
+            held.insert(at, value);
+            self.deps.insert(x, held.clone());
+            self.whole.entry(value).or_default().push(x);
+        }
+        self.joins.tell(value, &[x]);
+    }
+
     /// Tells the joins that read `c` that it moved, and answers the readers
     /// a change of it can change: every whole reader, and the
     /// key readers of the keys whose entries changed. Asked key by key read:
@@ -2345,6 +2527,9 @@ impl Core {
             keys_met: Default::default(),
             read_memo: HashMap::default(),
             holds_itself: HashMap::default(),
+            said_no: false,
+            not_held: HashSet::default(),
+            stays_open: false,
             holding_cycles: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
@@ -2729,6 +2914,7 @@ impl Core {
     fn reaches_itself(&mut self, vals: &[Val], w: N, v: N, hold: Hold) -> bool {
         let w = self.resolve(w);
         if let Some(&b) = self.holds_itself.get(&(w, v, hold)) {
+            self.said_no |= !b;
             return b;
         }
         let mut seen: HashSet<N> = HashSet::default();
@@ -2770,6 +2956,7 @@ impl Core {
         if found || !unbuilt {
             self.holds_itself.insert((w, v, hold), found);
         }
+        self.said_no |= !found;
         found
     }
 
@@ -2801,7 +2988,11 @@ impl Core {
     fn slot_holds(&mut self, vals: &[Val], w: N, v: N) -> bool {
         let (rw, rv) = (self.resolve(w), self.resolve(v));
         match self.holding_cycle(rv) {
-            Some(cycle) => rw == rv || self.holding_cycles.get(&rw) == Some(&cycle),
+            Some(cycle) => {
+                let held = rw == rv || self.holding_cycles.get(&rw) == Some(&cycle);
+                self.said_no |= !held;
+                held
+            }
             None => self.holds_itself_at(vals, w, v),
         }
     }
@@ -2812,7 +3003,7 @@ impl Core {
     /// slots of a literal. A part read off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
-            Op::Join(set) | Op::Part(set) => set.iter().copied().collect(),
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
@@ -3233,6 +3424,12 @@ impl Core {
         }
     }
 
+    /// The least list index no position names: a store whose positions were
+    /// named by a lower one has to start again.
+    pub fn index_clamp(&self) -> usize {
+        self.lclamp()
+    }
+
     fn lclamp(&self) -> usize {
         self.l0.max(8)
     }
@@ -3332,7 +3529,7 @@ impl Core {
                 drop_from(&mut self.below_memo, site, c);
             }
             // found by no memo of their own
-            Op::Const | Op::Hole | Op::Alias(_) | Op::Ctor(_) => {}
+            Op::Const | Op::Hole | Op::Alias(_) | Op::Ctor(_) | Op::Grows(_) => {}
         }
     }
 
@@ -3505,6 +3702,9 @@ impl Core {
     /// one that is not there. The second is above the first for every text,
     /// so a key still growing never takes an answer back.
     fn looked_up(&mut self, vals: &[Val], v: &Val, by: LookupBy) -> Val {
+        if v.is_bottom() {
+            return Val::default();
+        }
         let unnamed = Val { open: true, abs: Abs::from_flags(true, false), ..Val::default() };
         let [Arm::Seq { form: 0, slots, .. }] = &v.arms[..] else { return self.norm(unnamed) };
         let [held, key] = slots[..] else { return self.norm(unnamed) };
@@ -3560,7 +3760,7 @@ impl Core {
         let v = match op {
             Op::Const | Op::Hole | Op::Alias(_) => return self.val(vals, c),
             Op::Ctor(arm) => self.ctor_val(vals, c, arm),
-            Op::Join(set) | Op::Part(set) => {
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => {
                 let held: Vec<Val> = set.into_iter().map(|b| self.cur(vals, b)).collect();
                 self.join_all(Val::default(), &held)
             }
@@ -3737,9 +3937,13 @@ impl Core {
             return bv;
         }
         let d = site.pi.len();
-        let (hops, replaces) = hops_of(path);
+        let WritePath { hops, mut how } = hops_of(path);
+        // Below the place, what a write makes is held by reference.
+        if d > 0 {
+            how.form = 0;
+        }
         let vt = (v != self.novalue).then_some(v);
-        self.write_val(vals, &bv, &hops[d..], vt, replaces, site)
+        self.write_val(vals, &bv, &hops[d..], vt, how, site)
     }
 
     /// The old content at `pi` below `b`, read structurally (no absent or
@@ -4785,6 +4989,10 @@ impl Core {
             u.arms = self.joined(u.arms.into_iter().chain([Arm::Atom(made.as_ref().into())]));
             return (self.norm(u), vec![]);
         }
+        if let PStep::Compared(texts) = ps {
+            let c = self.compared(v, texts);
+            return (self.norm(c), vec![]);
+        }
         if let PStep::Constructed = ps {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
@@ -5042,6 +5250,39 @@ impl Core {
             out = self.widened(out);
         }
         out
+    }
+
+    /// `ProjectionStep::Compared`: each arm that may be a text `texts` lets
+    /// through, by itself, so an arm still to come adds what it alone would
+    /// (Lean: `yes_join`, `no_join`). Where the test names its texts, a string
+    /// is those of them it may be, and so is the part nothing types. An object
+    /// may overload `eq`, so it stands, as does a number. A value past its cap
+    /// stays the top: a smaller one kept its objects (Lean: `top_must_stay`).
+    fn compared(&mut self, v: &Val, texts: &super::value::join::Texts) -> Val {
+        use super::value::join::Texts;
+        if v.top {
+            return v.clone();
+        }
+        let may_be = |a: &Arm, texts: &Texts| match a {
+            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).is_none_or(|v| self.cfg.engine.may_be_text(v, texts)),
+            _ => true,
+        };
+        let string = |a: &Arm| texts.named().is_some() && self.is_string_arm(a);
+        let mut arms: Vec<Arm> = v.arms.iter().filter(|a| !string(a) && may_be(a, texts)).cloned().collect();
+        let equal = |said: &&String| v.open || v.arms.iter().any(|a| string(a) && may_be(a, &Texts::compared(said.as_str(), true)));
+        let said: Vec<&String> = texts.named().unwrap_or_default().iter().filter(equal).collect();
+        for said in said {
+            let text = self.cfg.engine.text(said);
+            if let Some(text) = &text {
+                self.keep_opaque(text);
+            }
+            arms.push(Arm::Atom(text.map_or("String".into(), |t| t.text.as_str().into())));
+        }
+        // `undef` compares as `''`.
+        let named = texts.named().is_some();
+        let undef = v.abs.undef() || v.open && named;
+        let empty = texts.admits("");
+        Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open && !named, ..v.clone() }
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
@@ -5749,7 +5990,7 @@ impl Core {
         let unk = Slot { n: self.unknown };
         if let (Hop::Merge, Some(x)) = (first, vt) {
             let empty = Val { arms: Arms::one(Self::hash_arm(0, vec![], None)), ..Val::default() };
-            return Some(self.write_merged(vals, &empty, x));
+            return Some(self.write_merged(vals, &empty, x, 0));
         }
         match first {
             Hop::Hash(k) => {
@@ -5804,10 +6045,9 @@ impl Core {
         }
     }
 
-    /// `v`, where an escape ends on it, with its lazy right sides noted as
-    /// opened: the escape looks into nothing, so typing them can wait for a
-    /// read.
-    fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
+    /// `v` with its lazy right sides noted as past the use `by`, which ends on
+    /// it: typing them can wait for a read. `None` where it holds none.
+    fn lazy_past(&mut self, v: &Val, by: LazyUse) -> Option<Val> {
         if !self.holds_lazy(v) {
             return None;
         }
@@ -5818,7 +6058,7 @@ impl Core {
                 continue;
             };
             let opened = match self.lazy.contains(&**x) {
-                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_escaped(v))?),
+                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_past(v, by))?),
                 false => None,
             };
             if let Some(o) = &opened {
@@ -5829,16 +6069,29 @@ impl Core {
         Some(Val { arms: self.joined(arms), ..v.clone() })
     }
 
-    fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+    fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, how: How, site: &Site) -> Val {
         if let ([Hop::Unknown], None) = (hops, vt) {
-            if let Some(v) = self.lazy_escaped(v) {
-                return self.write_one(vals, &v, hops, vt, replaces, site);
+            if let Some(v) = self.lazy_past(v, LazyUse::Escape) {
+                return self.write_one(vals, &v, hops, vt, how, site);
             }
         }
-        for a in &v.arms {
-            if let Arm::Atom(x) = a {
-                if self.lazy.contains(&**x) {
-                    self.lazy_written.entry(site.e).or_default().insert(x.clone());
+        // A closed value is typed here, as the use may die on all of it. An
+        // open one leaves something whatever its right sides type as, and is
+        // written through at every step of a big object, so they wait.
+        match (hops, v.open) {
+            ([Hop::Admits(n)], true) => {
+                if let Some(v) = self.lazy_past(v, LazyUse::Admits(*n)) {
+                    return self.admitted(&v, *n);
+                }
+            }
+            (_, true) => {}
+            (_, false) => {
+                for a in &v.arms {
+                    if let Arm::Atom(x) = a {
+                        if self.lazy.contains(&**x) {
+                            self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                        }
+                    }
                 }
             }
         }
@@ -5849,15 +6102,15 @@ impl Core {
             return self.admitted(v, *n);
         }
         if let (Some(x), [h @ (Hop::Append | Hop::Prepend | Hop::Insert(_))]) = (vt, hops) {
-            return self.write_spliced(vals, v, h, x, replaces, site);
+            return self.write_spliced(vals, v, h, x, how, site);
         }
         if let [Hop::Merge] = hops {
-            return self.write_merged(vals, v, vt.unwrap_or(self.unknown));
+            return self.write_merged(vals, v, vt.unwrap_or(self.unknown), how.form);
         }
         if let [Hop::Extend] = hops {
             return self.write_extended(vals, v, vt.unwrap_or(self.unknown));
         }
-        self.write_one(vals, v, hops, vt, replaces, site)
+        self.write_one(vals, v, hops, vt, how, site)
     }
 
     /// The text of the string `n` is, where it is one string that says it.
@@ -5877,7 +6130,7 @@ impl Core {
     /// its positions where a list is a map, nothing for undef), any keys for
     /// one that says nothing of them. A value that is nothing merges
     /// nothing: the write is nothing.
-    fn write_merged(&mut self, vals: &[Val], v: &Val, x: N) -> Val {
+    fn write_merged(&mut self, vals: &[Val], v: &Val, x: N, form: u8) -> Val {
         type Keyed = (Keys, Option<(Slot, Slot)>);
         let xv = self.cur(vals, x);
         if xv.is_bottom() {
@@ -5938,7 +6191,7 @@ impl Core {
         }
         // what may not be a map yet becomes one
         if v.open || v.abs != Abs::Proven {
-            bases.push((0, Keys::default(), v.open.then_some((any, any))));
+            bases.push((form, Keys::default(), v.open.then_some((any, any))));
             out.abs = Abs::Proven;
         }
         for (form, keys, rest) in &bases {
@@ -5994,7 +6247,7 @@ impl Core {
     /// the value's arms: the one-value arms are one slot (`Step::Single`, a
     /// site), each list is its slots. A value that is nothing adds nothing: the write is
     /// nothing (strict, as a read of nothing).
-    fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, replaces: bool, site: &Site) -> Val {
+    fn write_spliced(&mut self, vals: &[Val], v: &Val, h: &Hop, x: N, how: How, site: &Site) -> Val {
         let xv = self.cur(vals, x);
         // A list of values given itself (`(1, f())` in `f`) is that list
         // over and over, needing no base case like every value that holds
@@ -6032,7 +6285,7 @@ impl Core {
                 true => x,
                 false => self.read(x, &[Step::Single]),
             };
-            return self.write_one(vals, v, &[h.clone()], Some(one), replaces, site);
+            return self.write_one(vals, v, &[h.clone()], Some(one), how, site);
         }
         let bare = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
@@ -6047,14 +6300,14 @@ impl Core {
         }
         if ones {
             let one = self.read(x, &[Step::Single]);
-            ways.push(self.write_one(vals, v, &[h.clone()], Some(one), replaces, site));
+            ways.push(self.write_one(vals, v, &[h.clone()], Some(one), how, site));
         }
         for list in lists {
             let (mut arms, mut abs) = (self.spliced(v, h, &list), v.abs);
             // what may not be a list yet becomes the list of these values
             if v.open || v.abs != Abs::Proven {
                 let (ls, lr) = &list;
-                let empty = Arm::seq(0, vec![], 0);
+                let empty = Arm::seq(how.form, vec![], 0);
                 arms.extend(self.splice_arm(&empty, h, ls, *lr));
                 abs = Abs::Proven;
             }
@@ -6172,25 +6425,41 @@ impl Core {
         }
     }
 
-    fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
+    fn write_one(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, how: How, site: &Site) -> Val {
         let mut out = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         let mut arms = Vec::new();
         // a write meets the arms a read does
         for a in &self.read_arms(v) {
-            arms.extend(self.write_arm(vals, a, hops, vt, replaces, site));
+            arms.extend(self.write_arm(vals, a, hops, vt, how.replaces, site));
         }
         // what may not be a container yet (anything, undef, absent) becomes
         // one: a write autovivifies, so the written shape is there too and
         // the value is no longer undef
         if v.open || v.abs != Abs::Proven {
             if let Some(nv) = self.vivify_val(vals, site.e, hops, vt, v.open) {
-                arms.extend(nv.arms);
+                match how.form {
+                    0 => arms.extend(nv.arms),
+                    form => arms.extend(nv.arms.iter().map(|a| self.held_as(form, a))),
+                }
                 out.open |= nv.open;
                 out.abs = Abs::Proven;
             }
         }
         out.arms = self.joined(arms);
         out
+    }
+
+    /// The container `a` a write made, held as `form` says.
+    fn held_as(&self, form: u8, a: &Arm) -> Arm {
+        let any = Slot { n: self.unknown };
+        match a {
+            Arm::Hash { keys, rest, .. } => Arm::Hash { form, keys: keys.clone(), rest: *rest },
+            Arm::Seq { slots, rest, .. } => Arm::seq(form, slots.clone(), *rest),
+            // a container nothing is known of, by reference
+            a if is_map(a) => Self::hash_arm(form, vec![], Some((any, any))),
+            a if is_list(a) => Arm::seq(form, vec![any], 1),
+            a => a.clone(),
+        }
     }
 
     /// A list as the map it is where a list is a map
@@ -6489,7 +6758,7 @@ impl Core {
                     // anything else (a clear with hops below, a hop the lab does
                     // not lay) may change every key
                     // `write_val` lays an `Admits` before it reaches an arm
-                    Hop::Clear | Hop::Replaces | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
+                    Hop::Clear | Hop::Replaces | Hop::ByValue | Hop::Merge | Hop::Other(_) | Hop::Admits(_) | Hop::AnyEntry => {
                         let h = self.hope;
                         keys = slots_of(&keys, &mut |_, s| Slot { n: self.join(&[s.n, unk, h]) });
                         krest = self.open_rest(krest);
@@ -6562,7 +6831,7 @@ impl Core {
                         // arm goes on as it was, as a hash arm under a list write
                         Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => return vec![a.clone()],
                         // anything else with hops below may change any position
-                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Clear | Hop::Replaces | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
+                        Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Clear | Hop::Replaces | Hop::ByValue | Hop::Extend | Hop::Reorder | Hop::AnyEntry => {
                             return vec![self.join_unknown_positions(slots, r, unk, true, form)];
                         }
                     };
@@ -6736,7 +7005,7 @@ impl Core {
                     Hop::AnyIndex => vec![self.join_unknown_positions(slots, r, v, true, form)],
                     // a write nothing names may change any position, or
                     // land past the end (as on a hash: every key may change)
-                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, unk, true, form)],
+                    Hop::Unknown | Hop::Other(_) | Hop::Admits(_) | Hop::Replaces | Hop::ByValue | Hop::Extend | Hop::AnyEntry => vec![self.join_unknown_positions(slots, r, unk, true, form)],
                     // a key write on a list dies: the arm goes on as it was
                     Hop::Hash(_) | Hop::AnyKey | Hop::Remove | Hop::Merge | Hop::Default(_) => vec![a.clone()],
                 }
@@ -7492,17 +7761,16 @@ impl Pairs {
                 }
             }
         }
-        let past = counted.len() * 2..slots;
-        // Past an odd one, and in a group of an odd length, any place may
-        // hold either.
-        match slots % 2 == 0 && rest % 2 == 0 {
-            true => {
-                out.keys.extend(past.clone().step_by(2));
-                out.values.extend(past.skip(1).step_by(2));
+        for place in counted.len() * 2..slots {
+            // A place that stands once is a key or a value by where it stands,
+            // and so is one of a group of an even length. In a group of an odd
+            // length it is each in turn. A key left last has no value.
+            let either = place >= slots - rest && rest % 2 == 1;
+            if either || place % 2 == 0 {
+                out.keys.push(place);
             }
-            false => {
-                out.keys.extend(past.clone());
-                out.values.extend(past);
+            if either || place % 2 == 1 {
+                out.values.push(place);
             }
         }
         out
@@ -7670,21 +7938,37 @@ fn one_at(paths: Vec<Vec<Step>>, at: usize) -> Vec<Vec<Step>> {
 
 /// How many hops `hops_of` gives for the path.
 fn hop_count(path: &[Step]) -> usize {
-    path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces))).count()
+    path.iter().filter(|s| !matches!(s, Step::W(Hop::Replaces | Hop::ByValue))).count()
 }
 
-/// The hops of a write path and its `replaces` flag.
-pub fn hops_of(path: &[Step]) -> (Vec<Hop>, bool) {
+/// How a write lands, whatever hops it goes through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct How {
+    /// It leaves the place holding the value it stores (`Hop::Replaces`).
+    pub replaces: bool,
+    /// The form of a container it makes where nothing stands: 0 a reference,
+    /// 1 the values themselves (`Hop::ByValue`).
+    pub form: u8,
+}
+
+/// A write path taken apart: its hops, and how the write lands.
+pub struct WritePath {
+    pub hops: Vec<Hop>,
+    pub how: How,
+}
+
+pub fn hops_of(path: &[Step]) -> WritePath {
     let mut hops = vec![];
-    let mut replaces = false;
+    let mut how = How::default();
     for s in path {
         match s {
-            Step::W(Hop::Replaces) => replaces = true,
+            Step::W(Hop::Replaces) => how.replaces = true,
+            Step::W(Hop::ByValue) => how.form = 1,
             Step::W(h) => hops.push(h.clone()),
             _ => hops.push(Hop::Other(format!("{s:?}"))),
         }
     }
-    (hops, replaces)
+    WritePath { hops, how }
 }
 
 // ---------- meaning order (check tool) ----------
@@ -7760,6 +8044,9 @@ fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
 }
 
 #[cfg(test)]
+mod open_tests;
+
+#[cfg(test)]
 mod part_tests;
 
 #[cfg(test)]
@@ -7789,7 +8076,7 @@ mod sites_tests {
     fn the_counts_follow_what_hops_of_gives() {
         for (p, hops) in [(path(0, false), 0), (path(1, true), 1), (path(4, false), 4)] {
             assert_eq!(hop_count(&p), hops);
-            assert_eq!(hops_of(&p).0.len(), hops);
+            assert_eq!(hops_of(&p).hops.len(), hops);
         }
     }
 }

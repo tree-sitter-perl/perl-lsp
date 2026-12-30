@@ -1,5 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
+use crate::model::checks::Check;
 use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
@@ -494,13 +495,15 @@ fn r_data_frame_columns_are_static_keys() {
 /// `x[[1]]` drill into it.
 #[test]
 fn r_list_entries_carry_values_and_subscripts_drill() {
-    let src = "x <- list(a = 1, b = \"s\")\ny <- x$b\nz <- x[[\"a\"]]\nv <- list(1, \"s\")\nw <- v[[2]]\nlater <- 1\n";
+    let src = "x <- list(a = 1, b = \"s\")\ny <- x$b\nz <- x[[\"a\"]]\nv <- list(1, \"s\")\nw <- v[[2]]\nk <- w\nu <- x[[k]]\nlater <- 1\n";
     let (fa, _, _) = r_fa(src);
-    let end = tree_sitter::Point { row: 5, column: 0 };
+    let end = tree_sitter::Point { row: 7, column: 0 };
     use crate::model::file_analysis::InferredType;
     assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
     assert_eq!(fa.inferred_type_via_bag("z", end), Some(InferredType::Numeric));
     assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
+    let any = fa.inferred_type_via_bag("u", end).map(|t| fa.render_type(&t));
+    assert_eq!(any.as_deref(), Some("Hopefully<Numeric|String>"));
 }
 
 /// `a <- b <- v` gives both names the one value.
@@ -958,6 +961,10 @@ fn reanchor_ignores_forward_declarations() {
     skel.reanchor_truncated_containers(src);
     let fv = skel.symbols.iter().find(|s| s.name == "free_var").unwrap();
     assert_eq!(fv.package.as_deref(), Some("ns"), "forward decl has no body → free_var untouched");
+}
+
+fn found_by(check: Check, fa: &crate::model::file_analysis::FileAnalysis) -> Vec<crate::lsp::symbols::Finding> {
+    crate::lsp::symbols::found_by(check, fa, &crate::index::module_index::ModuleIndex::new_for_test())
 }
 
 fn cpp_skel(src: &str) -> SkeletonAnalysis {
@@ -1479,7 +1486,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "exactly one use-after-move: {diags:?}");
     // the flagged read is the row-3 `x.use()` receiver, not the row-5 one.
     assert_eq!(diags[0].range.start.line, 3, "row-3 read flagged: {diags:?}");
@@ -1587,7 +1594,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,
@@ -1609,7 +1616,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "same-arm read after move is still flagged: {diags:?}");
     assert_eq!(diags[0].range.start.line, 4, "the row-4 same-arm read: {diags:?}");
 }
@@ -1628,7 +1635,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,
@@ -1648,7 +1655,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "non-reset use after move still flags: {diags:?}");
 }
 
@@ -1670,7 +1677,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "braceless conditional move is not straight-line: {diags:?}");
 }
 
@@ -1688,7 +1695,7 @@ void f(int k) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "switch-case conditional move is silent: {diags:?}");
 }
 
@@ -1703,7 +1710,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "ternary conditional move is silent: {diags:?}");
 }
 
@@ -1722,7 +1729,7 @@ void f(int n) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "loop-carried move is silent: {diags:?}");
 }
 
@@ -1740,7 +1747,7 @@ struct W {
 };
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "member-initializer-list move is silent: {diags:?}");
 }
 
@@ -1756,7 +1763,7 @@ void f(Widget w) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "moved parameter is not flagged: {diags:?}");
 }
 
@@ -1774,14 +1781,12 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "straight-line local move in a bare block still flags: {diags:?}");
 }
 
 #[test]
-fn cpp_uam_toggle_gates_pack_diagnostics() {
-    // The diagnostic is opt-in: `pack_diagnostics` emits it only when the toggle
-    // is set, and never for the default (off) options.
+fn cpp_use_after_move_is_off_by_default() {
     let src = "\
 void f() {
   Widget x;
@@ -1789,14 +1794,15 @@ void f() {
   x.use();
 }
 ";
-    let fa = cpp_skel(src).into_file_analysis();
+    let mut fa = cpp_skel(src).into_file_analysis();
+    fa.language = "cpp".to_string();
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let off = crate::lsp::symbols::pack_diagnostics(&fa, &idx, crate::lsp::symbols::DiagnosticOptions::default());
+    let off = crate::lsp::symbols::collect_diagnostics(&fa, &idx, crate::lsp::symbols::DiagnosticOptions::default());
     assert!(
         !off.iter().any(|d| matches!(&d.code, Some(tower_lsp::lsp_types::NumberOrString::String(s)) if s == "use-after-move")),
         "off by default: {off:?}",
     );
-    let on = crate::lsp::symbols::pack_diagnostics(
+    let on = crate::lsp::symbols::collect_diagnostics(
         &fa,
         &idx,
         crate::lsp::symbols::DiagnosticOptions { use_after_move: true, ..Default::default() },
@@ -2579,7 +2585,7 @@ void f() {
     assert!(mm.is_empty(), "no single-level mismatch in this fixture: {mm:?}");
 
     // The LSP projection carries the peel code + no quick-fix data.
-    let diags = crate::lsp::symbols::pack_member_op_peel_diagnostics(&fa);
+    let diags = found_by(Check::MemberAccessPeel, &fa);
     assert_eq!(diags.len(), 2);
     assert!(diags.iter().all(|d| matches!(
         &d.code,
@@ -2610,7 +2616,7 @@ struct S {
 };
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,

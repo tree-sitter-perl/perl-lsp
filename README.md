@@ -197,7 +197,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 
 | Capability | Highlights |
 |-----------|-----------|
-| **Completion** | Variables, methods (type-inferred), hash keys, auto-import, module names on `use` lines, import lists in `qw()` |
+| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names on `use` lines, import lists in `qw()` |
 | **Go-to-definition** | Scope-aware variables, cross-file methods via inheritance, hash keys through expression chains |
 | **Go to type definition** | `$obj` jumps to the definition of its inferred class; answers nothing rather than guessing when nothing infers |
 | **Find references** | Scope-aware variables, cross-file functions/methods/packages |
@@ -205,7 +205,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 | **Type hierarchy** | Supertypes and subtypes, one inheritance level per request |
 | **Rename** | Variables (scope-aware), functions/methods/packages (cross-file via workspace index) |
 | **Hover** | Types, POD docs (tree-sitter-pod AST), signatures, class provenance |
-| **Signature help** | Parameter names with inferred types, cross-file parameter types |
+| **Signature help** | Parameter names with inferred types, cross-file parameter types, Perl's built-ins, and calls without parentheses |
 | **Semantic tokens** | 10 types (variable, parameter, `$self`, function, method, macro, property, namespace, regexp, constant), 9 modifiers |
 | **Inlay hints** | Variable type annotations, sub return types |
 | **Diagnostics** | Unresolved function/method hints with framework awareness (low-severity by design — dynamic Perl is common) |

@@ -120,6 +120,7 @@ impl FileAnalysis {
     /// the last one holds the name. A second definition that says it is
     /// meant (`LexicalHint::RedefinesSubs`) names nothing.
     pub fn subs_defined_again(&self) -> Vec<(&Symbol, &Symbol)> {
+        crate::util::ghost_stats::count_by("rows.scopes", self.scopes.len() as u64);
         let mut written: Vec<&Symbol> = self
             .scopes
             .iter()
@@ -282,6 +283,7 @@ impl FileAnalysis {
         }
         let rebinds = self.rebind_index();
         for m in &self.pack.moved_from {
+            crate::util::ghost_stats::count_by("rows.moves", (1 + m.resets.len() + m.reads.len()) as u64);
             let (move_span, move_scope) = (&m.call, &m.scope);
             let scope_span = self.scope(*move_scope).span;
             // GATE B (in-function): only a move that is lexically inside SOME
@@ -309,9 +311,7 @@ impl FileAnalysis {
             // the arm and is not `contains`ed by it — those stay flaggable
             // (a same-arm read is a real bug); only the non-scope constructs
             // (braceless arms, loop/switch bodies, ternary, preproc) gate here.
-            let straight_line = !self.pack.control_regions.iter().any(|g| {
-                contains(&scope_span, g) && contains(g, move_span)
-            });
+            let straight_line = !self.pack.control_regions.holding(*move_span).any(|g| contains(&scope_span, g));
             if !straight_line {
                 continue;
             }
@@ -327,7 +327,7 @@ impl FileAnalysis {
             let root = match &m.place.root {
                 Binding::Lexical(root) => {
                     let decl = self.symbol(*root);
-                    if self.pack.param_regions.iter().any(|pr| contains(pr, &decl.selection_span)) {
+                    if self.pack.param_regions.holding(decl.selection_span).next().is_some() {
                         continue;
                     }
                     Some(Place::variable(m.place.root.clone()))

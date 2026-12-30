@@ -22,6 +22,12 @@ impl Region for NamespaceRange {
     }
 }
 
+impl Region for Span {
+    fn span(&self) -> Span {
+        *self
+    }
+}
+
 impl Region for (Span, SymbolId) {
     fn span(&self) -> Span {
         self.0
@@ -225,6 +231,11 @@ impl<T: Region> Nested<T> {
             reads.one();
             &self.items[i as usize]
         })
+    }
+
+    /// The regions all of `inner` is in, innermost first.
+    pub fn holding(&self, inner: Span) -> impl Iterator<Item = &T> + '_ {
+        self.around(inner.start).filter(move |r| r.span().end >= inner.end)
     }
 
     /// The innermost region `point` is in.

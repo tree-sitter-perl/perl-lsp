@@ -66,7 +66,7 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
 | 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
-| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | not started; A, B and D planned for 0.11.2, C for 0.12 |
+| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | B done; A and D planned for 0.11.2, C for 0.12 |
 
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array

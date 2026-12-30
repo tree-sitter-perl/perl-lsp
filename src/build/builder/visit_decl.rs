@@ -222,18 +222,10 @@ impl<'a> Builder<'a> {
             Kind::SliceExpression | Kind::KeyvalExpression => {
                 self.visit_hash_slice(node);
                 self.record_slice_copy_out(node);
-                // A slice through a reference (`$h{n}->@{qw(a b)}`) makes it.
-                if let Some(b) = node.field(Field::Hashref) {
-                    self.lay_vivify(b, crate::model::witnesses::RefRep::Hash, node);
-                } else if let Some(b) = node.field(Field::Arrayref) {
-                    self.lay_vivify(b, crate::model::witnesses::RefRep::Array, node);
-                }
                 self.queue_children(node);
             }
 
-            // Dereference expressions → rep observations on the operand
             Kind::ArrayElementExpression => {
-                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
                 self.record_positional_element_write(node);
                 // The direct `$arr[i]` indexes the named array; only a
                 // subscript through a reference has a receiver.
@@ -243,9 +235,6 @@ impl<'a> Builder<'a> {
                 self.queue_children(node);
             }
             Kind::CoderefCallExpression => {
-                // The call's value is the expr arm's `Invoke` on the
-                // operand; here only the operand's rep is observed.
-                self.infer_deref_type(node, crate::model::witnesses::RefRep::Code);
                 if let Some(operand) = crate::cst::NodeExt::elements(&node).next() {
                     self.record_arrow_deref(node, operand, crate::model::file_analysis::DerefForm::Call);
                 }
@@ -255,14 +244,6 @@ impl<'a> Builder<'a> {
             // (the EXPR inside the block) is a coderef. Narrow it, then visit
             // children so the inner scalar still gets its read ref.
             Kind::CodeDerefExpression => {
-                self.queue_children(node);
-            }
-            Kind::ArrayDerefExpression => {
-                self.infer_deref_type(node, crate::model::witnesses::RefRep::Array);
-                self.queue_children(node);
-            }
-            Kind::HashDerefExpression => {
-                self.infer_deref_type(node, crate::model::witnesses::RefRep::Hash);
                 self.queue_children(node);
             }
 
@@ -1843,6 +1824,7 @@ impl<'a> Builder<'a> {
                     text.zip(given).map(|(t, v)| (t.to_string(), node_to_span(v)))
                 };
                 let (param_name, reader_name) = (spelled(SymbolFlags::PARAM), spelled(SymbolFlags::READER));
+                let writer_name = has_writer.then(|| format!("set_{}", bare_name));
                 // `:param` → constructor key: `Point->new(x => …)` connects
                 // to the field, mirroring Moo `has` / Class::Tiny synthesis.
                 // Selection span = the field decl's bare name, so goto-def
@@ -1860,7 +1842,13 @@ impl<'a> Builder<'a> {
                                 otherwise: None,
                             },
                             class: pkg,
-                            field: Some((sym_id, name.clone(), self.current_scope(), var_span.start)),
+                            field: Some(super::constructors::DeclaredField {
+                                symbol: sym_id,
+                                variable: name.clone(),
+                                scope: self.current_scope(),
+                                at: var_span.start,
+                                set_by: writer_name.clone(),
+                            }),
                         });
                     }
                     // A respelled key is no projection of the field's name.
@@ -1898,8 +1886,7 @@ impl<'a> Builder<'a> {
                         span: *var_span,
                     });
                 }
-                if has_writer {
-                    let writer_name = format!("set_{}", bare_name);
+                if let Some(writer_name) = writer_name {
                     self.add_symbol(
                         writer_name,
                         SymKind::Method,

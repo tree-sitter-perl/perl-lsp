@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::cst::{Kind, NodeExt};
+use crate::index::builtins_pod::BuiltinForm;
+use crate::model::file_analysis::{parameter_filled, Passed, SignatureInfo};
 
 // ---- Signature help ----
 
@@ -330,16 +332,10 @@ pub(super) fn dispatch_target_items_for(
     out
 }
 
-/// The parameter the argument at `index` lands in: its own place, or the
-/// rest parameter (`@rest`, `%opts`, `*args`, `...$args`) that collects
-/// every argument from its place on. Past the last parameter with no rest
-/// to collect it, the index stays past the end and no parameter lights up.
-fn parameter_for_argument<'a>(params: impl IntoIterator<Item = &'a ParamInfo>, index: usize) -> u32 {
-    params
-        .into_iter()
-        .enumerate()
-        .find(|(i, p)| *i == index || (p.pass.is_rest() && *i < index))
-        .map_or(index, |(i, _)| i) as u32
+/// The active parameter as LSP spells it: past the last one is "none lit",
+/// for an argument no parameter takes.
+fn lit(params: &[ParamInfo], passed: &Passed<'_>) -> u32 {
+    parameter_filled(params, passed).unwrap_or(params.len()) as u32
 }
 
 /// Convert a plugin's minimal `PluginSignatureHelp` to the full LSP
@@ -456,7 +452,8 @@ fn string_dispatch_signature_for(
     dispatcher: &str,
     handler_name: &str,
     qualifier: Option<&str>,
-    active_param: usize,
+    place: usize,
+    site: &cursor_context::ArgSite,
 ) -> Option<SignatureHelp> {
     let mut signatures: Vec<SignatureInformation> = Vec::new();
 
@@ -473,9 +470,10 @@ fn string_dispatch_signature_for(
             || dispatchers.iter().any(|d| d == dispatcher);
         if !dispatcher_ok || params.is_empty() { return; }
 
-        let display: Vec<&ParamInfo> = params
+        let display: Vec<ParamInfo> = params
             .iter()
             .filter(|p| !p.is_invocant())
+            .cloned()
             .collect();
         let labels: Vec<String> = display.iter()
             .map(|p| match &p.default {
@@ -503,7 +501,7 @@ fn string_dispatch_signature_for(
             label: format!("{}('{}', {})", dispatcher, handler_name, labels.join(", ")),
             documentation: Some(Documentation::String(doc)),
             parameters: Some(parameters),
-            active_parameter: Some(parameter_for_argument(display.iter().copied(), active_param.saturating_sub(1))),
+            active_parameter: Some(lit(&display, &site.passed(&display, place))),
         });
     };
 
@@ -536,10 +534,11 @@ fn string_dispatch_signature(
     receiver: Option<&crate::model::file_analysis::WrittenReceiver>,
     dispatcher: &str,
     handler_name: &str,
-    active_param: usize,
+    place: usize,
+    site: &cursor_context::ArgSite,
 ) -> Option<SignatureHelp> {
     analysis.written_receiver_classes(receiver, module_index).anywhere().find_map(|class| {
-        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, active_param)
+        string_dispatch_signature_for(analysis, module_index, class, dispatcher, handler_name, None, place, site)
     })
 }
 
@@ -552,17 +551,72 @@ pub fn signature_help_for_test(
     pos: Position,
     index: &ModuleIndex,
 ) -> Option<SignatureHelp> {
-    signature_help(analysis, tree, text, pos, &crate::index::resolve::origin_scope(index, analysis, None))
+    signature_help(analysis, tree, text, pos, &crate::index::resolve::origin_scope(index, analysis, None), None, None)
 }
 
+/// The call the cursor writes an argument of, for every language: what it
+/// takes, and which parameter that argument fills. Which detector reads the
+/// call is the driver's answer, as in `cursor_slot::detect_slot`.
 pub fn signature_help(
     analysis: &FileAnalysis,
     tree: &Tree,
     text: &str,
     pos: Position,
-    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
+    module_index: &dyn CrossFileLookup,
+    path: Option<&std::path::Path>,
+    doc: Option<&crate::build::cursor_sentinel::DocCursor>,
+) -> Option<SignatureHelp> {
+    let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(&analysis.language)?;
+    if driver.caps().cursor_context {
+        return tree_native_signature_help(analysis, tree, text, pos, module_index);
+    }
+    let point = position_to_point(pos);
+    let cursor = crate::build::cursor_sentinel::point_to_byte(text, point);
+    let completed = crate::lsp::cursor_slot::finished_buffer(driver, path);
+    let (mut parser, pack) = (driver.make_parser(), driver.lang_pack()?);
+    let call = crate::build::cursor_sentinel::call_at(
+        &mut parser, &pack, text, tree, cursor, analysis, Some(module_index), &completed, doc,
+    )?;
+    if in_a_body_past(analysis, point, call.callee.start) {
+        return None;
+    }
+    let passed = match &call.argument.label {
+        Some(label) => Passed::Name(label),
+        None => Passed::Place(call.argument.place),
+    };
+    shown_signatures(call.signatures.iter().map(|sig| signature_shown(analysis, sig, Some(passed.clone()), module_index)).collect())
+}
+
+/// Whether `point` is in the body of a callable written after `callee`,
+/// the call's own token: one of its arguments, whose statements are not
+/// arguments (`usort($xs, function ($a, $b) { |`).
+fn in_a_body_past(analysis: &FileAnalysis, point: tree_sitter::Point, callee: tree_sitter::Point) -> bool {
+    analysis.enclosing_callable_at(point).is_some_and(|body| body.span.start > callee)
+}
+
+fn shown_signatures(signatures: Vec<SignatureInformation>) -> Option<SignatureHelp> {
+    let active_parameter = signatures.first()?.active_parameter;
+    Some(SignatureHelp { signatures, active_signature: Some(0), active_parameter })
+}
+
+fn tree_native_signature_help(
+    analysis: &FileAnalysis,
+    tree: &Tree,
+    text: &str,
+    pos: Position,
+    module_index: &dyn CrossFileLookup,
 ) -> Option<SignatureHelp> {
     let point = position_to_point(pos);
+
+    // `shop_total |`: a word whose arguments are still to come. One that
+    // takes none is a constant, or a word that calls nothing: the cursor
+    // stays with the call around it.
+    if let Some(sig) = cursor_context::find_bare_call(tree, text.as_bytes(), point)
+        .and_then(|bare| native_signature_help(analysis, &bare, point, module_index, Some(0)))
+        .filter(|sig| sig.signatures.iter().any(|s| s.parameters.as_ref().is_some_and(|p| !p.is_empty())))
+    {
+        return Some(sig);
+    }
 
     // On a callee's name the cursor is naming the call: show what it
     // takes, nothing lit. Innermost wins, so `f(g|(1))` shows `g`; a name
@@ -599,14 +653,11 @@ pub fn signature_help(
                 }) => {
                     // Core-side Handler lookup — same machinery the
                     // native DispatchCall path uses, just triggered by
-                    // plugin instead of ref. `active_param` is a
-                    // displayed index; `string_dispatch_signature_for`
-                    // applies the +1 offset to match its internal
-                    // convention (params[0] is invocant, stripped).
+                    // plugin instead of ref.
                     if let Some(sig) = string_dispatch_signature_for(
                         analysis, Some(module_index),
                         &owner.node(), &dispatcher, &handler_name, None,
-                        active_param + 1,
+                        active_param, &cursor_context::ArgSite::default(),
                     ) {
                         return Some(sig);
                     }
@@ -636,6 +687,9 @@ pub fn signature_help(
     else {
         return None;
     };
+    if call_ctx.name_start.is_some_and(|callee| in_a_body_past(analysis, point, callee)) {
+        return None;
+    }
 
     // Step 1a: string-dispatch specialization. `$x->emit('ready', CURSOR)`
     // is a method call whose string arg routes to a registered handler;
@@ -650,6 +704,8 @@ pub fn signature_help(
     // slot and returns the task sig. No core-side arrayref branching.
 
     if !skip_string_dispatch && call_ctx.is_method && call_ctx.active_param >= 1 {
+        // The handler's own arguments are the ones after its name.
+        let (place, site) = (call_ctx.active_param - 1, call_ctx.site.past(1));
         // Primary path: find the DispatchCall ref the plugin already
         // emitted for this call site. Its `target_name`, `owner`, and
         // `dispatcher` were all computed with the builder's full
@@ -666,7 +722,8 @@ pub fn signature_help(
                 &dispatcher,
                 &handler_name,
                 qualifier.as_deref(),
-                call_ctx.active_param,
+                place,
+                &site,
             ) {
                 return Some(sig);
             }
@@ -683,7 +740,8 @@ pub fn signature_help(
                 call_ctx.receiver.as_ref(),
                 &call_ctx.name,
                 name,
-                call_ctx.active_param,
+                place,
+                &site,
             ) {
                 return Some(sig);
             }
@@ -693,10 +751,74 @@ pub fn signature_help(
     native_signature_help(analysis, &call_ctx, point, module_index, Some(call_ctx.active_param))
 }
 
+/// The ways to call the builtin a call names, as perlfunc writes them, the
+/// one it is written as active.
+fn builtin_signature_help(call: &cursor_context::CallContext, argument: Option<usize>) -> Option<SignatureHelp> {
+    if call.is_method {
+        return None;
+    }
+    let name = crate::model::conventions::core_function(&call.name);
+    let usage = crate::index::builtins_pod::builtin_usage(name)?;
+    // Where the argument falls in `form`: one with no comma after its first
+    // is counted from there only by a call written that way.
+    let place = |form: &BuiltinForm, argument: usize| match (form.leads, call.lead.is_some()) {
+        (true, false) if argument > 0 => argument + 1,
+        (false, true) => argument.saturating_sub(1),
+        _ => argument,
+    };
+    let filled = |form: &BuiltinForm| argument.map(|a| parameter_filled(&form.params, &Passed::Place(place(form, a))));
+    let block = |form: &BuiltinForm| form.leads && form.params[0].name == "BLOCK";
+    // As written, then with room for the argument.
+    let fit = |form: &BuiltinForm| {
+        let written = form.leads == call.lead.is_some();
+        let blocks = block(form) == (call.lead == Some(cursor_context::LeadKind::Block));
+        (written, blocks, filled(form).is_none_or(|p| p.is_some()))
+    };
+    let best = usage.forms.iter().map(fit).max()?;
+    let active = usage.forms.iter().position(|f| fit(f) == best)?;
+
+    let signatures: Vec<SignatureInformation> = usage
+        .forms
+        .iter()
+        .map(|form| {
+            let names: Vec<&str> = form.params.iter().map(|p| p.name.as_str()).collect();
+            let label = match names.split_first() {
+                Some((lead, rest)) if form.leads => format!("{name}({lead} {})", rest.join(", ")),
+                _ => format!("{name}({})", names.join(", ")),
+            };
+            let over = argument.filter(|_| filled(form) == Some(None) && !names.is_empty());
+            let too_many = over.map(|a| format!("This is argument {}, and `{name}` takes only {}.\n\n", place(form, a) + 1, names.len()));
+            SignatureInformation {
+                label,
+                documentation: Some(Documentation::String(too_many.unwrap_or_default() + usage.summary)),
+                parameters: Some(
+                    names
+                        .iter()
+                        .map(|n| ParameterInformation { label: ParameterLabel::Simple(n.to_string()), documentation: None })
+                        .collect(),
+                ),
+                active_parameter: Some(filled(form).flatten().unwrap_or(names.len()) as u32),
+            }
+        })
+        .collect();
+    let active_parameter = signatures[active].active_parameter;
+    Some(SignatureHelp { signatures, active_signature: Some(active as u32), active_parameter })
+}
+
+/// What to say of an argument passed by place that no parameter names. Only
+/// what the sub names is known: one that names none reads its arguments
+/// some other way, and one that names some may still read the rest.
+fn one_too_many(sig: &SignatureInfo, passed: &Passed<'_>) -> Option<String> {
+    let Passed::Place(n) = passed else { return None };
+    let names = sig.params.iter().filter(|p| p.pass.takes_position()).count();
+    (names > 0 && parameter_filled(&sig.params, passed).is_none())
+        .then(|| format!("This is argument {}, and `{}` names only {names}.", n + 1, sig.name))
+}
+
 /// The signatures of the sub(s) a call may dispatch to (local and
-/// cross-file), with `argument` — the index of the argument the cursor is
-/// in — lighting its parameter. `None` lights none: the cursor is naming
-/// the call, not filling it.
+/// cross-file), or else of the builtin it names, with `argument` — the
+/// index of the argument the cursor is in — lighting its parameter. `None`
+/// lights none: the cursor is naming the call, not filling it.
 fn native_signature_help(
     analysis: &FileAnalysis,
     call_ctx: &cursor_context::CallContext,
@@ -715,62 +837,62 @@ fn native_signature_help(
             Some(module_index),
         )
         .into_iter()
-        .map(|sig_info| {
-            // Build param labels with inferred types
-            let param_labels: Vec<String> = sig_info
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let base = if let Some(ref default) = p.default {
-                        format!("{} = {}", p.name, default)
-                    } else {
-                        p.name.clone()
-                    };
-                    // Skip the invocant — its type is obvious (covers
-                    // plugin-marked invocants like a helper's `$c`).
-                    if p.is_invocant() {
-                        return base;
-                    }
-                    // A type that says nothing past the name is not shown.
-                    let ty = analysis.taken_type(&sig_info, i, Some(module_index));
-                    let says_more = |ty: &crate::model::file_analysis::Shown| !ty.container_alone().is_some_and(|c| p.name_states(c));
-                    if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))).filter(says_more) {
-                        format!("{}: {}", base, analysis.render_type(&ty))
-                    } else {
-                        base
-                    }
-                })
-                .collect();
+        .map(|sig| {
+            let passed = argument.map(|i| call_ctx.site.passed(&sig.params, i));
+            signature_shown(analysis, &sig, passed, module_index)
+        })
+        .collect();
+    shown_signatures(signatures).or_else(|| builtin_signature_help(call_ctx, argument))
+}
 
-            let params: Vec<ParameterInformation> = param_labels
-                .iter()
-                .map(|label| ParameterInformation {
-                    label: ParameterLabel::Simple(label.clone()),
-                    documentation: None,
-                })
-                .collect();
-
-            SignatureInformation {
-                label: format!("{}({})", sig_info.name, param_labels.join(", ")),
-                documentation: None,
-                parameters: Some(params),
-                // Past the last parameter is the LSP spelling of "none lit".
-                active_parameter: Some(match argument {
-                    Some(i) => parameter_for_argument(&sig_info.params, i),
-                    None => sig_info.params.len() as u32,
-                }),
+/// `sig_info` as the popup shows it, with the parameter `passed` fills lit;
+/// `None` lights none.
+fn signature_shown(
+    analysis: &FileAnalysis,
+    sig_info: &SignatureInfo,
+    passed: Option<Passed<'_>>,
+    module_index: &dyn CrossFileLookup,
+) -> SignatureInformation {
+    // Build param labels with inferred types
+    let param_labels: Vec<String> = sig_info
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let base = if let Some(ref default) = p.default {
+                format!("{} = {}", p.name, default)
+            } else {
+                p.name.clone()
+            };
+            // Skip the invocant — its type is obvious (covers
+            // plugin-marked invocants like a helper's `$c`).
+            if p.is_invocant() {
+                return base;
+            }
+            // A type that says nothing past the name is not shown.
+            let ty = analysis.taken_type(sig_info, i, Some(module_index));
+            let says_more = |ty: &crate::model::file_analysis::Shown| !ty.container_alone().is_some_and(|c| p.name_states(c));
+            if let Some(ty) = ty.and_then(|t| analysis.shown(t, Some(module_index))).filter(says_more) {
+                format!("{}: {}", base, analysis.render_type(&ty))
+            } else {
+                base
             }
         })
         .collect();
-    if !signatures.is_empty() {
-        let active_parameter = signatures[0].active_parameter;
-        return Some(SignatureHelp {
-            signatures,
-            active_signature: Some(0),
-            active_parameter,
-        });
-    }
 
-    None
+    let params: Vec<ParameterInformation> = param_labels
+        .iter()
+        .map(|label| ParameterInformation {
+            label: ParameterLabel::Simple(label.clone()),
+            documentation: None,
+        })
+        .collect();
+
+    SignatureInformation {
+        label: format!("{}({})", sig_info.name, param_labels.join(", ")),
+        documentation: passed.as_ref().and_then(|p| one_too_many(sig_info, p)).map(Documentation::String),
+        parameters: Some(params),
+        // Past the last parameter is the LSP spelling of "none lit".
+        active_parameter: Some(passed.map_or(sig_info.params.len() as u32, |p| lit(&sig_info.params, &p))),
+    }
 }

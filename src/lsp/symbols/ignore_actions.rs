@@ -23,7 +23,7 @@ pub struct OpenText<'a> {
 pub fn ignore_actions(diagnostics: &[Diagnostic], open: &OpenText) -> Vec<CodeActionOrCommand> {
     let one = |diag: &Diagnostic| {
         let name = finding_name(diag)?;
-        let (title, edit) = match Check::named(name) {
+        let (title, edit) = match check_of(diag) {
             Some(Check::UnusedIgnore) => remove_ignore(open, diag)?,
             Some(Check::BadIgnore) => return None,
             _ => write_ignore(open, diag, name)?,

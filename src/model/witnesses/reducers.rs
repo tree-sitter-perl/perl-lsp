@@ -80,6 +80,10 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
+    /// What was written there: what a test of its text says it is
+    /// (`ProjectionStep::Compared`) is left off. Which `ref` made a string
+    /// is asked so, since the text a test found equal to it names no value.
+    Written,
     /// What it holds down these keys and indexes, outermost first; `AnyKey`
     /// or `AnyIndex` last for one no write names, which every such one reads
     /// alike; `Remove` last for whether anything is there (`Reads::Under`).
@@ -109,7 +113,7 @@ impl Part {
     pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         };
         Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
@@ -122,7 +126,7 @@ impl Part {
         match (self, from, to) {
             (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
             (Part::Under(_), ..) => Part::Whole,
-            (Part::Whole | Part::Identity, ..) => self.clone(),
+            (Part::Whole | Part::Identity | Part::Written, ..) => self.clone(),
         }
     }
 
@@ -130,7 +134,7 @@ impl Part {
     pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
         match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         }
     }
 
@@ -246,10 +250,57 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
-    pub fn with_arity(mut self, arity_hint: ArgCount) -> Self {
-        self.arity_hint = arity_hint;
+    /// A call of `called` that passes `args`, `arity` of them.
+    pub(crate) fn of_call(called: &'a super::Called, context: Option<&'a BagContext<'a>>, args: PassedArgs, arity: ArgCount) -> Self {
+        ReducerQuery::new(called.attachment(), context).counting(arity).passing(args, arity)
+    }
+
+    /// The call of `called` made on this question's behalf: it passes `args`,
+    /// `arity` of them.
+    pub(super) fn calling<'b>(&self, called: &'b super::Called, args: PassedArgs, arity: ArgCount) -> ReducerQuery<'b>
+    where
+        'a: 'b,
+    {
+        self.derive(called.attachment()).counting(arity).passing(args, arity)
+    }
+
+    /// This question, asked by the call it stands in, with that call's
+    /// arguments as `args`, `arity` of them: the callable is looked up
+    /// already.
+    pub(super) fn same_call(self, args: PassedArgs, arity: ArgCount) -> Self {
+        self.counting(arity).passing(args, arity)
+    }
+
+    /// This question with no arguments counted and nothing asked of a call's
+    /// answer: a value read, whatever call its asker stands in.
+    pub(super) fn uncounted(self) -> Self {
+        self.counting(ArgCount::NoCall).with_demand(None)
+    }
+
+    /// This question as the body of the sub holding it meets it in a call that
+    /// says nothing of its arguments.
+    pub(super) fn in_a_call(self) -> Self {
+        self.passing(PassedArgs::default(), ArgCount::AtLeast(0))
+    }
+
+    /// This question under the call one asked before stood in.
+    pub(super) fn as_asked(self, arity: ArgCount, demand: Option<super::CallDemand>, args: CallArgs) -> Self {
+        self.counting(arity).with_demand(demand).with_args(args)
+    }
+
+    fn counting(mut self, arity: ArgCount) -> Self {
+        self.arity_hint = arity;
         self.passed = self.passed.without(Binders::ARITY);
         self
+    }
+
+    fn passing(self, args: PassedArgs, arity: ArgCount) -> Self {
+        self.with_args(CallArgs::passed_args(args, arity))
+    }
+
+    #[cfg(test)]
+    pub fn with_arity(self, arity: ArgCount) -> Self {
+        self.counting(arity)
     }
 
     pub fn with_demand(mut self, demand: Option<super::CallDemand>) -> Self {
@@ -285,6 +336,8 @@ impl<'a> ReducerQuery<'a> {
         self
     }
 
+    /// This question under the arguments of a call already made: only a
+    /// question about a call mints them.
     pub fn with_args(mut self, args: CallArgs) -> Self {
         self.args = args;
         self.passed = self.passed.without(Binders::ARGS);
@@ -649,6 +702,12 @@ impl PassedArgs {
         places_of(&self.values, &self.passed_as)
     }
 
+    /// How many values they are at the least: a place whose syntax may give
+    /// a list may give none.
+    pub(super) fn at_least(&self) -> usize {
+        self.places() - self.passed_as.iter().filter(|p| matches!(p, PassedAs::Place(gives) if *gives != EntryGives::One)).count()
+    }
+
     pub fn push_one(&mut self, t: InferredType) {
         self.values.push(t);
     }
@@ -678,6 +737,23 @@ impl PassedArgs {
         if !self.passed_as.is_empty() {
             self.passed_as.insert(0, PassedAs::ONE);
         }
+    }
+
+    /// The first place holds the first value passed: a call there whose list
+    /// `measure` tells gives its values in its place, and no place where it
+    /// gives none. The count of the call, `passes`, then counts them.
+    pub(super) fn open_first(&mut self, passes: ArgCount, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> ArgCount {
+        let mut passes = passes;
+        while self.passed_as.first() == Some(&PassedAs::Place(EntryGives::Call)) {
+            let Some(values) = measure(&self.values[0]) else { break };
+            passes = passes.with_first_giving(values.len());
+            self.passed_as.splice(..1, values.iter().map(|_| PassedAs::ONE));
+            self.values.splice(..1, values);
+        }
+        while self.passed_as.last() == Some(&PassedAs::ONE) {
+            self.passed_as.pop();
+        }
+        passes
     }
 
     /// The first place, taken off as a receiver (`$cb->($obj, …)`).
@@ -795,7 +871,7 @@ impl CallArgsKey {
 
 /// The argument types a call passes, and where the chase stands with them.
 ///
-/// Only a call mints them (`CallArgs::passed`): they are `Passed` to the
+/// Only a call mints them (`ReducerQuery::calling`): they are `Passed` to the
 /// callee and bound to the first callable the chase enters with them
 /// (`entering`), whose argument window then reads them. Entering any other
 /// callable after that — an alias, a default's closure, a bridge into a
@@ -816,18 +892,30 @@ enum Frame {
 }
 
 impl CallArgs {
-    /// The arguments a call passes to its callee, as far as they are
-    /// typed: `arity` is how many it passes, so a call whose arity is their
-    /// number passed exactly these, and one of more passes values nothing
-    /// types beside them.
+    #[cfg(test)]
     pub fn passed(types: Vec<InferredType>, arity: ArgCount) -> Self {
         CallArgs::passed_args(PassedArgs::new(types), arity)
     }
 
-    /// `passed`, each place as the call counted it (`PassedArgs`).
-    pub fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
+    /// The arguments a call passes to its callee, as far as they are
+    /// typed, each place as the call counted it (`PassedArgs`): `arity` is
+    /// how many it passes, so a call whose arity is their number passed
+    /// exactly these, and one of more passes values nothing types beside
+    /// them. Private, so that only a question about a callable already looked
+    /// up holds any (`ReducerQuery::calling`).
+    fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
         let untyped = Untyped::beside(&args, arity);
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), untyped, args.passed_as.into(), args.round)))
+    }
+
+    /// The same call's, with `args` standing for the values it passes.
+    pub(super) fn standing_for(&self, args: PassedArgs, arity: ArgCount) -> Self {
+        CallArgs::passed_args(args, arity)
+    }
+
+    /// The key of the arguments a call would pass (`types_key`).
+    pub(super) fn key_of(args: &PassedArgs, arity: ArgCount, on_receiver: bool) -> Option<ArgTypes> {
+        CallArgs::passed_args(args.clone(), arity).types_key(on_receiver)
     }
 
     /// The values passed, each place as the call counted it.
@@ -1315,7 +1403,7 @@ impl ClassIdentity {
 
 /// Which of a variable's witnesses are live at a query point: none past the
 /// point, none behind the latest write at or before it. The fold owns this
-/// rule; the registry's chase asks it (`edge_is_dead`) so it never chases an
+/// rule; the registry's chase asks it (`is_dead`) so it never chases an
 /// edge the fold would discard — a write chain (`$x = $x->next` × N) would
 /// otherwise re-chase every earlier write from every point.
 ///
@@ -1326,6 +1414,9 @@ impl ClassIdentity {
 pub(crate) struct LiveWindow {
     point: Option<ReadPoint>,
     reset_at: Option<Point>,
+    /// The guards' regions a later guard read its subject in
+    /// ([`Self::is_dead`]).
+    outdone: Vec<crate::model::file_analysis::Span>,
 }
 
 impl LiveWindow {
@@ -1340,7 +1431,15 @@ impl LiveWindow {
             .filter(|w| matches!(w.payload, WitnessPayload::Reset))
             .map(|w| w.span.start)
             .max();
-        LiveWindow { point, reset_at }
+        let holds = |w: &&&Witness| point.is_some_and(|p| p.reaches(w.span.start) && super::reaches(w, p.at));
+        let mut outdone: Vec<_> = ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(_))).filter(holds).map(|w| w.span).collect();
+        let restated = (outdone.len() > 1).then(|| {
+            let narrows: std::collections::HashSet<_> =
+                ws.iter().filter(|w| matches!(w.payload, WitnessPayload::Proof(Proves::Narrows))).filter(holds).map(|w| w.span).collect();
+            ws.iter().filter(|w| narrows.contains(&w.span)).filter_map(|w| w.restates_from()).max()
+        });
+        outdone.retain(|s| restated.flatten().is_some_and(|from| s.start <= from));
+        LiveWindow { point, reset_at, outdone }
     }
 
     fn in_window(&self, w: &Witness) -> bool {
@@ -1351,12 +1450,18 @@ impl LiveWindow {
         self.in_window(w) && self.reset_at.is_none_or(|r| w.span.start >= r)
     }
 
-    /// An `Edge` the fold will discard, so the chase may skip it. Only
-    /// edges: the fold's "bound before" still reads the other witnesses.
+    /// A witness the fold will discard, so the chase may skip it: what a
+    /// guard proves over a region another guard read the subject in, and
+    /// answers all it read (`Witness::restates_from`); or a dead
+    /// `Edge`. Only edges: the fold's "bound before" still reads the other
+    /// witnesses.
     /// A reset only retires edges when an earlier marker already answers
     /// "was anything bound before it" — a first write resets nothing, and
     /// deciding that would need the very edges being skipped.
-    pub(crate) fn edge_is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+    pub(crate) fn is_dead(&self, ws: &[&Witness], w: &Witness) -> bool {
+        if self.outdone.contains(&w.span) {
+            return true;
+        }
         if !matches!(w.payload, WitnessPayload::Edge(_)) {
             return false;
         }
@@ -1489,6 +1594,9 @@ impl WitnessReducer for FrameworkAwareTypeFold {
         let mut known: Option<InferredType> = None;
         let mut plain_type: Option<InferredType> = None;
         let mut plain_type_at: Option<Point> = None;
+        // How strongly what the class axis holds, and what the plain one
+        // does, was said.
+        let (mut class_said, mut plain_said) = (0, 0);
 
         // A write (`WitnessPayload::Reset`, zero-width at the write's site —
         // a declaration or a plain assignment) is a temporal RESET: at the
@@ -1529,7 +1637,8 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                         class_assertion.assert(name, prio);
                     }
                     InferredType::FirstParam { package } => {
-                        first_param_class = Some(package.clone())
+                        first_param_class = Some(package.clone());
+                        class_said = class_said.max(prio);
                     }
                     b @ InferredType::Branded { base, .. } if base.class_name().is_some() => {
                         branded = Some(b.clone())
@@ -1548,6 +1657,7 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     other => {
                         plain_type = Some(other.clone());
                         plain_type_at = Some(w.span.start);
+                        plain_said = prio;
                     }
                 },
                 // A reset's `Unknown` has supremacy over its PAST only: it
@@ -1562,6 +1672,14 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     }
                 }
                 _ => {}
+            }
+        }
+        // What a plugin says is passed stands over the class the walk reads a
+        // `my $c = shift` as, whatever it is: a class, one of several, or a
+        // class in part.
+        if plain_said > class_said.max(class_assertion.priority) {
+            if let Some(t) = plain_type.as_ref().filter(|t| t.is_known()) {
+                return ReducedValue::Type(t.clone());
             }
         }
         if let Some(b) = branded {

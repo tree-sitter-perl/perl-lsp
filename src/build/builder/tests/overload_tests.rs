@@ -21,7 +21,7 @@ fn gives(body: &str) -> Option<InferredType> {
 }
 
 fn object(class: &str) -> InferredType {
-    InferredType::ClassName(crate::model::file_analysis::ObjectOf { class: class.into(), exact: true })
+    InferredType::ClassName(crate::model::file_analysis::ObjectOf { class: class.into(), exact: true, supposed: false })
 }
 
 /// Each body gives what stands beside it; every one that does not is told.

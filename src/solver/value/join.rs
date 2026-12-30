@@ -726,6 +726,16 @@ impl Texts {
         self.said.iter().any(|s| s == text) != self.others
     }
 
+    /// Each text let through, where the test names them all.
+    pub fn named(&self) -> Option<&[String]> {
+        (!self.others).then_some(self.said.as_slice())
+    }
+
+    /// What the test lets through where it comes out the other way.
+    pub fn refused(self) -> Texts {
+        Texts { others: !self.others, ..self }
+    }
+
     /// Whether some class's name may be let through.
     pub fn admits_a_class(&self) -> bool {
         self.others || self.said.iter().any(|s| !s.is_empty() && !RefTagFn::is_reftype(s))
@@ -749,8 +759,7 @@ impl Texts {
     /// Those both let through; `None` where that is none, or more than
     /// `MOST_TEXTS` to name.
     pub fn and(self, other: Texts) -> Option<Texts> {
-        let not = |t: Texts| Texts { others: !t.others, ..t };
-        not(self).or(not(other)).map(not)
+        self.refused().or(other.refused()).map(Texts::refused)
     }
 }
 
@@ -864,13 +873,23 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// The value as the class a constructor was called on, put beside an
+    /// answer nothing types the rest of (`ObjectOf::supposed`).
+    pub fn supposed(&self, order: &dyn TypeOrder) -> Value<K> {
+        let mark = |t: &Value<K>| match t {
+            Value::ClassName(of) => Some(Value::ClassName(ObjectOf { supposed: true, ..of.clone() })),
+            _ => None,
+        };
+        self.rewrite(order, &mut |t| mark(t), &mut |_| None).unwrap_or_else(|| self.clone())
+    }
+
     /// Whether every method a call on the plain object `other` may run is one
     /// a call on this may run too: an object of this one's class or any below
     /// it, beside one of a class it stands above, or of its class exactly
     /// (Lean: `drop_same`). A value that says more than its class answers by
     /// that too, and stands for none.
     pub fn stands_for(&self, other: &Value<K>, order: &dyn TypeOrder) -> bool {
-        let (Value::ClassName(ObjectOf { class: up, exact: false }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
+        let (Value::ClassName(ObjectOf { class: up, exact: false, .. }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
             return false;
         };
         match *up == of.class {
@@ -887,14 +906,20 @@ impl<K: Kinds> Value<K> {
     /// asker's class order, and a stored value must not.
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
         self.all_of_told(order).without_arms(&|arms| {
-            let wide: Vec<&str> = arms
-                .iter()
-                .filter_map(|a| match a {
-                    Value::ClassName(of) if !of.exact => Some(of.class.as_str()),
-                    Value::FirstParam { package } => Some(package.as_str()),
-                    _ => None,
-                })
-                .collect();
+            // A class put in only as supposed covers none the code states, and
+            // is covered by the same class stated alone: beside a stated
+            // `Lib or a child` a supposed `Kid` is what tells a reader that
+            // the answer may be one (Lean `CalledOn.lean`: `warn_drop_wrong`).
+            let wide_beside = |supposed: bool| -> Vec<&str> {
+                arms.iter()
+                    .filter_map(|a| match a {
+                        Value::ClassName(of) if !of.exact && of.supposed == supposed => Some(of.class.as_str()),
+                        Value::FirstParam { package } if !supposed => Some(package.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let (stated, supposed) = (wide_beside(false), wide_beside(true));
             let named = |a: &Value<K>| match a {
                 Value::ClassName(of) => Some(of.clone()),
                 Value::RefTagOf { names: Some(c), .. } => c.object_of(),
@@ -917,6 +942,10 @@ impl<K: Kinds> Value<K> {
                     }
                     let Some(of) = named(a) else { return false };
                     if a.is_string() && held(&of) {
+                        return true;
+                    }
+                    let wide = if of.supposed { &supposed } else { &stated };
+                    if of.supposed && (held(&ObjectOf { supposed: false, ..of.clone() }) || stated.contains(&&*of.class)) {
                         return true;
                     }
                     let own = |up: &&str| **up == *of.class;
@@ -1209,6 +1238,21 @@ impl<K: Kinds> Value<K> {
             true => Some(join(&known.unwrap_or(Value::Unknown), &Value::Unknown, order)),
             false => known,
         }
+    }
+
+    /// [`Self::join_over_arms`] for calling the value itself (`$cb->()`):
+    /// `f` answers what running an arm gives. Where some arm answers, one
+    /// that does not may give anything.
+    pub fn run_over_arms(
+        &self,
+        order: &dyn TypeOrder,
+        f: impl FnMut(&Value<K>) -> Option<Value<K>>,
+    ) -> Option<Value<K>> {
+        let mut answers: Vec<Option<Value<K>>> = self.receiver_arms().iter().map(f).collect();
+        if self.receiver_is_open() {
+            answers.push(None);
+        }
+        Value::joined_answers(answers, order)
     }
 
     /// [`Self::join_over_arms`] where an arm `f` answers nothing for voids
@@ -1777,9 +1821,11 @@ impl<K: Kinds> Value<K> {
 
     /// Whether a read of a part goes by which part it names: of a container
     /// that says what it holds, an object, or a value still being solved. Of
-    /// a bare reference, a string or an untyped value every part reads alike.
+    /// a bare reference, a string or an untyped value every part reads alike,
+    /// and so it does of a hash that names no key and may hold any.
     pub fn is_read_by_key(&self) -> bool {
         match self {
+            Value::HashWithKeys { keys, rest: Some(rest), .. } if keys.is_empty() => *rest.key.open() != Value::Unknown,
             Value::HashRef | Value::ArrayRef | Value::Unknown | Value::Undef | Value::Never | Value::String | Value::Text(_) | Value::Numeric => false,
             Value::Optional(t) | Value::Hopefully(t) | Value::Open(t) => t.is_read_by_key(),
             Value::Union(arms) => arms.iter().any(|a| a.is_read_by_key()),
@@ -1956,7 +2002,7 @@ pub(crate) fn opened_in_store<K: Kinds>(base: &Value<K>, paths: &[Vec<crate::sol
 ///
 /// An answer that would print past the inputs and [`JOIN_ROOM`] is the top.
 fn joined<K: Kinds>(values: &[&Value<K>], order: &dyn TypeOrder, cap: usize) -> Value<K> {
-    in_store(values, order, &mut |stores, values, budget| stores.join_within(values, order, budget, cap))
+    in_store(values, order, cap, &mut |stores, values, budget| stores.join_within(values, order, budget, cap))
 }
 
 /// Nodes a join's answer may print as past what its inputs do.
@@ -1968,9 +2014,10 @@ pub(super) const JOIN_ROOM: usize = 1 << 14;
 fn in_store<K: Kinds>(
     values: &[&Value<K>],
     order: &dyn TypeOrder,
+    cap: usize,
     ask: &mut dyn FnMut(&mut super::store::ValueStores<K>, &[&Value<K>], usize) -> Option<Value<K>>,
 ) -> Value<K> {
-    let v = super::focus::joined(values, order, lists_are_maps(order), &mut |values| {
+    let v = super::focus::joined(values, order, lists_are_maps(order), cap, &mut |values| {
         let budget = values.iter().map(|v| super::lower::printed_size(*v)).fold(JOIN_ROOM, usize::saturating_add);
         let v = K::with_value_stores(|stores| ask(stores, values, budget));
         super::store::charge(values, v.as_ref());

@@ -184,6 +184,9 @@ for my $n (40, 320) {
     # What `ref` gives is another value at each test.
     emit("SaidKinds$n", "sub kinds { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m eq 'K$_[0]';\n" }) . "    return 0 }\n"
         . join('', map { "sub kinds_$_ { my \$r = kinds('k$_'); return \$r->{x} }\n" } 0, 20));
+    # Each line returns for a reference, so holds over all the lines after it.
+    emit("SaidRefs$n", "sub refs { my (\$m) = \@_;\n" . $each->('', sub { "    return { k$_[0] => 1 } if ref \$m;\n" }) . "    return 0 }\n"
+        . "sub refs_of { my \$r = refs({}); return \$r->{x} }\n");
 }
 
 # One list or one chain N long, of each kind a language has: which of its
@@ -401,4 +404,58 @@ for my $n (40, 160) {
         . join('', map { "    \$h->{k} = { a$_ => f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return f(\$_[0])->go }\n");
     emit("MethodKeys$n", "sub f {\n    my (\$self, \$h, \$c) = \@_;\n$given"
         . join('', map { "    \$h->{k} = { a$_ => \$self->f(\$h, $_) } if \$c == $_;\n" } 0 .. $n - 1) . "    return \$h->{k};\n}\nsub asked { return \$_[0]->f->go }\n");
+}
+
+# N pieces that each give every input of the checks something to look at
+# (`docs/adr/checks-declare-inputs.md`).
+for my $n (8, 32) {
+    my $body = "use strict;\nuse warnings;\nuse NotInstalled;\nsub go { return 1 }\nsub pairs { return (1, 2) }\n";
+    for my $i (1 .. $n) {
+        $body .= <<"PIECE" =~ s/__N__/Checks$n/gr;
+sub f$i {
+    my (\$id, \$given) = \@_;
+    my \$x = \$id ? __N__->new : undef;
+    \$x->go;
+    my \$y = __N__->new;
+    \$y->go if defined \$h;
+    \$y->isa('__N__s');
+    my \$h = { a => 1 };
+    \$h->{b};
+    \$y->go(a => pairs(), b => 1);
+    \$given->enqueue('job');
+    \$undeclared$i = brought$i();
+}
+sub twice$i { return 1 }
+sub twice$i { return 2 }
+PIECE
+    }
+    for my $i (1 .. $n) {
+        $body .= <<"PIECE";
+package Parent$i;
+sub new { return bless {}, shift }
+sub run { my (\$self) = \@_; return \$self->make->go }
+sub make { return Parent$i->new }
+sub go { return 1 }
+sub blessed { return 1 }
+package Child$i;
+our \@ISA = ('Parent$i');
+use Scalar::Util qw(blessed);
+sub make { return undef }
+package Role$i;
+use Role::Tiny;
+requires 'need';
+package Taker$i;
+use Role::Tiny::With;
+with 'Role$i';
+PIECE
+    }
+    emit("Checks$n", $body);
+}
+
+# The same for the inputs of the C++ and the PHP checks.
+for my $n (16, 64) {
+    emit_as("ChecksCpp$n.cpp", "struct W { int v; void use(); };\nvoid sink(W);\n"
+        . join('', map { "void f$_(W* p, W** q) {\n    W x;\n    p.use();\n    q->use();\n    sink(std::move(x));\n    x.use();\n}\n" } 1 .. $n));
+    emit_as("ChecksPhp$n.php", "<?php\nnamespace App;\n"
+        . join('', map { "class Point$_ { public readonly int \$x; }\nfunction f$_(Point$_ \$p, \\Other\\Point$_ \$q) { \$p->x = 1; \$q->go(); }\n" } 1 .. $n));
 }

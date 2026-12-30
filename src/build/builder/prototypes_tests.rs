@@ -230,6 +230,53 @@ fn the_files_own_sub_then_a_plugin_come_before_another_files_prototype() {
     );
 }
 
+/// Which of these calls Perl reads so was checked with perl 5.38.
+#[test]
+fn a_glob_given_a_sub_gives_its_name_the_prototype() {
+    let read = |given: &str, call: &str, as_perl: &str| assert_eq!(rewritten(&format!("{given}\n{call}")), format!("{given}\n{as_perl}"));
+    read("BEGIN { *info = sub (&) { 1 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *info = sub :prototype(&) { 1 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { if ($x) { *info = sub { 1 } } else { *info = sub (&) { 2 } } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *info = $x ? sub (&) { 1 } : sub (&) { 2 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("sub body (&) { 1 }\nBEGIN { *info = \\&body }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("sub body (&) { 1 }\nBEGIN { *mid = \\&body; *info = *mid }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("package P; sub body (&) { 1 }\npackage main;\nBEGIN { *info = \\&P::body }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("package P; BEGIN { *{'main::info'} = sub (&) { 1 } }\npackage main;", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { *one = sub ($) { 1 } }", "my @a = (one $x, 2);\n", "my @a = (one( $x), 2);\n");
+    read("BEGIN { *kept = sub (\\@) { 1 } }", "kept(@l);\n", "kept(\\@l);\n");
+    // The last sub the name was given while the file compiled.
+    read("BEGIN { *one = sub (&) { 1 } }\nsub one ($) { 2 }", "my @a = (one $x, 2);\n", "my @a = (one( $x), 2);\n");
+    // Given as the program runs, after the calls below it were read.
+    read("*kept = sub (\\@) { 1 };", "kept(@l);\n", "kept(@l);\n");
+    read("BEGIN { sub later { *kept = sub (\\@) { 1 } } }", "kept(@l);\n", "kept(@l);\n");
+    // A call above the `BEGIN`.
+    let above = "kept(@l);\nBEGIN { *kept = sub (\\@) { 1 } }\n";
+    assert_eq!(rewritten(above), above);
+}
+
+/// The file's row for another file is the sub its glob ends up with, and a
+/// call of a glob given an imported sub asks for that sub's prototype.
+#[test]
+fn a_file_tells_others_of_the_prototypes_its_globs_were_given() {
+    let src = "package P;\nuse Lib;\nsub body (&) { 1 }\n*late = sub (&) { 1 };\n*Q::named = \\&body;\nBEGIN { *lent = \\&once }\nlent { 1 };\n1;\n";
+    let tree = create_parser().parse(src, None).unwrap();
+    let fa = crate::build::builder::build_with_prototypes(&tree, src.as_bytes(), &[]);
+    assert_eq!(fa.prototypes.declared, vec![row("P", "body", "&"), row("P", "late", "&"), row("Q", "named", "&")]);
+    let calls: Vec<(&str, Vec<&str>)> =
+        fa.prototypes.calls.iter().map(|p| (p.package.as_str(), p.names.iter().map(|c| &*c.name).collect())).collect();
+    assert_eq!(calls, vec![("P", vec!["once"])]);
+    assert_eq!(rewritten_with(src, &[row("P", "once", "&")]), src.replace("lent {", "lent sub {"));
+}
+
+/// Two packages of one file may each have a sub of the name.
+#[test]
+fn a_prototype_is_of_its_packages_sub() {
+    assert_eq!(
+        rewritten("package A;\nsub f ($) { 1 }\npackage B;\nsub f { 2 }\nmy @b = (f $x, 2);\npackage A;\nmy @a = (f $x, 2);\nmy @q = (A::f $x, 2);\n"),
+        "package A;\nsub f ($) { 1 }\npackage B;\nsub f { 2 }\nmy @b = (f $x, 2);\npackage A;\nmy @a = (f( $x), 2);\nmy @q = (A::f( $x), 2);\n",
+    );
+}
+
 /// What a file says of prototypes is off its text, whatever it was read with.
 #[test]
 fn a_file_says_the_same_of_prototypes_however_it_was_read() {

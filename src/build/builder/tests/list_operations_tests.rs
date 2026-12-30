@@ -36,6 +36,20 @@ sub one { my @l = 'x'; return @l }";
     assert_eq!(returns(src, "one"), "Sequence<'x'>");
 }
 
+/// A sub of a class may be called on one of its objects, so the first
+/// argument is guessed to be one. In `my (%args) = @_` it stands where a key
+/// does, and says nothing of what a key holds.
+#[test]
+fn the_front_argument_of_a_hash_of_arguments_is_a_key() {
+    let src = "\
+sub f { my (%args) = @_; my $v = $args{c}; return $v }
+sub front { my (@args) = @_; my $v = $args[0]; return $v }";
+    let fa = build_fa(&format!("package Q;\nsub new {{ bless {{}}, shift }}\n{src}\n1;\n"));
+    let of = |f| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(of("front").as_deref(), Some("Q"));
+    assert_eq!(of("f").as_deref(), Some("unknown"));
+}
+
 #[test]
 fn map_gives_each_pass_per_element() {
     let src = "\

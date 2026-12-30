@@ -124,7 +124,8 @@ extra, whatever the pattern.
   says. Its value is `ReturnExpr::ReceiverOr(class)`, Perl's `$self`
   shape, and the registry threads each call's receiver into the callee's
   body (`ReturnExprReducer`), so an inherited `static::m()` dispatches on
-  the subclass and `return new static` is an instance of it.
+  the subclass and `return new static` is an instance of it. `new $c` on a value of
+  several classes makes one of each, as a method call on it runs each (`dispatch_on_each`).
   `@receiver.super` names the parent the writing class's `@parent.super`
   edge marks (php's `parent`, its `extends`: never an interface or a
   trait), and `@receiver.declared` the class the same token anchors (php's
@@ -241,10 +242,20 @@ a class and a name, asked at the read:
   its roles', then its parents', down to the class that declares the method.
 - **What a call answers.** `Member { Returns }` stays the method as declared.
   `Member { Beneath(n) }` is what calling it yields with `n` wrappers off, and
-  a call of a wrapped method asks `Beneath(0)` (`called_as`, where every call
-  shape picks its attachment). `$orig` is a code reference to `Beneath(n + 1)`
+  a call of a wrapped method asks `Beneath(0)`. `$orig` is a code reference to `Beneath(n + 1)`
   of the class asked, so its answer differs per class with no copy of the
   role, and holds in any file.
+
+- **Who has to remember it: nobody.** The lookup is a type, `Called`
+  (`model/witnesses/called.rs`). A question carries a call's arguments or
+  their count only when it is built from one (`ReducerQuery::of_call`,
+  `ReducerQuery::calling`), so a new call shape that skips the wrappers does
+  not compile. A reader of what one body gives says so, `Called::unwrapped`.
+  How a call ends is asked of a `Called` too, which says nothing for a wrapped
+  one.
+- **Imports.** A class has an imported sub as its module installed it, so the
+  import hop of the class ladder is a lookup of its own: `\&made` and
+  `User->made` run the wrapped sub.
 
 A name nobody wraps costs one lookup in the file's symbols and one in the
 index.

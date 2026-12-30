@@ -2201,8 +2201,8 @@ impl SkeletonAnalysis {
             use_rows: std::mem::take(&mut self.use_rows),
             domain_sites: std::mem::take(&mut self.domain_sites),
             moved_from: move_sites,
-            control_regions: std::mem::take(&mut self.control_regions),
-            param_regions: std::mem::take(&mut self.param_regions),
+            control_regions: std::mem::take(&mut self.control_regions).into(),
+            param_regions: std::mem::take(&mut self.param_regions).into(),
             ..Default::default()
         };
         let fold_ranges = fold_ranges_of(&self.scopes);
@@ -2240,6 +2240,7 @@ impl SkeletonAnalysis {
             &fa.scopes,
             &key_writes,
             &bindings,
+            |_| crate::model::file_analysis::ListForm::Ref,
             false,
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes

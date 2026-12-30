@@ -784,6 +784,22 @@ fn deref_spellings_type_the_operand() {
     }
 }
 
+/// The same through an arrow: whole, element, slice, `$#*` and call.
+#[test]
+fn arrow_deref_spellings_type_the_operand() {
+    let fa = build_fa(
+        "sub f {\nmy ($a1, $a2, $a3, $a4, $h1, $h2, $h3, $h4, $c1) = @_;\nprint $a1->[0], $a2->@[0, 1], $a3->%[1], $a4->$#*;\nprint $h1->{k}, $h2->@{qw(a b)}, $h3->%{a}, $h4->%*, $c1->&*;\nreturn;\n}\n",
+    );
+    let at = |v: &str| fa.inferred_type_via_bag(v, Point::new(4, 0));
+    for v in ["$a1", "$a2", "$a3", "$a4"] {
+        assert_eq!(at(v), Some(InferredType::ArrayRef), "{v}");
+    }
+    for v in ["$h1", "$h2", "$h3", "$h4"] {
+        assert_eq!(at(v), Some(InferredType::HashRef), "{v}");
+    }
+    assert!(matches!(at("$c1"), Some(InferredType::CodeRef { .. })), "{:?}", at("$c1"));
+}
+
 /// A deref in a conditionally-run arm (postfix modifier, ternary branch,
 /// short-circuit RHS) types its operand inside the arm only; one that always
 /// runs — an arithmetic operand included — types it from there on.

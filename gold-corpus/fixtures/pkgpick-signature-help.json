@@ -74,13 +74,13 @@
       "difficulty": "hard",
       "semantic_area": "package-identity",
       "root": "gold-corpus/pkgpick-fixture",
-      "comment": "The inner package's `make`, called by its full name.",
+      "comment": "The inner package's `make`, called by its full name: nothing supplies `$class`, so the first argument fills it.",
       "file": "lib/User.pm",
       "line": 12,
       "col": 21,
       "expect": {
         "all": [
-          "Two::Inner::make($inner_a, $inner_b)"
+          "Two::Inner::make($class, $inner_a, $inner_b)"
         ],
         "none": []
       },
