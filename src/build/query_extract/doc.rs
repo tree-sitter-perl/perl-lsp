@@ -1,5 +1,6 @@
 //! What a documentation comment says of the declaration it documents.
 
+#[cfg(any(test, feature = "php"))]
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -9,7 +10,7 @@ use super::WrittenType;
 /// read, each with the type it stands for where one is said: a template
 /// parameter is its bound, an alias what it spells.
 #[derive(Debug, Clone, Default)]
-pub struct DocNames(pub HashMap<String, Option<WrittenType>>);
+pub struct DocNames(#[cfg(any(test, feature = "php"))] pub HashMap<String, Option<WrittenType>>);
 
 /// A documentation comment, read once by its language's `LangPack::doc`. A
 /// type nothing reads is not in it.

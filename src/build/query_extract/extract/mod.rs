@@ -500,15 +500,12 @@ impl ExtractState<'_, '_> {
 }
 
 /// A written type's site: every class spelling resolves through the rows
-/// that reach it and the namespace in force there, and a relative word
-/// through the class body around it. Read once every row, section and class
+/// that reach it and the namespace in force there. Read once every row, section and class
 /// is in.
 struct TypeSite<'a> {
     out: &'a SkeletonAnalysis,
     names: &'a crate::model::file_analysis::NameSpellings,
     at: Point,
-    /// The class body the type is written in.
-    home: Option<&'a str>,
 }
 
 impl WrittenAt for TypeSite<'_> {
@@ -520,8 +517,9 @@ impl WrittenAt for TypeSite<'_> {
         }
     }
 
-    fn relative(&self, rel: RelativeClass) -> Option<String> {
-        self.out.relative_class(rel, self.home?)
+    #[cfg(any(test, feature = "php"))]
+    fn relative(&self, rel: RelativeClass, home: &str) -> Option<String> {
+        self.out.relative_class(rel, home)
     }
 }
 
@@ -562,8 +560,8 @@ impl Written {
 
     /// What a callable declaring it at `at` returns.
     fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedReturn> {
-        let site = TypeSite { out, names: &pack.names, at, home: self.home.as_deref() };
-        self.ty.at(&site, &pack.lattice)
+        let site = TypeSite { out, names: &pack.names, at };
+        self.ty.at(self.home.as_deref(), &site, &pack.lattice)
     }
 
     /// The value of a name declared with it at `at`.
