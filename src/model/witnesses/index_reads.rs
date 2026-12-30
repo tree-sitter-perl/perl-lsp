@@ -350,6 +350,12 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    }
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.inner().and_then(|i| i.programs_of(asker))
+    }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))

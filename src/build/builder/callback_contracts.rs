@@ -39,7 +39,7 @@ impl<'a> Builder<'a> {
         let Some(contracts) = self.callback_contracts.get(&name) else { return false };
         let Some(args) = call.field(Field::Arguments) else { return false };
         let elements = crate::cst::list_elements_or_self(args);
-        let places = super::extract::arg_places(&elements);
+        let places = super::extract::arg_places(self.syntax, &elements);
         let mut sites: Vec<(Node<'a>, String, PassedIn)> = Vec::new();
         let mut now: Vec<RunsNow<'a>> = Vec::new();
         for (plugin_id, contract) in contracts {

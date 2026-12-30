@@ -28,11 +28,11 @@ const DIES: (&str, &str) = ("/w/a.pl", "package Bar;\nsub new { die 'no' }\nsub 
 const MAKES: (&str, &str) = ("/w/b.pl", "package Bar;\nsub new { return bless {}, shift }\nsub size { 'big' }\n");
 
 #[test]
-fn a_file_that_runs_with_no_opener_reads_what_any_of_them_says() {
+fn a_file_that_runs_with_no_opener_reads_what_any_of_them_says_and_stays_open() {
     let new = ("/w/c.pl", "my $x = Bar->new;\n");
-    assert_eq!(type_of_x(&[DIES, MAKES, new], "/w/c.pl").as_deref(), Some("Bar"));
+    assert_eq!(type_of_x(&[DIES, MAKES, new], "/w/c.pl").as_deref(), Some("Bar|…"));
     let size = ("/w/c.pl", "my $x = Bar->size;\n");
-    assert_eq!(type_of_x(&[DIES, MAKES, size], "/w/c.pl").as_deref(), Some("Numeric|'big'"));
+    assert_eq!(type_of_x(&[DIES, MAKES, size], "/w/c.pl").as_deref(), Some("Numeric|'big'|…"));
 }
 
 #[test]
@@ -47,7 +47,38 @@ fn a_file_that_runs_with_one_opener_reads_that_one() {
 fn an_opener_that_runs_with_the_asker_and_lacks_the_member_leaves_it_to_the_others() {
     let near = ("/w/near.pl", "package Bar;\nsub other { 1 }\n");
     let asker = ("/w/c.pl", "require './near.pl';\nmy $x = Bar->size;\n");
-    assert_eq!(type_of_x(&[DIES, near, asker], "/w/c.pl").as_deref(), Some("Numeric"));
+    assert_eq!(type_of_x(&[DIES, near, asker], "/w/c.pl").as_deref(), Some("Numeric|…"));
+}
+
+/// A library two scripts load runs with `a.pl` in only one of them, so there
+/// alone `Bar::size` is sure to be `a.pl`'s.
+#[test]
+fn an_opener_only_some_of_the_programs_run_leaves_the_answer_open() {
+    let library = ("/w/lib.pl", "my $x = Bar->size;\n");
+    let one = ("/w/one.pl", "require './a.pl'; require './lib.pl';\n");
+    let two = ("/w/two.pl", "require './lib.pl';\n");
+    assert_eq!(type_of_x(&[DIES, library, one], "/w/lib.pl").as_deref(), Some("Numeric"));
+    assert_eq!(type_of_x(&[DIES, library, one, two], "/w/lib.pl").as_deref(), Some("Numeric|…"));
+}
+
+/// `a.pl`'s `new` dies, so where it is the one that runs, nothing past the
+/// call holds what was written before it.
+#[test]
+fn an_opener_that_dies_ends_only_the_calls_sure_to_run_it() {
+    let body = "my $x = 5;\nif (@ARGV) {\n    $x = 'text';\n    Bar->new;\n}\n";
+    let loads = format!("require './a.pl';\n{body}");
+    assert_eq!(type_of_x(&[DIES, ("/w/c.pl", &loads)], "/w/c.pl").as_deref(), Some("Numeric"));
+    assert_eq!(type_of_x(&[DIES, ("/w/c.pl", body)], "/w/c.pl").as_deref(), Some("Numeric|'text'"));
+}
+
+/// Each program declares the member in a file of its own: no program runs
+/// without one, so what they say is all there is.
+#[test]
+fn openers_that_cover_every_program_between_them_prove_it() {
+    let library = ("/w/lib.pl", "my $x = Bar->size;\n");
+    let one = ("/w/one.pl", "require './a.pl'; require './lib.pl';\n");
+    let two = ("/w/two.pl", "require './b.pl'; require './lib.pl';\n");
+    assert_eq!(type_of_x(&[DIES, MAKES, library, one, two], "/w/lib.pl").as_deref(), Some("Numeric|'big'"));
 }
 
 #[test]

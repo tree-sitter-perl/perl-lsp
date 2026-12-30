@@ -342,6 +342,11 @@ impl<'a> Builder<'a> {
             Kind::QuotedRegexp | Kind::MatchRegexp => {
                 self.queue_children(node);
             }
+            Kind::RegexpContent => {
+                for part in crate::cst::pattern_code(self.syntax, node, self.source).into_iter().rev() {
+                    self.queue_node(part);
+                }
+            }
             // The grammar reads an `/e` replacement as an interpolated
             // string: its own children are the string view (`$h{k}` as a `$h`
             // scalar). The code is the replacement's own parse, walked in a

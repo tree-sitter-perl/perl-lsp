@@ -137,6 +137,10 @@ impl FreeAsk {
 /// A fan-out's identity: `VisitedKey` without the bag and the point (a
 /// fan-out is point-free).
 type FanOutKey = (FanOut, Option<String>, ArgCount, Option<super::CallDemand>);
+/// What a fan-out's answer is remembered under: its identity, the types it
+/// passes, and the programs that ask, where the answer can turn on them
+/// (the index's `programs_of`).
+type FanOutAsk = (FanOutKey, Option<super::reducers::ArgTypes>, Option<u64>);
 
 /// Which files a class ladder asks (`class_candidates`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -334,18 +338,24 @@ fn beside_open(earlier: Option<&ReducedValue>, found: ReducedValue, order: &dyn 
 /// Copies of the module are rungs: the first that settles answers. The files
 /// that only open the package (`Declarers::openers`) answer by group: which
 /// of them the asker runs is not known, so the group's answer is the join of
-/// what each says, and a group that says something hides the next.
+/// what each says, and a group that says something hides the next. Where the
+/// asker may run without any of them, that answer is open.
 struct CandidateAnswers<'q> {
     rungs: RungAnswers<'q>,
     group: Option<usize>,
     said: Vec<InferredType>,
+    /// The files of the group that hold the member.
+    holding: Vec<std::sync::Arc<crate::model::file_analysis::CachedModule>>,
+    /// Whether a framework hands the member to the class, whichever file
+    /// asked it to.
+    given: bool,
     /// Whether a file of the group may give the member any value.
     untold: bool,
 }
 
 impl<'q> CandidateAnswers<'q> {
     fn new(q: &'q ReducerQuery) -> Self {
-        CandidateAnswers { rungs: RungAnswers::new(q), group: None, said: Vec::new(), untold: false }
+        CandidateAnswers { rungs: RungAnswers::new(q), group: None, said: Vec::new(), holding: Vec::new(), given: false, untold: false }
     }
 
     /// The walk is at a file of `group`: `Break` when the group before it
@@ -359,15 +369,26 @@ impl<'q> CandidateAnswers<'q> {
         self.rungs.offer(ladder, state, v)
     }
 
-    /// What the file in hand answered. `defines`: whether it holds the
+    /// What `file` answered. `defines`: whether it holds the
     /// member, read only where it answered nothing: a body nothing types may
     /// return any value, and so may one whose consult was refused.
-    fn offer(&mut self, ladder: &ClassLadder, state: &mut QueryState, v: ReducedValue, defines: impl FnOnce() -> bool) -> std::ops::ControlFlow<Option<ReducedValue>> {
+    fn offer(
+        &mut self,
+        ladder: &ClassLadder,
+        state: &mut QueryState,
+        v: ReducedValue,
+        file: &std::sync::Arc<crate::model::file_analysis::CachedModule>,
+        defines: impl FnOnce() -> bool,
+    ) -> std::ops::ControlFlow<Option<ReducedValue>> {
         if self.group.is_none() {
             return self.rungs.offer(ladder, state, v);
         }
         match v {
-            ReducedValue::Type(t) => self.said.push(t),
+            ReducedValue::Type(t) => {
+                self.said.push(t);
+                self.given |= file.analysis.namespaces_bridge_to(ladder.owner);
+                self.holding.push(std::sync::Arc::clone(file));
+            }
             ReducedValue::None => self.untold |= state.open_effect().effect.refused || defines(),
             ReducedValue::Effects(_) => {}
         }
@@ -378,10 +399,13 @@ impl<'q> CandidateAnswers<'q> {
     fn group_answer(&mut self, q: &ReducerQuery) -> ReducedValue {
         let mut said = std::mem::take(&mut self.said);
         let untold = std::mem::take(&mut self.untold);
+        let holding = std::mem::take(&mut self.holding);
+        let given = std::mem::take(&mut self.given);
         if said.is_empty() {
             return ReducedValue::None;
         }
-        if untold {
+        let sure = |ctx: &BagContext| ctx.asked_in.zip(ctx.index.lookup()).is_none_or(|(asker, idx)| idx.always_runs_one_of(asker, &holding));
+        if untold || !given && !q.context.is_none_or(sure) {
             said.push(InferredType::Unknown);
         }
         crate::model::file_analysis::join_all(&said, class_order(q)).map_or(ReducedValue::None, ReducedValue::Type)
@@ -1009,7 +1033,7 @@ type FoldMemoKey = (VisitedKey, Option<super::reducers::CallArgsKey>, bool, Opti
 #[derive(Clone)]
 enum CutEntry {
     Memo(PathMemoKey),
-    FanOut((FanOutKey, Option<super::reducers::ArgTypes>)),
+    FanOut(FanOutAsk),
     SlotOwners((super::BagId, WitnessAttachment)),
 }
 
@@ -2412,7 +2436,7 @@ pub(super) struct QueryState {
     /// whether it was met again under others: its name is then not the
     /// question it answers (`own_answer`).
     fan_out_args: super::QueryMap<u32, (Option<super::reducers::ArgTypes>, bool)>,
-    fan_out_memo: super::QueryMap<(FanOutKey, Option<super::reducers::ArgTypes>), (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
+    fan_out_memo: super::QueryMap<FanOutAsk, (std::sync::Arc<ReducedValue>, std::sync::Arc<ChaseTrace>, u32)>,
     /// The buckets sorted by owner while an object of theirs was still being
     /// solved (`slot_owners`), by bag and bucket: what each says holds as
     /// long as the frame it was cut at is open, as `memo`'s path answers do.
@@ -2601,7 +2625,7 @@ pub(super) struct QueryState {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Holder {
     Answer(PathMemoKey),
-    FanOut((FanOutKey, Option<super::reducers::ArgTypes>)),
+    FanOut(FanOutAsk),
     Candidate(usize),
 }
 
@@ -2902,6 +2926,7 @@ impl QueryState {
         q: Option<&ReducerQuery>,
         key: FanOutKey,
         args: Option<super::reducers::ArgTypes>,
+        programs: Option<u64>,
         returns: Option<Closing>,
         system: Option<(&ReducerRegistry, &WitnessBag, &ReducerQuery)>,
         walk: impl FnOnce(&mut Self, u32) -> Option<ReducedValue>,
@@ -2911,7 +2936,7 @@ impl QueryState {
         // files, so the types alone key it (`CallArgs::types_key`). A round
         // call is another question than the call it comes back round to.
         let on_path = (key.clone(), args.as_ref().and_then(|t| t.round()));
-        let memo_key = (key.clone(), args);
+        let memo_key = (key.clone(), args, programs);
         // A fan-out on the path is met there whatever its arguments, so a
         // remembered answer under other arguments does not stand in for
         // the recurrence (`on_path`).
@@ -6868,7 +6893,9 @@ impl ReducerRegistry {
             ladder.callable.and(q.keyed().demand),
         );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
-        state.fan_out_node(Some(q), key, q.keyed().args_types_key(), returns, Some((self, bag, q)), |state, pos| {
+        let asker = q.context.and_then(|c| c.asked_in).filter(|_| super::session::visible_declarers(idx, ladder.owner).turn_on_programs());
+        let programs = asker.and_then(|asker| idx.programs_of(asker));
+        state.fan_out_node(Some(q), key, q.keyed().args_types_key(), programs, returns, Some((self, bag, q)), |state, pos| {
             self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Declarers, Some(pos))
         })
     }
@@ -7083,7 +7110,7 @@ impl ReducerRegistry {
                 if let Some(effect) = &hit.effect {
                     state.replay(Some(q), effect);
                 }
-                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit.value).clone(), || defines(cached)) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit.value).clone(), cached, || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -7100,7 +7127,7 @@ impl ReducerRegistry {
                 if let Some(began) = state.began {
                     super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &hit, read, None, paid);
                 }
-                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit).clone(), || defines(cached)) {
+                if let ControlFlow::Break(v) = answers.offer(ladder, state, (*hit).clone(), cached, || defines(cached)) {
                     return v;
                 }
                 continue;
@@ -7189,7 +7216,7 @@ impl ReducerRegistry {
                     let v = own(state, v);
                     let read = state.open_reads_since_aside(q, keyed);
                     state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, None);
-                    match answers.offer(ladder, state, v, || defines(cached)) {
+                    match answers.offer(ladder, state, v, cached, || defines(cached)) {
                         ControlFlow::Break(v) => return v,
                         ControlFlow::Continue(()) => continue,
                     }
@@ -7241,7 +7268,7 @@ impl ReducerRegistry {
             let v = own(state, v);
             let read = state.open_reads_since_aside(q, keyed);
             state.remember_candidate(idx, &cached.path, &memo_q, &verdict_key, cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)), &v, read, walk_effect);
-            if let ControlFlow::Break(v) = answers.offer(ladder, state, v, || defines(cached)) {
+            if let ControlFlow::Break(v) = answers.offer(ladder, state, v, cached, || defines(cached)) {
                 return v;
             }
         }
@@ -10670,7 +10697,7 @@ impl ReducerRegistry {
             demand.demand,
         );
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
-        let v = state.fan_out_node(None, key, CallArgs::key_of(args, arity_hint, receiver.is_some()), returns, None, |state, _| {
+        let v = state.fan_out_node(None, key, CallArgs::key_of(args, arity_hint, receiver.is_some()), None, returns, None, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
                 self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
@@ -11030,7 +11057,7 @@ impl ReducerRegistry {
                 let ctx = q.context?;
                 let idx = ctx.index.lookup()?;
                 let ends = match ctx.declarer_of(package, name) {
-                    Some((owner, remote)) => ends_elsewhere(&ctx.index, &looked_up(WitnessAttachment::returns_of(owner, remote)))?,
+                    Some((owner, remote)) => ends_elsewhere(ctx, &looked_up(WitnessAttachment::returns_of(owner, remote)))?,
                     None => return self.exported_ends(bag, ctx, name),
                 };
                 match ends {
@@ -11048,7 +11075,7 @@ impl ReducerRegistry {
                 }
                 let ctx = q.context?;
                 let (owner, remote) = package_sub(bag, ctx, package, name)?;
-                match ends_elsewhere(&ctx.index, &looked_up(WitnessAttachment::returns_of(owner, remote)))? {
+                match ends_elsewhere(ctx, &looked_up(WitnessAttachment::returns_of(owner, remote)))? {
                     crate::model::file_analysis::MemberEnds::Declared(e) => Some(e),
                     _ => None,
                 }
@@ -11064,7 +11091,7 @@ impl ReducerRegistry {
         let mut declared: Option<Ends> = None;
         for module in idx.find_exporters(name) {
             let sub = Called::looked_up(bag, Some(ctx), WitnessAttachment::returns_of(module, name));
-            if let crate::model::file_analysis::MemberEnds::Declared(e) = ends_elsewhere(&ctx.index, &sub)? {
+            if let crate::model::file_analysis::MemberEnds::Declared(e) = ends_elsewhere(ctx, &sub)? {
                 declared = Some(declared.map_or(e, |d| d | e));
             }
         }
@@ -11083,7 +11110,7 @@ impl ReducerRegistry {
             return false;
         }
         let key = (FanOut::Ends { bag: bag.id(), name: name.to_string() }, None, ArgCount::NoCall, None);
-        let ends = state.fan_out_node(None, key, None, None, None, |state, _| {
+        let ends = state.fan_out_node(None, key, None, None, None, None, |state, _| {
             let stays = ctx
                 .symbols
                 .callables_named(name)
@@ -11149,7 +11176,7 @@ impl ReducerRegistry {
                 return self.ask_defined_ends(bag, q, state, &rung, want);
             }
             let local = !ctx.package_parents.declared_parents(&k).is_empty();
-            match ends_elsewhere(&ctx.index, &rung) {
+            match ends_elsewhere(ctx, &rung) {
                 Some(crate::model::file_analysis::MemberEnds::Declared(e)) => return Some(e),
                 Some(crate::model::file_analysis::MemberEnds::Absent) => {}
                 Some(crate::model::file_analysis::MemberEnds::Unknown) | None if !local => return None,
@@ -11388,10 +11415,18 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
 }
 
 /// How `called` ends as the index's rows say, which hold each definition as
-/// declared; `None` for a wrapped one, and with no index.
-fn ends_elsewhere(index: &super::IndexReads, called: &Called) -> Option<crate::model::file_analysis::MemberEnds> {
+/// declared; `None` for a wrapped one, and with no index. One the file that
+/// asks may run without may end any way.
+fn ends_elsewhere(ctx: &BagContext, called: &Called) -> Option<crate::model::file_analysis::MemberEnds> {
+    use crate::model::file_analysis::MemberEnds;
     let WitnessAttachment::Member { owner, name, .. } = called.ends()? else { return None };
-    Some(index.lookup()?.member_ends(&owner, &name))
+    let idx = ctx.index.lookup()?;
+    Some(match idx.member_ends(&owner, &name) {
+        MemberEnds::Declared(ends) if ends != Ends::all() && !crate::model::file_analysis::surely_declared(idx, ctx.asked_in, &owner, &name) => {
+            MemberEnds::Declared(Ends::all())
+        }
+        ends => ends,
+    })
 }
 
 /// The class and method `att` answers for, where something runs in its place:
@@ -12774,6 +12809,7 @@ impl ReducerRegistry {
         let pack = crate::model::file_analysis::PackFacts { names: ctx.pack.names.clone(), ..Default::default() };
         let bare = BagContext {
             file: None,
+            asked_in: Some(&cached.path),
             scopes: &no_scopes,
             symbols: SymbolTable::empty(),
             pack: &pack,

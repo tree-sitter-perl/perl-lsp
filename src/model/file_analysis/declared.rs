@@ -70,6 +70,16 @@ pub fn declared_in_package(index: &dyn CrossFileLookup, package: &str, name: &st
     })
 }
 
+/// Whether a call `asker` makes of `package`'s own `name` is sure to run one
+/// of the declarations the index holds: a copy of the module, or files one of
+/// which runs in every program the asker does. What an unsure one says holds
+/// for a reader to look at, and proves nothing of the call.
+pub fn surely_declared(index: &dyn CrossFileLookup, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
+    let Some(asker) = asker else { return true };
+    let files = index.declaring_files(package, name);
+    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files)
+}
+
 /// The callable `package::name` runs, where it is declared: by `package`, by
 /// a module it re-exports, or by the one it has the name from.
 pub fn declaration_of(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {

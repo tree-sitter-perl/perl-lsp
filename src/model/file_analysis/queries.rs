@@ -454,6 +454,7 @@ impl FileAnalysis {
     ) -> crate::model::witnesses::BagContext<'a> {
         crate::model::witnesses::BagContext {
             file: self.origin(),
+            asked_in: self.origin(),
             scopes: &self.scopes,
             symbols: self.symbols(),
             pack: &self.pack,

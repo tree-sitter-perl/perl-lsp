@@ -934,6 +934,8 @@ fn enriched_present_default_is_the_raw_bag() {
             visible_def_candidates,
             visible_declarers,
             by_program,
+            always_runs_one_of,
+            programs_of,
             visible_def_candidates_widening,
             bag_present,
             enriched_present,

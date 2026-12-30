@@ -288,6 +288,14 @@ enum GlobSource<'a> {
     Written(SymbolId),
 }
 
+/// `*a = *b`: each glob by its package and name.
+struct GlobCopy<'a> {
+    from: (String, String),
+    to: Vec<(String, String)>,
+    glob: Node<'a>,
+    assign: Node<'a>,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -414,6 +422,8 @@ struct Builder<'a> {
     /// The subs a glob installs, each with the one it hands on, joined
     /// post-walk because a sub it names may be declared later in the file.
     glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
+    /// The globs copied from another (`*a = *b`), bound once the walk ends.
+    glob_copies: Vec<GlobCopy<'a>>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
     /// The subs a glob installs or the file declares again, by package and
@@ -795,6 +805,9 @@ struct Builder<'a> {
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
+    /// The roles each package has composed (`with`), which a later `extends`
+    /// leaves in place.
+    composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked

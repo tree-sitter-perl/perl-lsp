@@ -76,7 +76,9 @@
 (method_call_expression method: (_) @ctl.order.late)
 
 ; ---- loops ----
-(loop_statement condition: (_) @ctl.cond block: (_) @ctl.loop.body) @ctl.loop
+(loop_statement block: (_) @ctl.loop.body) @ctl.loop
+; `while () {…}` tests nothing.
+(loop_statement condition: (_) @ctl.cond) @ctl.loop
 (loop_statement "until" @ctl.loop.until) @ctl.loop
 (loop_statement continue: (_) @ctl.loop.step) @ctl.loop
 (cstyle_for_statement block: (_) @ctl.loop.body) @ctl.loop

@@ -49,6 +49,22 @@ fn a_relative_path_falls_back_to_the_roots_then_to_any_file_so_named() {
     assert_eq!(loads(&g, "/p/bin/run.pl"), ["/p/a/deep.pl", "/p/b/deep.pl", "/p/conf.pl", "/p/lib/shared.pl"]);
 }
 
+/// `prove` runs a module's tests from the module's folder, so a path that is
+/// not beside the test is the nearest one above it, not its namesakes.
+#[test]
+fn a_relative_path_loads_the_nearest_file_above_the_loader() {
+    let g = graph(&[
+        ("/p/users/t/run.t", "do './save.cgi'; do '../users/list.cgi'; do 'index.cgi';"),
+        ("/p/users/save.cgi", "1;"),
+        ("/p/users/list.cgi", "1;"),
+        ("/p/spam/save.cgi", "1;"),
+        ("/p/spam/users/list.cgi", "1;"),
+        ("/p/users/index.cgi", "1;"),
+        ("/p/index.cgi", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/users/t/run.t"), ["/p/users/index.cgi", "/p/users/list.cgi", "/p/users/save.cgi"]);
+}
+
 #[test]
 fn a_computed_path_loads_every_file_it_may_spell() {
     let g = graph(&[

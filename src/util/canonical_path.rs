@@ -64,6 +64,13 @@ impl Deref for CanonicalPath {
     }
 }
 
+/// A map keyed by canonical paths answers for a path already spelled so.
+impl std::borrow::Borrow<Path> for CanonicalPath {
+    fn borrow(&self) -> &Path {
+        &self.0
+    }
+}
+
 impl AsRef<Path> for CanonicalPath {
     fn as_ref(&self) -> &Path {
         &self.0
