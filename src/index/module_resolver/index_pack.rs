@@ -134,7 +134,7 @@ pub fn index_pack_language(
             let mut dead_rows: Vec<PathBuf> = Vec::new();
             // Deferred past the warm scan — same SQLITE_BUSY_SNAPSHOT
             // rationale as the workspace indexer's backfill.
-            let mut pending_backfill: Vec<(PathBuf, crate::model::file_analysis::RowSeeds)> = Vec::new();
+            let mut pending_backfill: Vec<PathBuf> = Vec::new();
             // Stubs whose files warmed through the FULL path this scan —
             // written after it so the next warm takes the stub lane.
             let mut pending_stubs: Vec<(PathBuf, Vec<u8>, (i64, i64))> = Vec::new();
@@ -180,10 +180,7 @@ pub fn index_pack_language(
                         WarmPayload::Full(_name, fa) => fa,
                     };
                     if !rows_ok {
-                        pending_backfill.push((
-                            path.clone(),
-                            fa.row_seeds(),
-                        ));
+                        pending_backfill.push(path.clone());
                     }
                     // The ladder that used to be `strip_bag && rows_ok`.
                     let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
@@ -230,9 +227,7 @@ pub fn index_pack_language(
                 &pending_backfill,
                 128,
                 "pack row backfill",
-                |conn, (path, seeds)| {
-                    module_cache::shred_derived_rows(conn, &path.to_string_lossy(), "workspace", seeds)
-                },
+                module_cache::shred_stored_rows,
             )
             .unwrap_or_else(|failure| failure.exit());
             for path in dead_rows {
@@ -345,8 +340,8 @@ pub fn index_pack_language(
                     // bag/refs are recoverable, i.e. when there is an
                     // encoding to persist (a degraded analysis has none).
                     let payload = if persist {
-                        module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved).map(|(blob, surface)| {
-                            (blob, analysis.row_seeds(), surface)
+                        module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved).and_then(|(blob, surface)| {
+                            Some((blob, analysis.row_seeds()?, surface))
                         })
                     } else {
                         None

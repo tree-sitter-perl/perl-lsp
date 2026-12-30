@@ -1,0 +1,152 @@
+//! What a sub's callers pass it, in hover (`docs/adr/callers-types.md`).
+
+use super::*;
+use crate::index::module_index::ModuleIndex;
+
+const BUG: &str = "package Bug;
+sub new { my ($class, $id) = @_; return bless { id => $id }, $class }
+sub title { return 'crash' }
+1;
+";
+const TASK: &str = "package Task;
+sub new { return bless {}, shift }
+sub due { return 'today' }
+1;
+";
+
+fn path(name: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!("/fake/{name}"))
+}
+
+fn parsed(name: &str, src: &str) -> FileAnalysis {
+    let mut fa = parse_analysis(src);
+    fa.set_origin(Some(&path(name)));
+    fa
+}
+
+/// The project's `files`, each held as built.
+fn project(files: &[(&str, &str)]) -> ModuleIndex {
+    let idx = ModuleIndex::new_for_test();
+    for (name, src) in files {
+        idx.register_workspace_resident(path(name), std::sync::Arc::new(parsed(name, src)));
+    }
+    idx
+}
+
+/// `src` without its `^`, and where that stood.
+fn cursor(src: &str) -> (String, Position) {
+    let at = src.find('^').expect("a cursor");
+    let before = &src[..at];
+    let line = before.matches('\n').count() as u32;
+    let character = (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32;
+    (src.replacen('^', "", 1), Position { line, character })
+}
+
+/// The type hover shows for the variable after the `^` of `src`, the file
+/// `name` of a project that holds `files` beside it.
+fn shown(name: &str, src: &str, files: &[(&str, &str)]) -> Option<String> {
+    let (src, at) = cursor(src);
+    let files: Vec<_> = files.iter().copied().chain([(name, src.as_str())]).collect();
+    let idx = project(&files);
+    let point = tree_sitter::Point::new(at.line as usize, at.character as usize + 1);
+    let hover = parsed(name, &src).hover_info(point, &src, Some(&idx))?;
+    hover.lines().find_map(|l| Some(l.strip_prefix("*type: ")?.strip_suffix('*')?.to_string()))
+}
+
+#[test]
+fn a_parameter_shows_what_the_projects_calls_pass() {
+    let calls = ("main.pl", "use View; use Bug;\nView::show(Bug->new(1), 3);\n");
+    let view = |cursor: &str| format!("package View;\nsub show {{ my ({cursor}) = @_; return 1 }}\n1;\n");
+    let files = [("Bug.pm", BUG), calls];
+    assert_eq!(shown("View.pm", &view("^$bug, $n"), &files).as_deref(), Some("Bug|…"));
+    assert_eq!(shown("View.pm", &view("$bug, ^$n"), &files).as_deref(), Some("Numeric|…"));
+    assert_eq!(shown("View.pm", &view("$bug, $n, ^$more"), &files), None, "no call passes a third");
+}
+
+#[test]
+fn each_caller_adds_what_it_passes() {
+    let files = [
+        ("Bug.pm", BUG),
+        ("Task.pm", TASK),
+        ("a.pl", "use View; use Bug;\nView::show(Bug->new(1));\n"),
+        ("b.pl", "use View; use Task;\nView::show(Task->new);\n"),
+    ];
+    let view = "package View;\nsub show { my ($it) = @_; return ^$it }\n1;\n";
+    assert_eq!(shown("View.pm", view, &files).as_deref(), Some("Bug|Task|…"));
+}
+
+/// The sub's own file calls it too, as it stands in the editor.
+#[test]
+fn a_call_in_the_same_file_counts() {
+    let src = "package View;\nsub show { my (^$n) = @_; return 1 }\nsub run { show('top') }\n1;\n";
+    assert_eq!(shown("View.pm", src, &[]).as_deref(), Some("'top'|…"));
+}
+
+/// Another class's method of the same name is another method, and an object
+/// of a class below runs the one it inherits.
+#[test]
+fn a_method_hears_only_the_calls_that_run_it() {
+    let files = [
+        ("Task.pm", TASK),
+        ("Kid.pm", "package Kid;\nuse parent 'Base';\n1;\n"),
+        ("Other.pm", "package Other;\nsub new { bless {}, shift }\nsub add { my ($self, $x) = @_; return 1 }\n1;\n"),
+        ("a.pl", "use Kid; use Other; use Task;\nmy $kid = Kid->new; $kid->add(Task->new);\nmy $other = Other->new; $other->add('text');\n"),
+    ];
+    let base = "package Base;\nsub new { return bless {}, shift }\nsub add { my ($self, ^$x) = @_; return 1 }\n1;\n";
+    assert_eq!(shown("Base.pm", base, &files).as_deref(), Some("Task|…"));
+}
+
+/// A name taken without a call passes nothing, and past a list no place is
+/// known.
+#[test]
+fn what_is_no_argument_is_not_counted() {
+    let files = [("a.pl", "use View;\nmy $f = \\&View::show; my $has = defined &View::show;\nmy @l = split /,/, 'a,b'; View::show(@l, 3);\n")];
+    let view = |cursor: &str| format!("package View;\nsub show {{ my ({cursor}) = @_; return 1 }}\n1;\n");
+    assert_eq!(shown("View.pm", &view("^$a, $b"), &files), None);
+    assert_eq!(shown("View.pm", &view("$a, ^$b"), &files), None);
+}
+
+/// What the body itself knows stands: callers are asked for the rest.
+#[test]
+fn a_value_the_body_types_is_not_the_callers() {
+    let files = [("a.pl", "use View;\nView::show('text');\n")];
+    let view = "package View;\nsub show { my ($n) = @_; $n = 4; return ^$n }\n1;\n";
+    assert_eq!(shown("View.pm", view, &files).as_deref(), Some("Numeric"));
+}
+
+#[test]
+fn no_check_rests_on_what_callers_pass() {
+    let view = "package View;\nuse strict;\nsub show { my ($bug) = @_; return $bug->nope }\n1;\n";
+    let idx = project(&[("Bug.pm", BUG), ("View.pm", view), ("a.pl", "use View; use Bug;\nView::show(Bug->new(1));\n")]);
+    let on = DiagnosticOptions::default();
+    let found: Vec<String> = collect_diagnostics(&parsed("View.pm", view), &idx, on).into_iter().map(|d| d.message).collect();
+    assert_eq!(found, Vec::<String>::new());
+}
+
+/// Every script's package is `main`: a helper one of them calls is its own,
+/// read off what each file stored.
+#[test]
+fn a_scripts_helper_is_its_own() {
+    let script = |class: &str, word: &str| {
+        format!("use {class}; use View;\nsub make {{ return {class}->new }}\nmy $it = make(); View::show($it, '{word}');\n")
+    };
+    let (a, b) = (script("Bug", "a"), script("Task", "b"));
+    let files = [("Bug.pm", BUG), ("Task.pm", TASK), ("a.pl", a.as_str()), ("b.pl", b.as_str())];
+    let view = "package View;\nsub show { my (^$it, $w) = @_; return 1 }\n1;\n";
+    assert_eq!(shown("View.pm", view, &files).as_deref(), Some("Bug|Task|…"));
+    let bug = BUG.replace("sub title {", "sub close { my ($self, ^$why) = @_; return 1 }\nsub title {");
+    let closes = "use Bug;\nsub make { return Bug->new(1) }\nmake()->close('fixed');\n";
+    let ends = "use Task;\nsub make { return Task->new }\nmake()->close('late');\n";
+    assert_eq!(shown("Bug.pm", &bug, &[("Task.pm", TASK), ("a.pl", closes), ("b.pl", ends)]).as_deref(), Some("'fixed'|…"));
+}
+
+/// A file a script runs with `do` fills the script's `main`.
+#[test]
+fn a_helper_of_a_loaded_file_is_the_scripts() {
+    let bug = BUG.replace("sub title {", "sub close { my ($self, ^$why) = @_; return 1 }\nsub title {");
+    let files = [
+        ("lib.pl", "use Bug;\nsub make { return Bug->new(1) }\n1;\n"),
+        ("a.pl", "do './lib.pl';\nmake()->close('fixed');\n"),
+    ];
+    assert_eq!(shown("Bug.pm", &bug, &files).as_deref(), Some("'fixed'|…"));
+}

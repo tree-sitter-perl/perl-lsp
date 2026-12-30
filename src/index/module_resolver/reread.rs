@@ -229,7 +229,7 @@ fn read_one(due: Reread, role: FileRole, store: bool) -> Option<Read> {
     let row = store.then(|| {
         let depth = module_cache::surface_depth_of_source(row_source(role));
         let (blob, surface) = module_cache::encode_analysis_projected(&whole, depth)?;
-        Some(Row { blob, seeds: whole.row_seeds(), surface })
+        Some(Row { blob, seeds: whole.row_seeds()?, surface })
     });
     Some(Read { held, role, whole, stamp, row: row.flatten() })
 }

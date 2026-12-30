@@ -911,6 +911,8 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
 fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
+        fn with_callers(&self, _: &str, _: &mut crate::model::file_analysis::ReadCallers) {
+        }
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
         files_computing_subs,
@@ -3571,7 +3573,7 @@ fn a_declaration_reads_back_only_the_file_declaring_it() {
     })));
     for (p, src) in sources {
         let canon = CanonicalPath::resolve(PathBuf::from(p));
-        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds()).unwrap();
+        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds().unwrap()).unwrap();
         register_stripped(&idx, PathBuf::from(p), build_fa(src));
     }
     let rows = db.clone();

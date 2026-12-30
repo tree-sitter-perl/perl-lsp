@@ -618,7 +618,7 @@ pub enum Reads<'a> {
 
 impl Reads<'_> {
     /// The part of the value a question asked for it reads.
-    fn part(self) -> Part {
+    pub(super) fn part(self) -> Part {
         match self {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
@@ -4868,6 +4868,17 @@ fn passed_window(
         true => unresolved(),
         false => ReturnExpr::Concrete(BagType::of(passed_list(q, stated))),
     }
+}
+
+/// What a sub's body states of the arguments its scope holds, first to last:
+/// the object a method is found on.
+pub(crate) fn stated_arguments(bag: &WitnessBag, scope: crate::model::file_analysis::ScopeId) -> Vec<InferredType> {
+    let window = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope))));
+    let known = bag.for_attachment(&window).into_iter().find_map(|w| match &w.payload {
+        WitnessPayload::ReturnExpr(ReturnExpr::Passed { known }) => Some(known.iter().map(|t| t.handed_on().clone()).collect()),
+        _ => None,
+    });
+    known.unwrap_or_default()
 }
 
 /// Whether the call `q` entered the callable of its place through, one that

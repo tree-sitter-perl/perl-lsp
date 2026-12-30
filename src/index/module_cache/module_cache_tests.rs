@@ -1189,7 +1189,7 @@ fn refresh_deps_stamp_revalidates_consumer_rows() {
     let blob = encode_analysis(&fa).unwrap();
     let consumer_str = consumer.to_string_lossy().into_owned();
     let stamp = file_stamp(&consumer).unwrap_or((0, 0));
-    let seeds = fa.row_seeds();
+    let seeds = fa.row_seeds().unwrap();
     assert!(save_generation(
         &conn,
         &PersistedGeneration {
@@ -2139,7 +2139,7 @@ fn shred_rows(
         conn,
         path,
         source,
-        &crate::model::file_analysis::RowSeeds { refs: refs.to_vec(), syms: syms.to_vec(), held: Vec::new() },
+        &crate::model::file_analysis::RowSeeds { refs: refs.to_vec(), syms: syms.to_vec(), ..Default::default() },
     )
 }
 
@@ -2153,6 +2153,7 @@ fn held_names_are_candidates_of_their_own() {
         refs: Vec::new(),
         syms: Vec::new(),
         held: vec!["accessor".to_string()],
+        ..Default::default()
     };
     shred_derived_rows(&conn, "/ws/Held.pm", "workspace", &seeds).unwrap();
     assert_eq!(ref_candidate_files(&conn, &["accessor".to_string()]), vec!["/ws/Held.pm".to_string()]);
@@ -2530,4 +2531,29 @@ my $line = Foo->new->put;
     assert!(stripped.witnesses.code().sub(0).is_none());
     restore_packed_bag(&mut stripped, &enc.bag).expect("unpack");
     assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName(ObjectOf::exactly("Line"))));
+}
+
+/// Who calls a name is read off the store: each project file with its calls
+/// of it, and what each passes. A dependency's are not kept.
+#[test]
+fn the_calls_of_a_name_are_kept_by_file() {
+    use crate::model::file_analysis::{CallRuns, CallSite, EntryGives, SiteArg, Span};
+    let conn = test_db();
+    let source = "package Near;\nsub go { my $far = Far->new; Far::take(4, 'x'); return $far->take(5) }\n1;\n";
+    let keep = |file: &str, tier: &str| {
+        let seeds = parse_source_to_cached(source, std::path::Path::new(file)).analysis.row_seeds().unwrap();
+        shred_derived_rows(&conn, file, tier, &seeds).unwrap();
+    };
+    keep("/p/Near.pm", "workspace");
+    keep("/lib/Near.pm", "import");
+    let at = |from: usize, to: usize| Span { start: tree_sitter::Point::new(1, from), end: tree_sitter::Point::new(1, to) };
+    let arg = |from: usize, to: usize| SiteArg { at: at(from, to), gives: EntryGives::One };
+    let want = vec![
+        CallSite { runs: CallRuns::Written { package: "Far".into(), name: "take".into() }, args: [arg(39, 40), arg(42, 45)].into() },
+        CallSite { runs: CallRuns::On { on: at(55, 59), name: "take".into() }, args: [arg(66, 67)].into() },
+    ];
+    assert_eq!(calls_named(&conn, "take"), [("/p/Near.pm".to_string(), want)]);
+    assert_eq!(calls_named(&conn, "go"), []);
+    delete_ref_rows(&conn, "/p/Near.pm");
+    assert_eq!(calls_named(&conn, "take"), []);
 }

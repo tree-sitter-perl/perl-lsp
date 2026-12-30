@@ -1661,7 +1661,7 @@ fn a_closed_gated_file_is_viewed_with_its_firing_emissions() {
 fn gated_content_is_declared_to_rows_and_surface() {
     let a = build_fa("package Leaf;\nuse base 'Mid';\n__PACKAGE__->add_columns(qw/id name/);\n1;\n");
     let b = build_fa("package Leaf;\nuse base 'Mid';\n__PACKAGE__->add_columns(qw/id title/);\n1;\n");
-    let seeds = a.row_seeds();
+    let seeds = a.row_seeds().unwrap();
     assert!(seeds.held.iter().any(|n| n == "name"), "a held row");
     assert!(!seeds.syms.iter().any(|s| s.name == "name"), "no base row");
     assert_ne!(

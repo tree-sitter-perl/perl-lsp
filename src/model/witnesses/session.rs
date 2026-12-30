@@ -353,6 +353,24 @@ impl ResolutionSession {
     }
 
 
+    /// Run `f` in a session of its own, whatever the thread remembers set
+    /// aside and put back after, and hand it the walk's count so far: the
+    /// answers of other files worked out in it, remembered ones left out. It
+    /// is a count of the questions `f` asks and of nothing asked before it,
+    /// so a limit on it stops `f` at the same question every time.
+    pub fn apart<R>(idx: &dyn CrossFileLookup, f: impl FnOnce(&dyn Fn() -> u64) -> R) -> R {
+        struct Before(Option<SessionState>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                SESSION.with(|s| *s.borrow_mut() = self.0.take());
+            }
+        }
+        let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
+        let _memo = super::FoldMemoScope::for_request(idx);
+        let _own = Self::enter(Some(idx));
+        f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.stats.consults)))
+    }
+
     /// Declare that this walk answered with less than it could have. Any
     /// degradation a consumer cannot otherwise see routes here — the
     /// budget, and the enrichment depth cap, whose declines silently serve

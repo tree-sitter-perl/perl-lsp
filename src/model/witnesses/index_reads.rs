@@ -459,6 +459,13 @@ impl CrossFileLookup for IndexReads<'_> {
         self.inner().map_or_else(Vec::new, |i| i.ref_candidate_paths(keys))
     }
 
+    fn with_callers(&self, name: &str, read: &mut crate::model::file_analysis::ReadCallers) {
+        self.asked("with_callers", &[name]);
+        if let Some(i) = self.inner() {
+            i.with_callers(name, read);
+        }
+    }
+
     // The whole index.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<CanonicalPath> {
         self.asked("ref_indexed_paths", &[]);

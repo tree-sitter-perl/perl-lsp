@@ -511,9 +511,21 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         reads: Reads,
     ) -> Option<InferredType> {
+        self.variable_type_entered(var_name, point, module_index, None, reads)
+    }
+
+    /// `variable_type_reading` inside a sub that `entered` entered.
+    pub(super) fn variable_type_entered(
+        &self,
+        var_name: &str,
+        point: ReadPoint,
+        module_index: Option<&dyn CrossFileLookup>,
+        entered: Option<&crate::model::witnesses::EnteredBy>,
+        reads: Reads,
+    ) -> Option<InferredType> {
         let scope = self.scope_at(point.at)?;
         let place = Place::variable(self.variable_binding_of(var_name, point.at, scope).0);
-        self.place_type_reading(&place, point, module_index, reads)
+        self.place_type_entered(&place, point, module_index, entered, reads)
     }
 
     /// What `place` holds at `point`: the narrowings and use evidence its
@@ -546,9 +558,21 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         reads: Reads,
     ) -> Option<InferredType> {
+        self.place_type_entered(place, point, module_index, None, reads)
+    }
+
+    /// `place_type_reading` inside a sub that `entered` entered.
+    pub(super) fn place_type_entered(
+        &self,
+        place: &Place,
+        point: ReadPoint,
+        module_index: Option<&dyn CrossFileLookup>,
+        entered: Option<&crate::model::witnesses::EnteredBy>,
+        reads: Reads,
+    ) -> Option<InferredType> {
         // A point outside every scope reads nothing.
         self.scope_at(point.at)?;
-        crate::model::witnesses::query_place_type(&self.witnesses, &self.bag_context(module_index), place, point, reads)
+        crate::model::witnesses::query_place_type(&self.witnesses, &self.bag_context(module_index), place, point, entered, reads)
     }
 
     /// Where a read of the node at `span` asks: the read point of the ref
@@ -568,7 +592,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<Top> {
         self.scope_at(point.at)?;
-        crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, Reads::Top).map(Top::of)
+        crate::model::witnesses::query_place_value(&self.witnesses, &self.bag_context(module_index), subject, point, None, Reads::Top).map(Top::of)
     }
 
     /// The top of the value of the call at `ref_idx`: what `expr_top` answers

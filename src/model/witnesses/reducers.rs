@@ -271,6 +271,15 @@ impl<'a> ReducerQuery<'a> {
         self.counting(arity).passing(args, arity)
     }
 
+    /// This question as asked inside a sub that `by` entered; as it stands
+    /// where nothing did.
+    pub(crate) fn entered_by(mut self, bag: &WitnessBag, by: Option<&EnteredBy>) -> Self {
+        if let Some(by) = by {
+            self.args = by.frame(bag);
+        }
+        self
+    }
+
     /// This question with no arguments counted and nothing asked of a call's
     /// answer: a value read, whatever call its asker stands in.
     pub(super) fn uncounted(self) -> Self {
@@ -883,6 +892,27 @@ enum Frame {
     Passed(ArgTypes),
     /// Bound to the callee the call reached.
     Bound(ArgTypes, CallableAt),
+}
+
+/// What the calls of a sub pass it, joined: the frame a person's question
+/// about its body is asked in (`docs/adr/callers-types.md`). Made by
+/// `FileAnalysis::from_callers` alone, which hands no type on.
+#[derive(Debug, Clone)]
+pub struct EnteredBy {
+    sub: crate::model::file_analysis::SymbolId,
+    args: ArgTypes,
+}
+
+impl EnteredBy {
+    /// The arguments as the sub they are passed to reads them.
+    pub(super) fn frame(&self, bag: &WitnessBag) -> CallArgs {
+        CallArgs(Frame::Bound(self.args.clone(), (self.sub, bag.id())))
+    }
+
+    /// `args` passed to `sub`, by calls that agree on no count.
+    pub fn new(sub: crate::model::file_analysis::SymbolId, args: Vec<InferredType>) -> Self {
+        EnteredBy { sub, args: ArgTypes(args.into(), Untyped::NOTHING_SAID, std::sync::Arc::default(), None) }
+    }
 }
 
 impl CallArgs {

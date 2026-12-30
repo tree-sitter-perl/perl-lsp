@@ -819,7 +819,9 @@ pub fn save_to_db_projected(
     let Some((blob, projected)) = encode_analysis_projected(&cached.analysis, depth) else {
         return Ok((false, None));
     };
-    let seeds = cached.analysis.row_seeds();
+    let Some(seeds) = cached.analysis.row_seeds() else {
+        return Ok((false, None));
+    };
     save_generation(
         conn,
         &PersistedGeneration {

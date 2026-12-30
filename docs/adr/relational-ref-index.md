@@ -136,6 +136,10 @@ CREATE INDEX IF NOT EXISTS idx_syms_name ON syms(name_id);
 CREATE INDEX IF NOT EXISTS idx_syms_file ON syms(file_id);
 ```
 
+A third table, `calls`, holds a project file's calls by the name each writes
+(`docs/adr/callers-types.md`): one row per file and name, its sites encoded in
+`sites`. It is shredded, wiped and rebuilt with the other two.
+
 `SymbolId` is not a column: row order within a file is the symbol order,
 and identity across the boundary is `(file, name, kind, span)`, same as
 the refs rows. What a query answers *without* rehydration is a column
