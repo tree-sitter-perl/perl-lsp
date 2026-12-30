@@ -530,6 +530,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             ));
         }
         Capture::Expr(ExprCap::Call) => {
+            let expr = expr_on(ad, &mut st.minted, out, e);
             // A call's VALUE is an `Invoke` of its callee, minted in
             // `into_file_analysis`, where the symbol table resolves a free
             // callee (`docs/adr/calls-are-invokes.md`). Record the site and
@@ -549,7 +550,21 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     let recv = in_match(Capture::Member(MemberCap::Recv))?;
                     Some((name, Some(recv)))
                 });
-            if let Some((token, recv)) = callee {
+            if let Some(callable) = in_match(Capture::Expr(ExprCap::Callee)) {
+                out.call_sites.push(crate::build::query_extract::CallSite {
+                    span: e.span(),
+                    expr,
+                    callee_expr: None,
+                    callee: String::new(),
+                    callee_at: callable.start,
+                    receiver: None,
+                    receiver_expr: None,
+                    scope: cur_scope,
+                    args: super::members::call_args(ad, e.match_id),
+                    calls: Calls::Held(callable.span()),
+                });
+            } else if let Some((token, recv)) = callee {
+                let callee_expr = expr_on(ad, &mut st.minted, out, token);
                 let receiver_expr = recv.map(|recv| expr_on(ad, &mut st.minted, out, recv));
                 let receiver = recv.map(Event::span);
                 // the callee as the match spells it, as its reference reads it
@@ -559,14 +574,18 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 let args = super::members::call_args(ad, e.match_id);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
+                    expr,
+                    callee_expr: Some(callee_expr),
                     callee,
                     callee_at,
                     receiver,
                     receiver_expr,
                     scope: cur_scope,
                     args,
-                    constructs: false,
-                    forwards: in_match(Capture::Member(MemberCap::Forward)).is_some(),
+                    calls: match in_match(Capture::Member(MemberCap::Forward)) {
+                        Some(_) => Calls::Forward,
+                        None => Calls::Named,
+                    },
                 });
             }
         }
@@ -582,16 +601,18 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 let args = super::members::call_args(ad, e.match_id);
                 let arg_count = args.as_ref().map(|a| super::members::places(a));
                 let recv_expr = expr_on(ad, &mut st.minted, out, recv);
+                let expr = expr_on(ad, &mut st.minted, out, e);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
+                    expr,
+                    callee_expr: None,
                     callee: recv.text.to_string(),
                     callee_at: recv.start,
                     receiver: Some(recv.span()),
                     receiver_expr: Some(recv_expr),
                     scope: cur_scope,
                     args,
-                    constructs: true,
-                    forwards: false,
+                    calls: Calls::Constructor,
                 });
                 let receiver = match recv.payload.as_deref() {
                     Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), recv_expr)),

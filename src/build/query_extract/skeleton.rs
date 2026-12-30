@@ -166,6 +166,11 @@ pub struct WrittenArg {
 #[derive(Debug, Clone)]
 pub struct CallSite {
     pub span: Span,
+    /// The call's node.
+    pub expr: ExprId,
+    /// The callee token's node, which is a variable read too where the
+    /// language has one name table for functions and variables.
+    pub callee_expr: Option<ExprId>,
     /// The callee as written: a member's name, a free call's name as its
     /// match spells it (`@ref.spelled`, a qualified `\Lib\f`).
     pub callee: String,
@@ -183,12 +188,22 @@ pub struct CallSite {
     /// (`@arity.spread`); `None` when the call's match captured no argument
     /// list.
     pub args: Option<Vec<WrittenArg>>,
-    /// The call constructs an instance of its receiver's class
-    /// (`@expr.construct`).
-    pub constructs: bool,
-    /// The call runs on its method's own receiver, its receiver token
-    /// naming only the class its lookup starts at (`@member.forward`).
-    pub forwards: bool,
+    pub calls: Calls,
+}
+
+/// What a call site calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// The function or member its callee token names.
+    Named,
+    /// The constructor of its receiver's class (`@expr.construct`).
+    Constructor,
+    /// A member run on the calling method's own receiver, the receiver
+    /// token naming only the class its lookup starts at (`@member.forward`).
+    Forward,
+    /// The callable the expression here holds (`@expr.callee`: `$f()`,
+    /// `($o->cb)()`); the site has no callee token.
+    Held(Span),
 }
 
 /// A receiver token that names a class (`@receiver.*`). The class is
@@ -355,6 +370,8 @@ pub struct SkeletonAnalysis {
     /// across files at query time (no name-case guess —
     /// `docs/adr/macro-handling.md`).
     pub call_sites: Vec<CallSite>,
+    /// The callables written as values: each one's node and `symbols` row.
+    pub closures: Vec<(ExprId, usize)>,
     /// Receiver tokens that name a class (`@receiver.*`).
     pub receiver_sites: Vec<ReceiverSite>,
     /// `return EXPR;` sites (`@expr.return.value`): (enclosing scope, the
@@ -1103,6 +1120,14 @@ impl SkeletonAnalysis {
             }
             map
         };
+        // The binders' one rule (`variable_use`); a use it finds no
+        // declaration for is unresolved.
+        let resolve_var = |name: &String, chain: crate::model::file_analysis::LookupChain, span: &Span| {
+            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, &symbols, crate::model::file_analysis::FieldsSeen::AsDeclared) {
+                crate::model::file_analysis::VariableUse::Declared(id) => Some(id),
+                crate::model::file_analysis::VariableUse::Global { .. } | crate::model::file_analysis::VariableUse::GatedOur => None,
+            }
+        };
         // The class each `@receiver.*` token names, by its node: its value's
         // class where no call says otherwise.
         let mut receiver_class: Vec<Option<String>> = vec![None; self.exprs as usize];
@@ -1435,6 +1460,25 @@ impl SkeletonAnalysis {
             // The methods whose receiver place a forwarding call reads, each
             // given its value once.
             let mut forwarded: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
+            let mut closure_at: Vec<Option<SymbolId>> = vec![None; self.exprs as usize];
+            for &(expr, row) in &self.closures {
+                closure_at[expr.index()] = Some(SymbolId(row as u32));
+            }
+            // Where one name table holds functions and variables, a callee token
+            // is a variable read too (python's `f()`): the call runs what the
+            // variable holds, unless a function of the name is declared and
+            // the variable is the file's own.
+            let mut read_at: Vec<Option<&super::VarRead>> = vec![None; self.exprs as usize];
+            for r in self.var_reads.iter().filter(|r| !r.written) {
+                read_at[r.expr.index()] = Some(r);
+            }
+            let held_callee = |callee: ExprId| {
+                let r = read_at[callee.index()]?;
+                let chain = crate::model::file_analysis::variable_lookup_chain(&self.scopes, r.scope, &r.name);
+                let var = resolve_var(&r.name, chain, &r.token)?;
+                let of_the_file = symbols[var.0 as usize].scope == crate::model::file_analysis::ScopeId(0);
+                (!of_the_file || !callee_sid.contains_key(r.name.as_str())).then_some(r.span)
+            };
             for site in &self.call_sites {
                 let (span, name) = (&site.span, &site.callee);
                 // Identity/projection macro: the call's value IS its n-th
@@ -1457,13 +1501,41 @@ impl SkeletonAnalysis {
                         })
                         .collect()
                 });
+                // A call taken as a callable (`f(...)`) is a closure that
+                // makes the call: the node's value is the closure, and the
+                // call is what it returns.
+                let value = match closure_at[site.expr.index()] {
+                    None => WA::Expr(*span),
+                    Some(closure) => {
+                        let given = crate::model::witnesses::Parameter {
+                            callable: closure,
+                            takes: crate::model::witnesses::Takes::Places { from: 0, beside: Some(Vec::new()) },
+                            default: None,
+                        };
+                        for a in site.args.iter().flatten() {
+                            bag.push(mk(WA::Expr(a.span), WP::Parameter(Box::new(given.clone())), a.span));
+                        }
+                        bag.push(mk(WA::Symbol(closure), WP::Edge(WA::SymbolReturnArm(closure)), *span));
+                        WA::SymbolReturnArm(closure)
+                    }
+                };
+                let held = match site.calls {
+                    Calls::Held(callable) => Some(callable),
+                    Calls::Named if site.receiver.is_none() => site.callee_expr.and_then(held_callee),
+                    Calls::Named | Calls::Constructor | Calls::Forward => None,
+                };
+                if let Some(callable) = held {
+                    let callee = crate::model::witnesses::Callee::Value(WA::Expr(callable));
+                    bag.push(mk(value, WP::Invoke { callee, receiver: None, args, demand: None }, *span));
+                    continue;
+                }
                 // A forwarding call (`@member.forward`) looks its method up
                 // from the class its token names and runs it on the calling
                 // method's own receiver: the object the call running that
                 // method was made on, its class where no call says.
                 let forward = site
                     .receiver_expr
-                    .filter(|_| site.forwards)
+                    .filter(|_| site.calls == Calls::Forward)
                     .and_then(|recv| receiver_class[recv.index()].clone())
                     .zip(owning_method.get(site.scope.0 as usize).copied().flatten())
                     .and_then(|(class, m)| Some((class, m, symbols[m.0 as usize].package.clone()?)));
@@ -1483,7 +1555,7 @@ impl SkeletonAnalysis {
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
                     };
-                    bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
+                    bag.push(mk(value, WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
                     continue;
                 }
                 // A member call dispatches on its receiver's type at query
@@ -1492,9 +1564,9 @@ impl SkeletonAnalysis {
                 let (callee, receiver) = match site.receiver {
                     Some(recv) => {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
-                        let callee = match site.constructs {
-                            true => crate::model::witnesses::Callee::Construct { lookup },
-                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
+                        let callee = match site.calls {
+                            Calls::Constructor => crate::model::witnesses::Callee::Construct { lookup },
+                            Calls::Named | Calls::Forward | Calls::Held(_) => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }
@@ -1530,7 +1602,7 @@ impl SkeletonAnalysis {
                         ),
                     },
                 };
-                bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver, args, demand: None }, *span));
+                bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
             }
         }
         // ---- Local/param vars: a variable READ resolves to the nearest
@@ -1558,14 +1630,6 @@ impl SkeletonAnalysis {
         // A read a call calls, by its row in `local_refs`, and the keys the
         // call passes by name: bound to the read once its index is final.
         let mut value_call_keys: Vec<(usize, &[(String, Span)])> = Vec::new();
-        // The binders' one rule (`variable_use`); a use it finds no
-        // declaration for is unresolved.
-        let resolve_var = |name: &String, chain: crate::model::file_analysis::LookupChain, span: &Span| {
-            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, &symbols, crate::model::file_analysis::FieldsSeen::AsDeclared) {
-                crate::model::file_analysis::VariableUse::Declared(id) => Some(id),
-                crate::model::file_analysis::VariableUse::Global { .. } | crate::model::file_analysis::VariableUse::GatedOur => None,
-            }
-        };
         for (name, write_scope, write_span) in &self.var_writes {
             local_refs.push(crate::model::file_analysis::Ref {
                 kind: crate::model::file_analysis::RefKind::Variable,

@@ -944,6 +944,7 @@ pub fn extract_in(
     // Reads the symbol table after dedup and the command defs.
     flow::finish(&mut st);
     st.out.class_scopes = scopes::class_scope_rows(&st);
+    members::closures(&mut st);
     // The narrowing cutoff reads the flow edges.
     narrowing::finish(&mut st);
     // Reads each ref's row, so no pass after it may.

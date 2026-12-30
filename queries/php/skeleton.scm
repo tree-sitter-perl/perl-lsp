@@ -51,6 +51,8 @@
 (function_definition name: (name) @def.sub.name return_type: (type)? @rettype) @def.sub
 (method_declaration name: (name) @def.method.name return_type: (type)? @rettype) @def.method
 (return_statement (_) @expr.return.value)
+; An arrow function returns its body.
+(arrow_function body: (_) @expr.return.value)
 ; A callable that yields returns a generator, whatever its `return` says.
 ((yield_expression) @expr.return.class
  (#set! return.class "Generator"))
@@ -63,8 +65,8 @@
 (anonymous_function) @scope.sub.closed
 (arrow_function) @scope.sub
 ; A closure is a callable written as a value: the value is the callable.
-(anonymous_function) @def.anon
-(arrow_function) @def.anon
+(anonymous_function return_type: (type)? @rettype) @def.anon
+(arrow_function return_type: (type)? @rettype) @def.anon
 
 ; ---- parameters ----
 ; A parameter is a local of its callable, named like every variable by
@@ -1107,13 +1109,23 @@
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.
-; TODO(callable-values): a first-class callable (`f(...)`, `$o->m(...)`),
-; an object with `__invoke`, and a string or array callable (`'f'`,
-; `[$o, 'm']`) are callables held as values too, and a call through them
-; reaches none yet: each value is a code ref to the callable it names.
+; TODO(callable-values): an object with `__invoke`, and a string or array
+; callable (`'f'`, `[$o, 'm']`) are callables held as values too, and a call
+; through them reaches none yet: each value is a code ref to the callable it
+; names.
 (function_call_expression
-  function: (variable_name (name) @expr.read.var.name) @expr.read.var
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args)
+  function: (variable_name (name) @expr.read.var.name) @expr.read.var @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(function_call_expression
+  function: [(parenthesized_expression) (function_call_expression) (member_call_expression)
+             (scoped_call_expression) (nullsafe_member_call_expression) (subscript_expression)] @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+; `f(...)`, `$o->m(...)` and `A::m(...)` call nothing: each is the closure
+; `fn(...$args) => f(...$args)`, and the `...` is what it is called with.
+([(function_call_expression arguments: (arguments (variadic_placeholder)))
+  (member_call_expression arguments: (arguments (variadic_placeholder)))
+  (scoped_call_expression arguments: (arguments (variadic_placeholder)))] @def.anon)
+(arguments (variadic_placeholder) @arity.spread @arity.spread_names)
 ; An unpacked array gives its entries, by name where they have one, and an
 ; argument passed by name or unpacked holds the value written in it.
 (arguments (argument (variadic_unpacking)) @arity.spread @arity.spread_names)

@@ -1231,6 +1231,7 @@ fn remap_spans(
         // Populated in enrich_skeleton (post-remap) already in original coords.
         macro_call_arg_spans: _,
         call_sites,
+        closures: _,
         receiver_sites,
         specializations: _,
         // name-keyed, ordered by byte position pre-remap — no spans to fix.
@@ -1365,6 +1366,9 @@ fn remap_spans(
         site.callee_at = rspan(crate::model::file_analysis::Span { start: site.callee_at, end: site.callee_at }).start;
         if let Some(recv) = site.receiver.as_mut() {
             *recv = rspan(*recv);
+        }
+        if let crate::build::query_extract::Calls::Held(callable) = &mut site.calls {
+            *callable = rspan(*callable);
         }
         for arg in site.args.iter_mut().flatten() {
             arg.span = rspan(arg.span);

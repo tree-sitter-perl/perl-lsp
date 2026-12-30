@@ -209,6 +209,11 @@
 (parameters
   [(list_splat_pattern (identifier) @def.var.name)
    (dictionary_splat_pattern (identifier) @def.var.name)] @def.var)
+(lambda_parameters
+  (identifier) @def.var.name @def.var)
+(lambda_parameters
+  [(list_splat_pattern (identifier) @def.var.name)
+   (dictionary_splat_pattern (identifier) @def.var.name)] @def.var)
 (typed_parameter . (identifier) @def.var.name @def.var)
 (default_parameter name: (identifier) @def.var.name @def.var)
 (typed_default_parameter name: (identifier) @def.var.name @def.var)
@@ -385,6 +390,10 @@
 ; generator argument (`f(x for x in xs)`) is one value, not a list. ----
 (call
   function: (identifier) @ref.call
+  arguments: [(argument_list) @arity.args (generator_expression)]) @expr.call
+; Any other callee is a value the call runs (`handlers['a'](x)`, `make()(x)`).
+(call
+  function: [(call) (subscript) (parenthesized_expression)] @expr.callee
   arguments: [(argument_list) @arity.args (generator_expression)]) @expr.call
 ; every argument of every list, the list tagged too so a list nested in an
 ; argument holds its own
@@ -673,6 +682,8 @@
 ; `return EXPR` — the returned expression carries its own witness; this marks
 ; the site, an arm of the enclosing def's return when the def declares none.
 (return_statement (_) @expr.return.value)
+; A lambda returns its body.
+(lambda body: (_) @expr.return.value)
 ; A def that yields returns a generator, whatever its `return` says.
 ((yield) @expr.return.class
  (#set! return.class "typing.Generator"))

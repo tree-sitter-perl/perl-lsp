@@ -8558,3 +8558,56 @@ $it = new Bare(new Dog);
         ["Lib\\Box<Lib\\Dog>", "Lib\\Cat", "Lib\\Dog", "Lib\\Map", "Lib\\Box", "Lib\\Kennel", "Lib\\Bare"]
     );
 }
+
+/// A call through a value runs the callable the value holds: a closure, an
+/// arrow function, a call taken with `...`.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_through_a_value_runs_what_it_holds() {
+    const SRC: &str = r#"<?php
+class Dog { public function same($x) { return $x; } public static function make(): Dog { return new Dog; } }
+class Cat {}
+function mk(): Dog { return new Dog; }
+function second($x, $y) { return $y; }
+$dog = new Dog;
+$closure = function ($x) { return $x; };
+$it = $closure(new Cat);
+$arrow = fn() => new Cat;
+$it = $arrow();
+$declared = function (): Dog { };
+$it = $declared();
+$it = (fn($x) => $x)($dog);
+$table = ['make' => fn() => new Cat];
+$it = $table['make']();
+$it = mk(...);
+$named = mk(...);
+$it = $named();
+$method = $dog->same(...);
+$it = $method(new Cat);
+$static = Dog::make(...);
+$it = $static();
+$placed = second(...);
+$it = $placed($dog, new Cat);
+$again = $placed(...);
+$it = $again(1, $dog);
+"#;
+    let ws = Workspace::new(&[("/w/Call.php", SRC)]);
+    let cat = "Cat";
+    let dog = "Dog";
+    assert_eq!(ws.held("Call.php"), [cat, cat, dog, dog, cat, "callable", dog, cat, dog, cat, dog]);
+}
+
+/// What a callable written in a function captured is what a call of it
+/// returns there.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_returns_what_it_captured() {
+    const SRC: &str = r#"<?php
+class Dog {}
+function by_use() { $dog = new Dog; $f = function () use ($dog) { return $dog; }; return $f(); }
+function by_arrow(Dog $dog) { $f = fn() => $dog; return $f(); }
+$it = by_use();
+$it = by_arrow(new Dog);
+"#;
+    assert_eq!(Workspace::new(&[("/w/Call.php", SRC)]).held("Call.php"), ["Dog", "Dog"]);
+}

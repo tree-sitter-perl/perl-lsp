@@ -204,3 +204,14 @@ pub(super) fn finish(st: &mut ExtractState) {
         }
     }
 }
+
+/// The callables written as values, each by its node: read once the rows
+/// stay where they are.
+pub(super) fn closures(st: &mut ExtractState) {
+    let ad = st.adorned;
+    for (ix, e) in ad.events().iter().enumerate() {
+        let Some(row) = st.minted[ix].def_row.filter(|&row| st.out.symbols[row].kind == DefCap::Anon) else { continue };
+        let node = expr_on(ad, &mut st.minted, &mut st.out, e);
+        st.out.closures.push((node, row));
+    }
+}

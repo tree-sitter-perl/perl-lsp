@@ -109,6 +109,18 @@ left out.
   member function's) reads no bare INSTANCE member this file declares; its
   static members and sibling calls still answer. Navigation still binds
   only members this file declares (`TODO(implicit-receiver-nav)`).
+- A pack call whose callee is an expression (`@expr.callee` beside
+  `@expr.call`: php's `$f()` and `($o->cb)()`, python's `h['a']()`) mints
+  `Value` on that expression, as Perl's `$cb->()` does. Where one name
+  table holds functions and variables (python, C++), a bare callee token is
+  a variable read too, and the call runs what the variable holds, unless
+  the variable is the file's own and the file declares a function of that
+  name. A named function read as a value (python's `g = mk`) holds no
+  callable yet, nor does a C++ lambda (`TODO(callable-values)`).
+- A call taken as a callable (php's `f(...)`, `$o->m(...)`, `A::m(...)`) is
+  the closure `fn(...$args) => f(...$args)`: `@def.anon` on the call's own
+  node makes the node's value the closure, the `Invoke` is the arm that
+  closure returns, and the `...` holds every argument it is called with.
 - A pack member call (`@ref.member.call` beside `@expr.call`) mints
   `Method` with `Lookup::Receiver` on the receiver's own `Expr`, so a chain
   (`w.get().spin()`) hops through each receiver's value. The dispatch

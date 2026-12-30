@@ -352,6 +352,9 @@ spelled! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExprCap {
     Call,
+    /// The callee of an `@expr.call` that is an expression, not a name: the
+    /// call runs the callable it holds.
+    Callee,
     Lit(LitKind),
     ReadVar,
     /// The name token of a variable read whose node also spells a sigil
@@ -1234,6 +1237,7 @@ impl Capture {
             ["tmpl", k] => C::Tmpl(TmplCap::parse(k)?),
             ["flow", rest @ ..] => C::Flow(FlowCap::parse(&rest.join("."))?),
             ["expr", "call"] => C::Expr(ExprCap::Call),
+            ["expr", "callee"] => C::Expr(ExprCap::Callee),
             ["expr", "lit", k] => C::Expr(ExprCap::Lit(LitKind::parse(k)?)),
             ["expr", "read", "var"] => C::Expr(ExprCap::ReadVar),
             ["expr", "read", "var", "name"] => C::Expr(ExprCap::ReadVarName),
@@ -1331,6 +1335,7 @@ impl fmt::Display for Capture {
             C::Tmpl(k) => write!(f, "tmpl.{k}"),
             C::Flow(k) => write!(f, "flow.{k}"),
             C::Expr(ExprCap::Call) => f.write_str("expr.call"),
+            C::Expr(ExprCap::Callee) => f.write_str("expr.callee"),
             C::Expr(ExprCap::Lit(k)) => write!(f, "expr.lit.{k}"),
             C::Expr(ExprCap::ReadVar) => f.write_str("expr.read.var"),
             C::Expr(ExprCap::ReadVarName) => f.write_str("expr.read.var.name"),

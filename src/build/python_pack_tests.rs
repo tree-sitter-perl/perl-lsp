@@ -3439,3 +3439,21 @@ class A:
 ";
     assert_eq!(run_receivers(src), vec![(5, None), (7, Some("Foo".to_string()))]);
 }
+
+/// A call through a value runs the callable it holds: a lambda under a
+/// name, in a table or written at the call, never a function that only
+/// shares the name of the variable called.
+#[cfg(feature = "python")]
+#[test]
+fn a_call_through_a_value_runs_what_it_holds() {
+    let returned = |body: &str| {
+        let src = format!("class Dog: pass\nclass Cat: pass\ndef pick(): return Dog()\ndef f():\n{body}");
+        let fa = py_in(&src, None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("    g = lambda x: x\n    return g(Cat())\n"), "Cat");
+    assert_eq!(returned("    h = {'a': lambda: Cat()}\n    return h['a']()\n"), "Cat");
+    assert_eq!(returned("    return (lambda x, y: y)(Dog(), Cat())\n"), "Cat");
+    assert_eq!(returned("    pick = lambda: Cat()\n    return pick()\n"), "Cat");
+    assert_eq!(returned("    return pick()\n"), "Dog");
+}

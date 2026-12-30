@@ -434,9 +434,7 @@ states, exactly as before.
     take in the inner ones (`round_sound`) and false otherwise
     (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. A pack's call through a
-  value (`$fn(new A())`, a lambda in a variable) has no type at all, so its
-  parameters are never asked (`TODO(callable-values)`). Slurpy signature
+  outer call's arguments: the call binds the closure. Slurpy signature
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.
