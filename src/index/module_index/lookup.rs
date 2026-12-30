@@ -772,6 +772,10 @@ impl CrossFileLookup for ModuleIndex {
         self.files_at(self.core.edges.declaring_bodiless(package, name))
     }
 
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.core.looked_for_in_vain(module)
+    }
+
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
         let project = graph.computing_subs(package).filter_map(|path| self.core.all_files.get(path).map(|f| Arc::clone(&f)));

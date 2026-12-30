@@ -1009,6 +1009,7 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
     idx.insert_cache("overload", Some(fake_cached("/usr/lib/perl5/overload.pm", &[], &[])));
+    idx.insert_cache("constant", Some(fake_cached("/usr/lib/perl5/constant.pm", &[], &[])));
     idx.insert_cache("vars", Some(fake_cached("/usr/lib/perl5/vars.pm", &[], &[])));
     idx.insert_cache("Math::Stats", Some(fake_cached("/usr/lib/perl5/Math/Stats.pm", &[], &["mean", "stddev"])));
     let passing_on = "package Math::All;\nuse Math::Stats;\nour @EXPORT = (@Math::Stats::EXPORT, @Math::Stats::EXPORT_OK);\n1;\n";
@@ -1018,6 +1019,7 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
         "use overload\n  '+' => 'add_|';\nsub add_all { }\n",
         "use overload '+' => 'add_|';\nsub add_all { }\n",
         "use overload qw(add_|);\nsub add_all { }\n",
+        "use constant TOTAL => add_|;\nsub add_all { }\n",
     ] {
         assert!(offered(source).iter().any(|l| l == "add_all"), "{source:?}: {:?}", offered(source));
     }
@@ -1029,7 +1031,21 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
     for source in ["use Math::Stats 'me|';", "use Math::Stats qw(\n  me|\n);", "use Math::All 'me|';"] {
         assert_eq!(offered(source), ["mean", "stddev"], "{source:?}");
     }
-    assert_eq!(offered("use Not::Loaded 'me|';"), ["loading Not::Loaded..."]);
+}
+
+/// A list says its module is loading only while it is looked for; the list of
+/// one found nowhere completes as code.
+#[test]
+fn the_list_of_a_module_found_nowhere_completes_as_code() {
+    let idx = ModuleIndex::new_for_test();
+    let source = "use Not::Installed TOTAL => add_|;\nsub add_all { }\n";
+    let offered = || accepted_at_bar_with(&idx, source).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    // The resolver answers nothing before it knows the workspace.
+    assert_eq!(offered(), ["loading Not::Installed..."]);
+    idx.set_workspace_root(None);
+    idx.request(crate::build::dependency_map::Ask::Name("Not::Installed".into()));
+    idx.wait_idle();
+    assert!(offered().iter().any(|l| l == "add_all"), "{:?}", offered());
 }
 
 /// `use v5.|` offers the perls whose feature bundle it loads, the whole

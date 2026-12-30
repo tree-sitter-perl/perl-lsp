@@ -915,6 +915,7 @@ fn enriched_present_default_is_the_raw_bag() {
         declaring_files,
         bodiless_files,
         files_computing_subs,
+        looked_for_in_vain,
         project_file_at,
         exports_of,
         program_of,

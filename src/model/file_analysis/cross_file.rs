@@ -655,6 +655,9 @@ pub trait CrossFileLookup {
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether `module` was looked for wherever a load would find it and is
+    /// nowhere: `false` while nobody has answered.
+    fn looked_for_in_vain(&self, module: &str) -> bool;
     /// Whether a project file sits at `module`'s path. It provides the module
     /// even where it declares other packages only: `use` loads it, and it
     /// brings nothing.
@@ -1107,6 +1110,11 @@ macro_rules! lookup_defaults {
     (@one bodiless_files) => {
         fn bodiless_files(&self, _package: &str, _name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             Vec::new()
+        }
+    };
+    (@one looked_for_in_vain) => {
+        fn looked_for_in_vain(&self, _module: &str) -> bool {
+            false
         }
     };
     (@one files_computing_subs) => {
@@ -2049,6 +2057,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn bodiless_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.in_reading_order(package, self.inner.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.inner.looked_for_in_vain(module)
     }
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
         let mut files = self.sharing(package, self.inner.files_computing_subs(package));
