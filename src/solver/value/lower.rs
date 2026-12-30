@@ -129,6 +129,22 @@ impl<K: Kinds> KTerm<K> {
         self.count(of, &|t| printed_size(t) as u64)
     }
 
+    /// The recursions the term's closed parts hold, each by its defs, with the
+    /// names it goes by: what an answer may name its own recursions by, so
+    /// two systems equal but for these have answers under other labels.
+    pub fn recursion_names(&self, into: &mut std::collections::BTreeSet<(u64, u32, super::DefName<K>)>) {
+        let into = std::cell::RefCell::new(into);
+        self.count(&|_| 0, &|t| {
+            t.any_node(&mut |n| {
+                if let Value::Rec(r) = n {
+                    into.borrow_mut().extend(r.names().map(|(i, n)| (r.defs().digest(), i, n.clone())));
+                }
+                false
+            });
+            0
+        });
+    }
+
     fn count(&self, of: &dyn Fn(u32) -> u64, value: &dyn Fn(&Value<K>) -> u64) -> u64 {
         match self {
             KTerm::Value(t) => value(t),
@@ -175,6 +191,8 @@ pub struct Keyer<'a, K: Kinds> {
     /// The first unknown of each recursion holding a pass met so far: its
     /// shapes are equations, each reference back the shape's unknown.
     recs: HashMap<usize, u32>,
+    /// What each of those shapes is the value of (`Keyer::shape_names`).
+    named: Vec<(u32, super::DefName<K>)>,
     inside: Option<Inside>,
     kinds: std::marker::PhantomData<K>,
 }
@@ -195,13 +213,20 @@ impl<'a, K: Kinds> Keyer<'a, K> {
     /// Shared lists take unknowns from `first` on (past every pass and
     /// holder of the system).
     pub fn leaving_free(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
-        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), inside: None, kinds: std::marker::PhantomData }
+        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), named: Vec::new(), inside: None, kinds: std::marker::PhantomData }
     }
 
     /// The equations of the shared lists the values lowered named, the
     /// first of them unknown `first` (`leaving_free`).
-    pub fn shared_eqs(self) -> Vec<KTerm<K>> {
-        self.shared
+    pub fn shared_eqs(&mut self) -> Vec<KTerm<K>> {
+        std::mem::take(&mut self.shared)
+    }
+
+    /// The unknowns the shapes of a named recursion became, each with the
+    /// name: the solve gives the recursion back as those unknowns' values,
+    /// and nothing else says what they are the values of.
+    pub fn shape_names(self) -> Vec<(u32, super::DefName<K>)> {
+        self.named
     }
 
     /// An unknown of the system's own, and the place its equation goes
@@ -354,6 +379,12 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                 first
             }
         };
+        for (i, name) in r.names() {
+            let named = (first + i, name.clone());
+            if !self.named.contains(&named) {
+                self.named.push(named);
+            }
+        }
         Ok(KTerm::X(first + r.root()))
     }
 
@@ -570,6 +601,36 @@ impl<K: Kinds> LowerMemo<K> {
 
     pub(super) fn names(&self) -> &CellNames<K> {
         &self.names
+    }
+
+    /// Whether a value lowered held a recursion with a name.
+    pub fn met_names(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    /// The values of `roots`, read back from the store the memo lowered
+    /// into: every reader of a solve or a write reads here, so none can
+    /// leave out a name. A recursion an answer holds is named by the root it
+    /// is the value of (`root_names`), by the unknown a shape of it was
+    /// (`shapes`), or as the values lowered named it.
+    pub fn read_back(
+        &self,
+        store: &mut Store,
+        roots: &[N],
+        root_names: &dyn Fn(usize) -> Option<super::DefName<K>>,
+        shapes: &[(N, super::DefName<K>)],
+    ) -> Vec<Option<Value<K>>> {
+        let held: Vec<&(N, super::DefName<K>)> = shapes.iter().chain(self.names.iter()).collect();
+        let base = roots.len() as u32;
+        let tags: Vec<Option<u32>> = (0..base).map(Some).collect();
+        let cell_tags: Vec<(N, u32)> = held.iter().zip(base..).map(|((cell, _), i)| (*cell, i)).collect();
+        let name = |tags: &[u32]| {
+            super::DefName::agreed(tags.iter().filter_map(|&t| match t.checked_sub(base) {
+                None => root_names(t as usize),
+                Some(i) => held.get(i as usize).map(|(_, n)| n.clone()),
+            }))
+        };
+        store.read_back(roots, &tags, &cell_tags, Some(&name))
     }
 
     fn keep(&mut self, held: usize) {

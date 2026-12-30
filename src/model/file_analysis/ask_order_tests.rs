@@ -137,6 +137,27 @@ sub _resolv {
     assert_eq!(returned(src, "_resolv"), "{ host?: String|…, … }");
 }
 
+/// A recursion solved with the sub it is the return of keeps the sub's name
+/// in a system that reads it afterwards: here the list's writes are asked
+/// before the sub. From Unicode::UCD's `_dclone`.
+#[test]
+fn a_recursion_keeps_its_name_in_a_system_solved_later() {
+    let src = r#"sub deep {
+    return other(shift) if $plain;
+    my $arg = shift;
+    foreach my $element (@$arg) { push @return, &deep($element); }
+    return \@return;
+}
+"#;
+    let fa = analyze(src);
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(0)));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).expect("asked")[1]["type"].to_string();
+        assert!(read.contains(r#""name":{"Returns":"deep"}"#), "asked last first: {reverse}: {read}");
+    }
+}
+
 /// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
 /// as its own value, the slot was `Never` for one order. From
 /// ExtUtils::CBuilder.

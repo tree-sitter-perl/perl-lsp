@@ -506,6 +506,6 @@ sub g {
     }
     assert_eq!(
         fa.expr_type_at_span(call, None).map(|t| fa.render_type(&t)).as_deref(),
-        Some("{ k: Numeric|ArrayRef[μT1. Numeric|{ a3?: T1, k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
+        Some("{ k: Numeric|ArrayRef[Numeric|{ a3?: f(), k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
     );
 }
