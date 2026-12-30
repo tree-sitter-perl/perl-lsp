@@ -89,6 +89,19 @@ fn each_caller_adds_what_it_passes() {
 }
 
 /// The sub's own file calls it too, as it stands in the editor.
+/// A question reads 500 calls: with that many before it, the call that passes
+/// a number is not read.
+#[test]
+fn a_question_reads_500_calls() {
+    let view = "package View;\nsub show { my ($it) = @_; return ^$it }\n1;\n";
+    let after = |calls: usize| {
+        let first = format!("use View;\n{}", "View::show(qr{x});\n".repeat(calls));
+        shown("View.pm", view, &[("a.pl", &first), ("b.pl", "use View;\nView::show(3);\n")])
+    };
+    assert_eq!(after(499).as_deref(), Some("Numeric|Regexp|…"));
+    assert_eq!(after(500).as_deref(), Some("Regexp|…"));
+}
+
 #[test]
 fn a_call_in_the_same_file_counts() {
     let src = "package View;\nsub show { my (^$n) = @_; return 1 }\nsub run { show('top') }\n1;\n";
