@@ -7662,6 +7662,24 @@ end();
     }
 }
 
+/// An array that goes on for an unknown length fills the places it starts
+/// with.
+#[cfg(feature = "php")]
+#[test]
+fn an_unpacked_array_fills_the_places_it_starts_with() {
+    const SRC: &str = "<?php
+class A {}
+class B {}
+function first($a, $b = 1) { return $a; }
+function second($a, $b = 1) { return $b; }
+$l = [new A, new B, ...load()];
+$it = first(...$l);
+$it = second(...$l);
+$it = second(...[new A, ...load()]);
+";
+    assert_eq!(Workspace::new(&[("/w/A.php", SRC)]).held("/w/A.php"), ["A", "B", "unknown"]);
+}
+
 /// An array nobody has measured may fill any place and any name, so a
 /// parameter it may reach holds neither its default nor a guess.
 #[cfg(feature = "php")]

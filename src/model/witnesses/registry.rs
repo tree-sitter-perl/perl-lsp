@@ -4961,26 +4961,43 @@ fn measured_spread(t: &InferredType, order: &dyn crate::model::file_analysis::Ty
     Some(seq.slots().iter().map(|h| h.open().into_owned()).collect())
 }
 
-/// The places and names a collection unpacked into a call gives, when it is
-/// known whole: a list's values in their places, a keyed value's under their
-/// keys. A key not proven there may be left to a default, and one that is a
-/// number is a place php counts, so neither is measured.
-fn unpacked(t: &InferredType, fills: super::Unpacked) -> Option<(Vec<InferredType>, Vec<(String, InferredType)>)> {
+/// The values a list surely starts with, before any part of unknown length.
+fn known_start(t: &InferredType) -> &[crate::model::file_analysis::Held] {
+    let InferredType::Sequence(seq) = t else { return &[] };
+    let start = seq.prefix();
+    &start[..start.iter().take_while(|h| !matches!(&*h.open(), InferredType::Hopefully(_))).count()]
+}
+
+/// What a collection unpacked into a call is known to give.
+struct Unpacking {
+    places: Vec<InferredType>,
+    names: Vec<(String, InferredType)>,
+    /// Whether that is all of it.
+    whole: bool,
+}
+
+/// What a collection unpacked into a call gives: a list's values in their
+/// places, as many as its start is known to hold, or a keyed value's under
+/// their keys. A key not proven there may be left to a default, and one that
+/// is a number is a place php counts, so neither is measured.
+fn unpacked(t: &InferredType, fills: super::Unpacked) -> Option<Unpacking> {
     use crate::model::file_analysis::Held;
     let proven = |h: &Held| match h.open().into_owned() {
         InferredType::Hopefully(_) => None,
         t => Some(t),
     };
     match t {
-        InferredType::Sequence(seq) if fills != super::Unpacked::Names && seq.is_exact() => {
-            Some((seq.slots().iter().map(proven).collect::<Option<_>>()?, Vec::new()))
+        InferredType::Sequence(seq) if fills != super::Unpacked::Names => {
+            let places: Vec<_> = known_start(t).iter().map(|h| h.open().into_owned()).collect();
+            let whole = seq.is_exact() && places.len() == seq.slots().len();
+            Some(Unpacking { places, names: Vec::new(), whole })
         }
         InferredType::HashWithKeys { keys, rest: None, .. } if fills != super::Unpacked::Places => {
             let named = |(k, v): &(String, Option<Held>)| {
                 let value = v.as_ref().map_or(Some(InferredType::Unknown), proven)?;
                 k.parse::<i64>().is_err().then(|| (k.clone(), value))
             };
-            Some((Vec::new(), keys.iter().map(named).collect::<Option<_>>()?))
+            Some(Unpacking { places: Vec::new(), names: keys.iter().map(named).collect::<Option<_>>()?, whole: true })
         }
         _ => None,
     }
@@ -10141,20 +10158,21 @@ impl ReducerRegistry {
                         // Its names are counted as unknown below.
                         Some(Operand::Waits(_)) | None => None,
                     };
-                    match known {
-                        Some((places, named)) => {
-                            match placed {
-                                true => arg_types.extend(places),
-                                false => least += places.len(),
-                            }
-                            names.extend(named);
+                    let all = known.as_ref().is_some_and(|k| k.whole);
+                    if let Some(Unpacking { places, names: named, .. }) = known {
+                        if !placed || !all {
+                            least += places.len();
                         }
-                        // A name it may give is unknown, not unpassed: the
-                        // call passes more than is counted here.
-                        None => {
-                            counted = false;
-                            placed &= *fills == super::Unpacked::Names;
+                        if placed {
+                            arg_types.extend(places);
                         }
+                        names.extend(named);
+                    }
+                    // A name it may give is unknown, not unpassed: the call
+                    // passes more than is counted here.
+                    if !all {
+                        counted = false;
+                        placed &= *fills == super::Unpacked::Names;
                     }
                 }
                 // Past a spread nothing measured no place is known.
@@ -10174,7 +10192,13 @@ impl ReducerRegistry {
                             arg_types.push_entry(t.unwrap_or(InferredType::Unknown), crate::model::file_analysis::EntryGives::List);
                             counted = false;
                         }
-                        None => (counted, placed) = (false, false),
+                        None => {
+                            // What it surely starts with has its places.
+                            let start = t.as_ref().map_or(&[][..], known_start);
+                            least += start.len();
+                            arg_types.extend(start.iter().map(|h| h.open().into_owned()));
+                            (counted, placed) = (false, false);
+                        }
                     }
                 }
                 // The callable's own `@_`: its values where they read, else

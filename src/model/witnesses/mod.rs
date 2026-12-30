@@ -1812,3 +1812,6 @@ mod wrapped_method_tests;
 #[cfg(test)]
 #[path = "closures_across_files_tests.rs"]
 mod closures_across_files_tests;
+#[cfg(test)]
+#[path = "spread_start_tests.rs"]
+mod spread_start_tests;

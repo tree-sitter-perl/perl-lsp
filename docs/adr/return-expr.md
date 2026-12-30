@@ -380,7 +380,8 @@ states, exactly as before.
   which is which, so two calls that write their names in another order share
   an answer and a name never counts toward the arity. A spread fills places,
   names or whichever its keys say (`Unpacked`); one whose keys are not all
-  proven leaves both open.
+  proven leaves both open. A list of unknown length still fills the places
+  of what it surely starts with (`known_start`).
   What a file answers is told to other files by place, so its surface says
   which place each name fills (`MethodSurface::names`), and asks once with
   nothing passed where a parameter has a default (`edge_systems::Shapes`).
