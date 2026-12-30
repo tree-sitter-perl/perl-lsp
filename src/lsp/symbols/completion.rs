@@ -977,13 +977,7 @@ pub(super) fn format_imported_signature(
     sub_info: &SubInfo<'_>,
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
-    let params_str = sub_info
-        .params()
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut sig = format!("sub {}({})", name, params_str);
+    let mut sig = crate::model::file_analysis::format_cross_file_signature(name, sub_info);
     if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
