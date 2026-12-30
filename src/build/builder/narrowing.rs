@@ -1787,15 +1787,13 @@ impl<'a> Builder<'a> {
         self.record_guard_sites(call, None);
     }
 
-    /// A deref observes its operand as the reference its sigil names:
-    /// `@$x` / `@{$x}` / `$$x[0]` an array, `%$x` / `$$x{k}` a hash,
-    /// `&$x` / `&{$x}` code. Every deref spelling reaches here, keyed on
-    /// the deref node, whichever visitor then walks it.
+    /// A deref observes its operand as the reference it is read through as,
+    /// whichever way it is spelled (`cst::dereferenced`). Every node of the
+    /// walk reaches here.
     pub(super) fn observe_deref(&mut self, node: Node<'a>) {
         use crate::model::conventions::Sigil;
         use crate::model::witnesses::RefRep;
-        let Some(sigil) = crate::cst::deref_sigil(self.syntax, node) else { return };
-        let Some(operand) = crate::cst::deref_operand_expr(node) else { return };
+        let Some((operand, sigil)) = crate::cst::dereferenced(self.syntax, node) else { return };
         let rep = match sigil {
             Sigil::Array => RefRep::Array,
             Sigil::Hash => RefRep::Hash,
@@ -1804,7 +1802,11 @@ impl<'a> Builder<'a> {
             Sigil::Scalar | Sigil::Glob => return,
         };
         self.use_as_reference(operand, node, rep);
-        if rep != RefRep::Code && self.deref_vivifies(node) {
+        // An element access lays its own (`record_read_vivify`).
+        if rep != RefRep::Code
+            && !matches!(node.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
+            && self.deref_vivifies(node)
+        {
             self.lay_vivify(operand, rep, node);
         }
     }

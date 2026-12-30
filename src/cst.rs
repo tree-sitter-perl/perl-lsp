@@ -722,8 +722,11 @@ pub(crate) fn sub_taken_by<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[u8
     }
 }
 
-/// `&f` / `&$f` written with no parentheses after it.
+/// `&f` / `&$f` written with no parentheses after it, or `$f->&*`.
 fn is_bare_sigil(call: Node<'_>, src: &[u8]) -> bool {
+    if call.is(Kind::AmperDerefExpression) {
+        return true;
+    }
     call.is(Kind::FunctionCallExpression)
         && call.field_text(Field::Function, src).is_some_and(|f| f.starts_with('&'))
         && call.field(Field::Arguments).is_none()
@@ -1775,6 +1778,26 @@ pub(crate) fn subscript_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option
 /// named container (`$a[0]`, `$h{k}`).
 pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
     access_base(node).and_then(|(base, through_ref)| through_ref.then_some(base))
+}
+
+/// What `node` dereferences, and what as: by a sigil (`@$x`, `@{$x}{…}`,
+/// `$$x[0]`, `&$x`) or by an arrow (`$x->{k}`, `$x->@{…}`, `$x->%*`, `$x->$#*`,
+/// `$x->()`, `$x->&*`). A sigil written over an access is met at the
+/// container under it.
+pub(crate) fn dereferenced<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<(Node<'t>, Sigil)> {
+    let first = |sigil| Some((node.elements().next()?, sigil));
+    match node.kind_of() {
+        Kind::HashElementExpression => Some((element_deref_base(node)?, Sigil::Hash)),
+        Kind::ArrayElementExpression => Some((element_deref_base(node)?, Sigil::Array)),
+        Kind::SliceExpression | Kind::KeyvalExpression => {
+            let as_a = |field, sigil| Some((node.field(field)?, sigil));
+            as_a(Field::Hashref, Sigil::Hash).or_else(|| as_a(Field::Arrayref, Sigil::Array))
+        }
+        Kind::HashDerefExpression => first(Sigil::Hash),
+        Kind::ArrayDerefExpression | Kind::ArraylenDerefExpression => first(Sigil::Array),
+        Kind::CoderefCallExpression | Kind::AmperDerefExpression => first(Sigil::Code),
+        _ => Some((deref_operand_expr(node)?, deref_sigil(syn, node)?)),
+    }
 }
 
 /// How many element accesses stack from `node` down to the variable or
