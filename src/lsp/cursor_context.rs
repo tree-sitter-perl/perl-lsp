@@ -453,22 +453,22 @@ fn outward(node: Node) -> impl Iterator<Item = Node> {
 }
 
 /// The context of a position the language's document marks. `conventions`
-/// say which modules' import lists are a closed vocabulary.
-pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> CursorContext {
+/// say which modules' import lists are a closed vocabulary. `None` for a list
+/// that takes no name its module exports: it is code like any other.
+pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> Option<CursorContext> {
     let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
-    match position {
+    Some(match position {
         CursorPosition::Module { prefix } => {
             CursorContext::UseStatement { module_prefix: prefix, in_import_list: false, module_name: None }
         }
         CursorPosition::Import { module, typed, unquoted } => {
             let vocabulary = RuntimeVocabulary::PragmaWords(module);
             if !conventions.runtime_words(&vocabulary).is_empty() {
-                return word(vocabulary, typed, unquoted);
+                return Some(word(vocabulary, typed, unquoted));
             }
             let RuntimeVocabulary::PragmaWords(module) = vocabulary else { unreachable!("made above") };
-            // What these take is no list of the module's own exports.
             if matches!(module.as_str(), "parent" | "base" | "utf8" | "constant" | "lib") {
-                return CursorContext::General;
+                return None;
             }
             CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
         }
@@ -484,7 +484,7 @@ pub fn context_of_position(position: CursorPosition, conventions: &LanguageConve
                 replaces: Some(typed),
             }
         }
-    }
+    })
 }
 
 /// Whether a class named at the cursor is code the file has to have loaded,

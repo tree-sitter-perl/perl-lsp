@@ -93,11 +93,17 @@ enum Slot {
   open, its closing one and a `;`. So a list whose statement starts on
   another line is one, and `next` in a comment is not. The names of the
   modules `use`, `no` and `require` load are found the same way. Two parses
-  at most, and one more inside a version, which only a digit goes on with.
-  One token holds several words with no node of their own, the text of a
-  `qw`; the word is cut out at its blanks. One position is not found: the
+  at most, one more inside a version, which only a digit goes on with, and
+  up to two more behind one colon of a `::`, which only the other goes on
+  with. One token holds several words with no node of their own, the text of
+  a `qw`; the word is cut out at its blanks. One position is not found: the
   `=end` of a `=begin` region nothing closes yet, which the POD grammar
   reads as an error with no command in it.
+- **The list of a loaded module that exports nothing is no `Import`.** What
+  `use overload '+' => '|'`, `use vars qw($|)` or `use parent 'Shop::|'`
+  takes is whatever the module's `import` makes of it, so the detectors
+  behind this one read it as the code it is. A module not loaded yet stays
+  an `Import`.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
   `ArgPosition` (what the parameter at the index takes, whichever file
   declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots

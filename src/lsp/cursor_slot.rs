@@ -351,8 +351,12 @@ fn detect_slot_tree_native(
         crate::build::cursor_positions::cursor_position(doc, &mut driver.make_parser(), source, tree, point)
     });
     let conventions = crate::model::conventions::conventions_of(&analysis.language);
+    let exports_nothing =
+        |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
     let ctx = position
-        .map(|position| cursor_context::context_of_position(position, conventions))
+        .and_then(|position| cursor_context::context_of_position(position, conventions))
+        // The list of a module with nothing to import completes as any code.
+        .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
         .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
         .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));

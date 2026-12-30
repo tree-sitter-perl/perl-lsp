@@ -48,6 +48,8 @@ fn an_import_list_is_found_however_unfinished() {
         ("qw[say|", "say", false),
         ("'sig|natures'", "signatures", false),
         ("':5.|36'", ":5.36", false),
+        ("':|", ":", false),
+        ("qw(:|", ":", false),
         ("sig|", "sig", true),
         ("|", "", true),
     ] {
@@ -65,6 +67,33 @@ fn an_import_list_is_found_however_unfinished() {
 #[test]
 fn code_below_a_half_typed_use_is_no_import_list() {
     for source in ["use Shop::\nmy $x = Fo|;", "use Shop::\nmy $x = 'Fo|';", "use Shop::\nprint 'Fo|';", "use strict;|", "use feature 'say' |;"] {
+        assert_eq!(at_bar(source), None, "{source:?}");
+    }
+}
+
+/// One colon of a `::` typed is still the module's name, and one anywhere
+/// else is not.
+#[test]
+fn a_module_name_goes_on_at_its_first_colon() {
+    for (source, name) in [
+        ("use TAP::Parser:|", "TAP::Parser:"),
+        ("use TAP::Parser:|;", "TAP::Parser:"),
+        ("use TAP:|\nmy $x = 1;", "TAP:"),
+        ("use TAP:|\nuse strict;", "TAP:"),
+        ("use TAP:|:Parser;", "TAP:"),
+        ("sub f {\n  use TAP:|\n}\n", "TAP:"),
+        ("no TAP::Parser:|;", "TAP::Parser:"),
+        ("require TAP::Parser:|;", "TAP::Parser:"),
+        ("require TAP:|\nfoo();", "TAP:"),
+        ("use TAP:|\nif (1) { }", "TAP:"),
+        ("require TAP:|\nif (1) { }", "TAP:"),
+        ("if (eval { require TAP:| }) { }", "TAP:"),
+        ("f(require TAP:|);", "TAP:"),
+    ] {
+        let want = CursorPosition::Module { prefix: name.to_string() };
+        assert_eq!(at_bar(source).map(|(position, _)| position), Some(want), "{source:?}");
+    }
+    for source in ["my $x = $y ? TAP:|", "my $x = $y ? TAP:|;", "TAP:|", "TAP:|\nfoo();"] {
         assert_eq!(at_bar(source), None, "{source:?}");
     }
 }

@@ -37,6 +37,7 @@ enum Mark {
     Bare,
     Version,
     Number,
+    Half,
     JumpAround,
     JumpBeside,
     Caret,
@@ -56,6 +57,7 @@ impl Mark {
         ("bare", Mark::Bare),
         ("version", Mark::Version),
         ("number", Mark::Number),
+        ("half", Mark::Half),
         ("jump.around", Mark::JumpAround),
         ("jump.beside", Mark::JumpBeside),
         ("caret", Mark::Caret),
@@ -114,7 +116,8 @@ impl CursorPositions {
 
 /// The position at `point` of `src`, whose tree is `written`; `None` where
 /// the language marks none. One reparse where the placeholder alone finishes
-/// the buffer, two where something is still open.
+/// the buffer, two where something is still open, and up to two more behind a
+/// version or half a separator.
 pub fn cursor_position(
     doc: &CursorPositions,
     parser: &mut Parser,
@@ -132,10 +135,18 @@ pub fn cursor_position(
     let mut finish = |insert: &str| Finished::new(doc, parser, src, written, cursor, insert);
 
     let word = finish(WORD)?;
-    if word.breaks_a_number() {
-        let version = finish(DIGIT)?.position().filter(|p| matches!(p, CursorPosition::Version { .. }));
-        if version.is_some() {
-            return version;
+    let whole = word.half_a_separator().map(|half| format!("{half}{WORD}"));
+    // What a letter breaks off rather than goes on with. The name's statement
+    // is ended where it runs into the next line's.
+    let goes_on = [
+        word.breaks_a_number().then(|| DIGIT.to_string()),
+        whole.clone(),
+        whole.map(|name| name + ";"),
+    ];
+    for insert in goes_on.into_iter().flatten() {
+        let position = finish(&insert)?.position();
+        if matches!(position, Some(CursorPosition::Version { .. } | CursorPosition::Module { .. })) {
+            return position;
         }
     }
     let position = word.position();
@@ -191,6 +202,14 @@ impl<'a> Finished<'a> {
         self.marks(self.cursor.saturating_sub(2)..self.cursor + 1)
             .iter()
             .any(|(mark, n)| *mark == Mark::Number && (n.end_byte()..=n.end_byte() + 1).contains(&self.cursor))
+    }
+
+    /// The token right before the cursor that is half of a separator, which
+    /// the same again makes whole.
+    fn half_a_separator(&self) -> Option<&str> {
+        let marks = self.marks(self.cursor.saturating_sub(1)..self.cursor);
+        let (_, half) = marks.iter().find(|(mark, n)| *mark == Mark::Half && n.end_byte() == self.cursor)?;
+        Some(&self.text[half.byte_range()])
     }
 
     /// What closes the last delimiter left open before the cursor.

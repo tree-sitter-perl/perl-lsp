@@ -931,17 +931,22 @@ fn typed_variable_name_offers_runtime_variables_and_no_functions() {
 /// (label, buffer): a replace range that misses what is typed (`v5.v5.36`)
 /// shows in the buffer and nowhere in the label.
 fn accepted_at_bar(source: &str) -> Vec<(String, String)> {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    accepted_at_bar_with(&idx, source)
+}
+
+/// [`accepted_at_bar`] with the modules `idx` holds.
+fn accepted_at_bar_with(idx: &ModuleIndex, source: &str) -> Vec<(String, String)> {
     let at = source.find('|').expect("a cursor mark");
     let source = source.replacen('|', "", 1);
     let before = &source[..at];
     let line = before.matches('\n').count() as u32;
     let character = (at - before.rfind('\n').map_or(0, |n| n + 1)) as u32;
     let analysis = parse_analysis(&source);
-    let idx = ModuleIndex::new_for_test();
-    idx.set_workspace_root(None);
     let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
     let line_start = at - character as usize;
-    completion_items_for_test(&analysis, &tree, &source, Position { line, character }, &idx, None)
+    completion_items_for_test(&analysis, &tree, &source, Position { line, character }, idx, None)
         .into_iter()
         .map(|item| {
             let (from, to, text) = match item.text_edit {
@@ -993,6 +998,41 @@ fn a_pragmas_import_list_offers_the_words_it_takes() {
     }
     // Past the statement's end is not its list.
     assert!(!accepted_at_bar("use strict;|").iter().any(|(l, _)| l == "refs"));
+}
+
+/// The list of a loaded module that exports nothing takes what the module
+/// makes of it, so it completes as any other code, on the line of the `use`
+/// or below. One that exports names, its own or another module's, offers
+/// those only.
+#[test]
+fn the_list_of_a_module_exporting_nothing_completes_as_code() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    idx.insert_cache("overload", Some(fake_cached("/usr/lib/perl5/overload.pm", &[], &[])));
+    idx.insert_cache("vars", Some(fake_cached("/usr/lib/perl5/vars.pm", &[], &[])));
+    idx.insert_cache("Math::Stats", Some(fake_cached("/usr/lib/perl5/Math/Stats.pm", &[], &["mean", "stddev"])));
+    let passing_on = "package Math::All;\nuse Math::Stats;\nour @EXPORT = (@Math::Stats::EXPORT, @Math::Stats::EXPORT_OK);\n1;\n";
+    idx.insert_workspace_for_test("/work/lib/Math/All.pm".into(), parse_analysis(passing_on));
+    let offered = |source: &str| accepted_at_bar_with(&idx, source).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    for source in [
+        "use overload\n  '+' => 'add_|';\nsub add_all { }\n",
+        "use overload '+' => 'add_|';\nsub add_all { }\n",
+        "use overload qw(add_|);\nsub add_all { }\n",
+    ] {
+        assert!(offered(source).iter().any(|l| l == "add_all"), "{source:?}: {:?}", offered(source));
+    }
+    for source in ["our $FOOD;\nuse vars qw(\n  $FOO|\n);", "our $FOOD;\nuse vars qw($FOO|);"] {
+        let labels = offered(source);
+        assert!(labels.iter().any(|l| l == "$FOOD"), "{source:?}: {labels:?}");
+        assert!(labels.iter().all(|l| l.starts_with('$')), "{source:?} takes a variable: {labels:?}");
+    }
+    for source in ["use Math::Stats 'me|';", "use Math::Stats qw(\n  me|\n);", "use Math::All 'me|';"] {
+        assert_eq!(offered(source), ["mean", "stddev"], "{source:?}");
+    }
+    for source in ["use parent qw(\n  Math::|\n);", "use parent 'Math::|';", "use base qw(Math::St|);"] {
+        assert!(offered(source).iter().any(|l| l == "Stats"), "{source:?} takes a class: {:?}", offered(source));
+    }
+    assert_eq!(offered("use Not::Loaded 'me|';"), ["loading Not::Loaded..."]);
 }
 
 /// `use v5.|` offers the perls whose feature bundle it loads, the whole

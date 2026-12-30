@@ -179,13 +179,15 @@ impl FileAnalysis {
     }
 
     /// Completion candidates for `use Module qw(|)`: what this file says
-    /// `module` exports, `@EXPORT` first (sort tier 10) then `@EXPORT_OK`
-    /// (tier 20), deduped. Detail carries the resolved return type when
-    /// known. The adapter projects these; the "still indexing" affordance for
+    /// `module` exports, another module's names it passes on among them
+    /// (`export_surface_with_index`), `@EXPORT` first (sort tier 10) then
+    /// `@EXPORT_OK` (tier 20), deduped. Detail carries the resolved return
+    /// type when known. The adapter projects these; the "still indexing" affordance for
     /// a not-yet-cached module is the adapter's (there's no entity to gather).
     pub fn import_list_candidates(&self, module: &str, index: &dyn CrossFileLookup) -> Vec<CompletionCandidate> {
         let mut seen = HashSet::new();
-        let lists = [(&self.export, "@EXPORT", 10), (&self.export_ok, "", 20)];
+        let surface = self.export_surface_with_index(module, index);
+        let lists = [(surface.default_set(), "@EXPORT", 10), (surface.optional_set(), "", 20)];
         lists
             .into_iter()
             .flat_map(|(names, list, sort_priority)| names.iter().map(move |name| (name, list, sort_priority)))
