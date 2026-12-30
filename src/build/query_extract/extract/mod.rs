@@ -323,6 +323,8 @@ fn family(cap: Capture) -> Family {
         | C::EndsNever
         | C::TypeRelative(_)
         | C::TypeNullable
+        | C::TypeArms
+        | C::TypeArm
         | C::SymAttr
         | C::SpecPrimary
         | C::NsInline

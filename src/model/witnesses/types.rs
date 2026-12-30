@@ -1031,7 +1031,8 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(inner) | ReturnExpr::OrNull(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::AnyOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
@@ -1051,9 +1052,10 @@ impl ReturnExpr {
                 args.iter().for_each(|a| a.for_each_class_name(f));
             }
             ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
-            ReturnExpr::New(inner) | ReturnExpr::OrNull(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
                 inner.for_each_class_name(f)
             }
+            ReturnExpr::AnyOf(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
@@ -2736,10 +2738,10 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     Constrained(Box<ReturnExpr>),
-    /// The inner expression's value, or null.
+    /// The join of the arms' values; no answer where one has none.
     ///
     /// Kept at the END for bincode variant-index stability.
-    OrNull(Box<ReturnExpr>),
+    AnyOf(Vec<ReturnExpr>),
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -2774,7 +2776,7 @@ impl ReturnExpr {
                 branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
-            ReturnExpr::OrNull(inner) => ReturnExpr::OrNull(Box::new(inner.map_of(f))),
+            ReturnExpr::AnyOf(arms) => ReturnExpr::AnyOf(arms.iter().map(|a| a.map_of(f)).collect()),
             ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(inner.map_of(f))),
             ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
@@ -2807,7 +2809,8 @@ impl ReturnExpr {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on().passes_named().is_empty(),
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
-            ReturnExpr::New(inner) | ReturnExpr::OrNull(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
+            ReturnExpr::AnyOf(arms) => arms.iter().all(ReturnExpr::stands_alone),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.stands_alone(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
         }
@@ -2819,7 +2822,8 @@ impl ReturnExpr {
         match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
-            ReturnExpr::New(inner) | ReturnExpr::OrNull(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
+            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
+            ReturnExpr::AnyOf(arms) => arms.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Concrete(_)

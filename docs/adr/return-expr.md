@@ -23,7 +23,7 @@ pub enum ReturnExpr {
     Operator(ParametricOp),                 // ParamOf, InstanceOf: read off the receiver's type arguments
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     Arg(u32),                               // n-th call argument, the positional mirror of Receiver
-    OrNull(Box<ReturnExpr>),                // the inner value, or null (php `?static`)
+    AnyOf(Vec<ReturnExpr>),                 // one of the arms' values (php `static|false`, `?static`)
 }
 
 pub enum ArgGuard { Empty, Exact(u32), AtLeast(N), AtMost(N), Any }

@@ -2495,9 +2495,10 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
     match re {
-        ReturnExpr::Operator(ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) | ReturnExpr::OrNull(inner) => {
+        ReturnExpr::Operator(ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
             free(inner) || projects_free_value(inner, q)
         }
+        ReturnExpr::AnyOf(arms) => arms.iter().any(|a| free(a) || projects_free_value(a, q)),
         ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
         ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
             projects_free_value(inner, q)
@@ -2532,7 +2533,10 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         ReturnExpr::New(inner) => {
             eval_return_expr(inner, q).and_then(InferredType::new_object)
         }
-        ReturnExpr::OrNull(inner) => eval_return_expr(inner, q).map(|t| t.or_undef()),
+        ReturnExpr::AnyOf(arms) => {
+            let arms = arms.iter().map(|a| eval_return_expr(a, q)).collect::<Option<Vec<_>>>()?;
+            crate::model::file_analysis::join_all(&arms, class_order(q))
+        }
         // A slot is open until the whole program vouches for every writer,
         // as a `$self->{k}` read of it is: what the writes seen hold AND `…`.
         ReturnExpr::StoredDefault(inner) => Some(match eval_return_expr(inner, q).filter(|t| !t.is_undef()) {

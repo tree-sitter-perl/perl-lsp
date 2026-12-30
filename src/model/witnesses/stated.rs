@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, ListForm, ScopeId, Span, TypeConstraint};
+use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, ListForm, ScopeId, Span, TypeConstraint, TypeOrder};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
 /// The type a source site states, over the engine's kinds: what a pack's
@@ -268,8 +268,9 @@ pub enum StatedReturn {
     /// The object the call running the code is made on (php's `static`,
     /// Perl's `$self`), this type where no call supplies one.
     Receiver(StatedType),
-    /// That, or null (php's `?static`).
-    OrNull(Box<StatedReturn>),
+    /// Any of these, one of them the receiver (php's `static|false`,
+    /// `?static`).
+    AnyOf(Vec<StatedReturn>),
 }
 
 impl StatedReturn {
@@ -277,7 +278,33 @@ impl StatedReturn {
     pub fn or_null(self) -> StatedReturn {
         match self {
             StatedReturn::Type(t) => StatedReturn::Type(t.maybe_undef()),
-            late => StatedReturn::OrNull(Box::new(late)),
+            StatedReturn::AnyOf(mut arms) => {
+                let null = StatedReturn::Type(StatedType::null());
+                if !arms.contains(&null) {
+                    arms.push(null);
+                }
+                StatedReturn::AnyOf(arms)
+            }
+            late => StatedReturn::AnyOf(vec![late, StatedReturn::Type(StatedType::null())]),
+        }
+    }
+
+    /// What a declaration spelling `arms` returns: one type where each arm is
+    /// one. An arm nothing reads leaves the whole unread, as it does a
+    /// written type (`StatedType::any_of`).
+    pub fn any_of(arms: Vec<Option<StatedReturn>>, order: &dyn TypeOrder) -> Option<StatedReturn> {
+        let arms = arms.into_iter().collect::<Option<Vec<_>>>()?;
+        match arms.iter().all(|a| matches!(a, StatedReturn::Type(_))) {
+            true => StatedReturn::AnyOf(arms).at_the_site(order).map(StatedReturn::Type),
+            false => Some(StatedReturn::AnyOf(arms)),
+        }
+    }
+
+    /// The type where it is written, no call supplying a receiver.
+    pub fn at_the_site(self, order: &dyn TypeOrder) -> Option<StatedType> {
+        match self {
+            StatedReturn::Type(t) | StatedReturn::Receiver(t) => Some(t),
+            StatedReturn::AnyOf(arms) => StatedType::any_of(arms.into_iter().map(|a| a.at_the_site(order)), order),
         }
     }
 
@@ -286,7 +313,7 @@ impl StatedReturn {
         match self {
             StatedReturn::Type(t) => ReturnExpr::Concrete(t.into()),
             StatedReturn::Receiver(otherwise) => ReturnExpr::receiver_or(otherwise),
-            StatedReturn::OrNull(inner) => ReturnExpr::OrNull(Box::new(inner.of_the_call())),
+            StatedReturn::AnyOf(arms) => ReturnExpr::AnyOf(arms.into_iter().map(StatedReturn::of_the_call).collect()),
         }
     }
 

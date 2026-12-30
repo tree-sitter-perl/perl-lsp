@@ -177,7 +177,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     // through the class body the def is written in, which only the walk
     // knows; outside every class body the mark names none.
     let return_type = match mine(Capture::RetType) {
-        Some(t) if names_relative(ad, t).is_some() => {
+        Some(t) if is_relative(ad, t) => {
             st.minted[ix].return_home = super::scopes::enclosing_class(st).map(str::to_string);
             None
         }
@@ -271,12 +271,12 @@ pub(super) fn resolve_returns(st: &mut ExtractState) {
     for (ix, e) in ad.events().iter().enumerate() {
         let Some(i) = st.minted[ix].def_row else { continue };
         let Some(written) = ad.in_match(e.match_id, Capture::RetType) else { continue };
-        let t = match names_relative(ad, written) {
-            Some(rel) => {
+        let t = match is_relative(ad, written) {
+            true => {
                 let class = st.minted[ix].return_home.take();
-                class.and_then(|c| st.out.relative_class(rel, &c)).map(|c| rel.returns(c))
+                class.and_then(|c| relative_type(&st.out, st.pack, ad, written, &c))
             }
-            None => {
+            false => {
                 let stated = st.out.symbols[i].return_type.take();
                 stated.map(|r| r.map_stated(|t| written_type_at(&st.out, &st.pack.names, t, written.start)))
             }
@@ -301,6 +301,36 @@ pub(super) fn names_relative(ad: &Adorned, t: &Event) -> Option<RelativeClass> {
         Capture::TypeRelative(rel) => Some(rel),
         _ => None,
     })
+}
+
+/// The arms of the written union `t`, where one of them names a class by
+/// where it is written: such a type is read arm by arm, any other whole.
+fn relative_arms<'a>(ad: &'a Adorned, t: &Event) -> Vec<&'a Event<'a>> {
+    let unions = ad.on(t).filter(|x| x.cap == Capture::TypeArms);
+    let arms: Vec<&Event> = unions.filter_map(|x| ad.in_match(x.match_id, Capture::TypeArm)).collect();
+    match arms.iter().any(|a| names_relative(ad, a).is_some()) {
+        true => arms,
+        false => Vec::new(),
+    }
+}
+
+/// Whether the written type `t` names a class by where it is written, whole
+/// or in an arm.
+pub(super) fn is_relative(ad: &Adorned, t: &Event) -> bool {
+    names_relative(ad, t).is_some() || !relative_arms(ad, t).is_empty()
+}
+
+/// What such a type says, written in the body of `home`.
+pub(super) fn relative_type(out: &SkeletonAnalysis, pack: &LangPack, ad: &Adorned, t: &Event, home: &str) -> Option<StatedReturn> {
+    let named = |rel: RelativeClass| out.relative_class(rel, home).map(|c| rel.returns(c));
+    if let Some(rel) = names_relative(ad, t) {
+        return named(rel);
+    }
+    let arm = |a: &&Event| match names_relative(ad, a) {
+        Some(rel) => named(rel),
+        None => (pack.annot_type)(&a.text).map(|t| StatedReturn::Type(written_type_at(out, &pack.names, t, a.start))),
+    };
+    StatedReturn::any_of(relative_arms(ad, t).iter().map(arm).collect(), &pack.lattice)
 }
 
 /// Variables declared by being written (`@def.assigned`). In source order,

@@ -178,8 +178,10 @@ declaring it returns `ReceiverOr` of the class it is written in;
 `@type.super` one naming the class that class's `@parent.super` edge names
 (php's `parent`). `@type.nullable` marks one null is a value of: php's `?T`
 and `T|null`, and the type of a parameter whose default is null, which php
-reads as `?T`. Each is a pattern of its own, joined to the writing
-site's capture by span. `@parent.super` is a `@parent` edge the document
+reads as `?T`. `@type.arms` marks a union and
+`@type.arm` each arm of it but null, so one that names a class by where it is written
+(`static|false`) is read arm by arm. Each is a pattern of its own, joined to
+the writing site's capture by span. `@parent.super` is a `@parent` edge the document
 marks as the one its parent keyword names (php's `extends`, not an
 `implements` or a trait `use`). `@parent.mixin` is one whose members stand in
 place of what the class inherits (php's trait `use`): it is looked in before

@@ -44,39 +44,25 @@
 ; extends, wherever a type is written: a return, a parameter, a property,
 ; the class an `instanceof` tests for. `static` is late-bound: the class
 ; the call is made on, the class it is written in where no call says.
-; Whether null is one of the type's values is a mark of its own.
-; TODO(static-union-arms): a union with another class (`static|Foo`) is
-; no mark; its arms are read as text, where no relative class resolves.
+; Whether null is one of the type's values is a mark of its own. A union
+; is read arm by arm where an arm is one of these.
+((union_type (_) @type.arm) @type.arms
+ (#not-eq? @type.arm "null"))
 (([
   (named_type (name) @_class)
   (optional_type (named_type (name) @_class))
  ] @type.enclosing)
  (#eq? @_class "self"))
 (([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.enclosing)
- (#eq? @_class "self") (#eq? @_null "null"))
-(([
   (named_type (name) @_class)
   (optional_type (named_type (name) @_class))
  ] @type.called)
  (#eq? @_class "static"))
 (([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.called)
- (#eq? @_class "static") (#eq? @_null "null"))
-(([
   (named_type (name) @_class)
   (optional_type (named_type (name) @_class))
  ] @type.super)
  (#eq? @_class "parent"))
-(([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.super)
- (#eq? @_class "parent") (#eq? @_null "null"))
 ; `?T`, `T|null`, and the type of a parameter whose default is null, which
 ; PHP reads as `?T`: `string $m = null` takes null.
 (optional_type) @type.nullable

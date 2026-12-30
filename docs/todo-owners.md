@@ -96,10 +96,6 @@ commitment.
 
 `bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`, `noreturn-callee`
 
-### Would fit: PHP's next round
-
-`static-union-arms`
-
 ### Would fit: Epic 13 (pack languages)
 
 `construction-navigation`, `construction-union-retrieval`,

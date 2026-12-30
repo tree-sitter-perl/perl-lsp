@@ -156,9 +156,9 @@ fn docblock_description(comment: &str) -> Option<String> {
 /// A declared type as written (`int`, `?Foo`, `\App\User`, `int|string`).
 /// A union is the join of its arms and `?T` is `T|null`; a spelling with
 /// an arm this can't read (`object`, `static&T`) types nothing, rather
-/// than claiming the arms it can. A lone `self`, `static` or `parent` is
-/// marked `@type.enclosing` / `@type.called` / `@type.super` and never
-/// reaches here; inside a union it is an arm this can't read. A class
+/// than claiming the arms it can. A `self`, `static` or `parent`, alone or
+/// an arm of a union, is marked `@type.enclosing` / `@type.called` /
+/// `@type.super` and never reaches here. A class
 /// spelling resolves through the use-map at its site.
 fn declared_type(text: &str) -> Option<StatedType> {
     let t = text.trim();

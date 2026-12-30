@@ -1503,7 +1503,7 @@ fn a_declared_return_is_the_callables_value() {
     let union = php("<?php\nclass A {\n    public function orNull(): self|null {}\n    public function either(): self|int {}\n}\n");
     let a = or(T::ClassName("A".into()), T::Undef);
     assert_eq!(union.find_method_return_type("A", "orNull", None, None), a, "`self|null` reads as `?self`");
-    assert_eq!(union.find_method_return_type("A", "either", None, None), None, "a union of `self` with another type");
+    assert_eq!(union.find_method_return_type("A", "either", None, None), or(T::Numeric, T::ClassName("A".into())), "a union of `self` with another type");
     assert_eq!(ret("nothing"), None);
     assert_eq!(ret("bare"), None);
     assert_eq!(fa.sub_return_type_at_arity("make", Some(0)), builder, "a function's declared return");
@@ -4811,6 +4811,40 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
     assert_eq!(fa.find_method_return_type("Users", "where", None, None), Some(T::ClassName("Users".into())));
     assert_eq!(fa.find_method_return_type("Query", "where", None, None), Some(T::ClassName("Query".into())));
     assert_eq!(fa.find_method_return_type("Users", "again", None, None), Some(T::ClassName("Query".into())));
+}
+
+/// A union with a relative class in it is read arm by arm: `static` is the
+/// class the call is made on, `self` and `parent` the ones the site names.
+/// An arm nothing reads still leaves the whole unread.
+#[test]
+fn a_union_says_static_self_and_parent_beside_its_other_arms() {
+    let fa = php(
+        "<?php
+class Root { function up() {} }
+class Date extends Root {
+    function add(): static|false {}
+    function either(): Other|self|null {}
+    function above(): parent|string {}
+    function odd(): static|object {}
+    function take(self|false $d) { $d->own(); }
+    function own() {}
+}
+class Holiday extends Date { function party() {} }
+(new Holiday)->add()->party();
+",
+    );
+    let ty = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ty("Holiday", "add").as_deref(), Some("bool|Holiday"));
+    assert_eq!(ty("Date", "add").as_deref(), Some("bool|Date"));
+    assert_eq!(ty("Holiday", "either").as_deref(), Some("Date|Other|null"));
+    assert_eq!(ty("Date", "above").as_deref(), Some("string|Root"));
+    assert_eq!(ty("Date", "odd"), None);
+    let hoped = |m: &str| {
+        let call = fa.refs().iter().find(|r| r.target_name == m && matches!(r.kind, crate::model::file_analysis::RefKind::MethodCall { .. }));
+        fa.receiver_classes(call.unwrap(), None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped().map(str::to_string)
+    };
+    assert_eq!(hoped("own").as_deref(), Some("Date"));
+    assert_eq!(hoped("party").as_deref(), Some("Holiday"));
 }
 
 const STATIC_CALL: &str = "<?php

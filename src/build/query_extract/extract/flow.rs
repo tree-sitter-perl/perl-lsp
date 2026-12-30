@@ -20,9 +20,10 @@ struct Target {
     /// The target token, and its event.
     token: Span,
     ix: usize,
-    /// A `@type.<relative>` annotation's mark and the class body it is
-    /// written in; outside every class body the mark names none.
-    relative: Option<(RelativeClass, Option<String>)>,
+    /// The class body an annotation is written in, where the annotation or an
+    /// arm of it is marked `@type.<relative>`; outside every class body the
+    /// mark names none.
+    relative: Option<Option<String>>,
     /// The namespace the token's `@space.*` names: a data member's
     /// declaration is its member identity's, so two members of one name in
     /// one class (php's `const X` and `$X`) never share a fact.
@@ -277,7 +278,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 for &scope in &target_scopes {
                     st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
-                relative = super::defs::names_relative(ad, annot).map(|rel| (rel, enclosing));
+                relative = super::defs::is_relative(ad, annot).then_some(enclosing);
             }
             let space = ad.on(e).find_map(|t| match t.cap {
                 Capture::Space { id, .. } => Some(id),
@@ -876,7 +877,10 @@ pub(super) fn finish(st: &mut ExtractState) {
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
             let annot_type = match relative {
-                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class),
+                Some(home) => home
+                    .as_ref()
+                    .and_then(|c| super::defs::relative_type(out, st.pack, ad, annot, c))
+                    .and_then(|t| t.at_the_site(&st.pack.lattice)),
                 None => (st.pack.annot_type)(&annot.text).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
             };
             let annot_type = match super::defs::takes_null(ad, annot) {
