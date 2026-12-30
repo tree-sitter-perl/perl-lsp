@@ -130,6 +130,10 @@ struct Walk {
     /// under-approximation from that point on.
     exhausted: bool,
     stats: SessionStats,
+    /// Consults since the index last moved, and the epoch they are counted
+    /// under. A move drops what the walk remembers, and working it out again
+    /// is no part of what was asked.
+    worked_out: (u64, u64),
 }
 
 /// The answers of one lookup: valid under it alone (see the
@@ -264,6 +268,7 @@ impl ResolutionSession {
                     },
                     exhausted: false,
                     stats: SessionStats::default(),
+                    worked_out: (idx.resolution_epoch(), 0),
                 },
                 opened: Answers::of(idx),
                 scope: None,
@@ -357,7 +362,9 @@ impl ResolutionSession {
     /// aside and put back after, and hand it the walk's count so far: the
     /// answers of other files worked out in it, remembered ones left out. It
     /// is a count of the questions `f` asks and of nothing asked before it,
-    /// so a limit on it stops `f` at the same question every time.
+    /// so a limit on it stops `f` at the same question every time. It starts
+    /// again when the index moves, as what was remembered is gone: a walk
+    /// under a moving index is never stopped sooner than under a still one.
     pub fn apart<R>(idx: &dyn CrossFileLookup, f: impl FnOnce(&dyn Fn() -> u64) -> R) -> R {
         struct Before(Option<SessionState>);
         impl Drop for Before {
@@ -368,7 +375,7 @@ impl ResolutionSession {
         let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
         let _memo = super::FoldMemoScope::for_request(idx);
         let _own = Self::enter(Some(idx));
-        f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.stats.consults)))
+        f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.worked_out.1)))
     }
 
     /// Declare that this walk answered with less than it could have. Any
@@ -652,6 +659,8 @@ pub(super) fn spend_consult(idx: &dyn CrossFileLookup) -> bool {
         }
         st.fuel -= 1;
         st.stats.consults += 1;
+        let now = idx.resolution_epoch();
+        st.worked_out = (now, if st.worked_out.0 == now { st.worked_out.1 + 1 } else { 1 });
         true
     })
     .unwrap_or(true)
