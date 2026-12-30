@@ -14,6 +14,10 @@
 
 ;   @half     half of the `::` a name goes on with: its other half goes there
 (ERROR ":" @half)
+; In a sub whose block is still open it reads as the start of attributes.
+(subroutine_declaration_statement (ERROR) . ":" @half)
+(method_declaration_statement (ERROR) . ":" @half)
+(anonymous_subroutine_expression (ERROR) . ":" @half)
 
 ;   @item     a node its parent holds as an item of a list. A word is one of
 ;             the import list when only items lie between it and the statement.

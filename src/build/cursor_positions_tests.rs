@@ -82,6 +82,10 @@ fn a_module_name_goes_on_at_its_first_colon() {
         ("use TAP:|\nuse strict;", "TAP:"),
         ("use TAP:|:Parser;", "TAP:"),
         ("sub f {\n  use TAP:|\n}\n", "TAP:"),
+        ("sub f {\n  use TAP:|", "TAP:"),
+        ("method f {\n  use TAP:|", "TAP:"),
+        ("f(sub {\n  use TAP:|", "TAP:"),
+        ("my $f = sub {\n  g();\n  require TAP::Parser:|", "TAP::Parser:"),
         ("no TAP::Parser:|;", "TAP::Parser:"),
         ("require TAP::Parser:|;", "TAP::Parser:"),
         ("require TAP:|\nfoo();", "TAP:"),
@@ -93,7 +97,7 @@ fn a_module_name_goes_on_at_its_first_colon() {
         let want = CursorPosition::Module { prefix: name.to_string() };
         assert_eq!(at_bar(source).map(|(position, _)| position), Some(want), "{source:?}");
     }
-    for source in ["my $x = $y ? TAP:|", "my $x = $y ? TAP:|;", "TAP:|", "TAP:|\nfoo();"] {
+    for source in ["sub f { $y ? TAP:|", "sub f :|", "my $x = $y ? TAP:|", "my $x = $y ? TAP:|;", "TAP:|", "TAP:|\nfoo();"] {
         assert_eq!(at_bar(source), None, "{source:?}");
     }
 }
