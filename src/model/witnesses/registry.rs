@@ -1,7 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
-use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolTable};
+use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolFlags, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
 use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
@@ -10674,7 +10674,7 @@ impl ReducerRegistry {
         };
         let named = match target.attachment() {
             WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
-                use crate::model::file_analysis::{SymKind, SymbolFlags};
+                use crate::model::file_analysis::SymKind;
                 let sub = ctx.symbols.get(sub.0 as usize);
                 sub.is_some_and(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && !s.flags.contains(SymbolFlags::ANONYMOUS))
             }),
@@ -11507,7 +11507,16 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
             || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
-    let of = |class: &str, exact: bool| (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact, supposed: false });
+    // No object is of an interface itself, only of a class below it, which
+    // need not be one the family holds: a test double's is made as it runs.
+    let is_interface = |class: &str| {
+        ctx.package_parents.is_interface(class)
+            || idx.is_some_and(|idx| idx.def_candidates(class, Acquire::Land).iter().any(|c| c.analysis.declares_class_with(class, SymbolFlags::INTERFACE)))
+    };
+    let of = |class: &str, exact: bool| {
+        let exact = exact && !is_interface(class);
+        (exact || class != family[0]).then(|| ObjectOf { class: class.to_string(), exact, supposed: false })
+    };
     if (2..=ONE_BY_ONE).contains(&family.len()) {
         let asked = family.iter().map(|c| {
             let mut line = std::iter::successors(Some(c.clone()), |c| parents(c).into_iter().next());

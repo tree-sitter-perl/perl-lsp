@@ -7259,6 +7259,32 @@ fn a_declared_array_is_a_map() {
     assert_eq!(shown("c"), "array|Traversable");
 }
 
+/// No object is exactly of an interface, so a method that returns its own
+/// object gives one of the interface or a class below it, beside the class
+/// here that implements it.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_an_interface_declares_runs_on_no_exact_interface() {
+    use crate::model::file_analysis::ObjectOf;
+    let ws = Workspace::new(&[
+        ("/w/Lib.php", r#"<?php
+interface Base { /** @return static */ function partial(); }
+interface Double extends Base {}
+class Made implements Double { function partial() { return $this; } }
+class Lib { static function mock(): Double { return new Made; } }
+"#),
+        ("/w/Use.php", "<?php
+function f() {
+$it = Lib::mock()->partial();
+}
+"),
+    ]);
+    let fa = ws.idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let seen = crate::index::resolve::origin_scope(&ws.idx, &fa, None);
+    let held = fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 30)), Some(&seen));
+    assert_eq!(held, Some(InferredType::ClassName(ObjectOf::from("Double"))), "it covers the `Made` beside it");
+}
+
 /// The arguments of `new class(…) {…}` are code of the method around it: its
 /// `$this` and `self`, not the new class's.
 #[cfg(feature = "php")]

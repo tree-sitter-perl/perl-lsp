@@ -81,6 +81,9 @@ impl LocalParents for PackageTable {
     fn is_role(&self, package: &str) -> bool {
         self.get(package).is_some_and(|f| f.is_role)
     }
+    fn is_interface(&self, class: &str) -> bool {
+        self.get(class).is_some_and(|f| f.flavor.contains(SymbolFlags::INTERFACE))
+    }
 }
 
 /// A file's template specializations, `Buf<int>` → `Buf`, read both ways on

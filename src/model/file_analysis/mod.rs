@@ -664,6 +664,10 @@ pub trait LocalParents {
     fn is_role(&self, _package: &str) -> bool {
         false
     }
+    /// Whether `class` is declared an interface here.
+    fn is_interface(&self, _class: &str) -> bool {
+        false
+    }
 }
 
 /// The builder's parent graph while the walk and plugins still extend it.
