@@ -605,6 +605,15 @@
 (if_statement condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
 (elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later
 (if_statement (else_clause body: (_) @ctl.else) @ctl.branch.later)
+; A `match` runs the first case that fits: a chain, `case _:` its `else`.
+(match_statement body: (block . (case_clause) @tag.first_case))
+(match_statement body: (block . (case_clause . (case_pattern) @ctl.cond consequence: (_) @ctl.then)) @ctl.branch)
+((match_statement body: (block (case_clause . (case_pattern) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later))
+ (#not-tagged? @ctl.branch.later "first_case")
+ (#not-eq? @ctl.cond "_"))
+((match_statement body: (block (case_clause . (case_pattern) @_fits consequence: (_) @ctl.else) @ctl.branch.later))
+ (#not-tagged? @ctl.branch.later "first_case")
+ (#eq? @_fits "_"))
 ; TODO(walrus-evaluation-order): `c` runs before `a` in `a if c else b`;
 ; once `:=` is a write, a read in `c` must skip `a` (`EvaluatedBefore`).
 (conditional_expression

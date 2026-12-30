@@ -3523,3 +3523,53 @@ fn a_tested_member_returned_is_what_the_test_left() {
     assert_eq!(returned("return self.pet"), "Dog|None");
     assert_eq!(returned("return self.pet if self.pet is not None else Dog()"), "Dog");
 }
+
+/// A `match` runs one case: each starts from the value the `match` was
+/// entered with, and past it stands what each left, or, with no `case _`,
+/// what stood before it.
+#[test]
+fn a_python_case_starts_from_the_match() {
+    const SRC: &str = "class Dog: pass
+class Cat: pass
+class Hen: pass
+def second(a):
+    q = Dog()
+    match a:
+        # why
+        case 1:
+            q = Cat()
+        case [x, y] if x:
+            return q
+def third(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case 2:
+            q = Hen()
+        case Dog():
+            return q
+def past(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case 2:
+            q = Hen()
+    return q
+def every(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case _:
+            q = Hen()
+    return q
+";
+    let fa = py_in(SRC, None);
+    let ret = |f: &str| fa.sub_return_type_at_arity(f, Some(1)).map(|t| fa.render_type(&t));
+    assert_eq!(ret("second").as_deref(), Some("Dog"));
+    assert_eq!(ret("third").as_deref(), Some("Dog"));
+    assert_eq!(ret("past").as_deref(), Some("Cat|Dog|Hen"));
+    assert_eq!(ret("every").as_deref(), Some("Cat|Hen"));
+}

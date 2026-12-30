@@ -9485,3 +9485,50 @@ $it = (new Bag($dogs))->parts()->first()->first();
         ["string", "int|float", "int|float", "Sack<int|float, string>", "Bag<int|float, string>", "Bag<int|float, Dog>|null", "Dog"]
     );
 }
+
+/// A `case` starts from the value the `switch` was entered with, or from the
+/// case above it that runs on into it, and past the `switch` stands what each
+/// way out of it left. A `default` runs where nothing else does, wherever it
+/// is written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_case_starts_from_the_switch() {
+    const SRC: &str = r#"<?php
+class Dog {} class Cat {} class Hen {}
+$q = new Dog;
+switch (a()) {
+case 1:
+  $q = new Cat;
+  break;
+case 2:
+$it = $q;
+  $q = new Hen;
+case 3:
+$it = $q;
+}
+$it = $q;
+$q = new Dog;
+switch (a()) {
+default: exit;
+case 1: $q = new Cat; break;
+case 2: { $q = new Hen; break; }
+}
+$it = $q;
+$q = new Dog;
+switch (a()) {
+case 1: if (b()) { $q = new Cat; break; }
+default: exit;
+}
+$it = $q;
+$q = new Dog;
+foreach (all() as $a) {
+  switch ($a):
+  case 1: $q = new Cat; continue 2;
+  default: $q = new Hen;
+  endswitch;
+$it = $q;
+}
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("Dog.php"), ["Dog", "Dog|Hen", "Cat|Dog|Hen", "Cat|Hen", "Cat", "Hen"]);
+}

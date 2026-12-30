@@ -1090,7 +1090,16 @@
 ; A `foreach` tests for a next item as it binds it.
 (foreach_statement (_) @ctl.cond . body: (_)) @ctl.loop
 (do_statement body: (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
-(switch_statement) @ctl.block.next
+(switch_statement body: (_) @ctl.loop.body @ctl.block.next)
+; A `switch` runs from the case its value picks, on through the ones below
+; until something leaves: a case runs or is passed over, and the next starts
+; from either. Past the last one nothing ran, which a `default` rules out
+; wherever it stands, so there the last case has no way around it.
+(switch_block (default_statement)) @tag.defaulted
+(switch_block (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest . (_))
+(switch_block (default_statement "default" @ctl.cond) @ctl.branch @ctl.then.rest . (_))
+((switch_block (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest .) @_cases
+ (#not-tagged? @_cases "defaulted"))
 ; A try runs its body; where the body unwinds, a catch; past both, its
 ; finally.
 (try_statement body: (_) @ctl.try.body) @ctl.try
@@ -1130,7 +1139,7 @@
    right: [(function_call_expression function: [(name) @_exit (qualified_name . (name) @_exit)]) (name) @_exit] @ctl.leave.exit)
  (#any-of? @_exit "die" "exit"))
 ; A bare block's statements run where it stands.
-(compound_statement) @flow.block
+[(compound_statement) (case_statement) (default_statement)] @flow.block
 
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment stores) lets

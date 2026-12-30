@@ -2290,6 +2290,7 @@ fn a_pack_chain_narrows_the_rest_of_the_block_to_its_one_falling_arm() {
         ("    if (o) { log(); } else if (z) { return; } else { throw 1; }", "only the then falls"),
         ("    if (!o) { if (z) { return; } else { throw 1; } }", "a nested chain whose every arm leaves"),
         ("    if (!o) {\n        return; // why\n    }", "a comment after the exit"),
+        ("    if (!o) { switch (z) { case 1: log(); default: return; } }", "a switch whose every case leaves"),
     ];
     for (chain, why) in narrows {
         assert_eq!(cpp(chain), class("Widget"), "cpp: {why}");
@@ -2298,7 +2299,8 @@ fn a_pack_chain_narrows_the_rest_of_the_block_to_its_one_falling_arm() {
         ("    if (o) { return; } else { throw 1; }", "every arm leaves"),
         ("    if (o) { log(); } else if (z) { log(); } else { return; }", "two arms fall through"),
         ("    if (!o) for (;;) break;", "a loop's body is no statement of the arm"),
-        ("    if (!o) { switch (z) { default: return; } }", "a switch"),
+        ("    if (!o) { switch (z) { case 1: return; } }", "a switch that may run no case"),
+        ("    if (!o) { switch (z) { case 1: break; default: return; } }", "a switch a case breaks out of"),
     ];
     for (chain, why) in nothing {
         assert_ne!(cpp(chain), class("Widget"), "cpp: {why}");
@@ -4526,4 +4528,31 @@ fn python_an_assignment_stands_past_every_branch_in_its_value() {
     let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
     let shown = after("1 if c else g(x := 's')").as_ref().map(crate::model::file_analysis::format_type_shape);
     assert_eq!(shown.as_deref(), Some("Numeric|…"), "1, or whatever `g` gives");
+}
+
+/// A `case` starts from the value the `switch` was entered with, or from the
+/// case above it that runs on into it, and past the `switch` stands what each
+/// way out of it left.
+#[test]
+fn a_cpp_case_starts_from_the_switch() {
+    const SRC: &str = "struct Dog {}; struct Cat {}; struct Hen {};
+void f(int a, Dog dog, Cat cat, Hen hen) {
+  auto q = dog;
+  switch (a) {
+    case 1: q = cat; break;
+    case 2: use(q); q = hen;
+    case 3: feed(q);
+  }
+  keep(q);
+}
+";
+    let fa = cpp_skel(SRC).into_file_analysis();
+    let at = |call: &str| {
+        let row = SRC.lines().position(|l| l.contains(call)).unwrap();
+        let column = SRC.lines().nth(row).unwrap().find(call).unwrap() + call.len();
+        fa.inferred_type_via_bag("q", tree_sitter::Point { row, column }).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(at("use(").as_deref(), Some("Dog"));
+    assert_eq!(at("feed(").as_deref(), Some("Dog|Hen"));
+    assert_eq!(at("keep(").as_deref(), Some("Cat|Dog|Hen"));
 }

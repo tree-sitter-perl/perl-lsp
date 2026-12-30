@@ -1070,7 +1070,7 @@ impl<'v> JoinPlan<'v> {
             if aim == Aim::Through {
                 continue;
             }
-            let Some(i) = self.holding_arm(l.span).filter(|&i| !self.jumped_past(i, l.span)) else { continue };
+            let Some(i) = self.holding_arm(l.span).filter(|&i| !self.comes_out_past(i, l.span)) else { continue };
             match aim {
                 Aim::Block(k) if !self.arm_inside(k, i) => self.mark_jumped_off(k, i),
                 _ => self.mark_left(i),
@@ -1105,7 +1105,7 @@ impl<'v> JoinPlan<'v> {
                 .holding_ix(c.span.start)
                 .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
                 .filter(|&i| !self.in_callable_within(self.arm_span(i), c.span));
-            let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) else { continue };
+            let Some(i) = holder.filter(|&i| !self.comes_out_past(i, c.span)) else { continue };
             let first = self.out_of_blocks.partition_point(|&l| view.leaves[l].span.start < c.span.start);
             let inside = self.out_of_blocks[first..].iter().take_while(|&&l| view.leaves[l].span.start <= c.span.end);
             let lands = inside.copied().filter_map(|l| match self.aims[l] {
@@ -1130,31 +1130,44 @@ impl<'v> JoinPlan<'v> {
         }
     }
 
-    /// Whether arm `i` belongs to a construct inside block `k`'s body. A
-    /// block with no arm of its own (a `switch`) joins nothing past it, so
-    /// none is said to be: what a jump out of it carries would be lost.
+    /// Whether arm `i` belongs to a construct inside block `k`'s body.
     fn arm_inside(&self, k: usize, i: usize) -> bool {
         let inner = self.arms[i].0;
         inner != k && self.view.constructs[k].arms.iter().any(|a| contains(a.span, self.view.constructs[inner].span))
     }
 
-    /// Whether control may come out of arm `i` though `at`, in it, leaves: a
-    /// jump lands past `at` in the arm, or leaves a block around `at` inside
-    /// the arm before control reaches it.
-    fn jumped_past(&self, i: usize, at: Span) -> bool {
-        self.jumped_past_in(self.arm_span(i), at)
+    /// Whether control may come out of arm `i` though `at`, in it, leaves
+    /// ([`Self::jumped_past_in`]). Where the arm is the body of a block a jump
+    /// left before `at`, it comes out by that jump alone: the body's end is
+    /// never reached.
+    fn comes_out_past(&mut self, i: usize, at: Span) -> bool {
+        let region = self.arm_span(i);
+        if self.landed_past(region, at) {
+            return true;
+        }
+        let left = self.left_before(region, at);
+        self.jumps_off[i] |= left;
+        left
     }
 
-    /// As [`Self::jumped_past`], for a block inside `region`. A jump at or
-    /// past `at` runs only once control is there, so where `at` leaves, the
-    /// jump never runs.
+    /// Whether control may come out of `region` though `at`, in it, leaves: a
+    /// jump lands past `at` there, or leaves a block around `at` inside the
+    /// region before control reaches it.
     fn jumped_past_in(&self, region: Span, at: Span) -> bool {
+        self.landed_past(region, at) || self.left_before(region, at)
+    }
+
+    /// Whether a jump lands past `at` in `region`.
+    fn landed_past(&self, region: Span, at: Span) -> bool {
         self.landed.get(self.landed.partition_point(|&l| l < at.end)).is_some_and(|&l| l <= region.end)
-            || self
-                .left_blocks
-                .holding(at)
-                .take_while(|&b| contains(region, self.left_blocks.spans[b]))
-                .any(|b| self.first_out[b] < at.start)
+    }
+
+    /// Whether a jump ahead of `at` leaves a block around it inside `region`.
+    /// A jump at or past `at` runs only once control is there, so where `at`
+    /// leaves, the jump never runs.
+    fn left_before(&self, region: Span, at: Span) -> bool {
+        let mut around = self.left_blocks.holding(at).take_while(|&b| contains(region, self.left_blocks.spans[b]));
+        around.any(|b| self.first_out[b] < at.start)
     }
 
     /// Marks arm `i` left, and every arm on the same code: an `else` two

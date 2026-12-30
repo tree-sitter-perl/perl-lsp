@@ -288,7 +288,8 @@ token is written, not read.
 `@ctl.branch` and `@ctl.loop` are a construct whose parts do not all run
 whenever it does, and its other `@ctl.*` captures are those parts:
 `@ctl.cond` the condition, `@ctl.then` / `@ctl.else` what runs where it
-holds / fails, `@ctl.else.unset` what runs where its value is unset (`A // B`:
+holds / fails, `@ctl.then.rest` that all past the condition does (a `case`),
+`@ctl.else.unset` what runs where its value is unset (`A // B`:
 an `A` set and false skips `B` and still fails the test around),
 `@ctl.else.throws` that nothing written does, as the construct throws there
 (`assert`),

@@ -1015,7 +1015,7 @@
 (for_statement) @ctl.loop
 (for_range_loop) @ctl.loop
 (do_statement) @ctl.loop
-(switch_statement) @ctl.block
+(switch_statement body: (_) @ctl.loop.body @ctl.block)
 (preproc_if) @ctl.branch
 (preproc_ifdef) @ctl.branch
 (preproc_elif) @ctl.branch
@@ -1085,6 +1085,15 @@
 ; A range `for` tests for a next item as it binds it.
 (for_range_loop declarator: (_) @ctl.cond) @ctl.loop
 (for_range_loop right: (_) @ctl.loop.list) @ctl.loop
+; A `switch` runs from the case its value picks, on through the ones below
+; until something leaves: a case runs or is passed over, and the next starts
+; from either. Past the last one nothing ran, which a `default` rules out
+; wherever it stands, so there the last case has no way around it.
+(switch_statement body: (compound_statement (case_statement !value)) @tag.defaulted)
+(switch_statement body: (compound_statement (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest . (_)))
+(switch_statement body: (compound_statement (case_statement "default" @ctl.cond) @ctl.branch @ctl.then.rest . (_)))
+((switch_statement body: (compound_statement (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest .) @_cases)
+ (#not-tagged? @_cases "defaulted"))
 (do_statement body: (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 
 ; A statement that leaves its block: nothing after it there runs, and
@@ -1101,7 +1110,7 @@
 (goto_statement label: (_) @ctl.label) @ctl.leave.jump
 (labeled_statement label: (_) @ctl.label) @ctl.landing
 ; A bare block's statements run where it stands, and so does a labelled one.
-[(compound_statement) (labeled_statement)] @flow.block
+[(compound_statement) (labeled_statement) (case_statement)] @flow.block
 
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment or a declaration

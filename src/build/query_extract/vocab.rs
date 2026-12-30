@@ -98,6 +98,10 @@ spelled! {
         /// The key an element of a `@flow.slots` target is named by: read,
         /// never written.
         SlotKey = "slot_key",
+        /// The cases of a `switch` that runs one of them whatever its value.
+        Defaulted = "defaulted",
+        /// The case a `match` tries first.
+        FirstCase = "first_case",
     }
 }
 
@@ -478,6 +482,10 @@ spelled! {
         Cond = "cond",
         /// What runs where the condition holds.
         Then = "then",
+        /// All of the branch past its condition runs where it holds, or
+        /// where control comes in from the code above (a `case`, whose
+        /// statements no node of their own holds).
+        ThenRest = "then.rest",
         /// What runs where the condition fails.
         Else = "else",
         ElseUnset = "else.unset",
@@ -586,6 +594,7 @@ impl CtlCap {
         matches!(
             self,
             CtlCap::Then
+                | CtlCap::ThenRest
                 | CtlCap::Else
                 | CtlCap::ElseUnset
                 | CtlCap::LoopBody
