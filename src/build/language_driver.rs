@@ -171,6 +171,12 @@ pub trait LanguageDriver: Send + Sync {
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         None
     }
+    /// The document completion finds the positions with that only a word of
+    /// the language's own fits, compiled once per process
+    /// (`build::cursor_positions`). `None` = the language marks none.
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
+        None
+    }
     fn module_marker(&self) -> Option<&'static str> {
         None
     }
@@ -322,6 +328,9 @@ impl LanguageDriver for PerlDriver {
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         perl_syntax_docs().as_ref().ok()
     }
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
+        perl_cursor_positions().as_ref().ok()
+    }
 }
 
 /// Perl's keyword-hover documents, compiled on the first ask.
@@ -333,6 +342,18 @@ pub(crate) fn perl_syntax_docs() -> &'static Result<crate::build::syntax_docs::S
             include_str!("../../queries/perl/syntax-docs.scm"),
             include_str!("../../queries/perl/syntax-docs.json"),
             crate::build::core_pods::syntax_section,
+        )
+    })
+}
+
+/// Perl's cursor positions, compiled on the first ask.
+pub(crate) fn perl_cursor_positions() -> &'static Result<crate::build::cursor_positions::CursorPositions, String> {
+    static POSITIONS: std::sync::OnceLock<Result<crate::build::cursor_positions::CursorPositions, String>> =
+        std::sync::OnceLock::new();
+    POSITIONS.get_or_init(|| {
+        crate::build::cursor_positions::CursorPositions::compile(
+            &ts_parser_perl::LANGUAGE.into(),
+            include_str!("../../queries/perl/cursor-positions.scm"),
         )
     })
 }

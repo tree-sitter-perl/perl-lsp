@@ -197,7 +197,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 
 | Capability | Highlights |
 |-----------|-----------|
-| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names on `use` lines, import lists in `qw()` |
+| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names and versions on `use` lines, import lists in `qw()`, a pragma's own words (`use feature '…'`, `no warnings '…'`), loop labels, POD commands |
 | **Go-to-definition** | Scope-aware variables, cross-file methods via inheritance, hash keys through expression chains |
 | **Go to type definition** | `$obj` jumps to the definition of its inferred class; answers nothing rather than guessing when nothing infers |
 | **Find references** | Scope-aware variables, cross-file functions/methods/packages |

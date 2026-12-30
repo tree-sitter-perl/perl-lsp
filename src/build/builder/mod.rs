@@ -89,6 +89,7 @@ mod demand;
 mod value_tests;
 use arity::*;
 mod infra;
+use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
 mod plugin_code;
@@ -447,6 +448,9 @@ struct Builder<'a> {
     taken_subs: std::collections::HashMap<usize, (String, String)>,
     /// Whether `settle_declarations` ran: which sub a name runs is known.
     declarations_settled: bool,
+    /// The bodiless declarations (`sub NAME;`) the walk passed, for
+    /// `mint_forward_declarations`.
+    forward_declarations: Vec<ForwardDeclaration>,
     /// What each `has` accessor pair says of its class's member, by the
     /// getter: published once its declaration is known to hold the name.
     accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
