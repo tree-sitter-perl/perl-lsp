@@ -1845,3 +1845,43 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
     };
     assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of?: 'txt'|…, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
 }
+
+/// `use overload 'int' => …` lists an operator, so `int($p)` is still Perl's.
+/// `use Over 'length'` brings a sub, which runs instead.
+#[test]
+fn a_listed_word_replaces_perls_function_only_where_the_module_has_the_sub() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "overload", "package overload;\nsub import { OVERLOAD(caller) }\nsub OVERLOAD { }\n1;\n");
+    register_module(&idx, "Over", "package Over;\nuse Exporter 'import';\nour @EXPORT_OK = qw(length keys);\nsub length { return 'long' }\nsub keys { return 'text' }\n1;\n");
+    let gives = |line: &str, call: &str| {
+        let fa = parse_analysis(&format!("{line}\nsub f {{ my ($p, %h) = @_; my $n = {call}; return $n }}\n"));
+        fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
+    };
+    let text = |t: &str| Some(InferredType::Text(t.into()));
+    assert_eq!(gives("use overload 'int' => sub { 1 }, 'abs' => sub { 1 };", "int($p)"), Some(InferredType::Numeric));
+    assert_eq!(gives("use overload 'int' => sub { 1 }, 'abs' => sub { 1 };", "abs $p"), Some(InferredType::Numeric));
+    assert_eq!(gives("use overload 'keys' => sub { 1 };", "keys %h"), Some(InferredType::Numeric));
+    assert_eq!(gives("use Over 'hex';", "hex($p)"), Some(InferredType::Numeric));
+    assert_eq!(gives("use Over 'length';", "length($p)"), text("long"));
+    assert_eq!(gives("use Over 'keys';", "keys %h"), text("text"));
+    assert_eq!(gives("use NotInstalled 'length';", "length($p)"), None);
+}
+
+/// A field named `shift` leaves `shift` alone.
+#[test]
+fn a_field_named_shift_leaves_the_receiver_its_class() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "fields", "package fields;\nsub import { }\n1;\n");
+    let fa = parse_analysis("package Day;\nuse fields qw(shift);\nsub me { my $self = shift; return $self }\nsub f { return Day->me }\n");
+    let given = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(given.as_ref().and_then(|t| t.class_name()), Some("Day"));
+}
+
+/// Perl owns `int` there, so nothing renames it.
+#[test]
+fn an_operator_overload_names_makes_no_call_renameable() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "overload", "package overload;\nsub import { }\n1;\n");
+    let fa = parse_analysis("use overload 'int' => sub { 1 };\nmy $n = int(1.5);\n");
+    assert!(fa.rename_kind_at(Point::new(1, 9), Some(&idx)).is_none());
+}

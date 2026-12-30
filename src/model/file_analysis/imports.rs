@@ -627,6 +627,11 @@ impl UnreadExports {
 }
 
 impl ModuleExports {
+    /// Whether one of its lists holds a name the source does not fix.
+    pub fn has_unread(&self) -> bool {
+        self.unread.any()
+    }
+
     pub fn of(module: &str, files: &[std::sync::Arc<super::CachedModule>], index: &dyn CrossFileLookup) -> Self {
         let mut out = Self::default();
         for file in files {
