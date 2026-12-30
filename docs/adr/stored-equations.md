@@ -207,11 +207,18 @@ can't be solved, its calls all go by name.
   its arguments take in what this one passes (`QueryState::round_taking_in`):
   a method that calls itself on a line for each of N keys asks one. Any other
   would be a round call more, with a name for each argument.
-- **Each solve takes only what is still to be read**: the equations reached
-  from the arguments of the calls not read yet, or whose arguments read
-  something written since (`engine::Changes`). Alone they give what the whole
-  system gives them. Solving the whole each time cost bigint.pm, whose circle
-  is 14,000 unknowns, ten seconds of twenty-five.
+- **The system stays open.** The equations reached from what the held calls
+  pass are brought to one solve (`engine::OpenSolve`), which each batch of
+  answers adds to and settles on from where it stood
+  (`Store::stay_open`). The values are the ones a solve of everything at once
+  gives, whatever order the batches come in (formalisms `Solver/Grown.lean`,
+  `grown_exact`, `batches_any_order`). That holds because no cell of it is
+  final: what a cell reads may be given more yet (`frozen_wrong`). An unknown
+  a call answers is an `Op::Grows`, so a case read after its cell settled
+  reaches every reader, and a "does not hold itself" that a cell was told is
+  asked again. An equation written anew, not added to, starts the solve over.
+  Solved from nothing each batch, the circle of Math::BigInt's 71 methods
+  cost its size times the number of batches.
 - **A system that reads an equation not of it goes by name**, all of it
   (`engine::whole_system`): it can't be solved, whatever is asked.
 - **An argument is told `MOST_NESTED` containers deep** (`solver::value::nested`).

@@ -45,6 +45,8 @@ pub(super) struct HeldBack {
     met: QuerySet<(u32, eng::Receiver)>,
     answers: QueryMap<Question, Option<InferredType>>,
     typed: eng::TypedLazies,
+    /// The system, kept solved as far as its calls are answered.
+    open: Option<eng::OpenSolve>,
     /// Some right side can't be typed here, and stands for anything.
     untyped: bool,
     /// Calls that go by name after all: what they pass is none of the
@@ -149,7 +151,7 @@ impl QueryState {
                 passed.extend(call.args.iter().cloned());
             }
         }
-        match eng::solve_reached(&passed, name, body, class_order(q), untyped) {
+        match eng::OpenSolve::read(&mut held.open, &passed, &written, name, body, class_order(q), untyped) {
             Ok(solved) => {
                 held.values.extend(solved);
                 held.read.extend(&now);
