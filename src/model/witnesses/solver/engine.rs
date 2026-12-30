@@ -85,7 +85,7 @@ impl AuxOp {
             AuxOp::Send(call) => Some(&call.cases),
             AuxOp::Member(read) => Some(&read.cases),
             AuxOp::Blessed(made) => Some(&made.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => None,
         }
     }
 
@@ -94,7 +94,7 @@ impl AuxOp {
             AuxOp::Send(call) => Some(&mut call.cases),
             AuxOp::Member(read) => Some(&mut read.cases),
             AuxOp::Blessed(made) => Some(&mut made.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => None,
         }
     }
 
@@ -106,7 +106,7 @@ impl AuxOp {
         match self {
             AuxOp::Extend { hops, value: None, how: Lands { replaces: false, .. } } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
             AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_) | crate::model::witnesses::ProjectionStep::Compared(_)),
-            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
+            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => false,
         }
     }
 }
@@ -147,9 +147,25 @@ pub enum AuxOp {
     /// of a class, or an arm a test of a list's length guards
     /// (`WitnessPayload::Tested`).
     When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// The base, the answer of a method called on an object of a class, with
+    /// that object in the place of the invocant it ran under
+    /// (`registry::settle_self`).
+    Settled(Box<SettledOn>),
     /// An object of the base's class, with what its constructor put in it:
     /// what each class the base may be makes of that (`BlessedAs::cases`).
     Blessed(Box<BlessedAs>),
+}
+
+/// What puts the caller's object back into a method's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SettledOn {
+    /// The class whose invocant the method ran under.
+    pub own: String,
+    /// The object it was called on.
+    pub object: InferredType,
+    /// What it was passed, where that may name the caller's own invocant of
+    /// the class: the answer may be that one, which may be of a child.
+    pub args: Vec<InferredType>,
 }
 
 /// The ways a value's parts may have been changed by whoever holds it: the
@@ -1712,6 +1728,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Blessed(of) => ts.extend(of.made.terms().chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
         AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
+        AuxOp::Settled(on) => ts.extend(std::iter::once(&on.object).chain(&on.args)),
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
@@ -1739,6 +1756,10 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
             ts.extend(made.terms_mut().chain(cases.iter_mut().filter_map(|(_, t)| t.as_mut())));
         }
         AuxOp::Relay { writes } => ts.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
+        AuxOp::Settled(on) => {
+            let SettledOn { object, args, .. } = &mut **on;
+            ts.extend(std::iter::once(object).chain(args));
+        }
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
@@ -1810,8 +1831,11 @@ enum Walk {
 /// Hand `met` each name `t` holds, once, and those held by the equation of
 /// each it goes `Into`, read in place.
 fn walk_names(t: &InferredType, met: &mut dyn FnMut(u32) -> Walk) {
+    walk_names_from(t.passes_named(), met);
+}
+
+fn walk_names_from(mut stack: Vec<u32>, met: &mut dyn FnMut(u32) -> Walk) {
     let mut seen: HashSet<u32> = HashSet::default();
-    let mut stack = t.passes_named();
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
             continue;
@@ -2036,6 +2060,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Relay { .. } => "solver.aux.relay",
         AuxOp::Opened { .. } => "solver.aux.opened",
         AuxOp::When { .. } => "solver.aux.when",
+        AuxOp::Settled(_) => "solver.aux.settled",
         AuxOp::Blessed(_) => "solver.aux.blessed",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
@@ -2144,6 +2169,10 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
             ask.otherwise.iter_mut().for_each(&mut read);
         }
         AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
+        AuxOp::Settled(on) => {
+            read(&mut on.object);
+            on.args.iter_mut().for_each(&mut read);
+        }
         AuxOp::Blessed(of) => {
             of.made.terms_mut().for_each(&mut read);
             of.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
@@ -2331,8 +2360,14 @@ pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> 
 /// The aux unknowns `t` reaches, through each aux's base and value, in the
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
+    aux_reached_from(std::iter::once(t))
+}
+
+/// `aux_reached` of any of `ts`, in one walk: terms of one system reach most
+/// of it each.
+pub fn aux_reached_from<'a>(ts: impl IntoIterator<Item = &'a InferredType>) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    walk_names(t, &mut |n| match is_unknown(n) {
+    walk_names_from(ts.into_iter().flat_map(InferredType::passes_named).collect(), &mut |n| match is_unknown(n) {
         true => {
             out.push(n);
             Walk::Into
@@ -2340,6 +2375,21 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
         false => Walk::Past,
     });
     out
+}
+
+/// Whether `t` reaches a name that is `one`, or an equation with a term that
+/// `holds`.
+pub fn reaches(t: &InferredType, one: &dyn Fn(u32) -> bool, holds: &dyn Fn(&InferredType) -> bool) -> bool {
+    let mut found = false;
+    walk_names(t, &mut |n| {
+        found = one(n) || with_aux(n, |a| aux_terms(a).into_iter().any(holds)) == Some(true) || DEFERRED.with(|d| d.borrow().get(&n).is_some_and(holds));
+        match (found, is_unknown(n)) {
+            (true, _) => Walk::Stop,
+            (false, true) => Walk::Into,
+            (false, false) => Walk::Past,
+        }
+    });
+    found
 }
 
 /// `aux_reached`, but for the unknowns of systems that stand.
@@ -2854,6 +2904,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
         AuxOp::Member(read) => std::iter::once((&a.base, Reach::Parts)).chain(alike(filled(&read.cases))).collect(),
         AuxOp::Ask(ask) => alike(ask.answer.iter().collect()),
         AuxOp::When { value, .. } => alike(vec![value]),
+        AuxOp::Settled(on) => alike(vec![&a.base, &on.object]),
         AuxOp::Blessed(of) => alike(std::iter::once(&a.base).chain(filled(&of.cases)).collect()),
     }
 }
@@ -3858,6 +3909,16 @@ fn lowered(k: &mut Keyer, e: &Equation) -> Result<Lowered, Unspelled> {
         }
         AuxOp::When { holds, value } => KTerm::When(Box::new(base), holds.guard(), Box::new(k.term(value)?)),
         AuxOp::Reference { hash } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference(*hash))]),
+        AuxOp::Settled(on) => {
+            let mut to = vec![k.term(&on.object)?];
+            if !on.args.is_empty() {
+                let slots = on.args.iter().map(|a| k.term(a)).collect::<Result<_, _>>()?;
+                let passed = KTerm::Seq { form: 1, slots, rest: 0 };
+                let any = KTerm::Value(InferredType::ClassName(crate::model::file_analysis::ObjectOf::or_below(&on.own)));
+                to.push(KTerm::When(Box::new(passed), crate::solver::graph::Guard::Holds(on.own.clone()), Box::new(any)));
+            }
+            KTerm::Settled(Box::new(base), on.own.clone(), Box::new(KTerm::Join(to)))
+        }
         // A question nobody answered yet may answer anything.
         AuxOp::Ask(ask) => k.term(ask.answer.as_ref().unwrap_or(&InferredType::Unknown))?,
         AuxOp::Send(_) | AuxOp::Member(_) | AuxOp::Blessed(_) => unreachable!("an operation with cases"),
@@ -3900,7 +3961,7 @@ impl CasesOn {
                 let asked = KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]);
                 CasesOn { beside: uncased(&asked), asked, unanswered: Some(InferredType::Unknown) }
             }
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => return Ok(None),
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => return Ok(None),
         };
         Ok(Some((on, cases)))
     }
@@ -4705,6 +4766,37 @@ mod tests {
         defer_frame(2, InferredType::Numeric);
         assert_eq!(told(&[2]), None);
         forget_aux(&[2, 3, 4]);
+    }
+
+    /// `{ k => X }` settled on an object of `B`, where `X` was a string: it was
+    /// kept as holding no object of the caller's, and `X` may be one then. The
+    /// solve is begun again, and puts the object there.
+    #[test]
+    fn a_solve_given_its_first_invocant_begins_again() {
+        let _query = crate::util::query_budget::enter();
+        let _scope = Scope::enter();
+        let order = &crate::model::file_analysis::Unordered;
+        let object = InferredType::ClassName(crate::model::file_analysis::ObjectOf::exactly("B"));
+        let own = InferredType::FirstParam { package: "A".into() };
+        let of = |k: serde_json::Value| ty(json!({ "HashWithKeys": { "form": 1, "keys": { "Def": [["k", k]] }, "rest": null } }));
+        defer_frame(3, InferredType::String);
+        defer_frame(4, of(hold(3)));
+        let settled = mint_aux(ty(hold(4)), AuxOp::Settled(Box::new(SettledOn { own: "A".into(), object: object.clone(), args: vec![] })));
+        let name = settled.passes_named()[0];
+        let body = ty(hold(2));
+        let mut open = OpenSolve::new(order);
+        let two = [settled];
+        let told = |open: &mut OpenSolve, written: &[u32]| match open.go_on(&two, written, (1, &body), Untyped::Anything) {
+            Ok(ReadOpen::Values(values)) => values.into_iter().find(|(n, _)| *n == name).and_then(|(_, v)| v),
+            Ok(ReadOpen::Another) => None,
+            Err(_) => panic!("the system is solved"),
+        };
+        let with = |v: InferredType| Some(ty(json!({ "HashWithKeys": { "form": 1, "keys": { "Def": [["k", serde_json::to_value(crate::model::file_analysis::join(&InferredType::String, &v, order)).unwrap()]] }, "rest": null } })));
+        assert_eq!(told(&mut open, &[]), with(InferredType::String));
+        widen_frame(3, crate::model::file_analysis::join(&InferredType::String, &own, order));
+        assert_eq!(told(&mut open, &[3]), None);
+        assert_eq!(told(&mut OpenSolve::new(order), &[]), with(object));
+        forget_aux(&[3, 4, name]);
     }
 
     /// Systems found, and the work charged for finding them.
