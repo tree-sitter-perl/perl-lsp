@@ -4,7 +4,8 @@
     "extensionToLanguage": {
       ".pl": "perl",
       ".pm": "perl",
-      ".t": "perl"
+      ".t": "perl",
+      ".cgi": "perl"
     },
     "diagnostics": true
   }

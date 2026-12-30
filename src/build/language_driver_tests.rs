@@ -1104,6 +1104,8 @@ fn admits_refuses_files_another_driver_claims() {
     let perl = LanguageRegistry::compiled().for_id("perl").unwrap();
     assert!(LanguageRegistry::admits(perl, std::path::Path::new("Foo.pm")).is_ok());
     assert!(LanguageRegistry::admits(perl, std::path::Path::new("script")).is_ok());
+    // Not on disk yet, so nothing says it is another language's.
+    assert!(LanguageRegistry::admits(perl, std::path::Path::new("new.cgi")).is_ok());
     #[cfg(feature = "cpp")]
     {
         let err = LanguageRegistry::admits(perl, std::path::Path::new("x.cpp")).unwrap_err();
