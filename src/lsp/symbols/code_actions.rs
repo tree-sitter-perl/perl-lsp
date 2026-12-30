@@ -1,4 +1,4 @@
-//! Code actions (auto-import) and pack member-operator diagnostics.
+//! Code actions (auto-import, quick fixes).
 
 use crate::model::checks::Check;
 use super::*;
@@ -53,85 +53,6 @@ pub(super) fn use_insertion_position(
         // line may be a `#!`, so the second, unless `point` is on the first.
         .unwrap_or_else(|| point.row.min(1));
     Position { line: line as u32, character: 0 }
-}
-
-/// Mode B: the operator-mismatch diagnostics. One WARNING per
-/// `member_op_mismatches()` entry, each self-describing (range = the operator
-/// token, `data.operator` = the correct token) so the quick-fix needs no
-/// re-analysis. Language-agnostic: Perl's `MethodCall` refs carry no
-/// `member_op` (one operator), so the query is empty by construction — no gate.
-pub fn pack_member_op_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .member_op_mismatches()
-        .into_iter()
-        .map(|m| Finding::new(Check::MemberAccessOperator, m.op_span, DiagnosticSeverity::WARNING, format!(
-                "use `{}` here — the receiver's type requires it (you wrote `{}`)",
-                m.expected.as_str(),
-                m.typed.as_str(),
-            )).with_data(serde_json::json!({ "operator": m.expected.as_str() })))
-        .collect()
-}
-
-/// Mode B (peel half): the DEEP-receiver hints. One WARNING per
-/// `member_op_deep_accesses()` entry — the case a token swap can't express
-/// (`OP** op_p; op_p->m` needs `(*op_p)->m`). Range = the written operator; the
-/// message names the peeled receiver spelling. No auto-fix.
-pub fn pack_member_op_peel_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .member_op_deep_accesses()
-        .into_iter()
-        .map(|p| Finding::new(Check::MemberAccessPeel, p.op_span, DiagnosticSeverity::WARNING, format!(
-                "receiver is {}-level indirect — a single `.`/`->` can't reach its members; dereference first: `{}->`",
-                p.depth, p.wrap,
-            )))
-        .collect()
-}
-
-/// Mode C: use-after-move. One WARNING per `use_after_move_reads()` read —
-/// a variable read after a `std::move` of it, before any reassignment. The
-/// region + cutoff + honesty gates live on `FileAnalysis` (the edge-driven
-/// moved-from window, gates B/C/E); this is the thin LSP projection. Opt-in
-/// via `DiagnosticOptions.use_after_move`.
-pub fn pack_use_after_move_diagnostics(analysis: &FileAnalysis) -> Vec<Finding> {
-    analysis
-        .use_after_move_reads()
-        .into_iter()
-        .map(|(name, span)| Finding::new(Check::UseAfterMove, span, DiagnosticSeverity::WARNING, format!("use of `{name}` after `std::move` (moved-from state)")))
-        .collect()
-}
-
-/// Every pack-language (non-Perl) diagnostic for an analysis, concatenated.
-/// One seam so a backend dispatch never enumerates the individual checks.
-pub fn pack_diagnostics(
-    analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
-    options: DiagnosticOptions,
-) -> Vec<Diagnostic> {
-    let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Checking, analysis.origin());
-    reported(analysis, module_index, pack_findings(analysis, module_index, options), || {
-        pack_findings(analysis, module_index, DiagnosticOptions::every_check())
-    })
-}
-
-fn pack_findings(analysis: &FileAnalysis, module_index: &ModuleIndex, options: DiagnosticOptions) -> Vec<Finding> {
-    // One resolution and one pass of answers serve every lint, as a Perl
-    // file's do (`collect_diagnostics`).
-    let _session = crate::model::witnesses::ResolutionSession::enter_with_receivers(module_index);
-    let _pass = analysis.query_pass(Some(module_index));
-    let mut diags = pack_member_op_diagnostics(analysis);
-    diags.extend(pack_member_op_peel_diagnostics(analysis));
-    diags.extend(super::diagnostics::widening_diagnostics(analysis, module_index));
-    diags.extend(super::diagnostics::readonly_write_diagnostics(analysis, module_index));
-    // use-after-move is OPT-IN (`DiagnosticOptions.use_after_move`): the wired
-    // check is the decidable subset only — gates B/C/E on `use_after_move_reads`
-    // keep it to straight-line, in-function, local moves, verified to emit ZERO
-    // false positives over the spdlog/fmt/onednn headers. The path-sensitive
-    // residuals (cross-branch use, loop-carried move, by-ref reset, subobject
-    // move) stay OUT by design, not flagged. `docs/adr/use-after-move.md`.
-    if options.use_after_move {
-        diags.extend(pack_use_after_move_diagnostics(analysis));
-    }
-    diags
 }
 
 pub fn code_actions(

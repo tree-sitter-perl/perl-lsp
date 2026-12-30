@@ -107,6 +107,7 @@ pub fn index_pack_language(
                 module_cache::open_cache_db_readonly(cache_key_owned.as_deref(), lang)
             }));
         }
+        pack_index.set_stored_rows(crate::index::stored_rows::StoredRows::on_disk(cache_key.map(str::to_string), lang));
         let conn = module_cache::open_cache_db(cache_key, lang);
         // A generation built under different analysis inputs (toolchain
         // change — or its probe FAILURE, which empties the system include

@@ -82,6 +82,16 @@ impl Top {
         self.0.isa(class, order)
     }
 
+    /// No run gives this value: the types rule the code out.
+    pub fn is_never(&self) -> bool {
+        self.0.is_never()
+    }
+
+    /// Every string the value may be; none where one of them is not known.
+    pub fn texts(&self) -> Vec<String> {
+        self.0.texts().unwrap_or_default().into_iter().map(str::to_string).collect()
+    }
+
     pub fn is_never_exactly(&self, class: &str, order: &dyn TypeOrder) -> bool {
         self.0.is_never_exactly(class, order)
     }
