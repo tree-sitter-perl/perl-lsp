@@ -410,6 +410,29 @@ impl LoadGraph {
         few.iter().any(|s| many.binary_search(s).is_ok())
     }
 
+    /// `path`'s place in the graph, where it has one: an installed file has
+    /// none, nor one nobody named.
+    fn id_of(&self, path: &Path) -> Option<u32> {
+        self.index.get(path).copied()
+    }
+
+    /// Whether every program that runs `asker` runs one of `files`. A file
+    /// the graph doesn't hold is one it says nothing of.
+    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>]) -> bool {
+        let Some(asker) = self.id_of(asker) else { return true };
+        let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
+        let by: Vec<&[u32]> = ids.into_iter().map(|f| self.programs.starts_of(f)).collect();
+        self.programs.starts_of(asker).iter().all(|s| by.iter().any(|starts| starts.binary_search(s).is_ok()))
+    }
+
+    /// The programs that run `asker`, as one number.
+    pub(crate) fn programs_of(&self, asker: &Path) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.programs.starts_of(self.id_of(asker)?).hash(&mut h);
+        Some(h.finish())
+    }
+
     /// Those of `files` a chain of shared programs ties to `file`, each link
     /// of it one of `files`.
     fn tied(&self, file: &CanonicalPath, files: &[CanonicalPath]) -> HashSet<CanonicalPath> {
@@ -455,6 +478,14 @@ pub(crate) struct ProgramOf {
 impl crate::model::file_analysis::Program for ProgramOf {
     fn runs(&self, path: &CanonicalPath) -> bool {
         self.graph.run_together(&self.file, path)
+    }
+
+    fn always_runs_one_of(&self, files: &[Arc<CachedModule>]) -> bool {
+        self.graph.always_runs_one_of(&self.file, files)
+    }
+
+    fn number(&self) -> Option<u64> {
+        self.graph.programs_of(&self.file)
     }
 
     fn is_loaded(&self) -> bool {

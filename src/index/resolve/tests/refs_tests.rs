@@ -1787,9 +1787,9 @@ $x->ping();
 1;
 "#;
 
-    let parent_path = PathBuf::from("/tmp/multihop_p.pm");
-    let child_path = PathBuf::from("/tmp/multihop_c.pm");
-    let consumer_path = PathBuf::from("/tmp/multihop_consumer.pm");
+    let parent_path = PathBuf::from("/tmp/multihop/P.pm");
+    let child_path = PathBuf::from("/tmp/multihop/C.pm");
+    let consumer_path = PathBuf::from("/tmp/multihop/consumer.pl");
 
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(parent_path.clone(), Arc::new(parse(parent_src)));
