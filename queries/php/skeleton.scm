@@ -403,7 +403,8 @@
 
 ; ---- parents ----
 ; `extends`, `implements` and a trait `use` are all parents for member
-; lookup; a class's `extends` is the one `parent` names. The whole written
+; lookup; a class's `extends` is the one `parent` names, and a trait's
+; members stand in place of what the class inherits. The whole written
 ; spelling is the capture: it resolves through the file's use-map to the
 ; parent's identity. The same name is a class reference — goto-def,
 ; references and rename reach it — and a qualified spelling references by
@@ -435,20 +436,20 @@
   name: (name) @def.class.name
   body: (enum_declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (class_declaration
   name: (name) @def.class.name
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (trait_declaration
   name: (name) @def.class.name
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 
 ; ---- type positions ----
 ; Every class a type names is a class reference, wherever the type is
@@ -1237,8 +1238,8 @@
   "class" @def.class.anchor
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (object_creation_expression
   (anonymous_class
     "class" @member.recv @receiver.declared

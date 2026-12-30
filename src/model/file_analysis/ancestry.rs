@@ -930,22 +930,11 @@ impl FileAnalysis {
         }
         let import = member.name().zip(module_index).filter(|_| want.admits_decl(SymKind::Sub, None, self.member_spaces()));
         let mut result: Option<(MethodResolution, HeldBy)> = None;
-        let mut iface_fallback: Option<MethodResolution> = None;
         self.for_each_ancestor_class(class_name, module_index, |cls| {
             match self.method_resolution_on_class(cls, member, module_index, want) {
-                // An INTERFACE hit is held as fallback, never the answer
-                // while a concrete definer exists: php's MRO interleaves
-                // `implements` (header) ahead of `use Trait` (body), so the
-                // abstract stub otherwise shadows the trait method every
-                // consumer actually runs (laravel `Collection->eachSpread`).
                 Some(r) => {
-                    if self.hit_class_declared(cls, SymbolFlags::INTERFACE, &r, module_index) {
-                        iface_fallback.get_or_insert(r);
-                        std::ops::ControlFlow::Continue(())
-                    } else {
-                        result = Some((r, HeldBy::Declaration));
-                        std::ops::ControlFlow::Break(())
-                    }
+                    result = Some((r, HeldBy::Declaration));
+                    std::ops::ControlFlow::Break(())
                 }
                 None => {
                     result = import
@@ -958,7 +947,7 @@ impl FileAnalysis {
                 }
             }
         });
-        result.or_else(|| iface_fallback.map(|r| (r, HeldBy::Declaration)))
+        result
     }
 
     /// `cls`'s own instance slot `name` (`slot_class_of`): this file's, else
@@ -1030,14 +1019,8 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<MethodResolution> {
         // SUPER:: searches the PARENTS, never the enclosing class — so
-        // it is the bare `walk`, origin-excluded by construction. A hit on
-        // an INTERFACE-marked class (php: the same SymKind::Class, told
-        // apart by the "interface" flavor attribute) is kept only as a
-        // fallback: `parent::` runs the concrete class chain, and the
-        // abstract stub is the answer only when nothing concrete defines
-        // the method.
+        // it is the bare `walk`, origin-excluded by construction.
         let mut result: Option<MethodResolution> = None;
-        let mut iface_fallback: Option<MethodResolution> = None;
         let graph = crate::model::graph::GraphView::new(self, module_index);
         graph.walk(
             crate::model::graph::Node::Class(enclosing.to_string()),
@@ -1049,19 +1032,14 @@ impl FileAnalysis {
                 };
                 match self.method_resolution_on_class(cls, MemberKey::Named(method_name), module_index, MemberKind::CALLABLE) {
                     Some(r) => {
-                        if self.hit_class_declared(cls, SymbolFlags::INTERFACE, &r, module_index) {
-                            iface_fallback.get_or_insert(r);
-                            crate::model::graph::WalkControl::Continue
-                        } else {
-                            result = Some(r);
-                            crate::model::graph::WalkControl::Stop
-                        }
+                        result = Some(r);
+                        crate::model::graph::WalkControl::Stop
                     }
                     None => crate::model::graph::WalkControl::Continue,
                 }
             },
         );
-        result.or(iface_fallback)
+        result
     }
 
     /// Whether `class_name` may inherit from something nobody can read

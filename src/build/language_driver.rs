@@ -1013,7 +1013,7 @@ fn inject_member_blocks(
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
-    use crate::build::query_extract::SkelSymbol;
+    use crate::build::query_extract::{ParentEdge, SkelParent, SkelSymbol};
     use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
     if plan.is_empty() {
@@ -1022,7 +1022,7 @@ fn inject_member_blocks(
     // `struct op → BASEOP`, one edge per pasting struct — the copypasta IS
     // inheritance. `into_file_analysis` folds these into `package_parents`.
     for (child, parent) in &plan.edges {
-        skel.parents.push((child.clone(), parent.clone()));
+        skel.parents.push(SkelParent { child: child.clone(), parent: parent.clone(), edge: ParentEdge::Base });
     }
     for base in &plan.bases {
         // The macro's object-like `#define` symbol becomes the navigable base
@@ -1217,7 +1217,6 @@ fn remap_spans(
         scopes,
         witnesses,
         parents: _,
-        super_parents: _,
         var_reads,
         var_writes,
         key_writes,

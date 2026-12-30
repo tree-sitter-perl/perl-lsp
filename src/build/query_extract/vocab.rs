@@ -1032,6 +1032,7 @@ pub enum Capture {
     /// `extends`): a `Parent` edge the class's `@receiver.super` and
     /// `@type.super` resolve through.
     ParentSuper,
+    ParentMixin,
     Import(ImportCap),
     Alias(AliasPart),
     MacroAlias(AliasPart),
@@ -1166,7 +1167,7 @@ impl Capture {
             Capture::Import(ImportCap::Name | ImportCap::Module | ImportCap::Prefix | ImportCap::Path | ImportCap::Arg) => {
                 Some(IdentitySpelling::Import)
             }
-            Capture::Ref(RefCap::Type) | Capture::NamedReceiver(ReceiverCap::Class) | Capture::Parent | Capture::ParentSuper => {
+            Capture::Ref(RefCap::Type) | Capture::NamedReceiver(ReceiverCap::Class) | Capture::Parent | Capture::ParentSuper | Capture::ParentMixin => {
                 Some(IdentitySpelling::Reference)
             }
             _ => None,
@@ -1200,6 +1201,7 @@ impl Capture {
             ["context", k] => C::Context(ContextKind::parse(k)?),
             ["parent"] => C::Parent,
             ["parent", "super"] => C::ParentSuper,
+            ["parent", "mixin"] => C::ParentMixin,
             ["import"] => C::Import(ImportCap::Statement),
             ["import", k] if !k.is_empty() => C::Import(ImportCap::parse(k)?),
             ["alias", k] => C::Alias(AliasPart::parse(k)?),
@@ -1290,6 +1292,7 @@ impl fmt::Display for Capture {
             C::Context(k) => write!(f, "context.{k}"),
             C::Parent => f.write_str("parent"),
             C::ParentSuper => f.write_str("parent.super"),
+            C::ParentMixin => f.write_str("parent.mixin"),
             C::Import(k) => family(f, "import", k.spelling()),
             C::Alias(k) => write!(f, "alias.{k}"),
             C::MacroAlias(k) => write!(f, "macro.alias.{k}"),

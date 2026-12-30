@@ -246,10 +246,8 @@ pub struct SkeletonAnalysis {
     pub scope_count: usize,
     pub scopes: crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>,
     pub witnesses: Vec<crate::model::witnesses::Witness>,
-    /// (child class, parent class) inheritance edges — `@parent` captures.
-    pub parents: Vec<(String, String)>,
-    /// The `parents` edges the document marks `@parent.super`, by index.
-    pub super_parents: Vec<usize>,
+    /// Inheritance edges, as written: the `@parent` captures.
+    pub parents: Vec<SkelParent>,
     /// (specialization, primary) family edges — a `@spec.primary` capture in
     /// a class-def match whose name is a template spelling. Rides onto
     /// `FileAnalysis.pack.specializes`; the graph's `Specializes` edge derives from
@@ -632,6 +630,26 @@ fn brace_body_extent(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// `child` inherits from `parent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkelParent {
+    pub child: String,
+    pub parent: String,
+    pub edge: ParentEdge,
+}
+
+/// What the document says of an inheritance edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentEdge {
+    /// `@parent`: looked in where it is written among the others.
+    Base,
+    /// `@parent.super`: a base the parent keyword names.
+    Super,
+    /// `@parent.mixin`: its members are the class's own unless the class
+    /// writes them, so it is looked in before every base.
+    Mixin,
+}
+
 impl SkeletonAnalysis {
     /// The class `rel` names written in `class`: the class itself, or the
     /// one its `@parent.super` edge names.
@@ -639,11 +657,10 @@ impl SkeletonAnalysis {
         match rel {
             super::vocab::RelativeClass::Enclosing | super::vocab::RelativeClass::Called => Some(class.to_string()),
             super::vocab::RelativeClass::Super => self
-                .super_parents
+                .parents
                 .iter()
-                .map(|&i| &self.parents[i])
-                .find(|(child, _)| child == class)
-                .map(|(_, parent)| parent.clone()),
+                .find(|p| p.edge == ParentEdge::Super && p.child == class)
+                .map(|p| p.parent.clone()),
         }
     }
 
@@ -2163,8 +2180,11 @@ impl SkeletonAnalysis {
             String,
             crate::model::file_analysis::PackageFacts,
         > = std::collections::HashMap::new();
-        for (child, parent) in &self.parents {
-            packages.entry(child.clone()).or_default().parents.push(parent.clone());
+        // The order members are looked up in: a mixin's stand in place of
+        // what the class inherits, wherever each is written.
+        let (mixins, inherited): (Vec<_>, Vec<_>) = self.parents.iter().partition(|p| p.edge == ParentEdge::Mixin);
+        for p in mixins.into_iter().chain(inherited) {
+            packages.entry(p.child.clone()).or_default().parents.push(p.parent.clone());
         }
         // A class that defers its obligations to a composer (an interface, a
         // trait, an abstract class) is a role, and each contract it declares

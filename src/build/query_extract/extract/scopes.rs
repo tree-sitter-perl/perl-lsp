@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::file_analysis::{OpenSections, SectionKind};
+use crate::build::query_extract::{ParentEdge, SkelParent};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -212,7 +213,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 }
             });
         }
-        Capture::Parent | Capture::ParentSuper => {
+        Capture::Parent | Capture::ParentSuper | Capture::ParentMixin => {
             // `@parent` (a base class) pairs with the `@def.class.name`
             // in the same match — record the inheritance edge from the
             // class as its def minted it. The base is shaped like a def
@@ -222,10 +223,12 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 if pack.names.use_map_sep().is_some() {
                     st.scopes.written_parents.push((st.out.parents.len(), e.span().start, st.cur_scope));
                 }
-                if e.cap == Capture::ParentSuper {
-                    st.out.super_parents.push(st.out.parents.len());
-                }
-                st.out.parents.push((child, (pack.shape_name)(&e.text)));
+                let edge = match e.cap {
+                    Capture::ParentSuper => ParentEdge::Super,
+                    Capture::ParentMixin => ParentEdge::Mixin,
+                    _ => ParentEdge::Base,
+                };
+                st.out.parents.push(SkelParent { child, parent: (pack.shape_name)(&e.text), edge });
             }
         }
         _ => {}
@@ -244,10 +247,10 @@ pub(super) fn resolve_parents(st: &mut ExtractState) {
         .into_iter()
         .filter_map(|(i, site, from)| {
             let map = crate::model::file_analysis::UseMap::in_scope(&out.use_rows, &out.namespace_ranges, &out.scopes, &st.pack.names, site, from, &out.symbols)?;
-            Some((i, map.resolve(&out.parents[i].1).identity(map.sep)))
+            Some((i, map.resolve(&out.parents[i].parent).identity(map.sep)))
         })
         .collect();
     for (i, parent) in resolved {
-        st.out.parents[i].1 = parent;
+        st.out.parents[i].parent = parent;
     }
 }

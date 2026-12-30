@@ -179,7 +179,9 @@ declaring it returns `ReceiverOr` of the class it is written in;
 (php's `parent`). Each is a pattern of its own, joined to the writing
 site's capture by span. `@parent.super` is a `@parent` edge the document
 marks as the one its parent keyword names (php's `extends`, not an
-`implements` or a trait `use`).
+`implements` or a trait `use`). `@parent.mixin` is one whose members stand in
+place of what the class inherits (php's trait `use`): it is looked in before
+every base, wherever it is written.
 
 `@expr.wrapper` sits on a node whose value is its one content's
 (`@expr.wrapper.inner`, parentheses in every pack): its `Expr` is an edge

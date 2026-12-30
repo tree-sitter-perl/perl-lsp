@@ -312,7 +312,7 @@ enum Family {
 fn family(cap: Capture) -> Family {
     use Capture as C;
     match cap {
-        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper => Family::Scopes,
+        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper | C::ParentMixin => Family::Scopes,
         C::Def { .. }
         | C::DefPair
         | C::DefGlobal

@@ -95,6 +95,9 @@ trait Greets { use Talks; }
     assert_eq!(
         fa.declared_parents("App\\Models\\User"),
         [
+            // the order members are looked up in: traits before what is inherited
+            "App\\Models\\HasNames",
+            "Traits\\Stamps",
             "Illuminate\\Database\\Eloquent\\Model",
             "Vendor\\Pkg\\Speaker",
             "App\\Contracts\\Listener",
@@ -102,8 +105,6 @@ trait Greets { use Talks; }
             // a function or constant import names no class
             "App\\Models\\Countable",
             "App\\Models\\Local\\Thing",
-            "App\\Models\\HasNames",
-            "Traits\\Stamps",
         ]
     );
     assert_eq!(fa.declared_parents("App\\Models\\Contract"), ["App\\Contracts\\Listener"]);
@@ -6218,7 +6219,7 @@ fn an_enum_case_is_an_instance_of_its_enum() {
     let fa = php(ENUMS);
     let status = Some(InferredType::ClassName(ObjectOf::exactly("Shop\\Status")));
     assert_eq!(fa.inferred_type_via_bag("s", tree_sitter::Point { row: 17, column: 0 }), status);
-    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\HasLabel", "Shop\\Shouts"]);
+    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\Shouts", "Shop\\HasLabel"]);
 }
 
 /// `Status::` lists the cases beside the enum's constants, and a case's
@@ -7463,5 +7464,40 @@ fn a_call_asks_the_children_only_where_the_object_may_be_one() {
         let fa = php(&src);
         let held = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
         assert_eq!(held.as_deref(), Some(reads), "{body}");
+    }
+}
+
+/// PHP looks a method up in the class, then its traits (each with its own
+/// traits), then its parent, wherever the `use` is written; an interface's
+/// declaration is reached last. `parent::` names the parent class alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_traits_method_stands_before_an_inherited_one() {
+    let fa = php(
+        "<?php
+class B {}
+class C {}
+interface I { function m(); function only(); }
+class P { function m() { return new C; } }
+trait T { function m() { return new B; } }
+trait V { use T; }
+abstract class K extends P implements I { use T; function up() { return parent::m(); } }
+abstract class L extends P implements I { use V; }
+class M extends P { use T; function m() { return new C; } }
+enum E implements I { use T; }
+",
+    );
+    for (class, method, on, shown) in [
+        ("K", "m", "T", Some("B")),
+        ("L", "m", "T", Some("B")),
+        ("M", "m", "M", Some("C")),
+        ("E", "m", "T", Some("B")),
+        ("K", "only", "I", None),
+        ("K", "up", "K", Some("C")),
+    ] {
+        let found = fa.resolve_method_in_ancestors(class, method, None).map(|r| r.class().to_string());
+        assert_eq!(found.as_deref(), Some(on), "{class}::{method}");
+        let given = fa.find_method_return_type(class, method, None, None).map(|t| fa.render_type(&t));
+        assert_eq!(given.as_deref(), shown, "{class}::{method}");
     }
 }
