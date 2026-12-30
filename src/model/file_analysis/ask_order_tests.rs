@@ -1112,3 +1112,12 @@ sub half {
     let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::Text("+".into())], &Unordered).expect("a type");
     reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either))));
 }
+
+/// Arms that all leave beside one that gives `undef`: `undef` comes back,
+/// and a recursion's own name is no reason to say nothing.
+#[test]
+fn arms_that_leave_beside_undef_give_undef() {
+    assert_eq!(returned("sub f { my ($x) = @_; return die() if $x; return undef }\n", "f"), "Undef");
+    let src = "sub mk {\n    my $sub = mk();\n    return $sub if $sub;\n    if ($x) { }\n}\nmk();\n";
+    reads_from_either_end(src, "mk()", Some(InferredType::Undef));
+}
