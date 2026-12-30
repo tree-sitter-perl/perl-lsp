@@ -2089,24 +2089,31 @@ fn a_session_memo_drops_when_the_index_moves() {
     );
 }
 
-/// What `apart` counts for a limit is counted since the index last moved: the
-/// answers a move made it drop are not counted twice.
+/// A question that stopped at its limit while the index moved under it is
+/// asked again; one that stopped under a still index, or did not stop, is not.
 #[test]
-fn a_count_for_a_limit_starts_again_when_the_index_moves() {
+fn a_question_stopped_while_the_index_moved_is_asked_again() {
     use crate::model::witnesses::ResolutionSession;
-    let src = "package Prov;\nsub make { return bless {}, 'Res' }\nsub more { return bless {}, 'Res' }\n1;\n";
-    let provider = parse_source_to_cached(src, "Prov");
     let idx = ModuleIndex::new_for_test();
-    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
-    let caller = parse_source_to_cached("package Caller;\nuse Prov;\n1;\n", "Caller");
-    let ask = |sub: &str| caller.analysis.find_method_return_type("Prov", sub, Some(&idx), None).is_some();
-    let counts = ResolutionSession::apart(&idx, |worked_out| {
-        let before = (ask("make"), ask("more"), worked_out());
-        let other = parse_source_to_cached("package Other;\nsub o { 1 }\n1;\n", "Other");
+    let land = |name: &str| {
+        let other = parse_source_to_cached(&format!("package {name};\nsub o {{ 1 }}\n1;\n"), name);
         idx.register_workspace_module(other.path.to_path_buf(), Arc::clone(&other.analysis));
-        [before, (ask("make"), true, worked_out()), (true, ask("more"), worked_out())]
-    });
-    assert_eq!(counts, [(true, true, 2), (true, true, 1), (true, true, 2)]);
+    };
+    // How often it is asked, where the index moves the first `moves` times.
+    let asked = |moves: usize, stopped: bool| {
+        let mut times = 0;
+        ResolutionSession::apart(&idx, |_| {
+            times += 1;
+            if times <= moves {
+                land("Other");
+            }
+            (times, stopped)
+        })
+    };
+    assert_eq!(asked(1, true), 2);
+    assert_eq!(asked(9, true), 3, "twice again at most");
+    assert_eq!(asked(1, false), 1);
+    assert_eq!(asked(0, true), 1);
 }
 
 /// An answer read partly before an index mutation and partly after belongs to

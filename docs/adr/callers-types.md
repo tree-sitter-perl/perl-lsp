@@ -54,10 +54,10 @@ had `ANSWERS_PER_QUESTION` answers worked out of other files. It asks in a
 session of its own (`ResolutionSession::apart`), so what was asked before
 neither pays for it nor counts against it, and it stops at the same call every
 time. Calls that name the sub are read before calls on an object, and the
-files that name the package before the rest. The count
-starts again when the index moves under the question (a file landing), because
-what it remembered is dropped then: a question asked while files land hears no
-fewer calls than one asked after.
+files that name the package before the rest. When
+the index moves under a question that stopped (a file landing), it stopped too
+soon, because what it remembered was dropped and counted again; it is asked
+again, twice at most.
 
 On Bugzilla (400 parameters, editor server, 2026-12-30) 1,000 answers keep
 every parameter typed that no limit types, four of them narrower, and take the

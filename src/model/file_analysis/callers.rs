@@ -169,24 +169,24 @@ impl FileAnalysis {
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
             let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c), sites))).collect();
-            passed = crate::model::witnesses::ResolutionSession::apart(index, |worked_out| self.passed_by(callers, target, index, worked_out));
+            passed = crate::model::witnesses::ResolutionSession::apart(index, |worked_out| self.passed_by(&callers, target, index, worked_out));
         });
         passed
     }
 
     /// What the calls of `target` by `callers` pass it, as far as the work
-    /// allowed for one question goes.
-    fn passed_by(&self, callers: Vec<(Caller, Vec<CallSite>)>, target: &Target, index: &dyn CrossFileLookup, worked_out: &dyn Fn() -> u64) -> PassedIn {
+    /// allowed for one question goes, and whether that stopped it.
+    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, index: &dyn CrossFileLookup, worked_out: &dyn Fn() -> u64) -> (PassedIn, bool) {
         let mut passed = PassedIn::default();
         let mut runs: HashMap<(String, bool), bool> = HashMap::new();
         // A call that names its sub first: which object it is on is a
         // question of its own.
         for on_an_object in [false, true] {
-            for (caller, sites) in &callers {
+            for (caller, sites) in callers {
                 for site in sites.iter().filter(|site| matches!(site.runs, CallRuns::On { .. }) == on_an_object) {
                     if worked_out() >= ANSWERS_PER_QUESTION {
                         crate::util::ghost_stats::count("callers.cut");
-                        return passed;
+                        return (passed, true);
                     }
                     if self.site_runs(caller, &site.runs, target, index, &mut runs) {
                         passed.call(caller, site, index);
@@ -194,7 +194,7 @@ impl FileAnalysis {
                 }
             }
         }
-        passed
+        (passed, false)
     }
 
     /// Whether the call `runs` names runs `target`, or may.

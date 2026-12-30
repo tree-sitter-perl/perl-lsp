@@ -130,10 +130,6 @@ struct Walk {
     /// under-approximation from that point on.
     exhausted: bool,
     stats: SessionStats,
-    /// Consults since the index last moved, and the epoch they are counted
-    /// under. A move drops what the walk remembers, and working it out again
-    /// is no part of what was asked.
-    worked_out: (u64, u64),
 }
 
 /// The answers of one lookup: valid under it alone (see the
@@ -268,7 +264,6 @@ impl ResolutionSession {
                     },
                     exhausted: false,
                     stats: SessionStats::default(),
-                    worked_out: (idx.resolution_epoch(), 0),
                 },
                 opened: Answers::of(idx),
                 scope: None,
@@ -362,20 +357,33 @@ impl ResolutionSession {
     /// aside and put back after, and hand it the walk's count so far: the
     /// answers of other files worked out in it, remembered ones left out. It
     /// is a count of the questions `f` asks and of nothing asked before it,
-    /// so a limit on it stops `f` at the same question every time. It starts
-    /// again when the index moves, as what was remembered is gone: a walk
-    /// under a moving index is never stopped sooner than under a still one.
-    pub fn apart<R>(idx: &dyn CrossFileLookup, f: impl FnOnce(&dyn Fn() -> u64) -> R) -> R {
+    /// so a limit on it stops `f` at the same question every time. `f` says
+    /// whether it stopped. Where the index moved meanwhile, answers dropped
+    /// by the move were counted twice and it stopped too soon, so it is asked
+    /// again, `RETRIES` times at most.
+    pub fn apart<R>(idx: &dyn CrossFileLookup, mut f: impl FnMut(&dyn Fn() -> u64) -> (R, bool)) -> R {
+        const RETRIES: u32 = 2;
         struct Before(Option<SessionState>);
         impl Drop for Before {
             fn drop(&mut self) {
                 SESSION.with(|s| *s.borrow_mut() = self.0.take());
             }
         }
-        let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
-        let _memo = super::FoldMemoScope::for_request(idx);
-        let _own = Self::enter(Some(idx));
-        f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.worked_out.1)))
+        let mut retries = 0;
+        loop {
+            let began = AsOf::now(idx);
+            let (answer, stopped) = {
+                let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
+                let _memo = super::FoldMemoScope::for_request(idx);
+                let _own = Self::enter(Some(idx));
+                f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.stats.consults)))
+            };
+            if !stopped || retries == RETRIES || began == AsOf::now(idx) {
+                return answer;
+            }
+            retries += 1;
+            crate::util::ghost_stats::count("session.asked_again");
+        }
     }
 
     /// Declare that this walk answered with less than it could have. Any
@@ -659,8 +667,6 @@ pub(super) fn spend_consult(idx: &dyn CrossFileLookup) -> bool {
         }
         st.fuel -= 1;
         st.stats.consults += 1;
-        let now = idx.resolution_epoch();
-        st.worked_out = (now, if st.worked_out.0 == now { st.worked_out.1 + 1 } else { 1 });
         true
     })
     .unwrap_or(true)
