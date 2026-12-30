@@ -84,3 +84,18 @@ fn a_constructor_that_only_calls_itself_never_returns() {
         assert_eq!(made(emp, "Emp->new", apart), "never");
     }
 }
+
+/// The calls that come back round are met the same whichever file asks.
+#[test]
+fn a_recursive_call_on_other_arguments_is_met_from_another_file() {
+    let classes = "package Cart;\nsub new { my $c = shift; return bless {}, $c }\npackage Hat;\nsub new { my $c = shift; return bless {}, $c }\n\
+        package D;\nsub f { my ($x) = @_; return $ENV{Z} ? f(Hat->new) : $x }\n\
+        sub m { my ($c, $x) = @_; return $ENV{Z} ? D->m(Hat->new) : $x }\n\
+        sub same { my ($c, $x) = @_; return $ENV{Z} ? D->same($x) : $x }\n\
+        sub rec { my $c = shift; my $s = bless { @_ }, $c; return $ENV{Z} ? D->rec(row => Hat->new) : $s }\n";
+    let held = |call: &str| [false, true].map(|apart| made(classes, call, apart));
+    assert_eq!(held("D::f(Cart->new)"), ["Cart|Hat", "Cart|Hat"]);
+    assert_eq!(held("D->m(Cart->new)"), ["Cart|Hat", "Cart|Hat"]);
+    assert_eq!(held("D->same(Cart->new)"), ["Cart", "Cart"]);
+    assert_eq!(held("D->rec(row => Cart->new)->{row}"), ["Cart|…", "Cart|…"]);
+}
