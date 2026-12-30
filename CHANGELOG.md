@@ -10,6 +10,9 @@ The Linux download is several times faster, perl-lsp warns when a call
 passes something the sub dies on, and signature help works in every
 call.
 
+**The [demo](https://tree-sitter-perl.github.io/perl-lsp/) has eight new
+scenes**, so you can try most of what's below in your browser. (#1400)
+
 ### Performance
 
 - **The Linux download is several times faster.** It's the build that
