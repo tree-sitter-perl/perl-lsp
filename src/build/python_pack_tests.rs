@@ -3376,3 +3376,15 @@ fn a_python_value_is_taken_apart_into_names() {
         assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{body}");
     }
 }
+
+/// An attribute written in a tuple is the class's, as one written alone is.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_value_is_taken_apart_into_places() {
+    let src = "class B: pass\nclass C: pass\nclass P:\n    def __init__(self):\n        self.x, self.y = B(), C()\n    def t(self):\n        return self.y\ndef u():\n    d = {}\n    d['k'], d['m'] = B(), C()\n    return d['m']\n";
+    let fa = py_in(src, None);
+    let returns = |name| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t));
+    assert_eq!(returns("t").as_deref(), Some("C|…"));
+    assert_eq!(returns("u").as_deref(), Some("C"));
+    assert!(fa.symbols().every().any(|s| s.name == "y" && s.package.as_deref() == Some("P")), "`self.y` is declared on P");
+}

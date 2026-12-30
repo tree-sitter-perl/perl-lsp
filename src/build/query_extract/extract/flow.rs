@@ -78,6 +78,20 @@ fn written_at(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e:
     lands.map_or((e.start, false), |at| (at, true))
 }
 
+/// Where the slot a target takes of a value taken apart is an expression of
+/// its own: at the target's start, before anything of the target itself is
+/// read. A write of the target reads it as it reads any right side.
+fn handed(target: &Event) -> Span {
+    Span { start: target.start, end: target.start }
+}
+
+/// The value a write of `target` stores, where its match says: the source,
+/// or its slot of the value the target around it takes apart.
+fn stored_value(ad: &Adorned, target: &Event) -> Option<Span> {
+    let slot = || ad.in_match(target.match_id, Capture::Flow(FlowCap::Slots)).map(|_| handed(target));
+    source_value_span(ad, target.match_id).or_else(slot)
+}
+
 /// The part of `base` match `mid`'s `@drill.*` names: a literal key or index
 /// by its text, a computed one by its value.
 fn drilled(ad: &Adorned, mid: usize, base: &Event) -> Option<WitnessPayload> {
@@ -99,31 +113,45 @@ fn drilled(ad: &Adorned, mid: usize, base: &Event) -> Option<WitnessPayload> {
     Some(WitnessPayload::Projected { base, step })
 }
 
+/// The slot target `e` takes of the value the target around it takes apart.
+fn slot_of(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event, holder: &Event) -> Option<WitnessPayload> {
+    use crate::model::witnesses::{Composite, ProjectionStep};
+    let taken = unpacks.get(&holder.site)?;
+    let node = ad.tree.node(e.site);
+    let element = std::iter::once(node).chain(node.enclosing_sites()).take_while(|n| n.id() != holder.site).last()?;
+    let marks = || ad.tags.on(element.id()).map(|ix| &ad.events()[ix]);
+    let mut keyed = marks().filter(|m| m.cap == Capture::Flow(FlowCap::Slot)).peekable();
+    if keyed.peek().is_some() {
+        return keyed.find_map(|m| drilled(ad, m.match_id, holder));
+    }
+    if let Some(rest) = marks().find(|m| m.cap == Capture::Flow(FlowCap::SlotRest)) {
+        let form = crate::model::file_analysis::ListForm::Ref;
+        let value = WitnessAttachment::Expr(rest.span());
+        return Some(WitnessPayload::Composite(Box::new(Composite::Each { key: None, value, form })));
+    }
+    let step = match taken.past_rest {
+        true => ProjectionStep::Element,
+        false => ProjectionStep::ArrayIndex(i32::try_from(taken.next).ok()?),
+    };
+    Some(WitnessPayload::Projected { base: WitnessAttachment::Expr(holder.span()), step })
+}
+
 /// The value that flows into target `e`, where its match says: its slot of
 /// the value the target around it takes apart, a piece of what a loop
 /// iterates, or the whole source.
-fn inflow(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event) -> Option<WitnessPayload> {
-    use crate::model::witnesses::{Composite, ProjectionStep};
+fn inflow(
+    ad: &Adorned,
+    unpacks: &HashMap<crate::cst::NodeId, Unpacking>,
+    witnesses: &mut Vec<Witness>,
+    e: &Event,
+) -> Option<WitnessPayload> {
+    use crate::model::witnesses::ProjectionStep;
     let part = |cap: FlowCap| ad.in_match(e.match_id, Capture::Flow(cap));
     let of = |c: &Event| WitnessAttachment::Expr(c.span());
     if let Some(holder) = part(FlowCap::Slots) {
-        let taken = unpacks.get(&holder.site)?;
-        let node = ad.tree.node(e.site);
-        let element = std::iter::once(node).chain(node.enclosing_sites()).take_while(|n| n.id() != holder.site).last()?;
-        let marks = || ad.tags.on(element.id()).map(|ix| &ad.events()[ix]);
-        let mut keyed = marks().filter(|m| m.cap == Capture::Flow(FlowCap::Slot)).peekable();
-        if keyed.peek().is_some() {
-            return keyed.find_map(|m| drilled(ad, m.match_id, holder));
-        }
-        if let Some(rest) = marks().find(|m| m.cap == Capture::Flow(FlowCap::SlotRest)) {
-            let form = crate::model::file_analysis::ListForm::Ref;
-            return Some(WitnessPayload::Composite(Box::new(Composite::Each { key: None, value: of(rest), form })));
-        }
-        let step = match taken.past_rest {
-            true => ProjectionStep::Element,
-            false => ProjectionStep::ArrayIndex(i32::try_from(taken.next).ok()?),
-        };
-        return Some(WitnessPayload::Projected { base: of(holder), step });
+        let (slot, at) = (slot_of(ad, unpacks, e, holder)?, handed(e));
+        witnesses.push(skeleton_witness(WitnessAttachment::Expr(at), "inflow", slot, at));
+        return Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)));
     }
     let iterated = [
         (FlowCap::Element, ProjectionStep::Element),
@@ -276,7 +304,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             if resets {
                 reset(&mut out.witnesses, (pack.shape_name)(&e.text), cur_scope, at);
             }
-            if let Some(payload) = inflow(ad, &f.unpacks, e) {
+            if let Some(payload) = inflow(ad, &f.unpacks, &mut out.witnesses, e) {
                 // With no write node the variable holds its value through
                 // its scope: a comprehension's is read before the `for` that
                 // binds it.
@@ -297,10 +325,15 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // The target's own value is what flows into it, and each target
             // in it reads its slot of that.
             let lands = Some(written_at(ad, &f.unpacks, e)).filter(|w| w.1).map(|w| w.0);
-            if let Some(payload) = inflow(ad, &f.unpacks, e) {
+            if let Some(payload) = inflow(ad, &f.unpacks, &mut out.witnesses, e) {
                 out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
             }
             f.unpacks.insert(e.site, Unpacking { lands, next: 0, past_rest: false });
+        }
+        // A place's slot is counted here, where the walk is; the write is
+        // stated once every read it goes through is in (`finish`).
+        Capture::Flow(FlowCap::Place) if ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots)).is_some() => {
+            inflow(ad, &f.unpacks, &mut out.witnesses, e);
         }
         Capture::Flow(FlowCap::SlotNext) => {
             // Counted as the walk passes them, so a position nothing takes
@@ -987,7 +1020,8 @@ pub(super) fn finish(st: &mut ExtractState) {
         }
     };
     for place in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Place)) {
-        let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(|v| WrittenValue::Of(WitnessAttachment::Expr(v.span())));
+        let stored = stored_value(ad, place);
+        let value = stored.map(|v| WrittenValue::Of(WitnessAttachment::Expr(v)));
         let tail = ad.in_match(place.match_id, Capture::Flow(FlowCap::Remove)).map(|_| WriteKey::Remove).into_iter().collect();
         let flows = value.is_some();
         part(&st.minted, out, place, tail, written_at(ad, &f.unpacks, place).0, value, flows);
@@ -995,8 +1029,6 @@ pub(super) fn finish(st: &mut ExtractState) {
             continue;
         }
         let expr = expr_on(ad, &mut st.minted, out, place);
-        let source = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source));
-        let value_expr = source.map(|v| expr_on(ad, &mut st.minted, out, v));
         let Some(read) = ad.on_ixs(place).filter_map(|i| st.minted[i].projects.as_deref()).last() else { continue };
         if !out.member_reads[read.row].written {
             out.member_reads[read.row].written = true;
@@ -1009,13 +1041,12 @@ pub(super) fn finish(st: &mut ExtractState) {
                 expr,
             });
         }
-        if let (Some(value), Some(value_expr)) = (source, value_expr) {
+        if let Some(value) = stored {
             out.member_writes.push(crate::build::query_extract::MemberWrite {
                 receiver: read.receiver,
                 member: read.member.clone(),
                 spaces: read.spaces,
-                value: value.span(),
-                value_expr,
+                value,
                 place: expr,
             });
         }

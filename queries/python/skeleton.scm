@@ -173,6 +173,9 @@
   left: (attribute
     object: (identifier) @def.slot.receiver
     attribute: (identifier) @def.slot.name) @def.slot)
+[(pattern_list (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)
+ (tuple_pattern (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)
+ (list_pattern (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)]
 
 ; An assignment writes the place its left side denotes, whatever that is; a
 ; compound one writes it too, with a value it does not name.
@@ -342,6 +345,9 @@
 ([(pattern_list [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
   (tuple_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
   (list_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])] @flow.slots)
+[(pattern_list [(attribute) (subscript)] @flow.place)
+ (tuple_pattern [(attribute) (subscript)] @flow.place)
+ (list_pattern [(attribute) (subscript)] @flow.place)] @flow.slots
 [(pattern_list "," @flow.slot_next) (tuple_pattern "," @flow.slot_next) (list_pattern "," @flow.slot_next)] @flow.slots
 [(pattern_list (list_splat_pattern) @flow.slot_rest) (tuple_pattern (list_splat_pattern) @flow.slot_rest) (list_pattern (list_splat_pattern) @flow.slot_rest)] @flow.slots
 

@@ -1377,7 +1377,7 @@ fn remap_spans(
     // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
-        let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
+        let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, place: _ } = w;
         *receiver = rspan(*receiver);
         *value = rspan(*value);
     }

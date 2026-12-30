@@ -418,9 +418,8 @@ pub struct MemberWrite {
     /// token), resolved like a read of it.
     pub spaces: crate::model::file_analysis::SpaceAsk,
     pub value: crate::model::file_analysis::Span,
-    /// The value's node: two patterns stating one write name one value.
-    pub value_expr: ExprId,
-    /// The access written, one of `place_writes`.
+    /// The access written, one of `place_writes`: two patterns stating one
+    /// write name one place.
     pub place: ExprId,
 }
 
@@ -2523,7 +2522,7 @@ fn settle_rounds(
                     class_scopes.iter().find(|(c, _)| *c == class).map(|&(_, scope)| scope),
                 ),
             };
-            if !stated.insert((attachment.clone(), w.value_expr)) {
+            if !stated.insert((attachment.clone(), w.place)) {
                 continue;
             }
             values.push(Witness {

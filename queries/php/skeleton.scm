@@ -637,6 +637,9 @@
 ((list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled) @flow.slots
  (#not-tagged? @def.assigned "slot_key"))
 (list_literal (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.slots
+((list_literal [(member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression) (subscript_expression)] @flow.place) @flow.slots
+ (#not-tagged? @flow.place "slot_key"))
+(list_literal (by_ref [(member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression) (subscript_expression)] @flow.place)) @flow.slots
 (list_literal (_) @tag.slot_key . "=>")
 (list_literal "," @flow.slot_next) @flow.slots
 (list_literal "=>" . (_) @flow.slot)

@@ -208,7 +208,9 @@ skipped position counts; by its key (`@flow.slot`, the key read
 as a subscript's `@drill.*` is); or, for
 `*rest` (`@flow.slot_rest`), a list of any of the values. A target nested in
 another is `@flow.unpack` in turn and takes its slot apart. Every write in it
-lands where the outermost one does, so `[$a, $b] = [$b, $a]` swaps.
+lands where the outermost one does, so `[$a, $b] = [$b, $a]` swaps. The slot
+is an expression at the target's start, so a name, a property and an element
+(`@flow.place`) store it as they store any right side.
 
 ## Decision: a function-scoped variable is declared by its first write
 

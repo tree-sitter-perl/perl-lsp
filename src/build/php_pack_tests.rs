@@ -7250,6 +7250,24 @@ fn a_php_array_is_taken_apart_into_names() {
     }
 }
 
+/// A property, a static one and an element each take their slot too, and a
+/// key among them is read, not written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_array_is_taken_apart_into_places() {
+    let class = "class A {}\nclass B {}\n";
+    for (body, shown) in [
+        ("$z = []; [$z['a'], $z['b']['c']] = [new A, new B]; return $z['b']['c'];", "B"),
+        ("$o = new P; [$o->x, [$o->y, P::$s]] = [new A, [new B, new A]]; return $o->y;", "B|…"),
+        ("$o = new P; [$o->x, [$o->y, P::$s]] = [new A, [new B, new A]]; return P::$s;", "A|…"),
+        ("$o = new P; $o->x = new A; [$o->x => $v] = f(); return $o->x;", "A|…"),
+    ] {
+        let src = format!("<?php\n{class}class P {{ public $x; public $y; public static $s; }}\nfunction t() {{ {body} }}\n");
+        let fa = php(&src);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{body}");
+    }
+}
+
 /// The right side is read before any name is written.
 #[cfg(feature = "php")]
 #[test]
