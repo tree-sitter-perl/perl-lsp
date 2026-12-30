@@ -317,6 +317,9 @@ spelled! {
         /// A target that takes the value flowing into it apart (`[$a, $b] =
         /// f()`, `for k, v in pairs`).
         Unpack = "unpack",
+        /// An `Unpack` target whose places are keys of the value (php's `[$a,
+        /// $b] = $x` is `$x[0]` and `$x[1]`), not the values it gives in turn.
+        UnpackKeys = "unpack_keys",
         /// The `Unpack` target the match's own target is an element of,
         /// however wrapped: that target takes its slot of the value, and an
         /// `Unpack` one takes the slot apart in turn.

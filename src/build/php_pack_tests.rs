@@ -9402,3 +9402,33 @@ $it = $r->noted(load());
     let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
     assert_eq!(ws.held("Use.php"), ["Dog", "Dog", "Pup", "Dog", "Cat", "Dog|null", "Hopefully<Dog>", "Dog"]);
 }
+
+/// A target that takes an array apart by place reads the keys 0, 1, …,
+/// whatever order the array names them in.
+#[cfg(feature = "php")]
+#[test]
+fn a_place_of_a_list_target_is_a_number_key() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {
+  /** @return array{0: Dog, 1: array{0: Cat}} */
+  static function both() {}
+}
+[$a, [$b]] = Dog::both();
+$it = $a;
+$it = $b;
+[$a, $b] = [1 => new Cat, 0 => new Dog];
+$it = $a;
+$it = $b;
+[, $b] = [new Dog, new Cat];
+$it = $b;
+$all = [];
+foreach (names() as $n) {
+  [$a, $b] = Dog::both();
+  $all[] = $a;
+}
+$it = $all;
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("Dog.php"), ["Dog", "Cat", "Dog", "Cat", "Cat", "list<Dog>"]);
+}

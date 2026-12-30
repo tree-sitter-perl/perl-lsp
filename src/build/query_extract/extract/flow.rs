@@ -70,6 +70,8 @@ struct Unpacking {
     /// An element before the next one takes a run of values, so how far
     /// along the next one's stands is not known.
     past_rest: bool,
+    /// Its places are keys of the value (`@flow.unpack_keys`).
+    by_key: bool,
 }
 
 /// Where a target event's write lands, and whether it lands there as a
@@ -138,6 +140,7 @@ fn slot_of(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &E
     }
     let step = match taken.past_rest {
         true => ProjectionStep::Element,
+        false if taken.by_key => ProjectionStep::HashKey(taken.next.to_string()),
         false => ProjectionStep::ArrayIndex(i32::try_from(taken.next).ok()?),
     };
     Some(WitnessPayload::Projected { base: WitnessAttachment::Expr(holder.span()), step })
@@ -424,14 +427,14 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             }
             st.flow.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
         }
-        Capture::Flow(FlowCap::Unpack) => {
+        Capture::Flow(cap @ (FlowCap::Unpack | FlowCap::UnpackKeys)) => {
             // The target's own value is what flows into it, and each target
             // in it reads its slot of that.
             let lands = Some(written_at(ad, &f.unpacks, e)).filter(|w| w.1).map(|w| w.0);
             if let Some(payload) = inflow(ad, &f.unpacks, &mut out.witnesses, e) {
                 out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
             }
-            f.unpacks.insert(e.site, Unpacking { lands, next: 0, past_rest: false });
+            f.unpacks.insert(e.site, Unpacking { lands, next: 0, past_rest: false, by_key: cap == FlowCap::UnpackKeys });
         }
         // A place's slot is counted here, where the walk is; the write is
         // stated once every read it goes through is in (`finish`).

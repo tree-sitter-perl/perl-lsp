@@ -231,7 +231,9 @@ that throws, so an arm that is one gives nothing.
 wherever it comes from (`@flow.source`, `@flow.element`, …). Each target in
 it matches with it as `@flow.slots` and holds one slot of the value: by its
 place, which is how many `@flow.slot_next` separators stand before it, so a
-skipped position counts; by its key (`@flow.slot`, the key read
+skipped position counts; by that place as a key of the value, where the
+target is `@flow.unpack_keys` (php's `[$a, $b] = $x` reads `$x[0]` and
+`$x[1]`, whatever order `$x` was filled in); by its key (`@flow.slot`, the key read
 as a subscript's `@drill.*` is); or, for
 `*rest` (`@flow.slot_rest`), a list of any of the values. A target nested in
 another is `@flow.unpack` in turn and takes its slot apart. Every write in it

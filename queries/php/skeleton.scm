@@ -746,10 +746,10 @@
 ; A `list(...)` or `[...]` that is written takes its value apart: each
 ; element takes the slot its place or its key names, one nested in it takes
 ; its slot apart in turn, and all of them are written where the whole is.
-(assignment_expression left: (list_literal) @flow.unpack right: (_) @flow.source) @flow.assign
-(foreach_statement . (_) @flow.element . (list_literal) @flow.unpack @flow.assign)
-(foreach_statement . (_) @flow.element . (pair (_) . (list_literal) @flow.unpack .) @flow.assign)
-(list_literal (list_literal) @flow.unpack) @flow.slots
+(assignment_expression left: (list_literal) @flow.unpack_keys right: (_) @flow.source) @flow.assign
+(foreach_statement . (_) @flow.element . (list_literal) @flow.unpack_keys @flow.assign)
+(foreach_statement . (_) @flow.element . (pair (_) . (list_literal) @flow.unpack_keys .) @flow.assign)
+(list_literal (list_literal) @flow.unpack_keys) @flow.slots
 ((list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled) @flow.slots
  (#not-tagged? @def.assigned "slot_key"))
 (list_literal (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.slots
