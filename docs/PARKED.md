@@ -216,7 +216,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   for zero false positives.
 - **C/C++ narrowing-diagnostics facts** — D1/D2/D3/D4/D6 are Perl-only
   because their fact seams (`deref_receiver_sites`, `guard_sites`,
-  `arrow_deref_sites`) are minted only by `src/builder/narrowing.rs`, a
+  `arrow_deref_sites`) are minted only by `src/build/builder/narrowing.rs`, a
   child of the Perl-only tree-sitter consumer. cpp goes through
   `query_extract` and never runs `build()`. The cpp hover/goto **type**
   tier already narrows (`narrow_guard` refines inside `dynamic_cast` /
