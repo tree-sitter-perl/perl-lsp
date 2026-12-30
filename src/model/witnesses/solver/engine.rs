@@ -1744,8 +1744,11 @@ enum Walk {
 /// Hand `met` each name `t` holds, once, and those held by the equation of
 /// each it goes `Into`, read in place.
 fn walk_names(t: &InferredType, met: &mut dyn FnMut(u32) -> Walk) {
+    walk_names_from(t.passes_named(), met);
+}
+
+fn walk_names_from(mut stack: Vec<u32>, met: &mut dyn FnMut(u32) -> Walk) {
     let mut seen: HashSet<u32> = HashSet::default();
-    let mut stack = t.passes_named();
     while let Some(n) = stack.pop() {
         if !seen.insert(n) {
             continue;
@@ -2270,8 +2273,14 @@ pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> 
 /// The aux unknowns `t` reaches, through each aux's base and value, in the
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
+    aux_reached_from(std::iter::once(t))
+}
+
+/// `aux_reached` of any of `ts`, in one walk: terms of one system reach most
+/// of it each.
+pub fn aux_reached_from<'a>(ts: impl IntoIterator<Item = &'a InferredType>) -> Vec<u32> {
     let mut out: Vec<u32> = Vec::new();
-    walk_names(t, &mut |n| match is_unknown(n) {
+    walk_names_from(ts.into_iter().flat_map(InferredType::passes_named).collect(), &mut |n| match is_unknown(n) {
         true => {
             out.push(n);
             Walk::Into
@@ -2279,6 +2288,21 @@ pub fn aux_reached(t: &InferredType) -> Vec<u32> {
         false => Walk::Past,
     });
     out
+}
+
+/// Whether `t` reaches a name that is `one`, or an equation with a term that
+/// `holds`.
+pub fn reaches(t: &InferredType, one: &dyn Fn(u32) -> bool, holds: &dyn Fn(&InferredType) -> bool) -> bool {
+    let mut found = false;
+    walk_names(t, &mut |n| {
+        found = one(n) || with_aux(n, |a| aux_terms(a).into_iter().any(holds)) == Some(true) || DEFERRED.with(|d| d.borrow().get(&n).is_some_and(holds));
+        match (found, is_unknown(n)) {
+            (true, _) => Walk::Stop,
+            (false, true) => Walk::Into,
+            (false, false) => Walk::Past,
+        }
+    });
+    found
 }
 
 /// `aux_reached`, but for the unknowns of systems that stand.

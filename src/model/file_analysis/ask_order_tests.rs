@@ -902,6 +902,27 @@ fn an_answer_that_holds_itself_is_about_the_object_it_was_called_on() {
     assert_eq!(returned(src, "node"), "{ next: node(), tag: Numeric }");
 }
 
+/// `with` answers the box it was called on, whatever it was passed: a call
+/// still being worked out that can hold no box of `go`'s own is not waited
+/// for, so nothing is set aside for the solver.
+#[test]
+fn a_known_answer_waits_for_no_argument_that_cannot_be_its_object() {
+    let src = r#"package Box;
+sub with { my ($self, $x) = @_; $self->{v} = $x; return $self }
+package Walk;
+sub go {
+    my ($n, $box) = @_;
+    return 1 unless $n;
+    my $inner = go($n - 1, $box);
+    return unless $box->isa('Box');
+    return [$box->with($inner)];
+}
+"#;
+    let of = InferredType::ClassName(ObjectOf::or_below("Box"));
+    let (_, waited) = crate::util::ghost_stats::counted("solver.aux.settled", || reads_from_either_end(src, "$box->with($inner)", Some(of)));
+    assert_eq!(waited, 0, "answers set aside for what the call passes");
+}
+
 /// Each object an answer is settled on is put into what the answer holds, and
 /// an answer that holds itself meets its own members again: they are settled
 /// a bounded number of times, whatever was asked first. Math::BigInt's `new`,

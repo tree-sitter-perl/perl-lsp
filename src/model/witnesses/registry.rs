@@ -2534,6 +2534,9 @@ pub(super) struct QueryState {
     ends_path: super::QuerySet<(u32, super::BagId, WitnessAttachment)>,
     /// The frames on the path, by position: each one's serial.
     path_frames: Vec<u32>,
+    /// The classes whose own object a frame on the path runs on, each with
+    /// the outermost such frame's position (`may_name_invocant`).
+    path_selves: Vec<(u32, String)>,
     /// The serial the next path frame takes; never reused within a query.
     next_serial: u32,
     /// The open frames a cycle has closed at.
@@ -2969,7 +2972,15 @@ impl QueryState {
         path(self).insert(key.clone(), pos);
         self.push_effect(q);
         self.name_path_frame(pos);
+        if let Some(InferredType::FirstParam { package }) = q.and_then(|q| q.keyed().receiver.as_ref()) {
+            if !self.path_selves.iter().any(|(_, c)| c == package) {
+                self.path_selves.push((pos, package.clone()));
+            }
+        }
         let v = body(self, pos);
+        if self.path_selves.last().is_some_and(|(at, _)| *at == pos) {
+            self.path_selves.pop();
+        }
         let effect = self.pop_effect(q);
         path(self).remove(key);
         let (taint, cut) = self.leave_frame(pos, outer_low, truncations_before);
@@ -4179,6 +4190,19 @@ impl QueryState {
         (at < self.path_len && self.path_frames[at as usize] == serial).then_some(at)
     }
 
+    /// Whether `t` is an invocant of `class` or may come to hold one. A body
+    /// names no invocant but the object it runs on and those it was passed,
+    /// so a frame still open answers one of `class` only where a frame on the
+    /// path runs on it. What a round call is passed grows with each call that
+    /// comes back to it, so it may be anything.
+    fn may_name_invocant(&self, t: &InferredType, class: &str) -> bool {
+        use super::solver::engine as eng;
+        t.names_invocant_of(class)
+            || t.names_a_pass()
+                && (self.path_selves.iter().any(|(_, c)| c == class)
+                    || eng::reaches(t, &|n| eng::is_free(n) || self.rounds.0.iter().any(|r| r.names.contains(&n)), &|t| t.names_invocant_of(class)))
+    }
+
     /// The effect frame just pushed is the path frame at `pos`.
     fn name_path_frame(&mut self, pos: u32) {
         let serial = self.next_serial;
@@ -4403,6 +4427,7 @@ impl QueryState {
             cut_at: Default::default(),
             ends_path: Default::default(),
             path_frames: Vec::new(),
+            path_selves: Vec::new(),
             next_serial: 1,
             cut_frames: Default::default(),
             closed: Default::default(),
@@ -5038,11 +5063,22 @@ fn self_receiver(recv: Option<InferredType>, ctx: Option<&BagContext>) -> Option
 /// names its class all the same, and no later reader takes it for its own.
 /// Where the caller passed its own object of the receiver's very class, the
 /// answer may be either, so it stays that object, which may be of a child.
-fn settle_self(t: InferredType, receiver: &Option<InferredType>, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    match receiver {
-        Some(r) => settle_on(t, r, r, args, order),
-        None => t,
+/// Only a body asked `under` that symbol names its own object by it. One asked
+/// on an object of exactly a class names that object, so an invocant in its
+/// answer is one it was passed: the caller's, which stands.
+#[allow(clippy::too_many_arguments)]
+fn settle_self(state: &QueryState, t: InferredType, under: Option<&InferredType>, receiver: Option<&InferredType>, object: Option<&InferredType>, args: &[InferredType], order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    let (Some(InferredType::FirstParam { package: own }), Some(receiver)) = (under, receiver) else { return t };
+    if t.names_a_pass() {
+        return settle_on(t, receiver, object.unwrap_or(receiver), args, order);
     }
+    if !t.names_invocant_of(own) {
+        return t;
+    }
+    // The answer is known but for whose object it names, so it waits only for
+    // what may be the caller's own.
+    let args: Vec<InferredType> = args.iter().filter(|a| state.may_name_invocant(a, own)).cloned().collect();
+    settle_on(t, receiver, object.unwrap_or(receiver), &args, order)
 }
 
 /// `settle_self`, the invocant put back as `object`: the receiver, or a
@@ -6452,7 +6488,7 @@ impl ReducerRegistry {
                     let on = Some(on.receiver);
                     let sub_q = q.derive(next.attachment()).uncounted().with_receiver(self_receiver(on.clone(), q.context));
                     match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(t) if t.is_known() => Some(settle_self(t.clone(), &on, &[], class_order(q))),
+                        ReducedValue::Type(t) if t.is_known() => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
                         ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
                     }
                 })
@@ -8591,7 +8627,7 @@ impl ReducerRegistry {
                         ReducedValue::Type(t) => Some(match &dispatched {
                             // The call's arguments went down the edge with
                             // it, and count only where Self comes back.
-                            Some(recv) => settle_self(t.clone(), recv, q.args(), class_order(q)),
+                            Some(recv) => settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, q.args(), class_order(q)),
                             None => t.clone(),
                         }),
                         ReducedValue::Effects(_)
@@ -9959,7 +9995,7 @@ impl ReducerRegistry {
                 .handed(demand)
                 .with_receiver(self_receiver(on.clone(), q.context));
             let member = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(t.clone(), &on, &arg_types, class_order(q))),
+                ReducedValue::Type(t) => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &arg_types, class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             };
             if member.is_some() {
@@ -10233,10 +10269,7 @@ impl ReducerRegistry {
             let args = arg_types.clone().on(on, &this);
             let sub_q = q.calling(called, args, arity).handed(demand).with_receiver(this);
             match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(match on {
-                    Some(on) => settle_on(t.clone(), on, object.unwrap_or(on), &arg_types, class_order(q)),
-                    None => t.clone(),
-                }),
+                ReducedValue::Type(t) => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), object, &arg_types, class_order(q))),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             }
         });
@@ -10342,7 +10375,7 @@ impl ReducerRegistry {
             ReducedValue::Type(t) => Some(t.clone()),
             ReducedValue::Effects(_) | ReducedValue::None => None,
         };
-        found.map(|t| settle_self(t, &recv, &args, class_order(q)))
+        found.map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, &args, class_order(q)))
     }
 
     /// A free name this file does not declare — `name`, then `fallback`
@@ -12623,7 +12656,7 @@ impl ReducerRegistry {
                     ReducedValue::Type(t) => Some(t.clone()),
                     ReducedValue::Effects(_) | ReducedValue::None => None,
                 };
-                if returns { read.map(|t| settle_self(t, &recv, &ask.args, class_order(q))) } else { read }
+                if returns { read.map(|t| settle_self(state, t, rq.keyed().receiver.as_ref(), recv.as_ref(), None, &ask.args, class_order(q))) } else { read }
             }
         }
     }
@@ -12957,7 +12990,8 @@ impl ReducerRegistry {
                         Some((k, Some(v))) => {
                             closed.insert(k, v, class_order(q));
                             // A loop that waited for this answer may close now.
-                            let loops: super::QuerySet<u32> = of.iter().filter_map(|k| eng::asked_with(*k)).flatten().flat_map(|t| eng::aux_reached(&t)).collect();
+                            let asked_with: Vec<InferredType> = of.iter().filter_map(|k| eng::asked_with(*k)).flatten().collect();
+                            let loops: super::QuerySet<u32> = eng::aux_reached_from(&asked_with).into_iter().collect();
                             if !loops.contains(&k) {
                                 held = Some(loops);
                                 continue;
@@ -13264,7 +13298,7 @@ impl ReducerRegistry {
                                     .with_receiver(self_receiver(on.clone(), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &on, &[], class_order(q))),
+                                        ReducedValue::Type(u) => Some(settle_self(state, u.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
                                         ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
@@ -13297,7 +13331,7 @@ impl ReducerRegistry {
                                     .with_receiver(self_receiver(on.clone(), q.context));
                                 {
                                     match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(u.clone(), &on, &[], class_order(q))),
+                                        ReducedValue::Type(u) => Some(settle_self(state, u.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
                                         ReducedValue::Effects(_)
                                         | ReducedValue::None => None,
                                     }
