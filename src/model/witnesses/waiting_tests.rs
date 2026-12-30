@@ -108,3 +108,20 @@ fn a_child_that_writes_slots_it_does_not_name_opens_them() {
     let row = |class: &str| super::called_on_tests::asked(&idx, &format!("{class}->new(row => Cart->new)->{{row}}"));
     assert_eq!([row("Rest"), row("Reads"), row("Fills"), row("Drops")], ["Cart", "Cart", "Cart|…", "Cart|…"]);
 }
+
+/// A second file that goes on with the class runs on the object as well.
+#[test]
+fn a_class_gone_on_with_in_another_file_opens_the_slots_it_writes() {
+    for (body, row) in [
+        ("$s->{$_} = Hat->new for keys %$s; return", "Cart|…"),
+        ("delete $s->{row}; return", "Cart|…"),
+        ("return $s->{row}", "Cart"),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        let rest = format!("{THINGS}package Rest;\nsub new {{ my $c = shift; return bless {{ @_ }}, $c }}\n1;\n");
+        idx.insert_workspace_for_test("/w/Rest.pm".into(), super::called_on_tests::build("/w/Rest.pm", &rest));
+        let more = format!("package Rest;\nsub more {{ my ($s) = @_; {body} }}\n1;\n");
+        idx.insert_workspace_for_test("/w/More.pm".into(), super::called_on_tests::build("/w/More.pm", &more));
+        assert_eq!(super::called_on_tests::asked(&idx, "Rest->new(row => Cart->new)->{row}"), row, "{body}");
+    }
+}

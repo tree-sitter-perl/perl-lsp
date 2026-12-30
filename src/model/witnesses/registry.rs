@@ -636,6 +636,12 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
     }
 }
 
+/// What the class of `object` is declared a container of, if it is one.
+fn container_of<'c>(containers: &'c [crate::model::file_analysis::Container], object: &InferredType, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<&'c crate::model::file_analysis::Container> {
+    let above = order.ancestry(object.class_name()?);
+    containers.iter().find(|c| above.isa(&c.class))
+}
+
 /// `t` with each object its class alone, a container's with the slot that
 /// says what is in it (`BagContext::containers`).
 fn containers_told(t: InferredType, ctx: Option<&BagContext>) -> InferredType {
@@ -647,8 +653,7 @@ fn containers_told(t: InferredType, ctx: Option<&BagContext>) -> InferredType {
     }
     let contents = |object: &InferredType| {
         let InferredType::HashWithKeys { keys, rest: _, form } = object.inside()?.term() else { return None };
-        let above = order.ancestry(object.class_name()?);
-        let of = containers.iter().find(|c| above.isa(&c.class))?;
+        let of = container_of(containers, object, order)?;
         let held = keys.held(&of.holds)?.clone()?;
         Some(Held::new(InferredType::HashWithKeys { keys: SharedKeys::new(vec![(of.holds.clone(), Some(held))]), rest: None, form: *form }))
     };
@@ -8178,10 +8183,11 @@ impl ReducerRegistry {
     }
 
     /// The object of `class` a constructor made: it holds what was put in it,
-    /// less each slot the code of another of its classes replaces (a child's
-    /// method, or one the constructor's class inherits), which is the class's
-    /// affair again (`WitnessBag::replaced_later`, for the constructor's own
-    /// file), and opens each one an accessor of theirs sets (`settable_as`).
+    /// less each slot the code of a file of one of its classes replaces (a
+    /// child's method, one the constructor's class inherits, or one a second
+    /// file gives it), which is the class's affair again
+    /// (`WitnessBag::replaced_later`), and opens each one an accessor of
+    /// theirs sets (`settable_as`).
     fn object_made(&self, q: &ReducerQuery, class: InferredType, made: super::solver::engine::Made) -> InferredType {
         use crate::model::file_analysis::{Held, InferredType as T};
         let super::solver::engine::Made { home, space, inside, taken } = made;
@@ -8190,17 +8196,21 @@ impl ReducerRegistry {
         kept.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let keys = crate::model::file_analysis::SharedKeys::new(kept.clone());
         if let Some(idx) = ctx.index.answering() {
-            for c in classes_run_on(ctx, &class, &home).iter().skip(1) {
+            let contents = container_of(ctx.containers, &class, class_order(q)).map(|c| c.holds.as_str());
+            for c in classes_run_on(ctx, &class, &home).iter() {
                 for (file, names) in files_naming(idx, c, &keys) {
                     let touched = |name: Option<&str>| file.witnesses.touches(&file.scopes, name).any(|t| t.by.is_none());
                     let any = touched(None);
+                    // What a class is declared a container of is its own to
+                    // say: a write that names no slot takes none of it.
+                    let any = |name: &str| any && contents != Some(name);
                     kept.retain_mut(|(name, held)| {
                         if !names.contains(name) {
                             return true;
                         }
                         let slot = WitnessAttachment::holds_of(c.clone(), space, name.clone());
                         let value = held.as_ref().map(|t| t.open().into_owned());
-                        *held = value.and_then(|t| settable_as(any || file.witnesses.has_setter(&slot) || touched(Some(name)), t, class_order(q))).map(Held::new);
+                        *held = value.and_then(|t| settable_as(any(name) || file.witnesses.has_setter(&slot) || touched(Some(name)), t, class_order(q))).map(Held::new);
                         held.is_some() && !file.witnesses.replaced_later(&file.scopes, name)
                     });
                 }
@@ -12646,7 +12656,7 @@ impl ReducerRegistry {
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             rails: ctx.rails,
-            containers: &[],
+            containers: ctx.containers,
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
             equations: None,

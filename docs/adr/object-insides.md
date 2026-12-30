@@ -137,9 +137,15 @@ slot and store a value. Every other one leaves the slot open, as a setter does
 hash assigned, a loop that writes its own variable over `values %$s`, a write
 through a reference to the slot, and a slot handed to a sub that writes its
 arguments. One that names no slot opens them all. This holds in the
-constructor, in any code of its file, and in the files of the object's other
-classes, which say beside their bag whether they write such a slot
+constructor, in any code of its file, and in every other file of the object's
+classes (a second file of the constructor's own among them), which say beside their bag whether they write such a slot
 (`FileAnalysis::writes_unnamed_slots`).
+
+A container's one slot (`containers()`, `docs/adr/plugin-system.md`) is not
+opened by a write that names no slot in a file of the object's classes:
+what a class is a container of is declared, and the `$_[0]->{$name} = …` a
+resultset inherits from Class::Accessor::Grouped does not give it other rows.
+A write that names the slot still opens it.
 
 They are read off the writes to the place (`PlaceWrites`), the one list every
 write is on, and not off its spellings. A hash the file only fills (`my %h`)

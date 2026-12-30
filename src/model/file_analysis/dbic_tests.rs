@@ -119,6 +119,16 @@ fn a_source_is_named_by_its_last_name_or_its_class() {
 }
 
 #[test]
+fn a_write_that_names_no_slot_leaves_a_resultset_its_rows() {
+    // What Class::Accessor::Grouped's `set_simple` does, on a parent of every resultset.
+    let base = "package DBIx::Class;\nsub set_simple { my ($self, $name, $v) = @_; $self->{$name} = $v }\n1;\n";
+    let set = "package DBIx::Class::ResultSet;\nuse base 'DBIx::Class';\nsub search {}\n1;\n";
+    let idx = project(&[base, set, SCHEMA, ARTIST, CD, CD_SET]);
+    let code = format!("{CONNECT}my $a = $schema->resultset('Artist');\nmy $b = $a->first;\n");
+    assert_eq!(shown_in(&idx, &code, &["$a", "$b"]), [ARTISTS, ARTIST_ROW]);
+}
+
+#[test]
 fn a_name_no_source_has_is_unknown() {
     let body = "my $a = $schema->resultset('Nobody');\nmy $b = $schema->frobnicate('Artist');\n";
     assert_eq!(shown(body, &["$a", "$b"]), ["unknown", "unknown"]);
