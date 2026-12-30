@@ -295,14 +295,22 @@ pub(crate) fn captured_value<'a>(parent: Option<Node<'a>>, node: Node<'a>) -> No
 
 /// `child` of `parent`, or the one value a redundant paren around it holds:
 /// `($x)` is `$x`, `((A->new))` is `A->new`. A paren holding a list, or
-/// nothing, stays what it is. Every value read goes through here
-/// ([`NodeExt::field`], [`NodeExt::elements`]), so the grouping is invisible
-/// unless the paren is itself the syntax ([`group_is_syntax`]).
+/// nothing, stays what it is. A unary plus does nothing in Perl but say an
+/// expression starts here (`+{ a => 1 }`), so it is a grouping too. Every
+/// value read goes through here ([`NodeExt::field`], [`NodeExt::elements`]),
+/// so the grouping is invisible unless the paren is itself the syntax
+/// ([`group_is_syntax`]).
 fn grouped_value<'a>(parent: Node<'a>, field: Option<u16>, child: Node<'a>) -> Node<'a> {
-    if !child.is(Kind::ParenthesizedExpression) || !is_perl(child) || group_is_syntax(parent, field) {
+    if !matches!(child.kind_of(), Kind::ParenthesizedExpression | Kind::UnaryExpression) || !is_perl(child) {
         return child;
     }
     let mut value = child;
+    while let Some(operand) = plus_operand(value) {
+        value = operand;
+    }
+    if value.is(Kind::ParenthesizedExpression) && group_is_syntax(parent, field) {
+        return value;
+    }
     while let Some(one) = sole_value(value) {
         value = one;
     }
@@ -320,8 +328,18 @@ pub(crate) fn ungrouped(node: Node) -> Node {
     value
 }
 
-/// The one value a paren holds, when it holds exactly one and no list.
+/// What a unary plus stands before: `$x` of `+$x`.
+fn plus_operand(node: Node) -> Option<Node> {
+    let plus = node.is(Kind::UnaryExpression) && operator_token(node) == Some("+");
+    plus.then(|| node.field_raw(Field::Operand)).flatten()
+}
+
+/// The one value a paren holds, when it holds exactly one and no list, or
+/// the one a unary plus stands before.
 fn sole_value(paren: Node) -> Option<Node> {
+    if let Some(operand) = plus_operand(paren) {
+        return Some(operand);
+    }
     if !paren.is(Kind::ParenthesizedExpression) {
         return None;
     }
@@ -611,7 +629,7 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
-/// The operator a binary expression is written with (`x`, `..`, `or`).
+/// The operator a binary or unary expression is written with (`x`, `..`, `or`, `+`).
 fn operator_token(node: Node) -> Option<&'static str> {
     node.field(Field::Operator).map(|o| o.kind())
 }
@@ -879,20 +897,26 @@ pub(crate) fn is_empty_list(node: Node, src: &[u8]) -> bool {
     })
 }
 
-/// Peel transparent grouping wrappers — a `parenthesized_expression` or a
-/// single-element `list_expression` — down to the expression inside.
+/// Peel transparent grouping wrappers — a `parenthesized_expression`, a
+/// unary plus or a single-element `list_expression` — down to the expression inside.
 /// These are pure grouping in Perl (`($x)` IS `$x`), so descending changes
 /// no semantics; a call/deref/element-access does, and is left alone.
 /// Loops, so nested `(($x))` collapse.
 pub(crate) fn peel_groups(mut node: Node) -> Node {
-    while is_list_literal(node) {
+    loop {
+        if let Some(operand) = plus_operand(node) {
+            node = operand;
+            continue;
+        }
+        if !is_list_literal(node) {
+            return node;
+        }
         let mut named = node.elements();
         match (named.next(), named.next()) {
             (Some(inner), None) => node = inner,
-            _ => break, // empty, or a real multi-element list
+            _ => return node, // empty, or a real multi-element list
         }
     }
-    node
 }
 
 /// What a `refgen_expression` (`\X`) takes a reference to.
