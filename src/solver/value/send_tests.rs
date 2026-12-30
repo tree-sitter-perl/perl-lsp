@@ -172,7 +172,7 @@ fn a_print_cut_short_keeps_which_keys_may_be_missing() {
     let n = lowered(&mut vs, &[value])[0];
     for budget in 1..40 {
         vs.store.cfg.print_budget = budget;
-        let Some(Some(T::HashWithKeys { keys, .. })) = vs.store.read_back::<EngineKinds>(&[n], &[None], &[], None).pop() else { continue };
+        let Some(Some(T::HashWithKeys { keys, .. })) = vs.store.read_back::<EngineKinds>(&[n], &[], &crate::solver::value::named::Names::brought()).pop() else { continue };
         for (key, held) in keys.iter() {
             assert_eq!(held.as_ref().is_some_and(|h| h.is_hoped()), key == "may", "budget {budget}: {key} reads {held:?}");
         }
@@ -192,7 +192,7 @@ fn a_value_prints_whole_in_a_budget_of_its_own_size() {
         let mut vs = store(None);
         let n = lowered(&mut vs, &[value.clone()])[0];
         vs.store.cfg.print_budget = printed_size(&value);
-        assert_eq!(vs.store.read_back::<EngineKinds>(&[n], &[None], &[], None).pop(), Some(Some(value)));
+        assert_eq!(vs.store.read_back::<EngineKinds>(&[n], &[], &crate::solver::value::named::Names::brought()).pop(), Some(Some(value)));
         assert_eq!(vs.store.stats.print_cut, 0);
     }
 }

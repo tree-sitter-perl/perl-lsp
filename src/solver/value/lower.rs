@@ -145,8 +145,50 @@ impl<K: Kinds> KTerm<K> {
         });
     }
 
+    /// The recursions the term's closed parts hold, by their defs' digests.
+    pub(super) fn recursions(&self, into: &mut std::collections::BTreeSet<u64>) {
+        let into = std::cell::RefCell::new(into);
+        self.count(&|_| 0, &|t| {
+            t.any_node(&mut |n| {
+                if let Value::Rec(r) = n {
+                    into.borrow_mut().insert(r.defs().digest());
+                }
+                false
+            });
+            0
+        });
+    }
+
+    /// Each unknown whose value flows into this term's, and whether it lands
+    /// in a part of what the term builds. A guard's subject is only tested.
+    pub(super) fn flows(&self, inside: bool, into: &mut Vec<(u32, bool)>) {
+        with_stack_headroom(|| match self {
+            KTerm::Value(_) | KTerm::Const(_) => {}
+            KTerm::X(x) => into.push((*x, inside)),
+            KTerm::Read(b, _) | KTerm::When(_, _, b) => b.flows(inside, into),
+            KTerm::Join(ts) => ts.iter().for_each(|t| t.flows(inside, into)),
+            KTerm::Hash { keys, rest, .. } => {
+                keys.iter().for_each(|(_, t)| t.flows(true, into));
+                if let Some(r) = rest {
+                    r.0.flows(true, into);
+                    r.1.flows(true, into);
+                }
+            }
+            KTerm::Seq { slots, .. } => slots.iter().for_each(|t| t.flows(true, into)),
+            KTerm::Object(_, b) => b.flows(true, into),
+            KTerm::Extend(b, path, v) => {
+                b.flows(inside, into);
+                v.flows(inside || !path.is_empty(), into);
+            }
+            KTerm::Settled(b, _, v) => {
+                b.flows(inside, into);
+                v.flows(inside, into);
+            }
+        })
+    }
+
     fn count(&self, of: &dyn Fn(u32) -> u64, value: &dyn Fn(&Value<K>) -> u64) -> u64 {
-        match self {
+        with_stack_headroom(|| match self {
             KTerm::Value(t) => value(t),
             KTerm::Const(_) => 1,
             KTerm::X(x) => of(*x),
@@ -157,7 +199,7 @@ impl<K: Kinds> KTerm<K> {
             }
             KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
             KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
-        }
+        })
     }
 }
 
@@ -610,27 +652,12 @@ impl<K: Kinds> LowerMemo<K> {
 
     /// The values of `roots`, read back from the store the memo lowered
     /// into: every reader of a solve or a write reads here, so none can
-    /// leave out a name. A recursion an answer holds is named by the root it
-    /// is the value of (`root_names`), by the unknown a shape of it was
-    /// (`shapes`), or as the values lowered named it.
-    pub fn read_back(
-        &self,
-        store: &mut Store,
-        roots: &[N],
-        root_names: &dyn Fn(usize) -> Option<super::DefName<K>>,
-        shapes: &[(N, super::DefName<K>)],
-    ) -> Vec<Option<Value<K>>> {
-        let held: Vec<&(N, super::DefName<K>)> = shapes.iter().chain(self.names.iter()).collect();
-        let base = roots.len() as u32;
-        let tags: Vec<Option<u32>> = (0..base).map(Some).collect();
-        let cell_tags: Vec<(N, u32)> = held.iter().zip(base..).map(|((cell, _), i)| (*cell, i)).collect();
-        let name = |tags: &[u32]| {
-            super::DefName::agreed(tags.iter().filter_map(|&t| match t.checked_sub(base) {
-                None => root_names(t as usize),
-                Some(i) => held.get(i as usize).map(|(_, n)| n.clone()),
-            }))
-        };
-        store.read_back(roots, &tags, &cell_tags, Some(&name))
+    /// leave out a name. A recursion an answer holds is named by what built it
+    /// (`names`), by the unknown a shape of it was (`shapes`), or as the values
+    /// lowered named it.
+    pub fn read_back(&self, store: &mut Store, roots: &[N], names: &super::named::Names<K>, shapes: &[(N, super::DefName<K>)]) -> Vec<Option<Value<K>>> {
+        let held: Vec<(N, super::DefName<K>)> = shapes.iter().chain(self.names.iter()).cloned().collect();
+        store.read_back(roots, &held, names)
     }
 
     fn keep(&mut self, held: usize) {

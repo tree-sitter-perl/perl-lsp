@@ -2540,8 +2540,7 @@ pub(super) struct QueryState {
     beneath: Vec<Vec<std::sync::Arc<ReducedValue>>>,
     /// What each frame name a system solved is the value of, where known:
     /// a recursion the solver closes is named by it (`solve_frame`).
-    /// None where two things it is the value of have different names.
-    unknown_names: super::QueryMap<u32, Option<crate::model::file_analysis::DefName>>,
+    unknown_names: super::QueryMap<u32, crate::model::file_analysis::DefName>,
     /// Each shared container forced in this query and what it forced to
     /// (`force_all`), the input held so its address names it: a value two
     /// reads hand over (one callable's answer at two call sites) forces to
@@ -2724,25 +2723,25 @@ fn recursion_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::fi
     if let WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } = q.attachment {
         let mut subs = subs_named(bag, q.attachment);
         if let (Some(sub), None) = (subs.next(), subs.next()) {
-            return named_in(q, &WitnessAttachment::Symbol(sub));
+            return named_in(bag, q, &WitnessAttachment::Symbol(sub));
         }
         let declaring = q.context.and_then(|ctx| ctx.index.answering()).map(|idx| (idx, idx.declaring_files(owner, name)));
         if let Some((idx, [file])) = declaring.as_ref().map(|(idx, files)| (idx, files.as_slice())) {
             let declares = idx.symbols_present(file);
             let mut subs = declares.symbols().callables_in(name, Some(owner));
             if let (Some(sub), None) = (subs.next(), subs.next()) {
-                return WitnessAttachment::Symbol(sub.id).recursion_name(declares.symbols(), Some(&file.path));
+                return WitnessAttachment::Symbol(sub.id).recursion_name(None, declares.symbols(), Some(&file.path));
             }
         }
     }
-    named_in(q, q.attachment)
+    named_in(bag, q, q.attachment)
 }
 
 /// `WitnessAttachment::recursion_name` of `of`, in the file `q` is asked in.
-fn named_in(q: &ReducerQuery, of: &WitnessAttachment) -> Option<crate::model::file_analysis::DefName> {
+fn named_in(bag: &WitnessBag, q: &ReducerQuery, of: &WitnessAttachment) -> Option<crate::model::file_analysis::DefName> {
     match q.context {
-        Some(ctx) => of.recursion_name(ctx.symbols, ctx.file),
-        None => of.recursion_name(SymbolTable::empty(), None),
+        Some(ctx) => of.recursion_name(Some(bag), ctx.symbols, ctx.file),
+        None => of.recursion_name(None, SymbolTable::empty(), None),
     }
 }
 
@@ -2758,8 +2757,8 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
             WitnessPayload::Invoke { callee: Callee::Function { local: Some(sid), .. }, .. } => {
                 let callee = WitnessAttachment::Symbol(*sid);
                 match q.context {
-                    Some(ctx) => callee.recursion_name(ctx.symbols, ctx.file),
-                    None => callee.recursion_name(SymbolTable::empty(), None),
+                    Some(ctx) => callee.recursion_name(Some(bag), ctx.symbols, ctx.file),
+                    None => callee.recursion_name(None, SymbolTable::empty(), None),
                 }
             }
             WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. } | Callee::Bare { name, .. } | Callee::Method { name, .. }, .. } => {
@@ -2775,7 +2774,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
 fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
     use crate::model::file_analysis::{DefName, RecName};
     match &key.0 {
-        FanOut::Class(attachment) => attachment.recursion_name(SymbolTable::empty(), None),
+        FanOut::Class(attachment) => attachment.recursion_name(None, SymbolTable::empty(), None),
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
@@ -3379,25 +3378,31 @@ impl QueryState {
     }
 
     /// Unknown `u` is the value of what `n` names. One that is the value of
-    /// two things takes the name neither question's turn decides: none where
-    /// the texts differ, no site where only the declarations do.
+    /// several goes by the least, whichever is met first.
     fn name_unknown(&mut self, u: u32, n: crate::model::file_analysis::DefName) {
-        use std::collections::hash_map::Entry;
-        match self.unknown_names.entry(u) {
-            Entry::Vacant(e) => {
-                e.insert(Some(n));
-            }
-            Entry::Occupied(mut e) => {
-                let kept = e.get_mut();
-                *kept = kept.take().and_then(|k| crate::model::file_analysis::DefName::agreed([k, n]));
-            }
+        let least = self.unknown_names.entry(u).or_insert_with(|| n.clone());
+        if n < *least {
+            *least = n;
         }
     }
 
     /// What the unknown `u` is the value of, where one thing is known to be:
     /// a recursion closed on it is written by that.
     fn name_of(&self, u: u32) -> Option<crate::model::file_analysis::DefName> {
-        self.unknown_names.get(&u).cloned().flatten()
+        self.unknown_names.get(&u).cloned()
+    }
+
+    /// What the unknown `u` goes by in the names of what a system solves
+    /// (`GoesBy`).
+    fn goes_by(&self, u: u32) -> crate::model::file_analysis::GoesBy {
+        let mut called = crate::model::file_analysis::GoesBy::by(self.name_of(u));
+        for &id in self.holders.get(&u).into_iter().flatten() {
+            let Some(name) = &self.holder_names[id as usize] else { continue };
+            if let Some(ReducedValue::Type(t)) = self.holder_value(id).map(|v| &**v) {
+                called.on_the_way(u, t, name);
+            }
+        }
+        called.told()
     }
 
     fn holder_id(&mut self, h: Holder, name: impl FnOnce() -> Option<crate::model::file_analysis::DefName>) -> u32 {
@@ -3544,7 +3549,7 @@ impl QueryState {
             None if q.context.is_some_and(|c| c.index.holds_exits()) && eng::left_to_its_reader(name, t) => {
                 return Ok(set_aside(name, t, None));
             }
-            None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.name_of(k)) {
+            None => match eng::solve_frame(name, t, super::reducers::class_order(q), untyped, &|k| self.goes_by(k)) {
                 // Which right sides an earlier question typed is the order
                 // the questions came in: each one the solve looks into is
                 // typed, and the system solved again.
@@ -4150,7 +4155,7 @@ impl QueryState {
         use super::solver::engine as eng;
         if let Some((k, body, inside)) = eng::set_aside_closed() {
             left.push(CloseStep::SetAside);
-            let names = |n: u32| self.name_of(n);
+            let names = |n: u32| self.goes_by(n);
             let mut system = inside.clone();
             if body.is_some() {
                 system.insert(0, k);
@@ -4164,7 +4169,7 @@ impl QueryState {
                     let mu_of = |n: u32, v: &InferredType| !eng::is_aux(n) && !v.passes_named().is_empty() && v.passes_named().iter().all(|p| *p == n);
                     let is_mu: Vec<bool> = values.iter().map(|(n, v)| v.as_ref().is_some_and(|v| mu_of(*n, v))).collect();
                     for ((n, v), _) in values.iter_mut().zip(&is_mu).filter(|(_, mu)| **mu) {
-                        let naming = crate::model::file_analysis::Naming { answer: names(*n), holders: Vec::new() };
+                        let naming = crate::model::file_analysis::Naming { answer: self.name_of(*n), holders: Vec::new() };
                         if let Some(mu) = crate::model::file_analysis::close_pass(*n, v.as_ref(), &[], &naming, closing.order).value {
                             *v = Some(mu);
                         }
@@ -13091,7 +13096,7 @@ impl ReducerRegistry {
                 if state.fill_sends(self, bag, inst, &mut term, q).is_err() || eng::holds_frame_open_above(inst, &term) || eng::holds_a_question(&term) {
                     continue;
                 }
-                match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|k| state.name_of(k)) {
+                match eng::solve_frame(inst, &term, class_order(q), eng::Untyped::Anything, &|k| state.goes_by(k)) {
                     Ok((_, solved)) if !solved.is_empty() => return solved.into_iter().map(|(k, v)| (k, v.unwrap_or_else(least))).collect(),
                     Ok(_) | Err(_) => {}
                 }
@@ -13291,7 +13296,7 @@ impl ReducerRegistry {
                         // times: what they leave is the solver's to say, and
                         // with every value in hand they are a system alone.
                         eng::AuxOp::Relay { writes } if writes.iter().filter_map(|(_, v)| v.as_ref()).all(|v| v.passes_named().is_empty()) => {
-                            match eng::solve_frame(state.name_pass(), &InferredType::pending(k), class_order(q), eng::Untyped::Anything, &|k| state.name_of(k)) {
+                            match eng::solve_frame(state.name_pass(), &InferredType::pending(k), class_order(q), eng::Untyped::Anything, &|k| state.goes_by(k)) {
                                 Ok((laid, _)) => laid.unwrap_or_else(least),
                                 Err(_) => continue,
                             }
@@ -13426,7 +13431,7 @@ impl ReducerRegistry {
                 crate::util::ghost_stats::count("stored.answer_held_open");
                 return Ok(Some(t));
             }
-            let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|k| state.name_of(k)).map_err(|e| match e {
+            let (_, auxes) = eng::solve_frame(inst, &t, super::reducers::class_order(q), eng::Untyped::Anything, &|k| state.goes_by(k)).map_err(|e| match e {
                 eng::Unspelled::Foreign(_) => "solve_foreign",
                 eng::Unspelled::Refused(_) => "solve_refused",
                 eng::Unspelled::Lazy(_) | eng::Unspelled::Spent => "solve_spent",

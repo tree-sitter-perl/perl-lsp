@@ -694,7 +694,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/mod.rs", 4, "the `KTerm`, `Keyer` and `Lower` aliases and plugin loader config ((c) packs and the plugin API's declarations)"),
         ("model/file_analysis/queries.rs", 20, "(a) receivers and dispatch: the query front doors shape their answers"),
         ("model/file_analysis/top.rs", 4, "(a) receivers and dispatch: `Top` holds an answer and passes its questions on"),
-        ("model/file_analysis/recursion.rs", 5, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
+        ("model/file_analysis/recursion.rs", 6, "the engine's aliases for the solver's recursion types: go with the alias at layer 6"),
         ("model/file_analysis/solver_rules.rs", 24, "what the solver asks the engine about a value it holds whole (`EngineRules`); +1 `ref_tag`: what `ref` gives of a value no code can have blessed; `text_of` reads the exact string a list names a key by"),
         ("model/surface.rs", 9, "the stored form: layer 6"),
         ("model/file_analysis/edge_systems.rs", 2, "the stored form: layer 6 (a place is passed: which type is no matter)"),

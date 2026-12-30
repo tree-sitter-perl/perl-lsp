@@ -49,6 +49,61 @@ fn returned(src: &str, f: &str) -> String {
     fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map_or("nothing".into(), |t| fa.render_type(&t))
 }
 
+/// Asserts what sub `f` returns, as a hover spells it, in a pass over the
+/// file's questions, asked first to last and last to first.
+fn returned_from_either_end(src: &str, f: &str, text: &str) {
+    let fa = analyze(src);
+    let sid = fa.symbols().iter().find(|s| s.name == f && s.kind == SymKind::Sub).expect("a sub of the name").id;
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Symbol(sid));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("`{f}` is asked"));
+        let t: InferredType = serde_json::from_value(read[1]["type"].clone()).expect("a type");
+        assert_eq!(fa.render_type(&t), text, "`{f}`, asked last first: {reverse}");
+    }
+}
+
+/// Two subs that return one shape, neither calling the other, each name their
+/// own, whichever was asked first.
+#[test]
+fn two_subs_of_one_shape_go_by_their_own_names() {
+    let src = "sub alpha { my $n = shift; return $n ? [ alpha($n - 1) ] : 'x' }
+sub beta { my $n = shift; return $n ? [ beta($n - 1) ] : 'x' }
+1;
+";
+    returned_from_either_end(src, "alpha", "Sequence<alpha()>|'x'");
+    returned_from_either_end(src, "beta", "Sequence<beta()>|'x'");
+}
+
+/// Of two subs that build one type between them only the one asked first is
+/// an unknown of the solve, and both are in the running to name it.
+#[test]
+fn a_type_two_subs_build_goes_by_one_name() {
+    let src = "sub outer { my $l = inner(); my $r = { left => $l, val => 1 }; return $r }
+sub inner { my $k = outer(); my $q = [$k, 'x']; return $q }
+1;
+";
+    returned_from_either_end(src, "outer", "{ left: Sequence<{ left?: …, val?: Numeric|…, … }|…, 'x'|…, unknown…>, val: Numeric }");
+    returned_from_either_end(src, "inner", "Sequence<{ left?: Sequence<{ left?: inner(), val?: Numeric|…, … }|…, 'x'|…, unknown…>|…, val?: Numeric|…, … }, 'x'>");
+}
+
+/// `my ($kid, $node)` says nothing of which is first: the type goes by the
+/// one filled first.
+#[test]
+fn a_type_goes_by_the_variable_filled_first() {
+    let src = "sub f {
+    my ($kid, $node);
+    while (@_) {
+        $node = [$kid, $node];
+        $kid = [$node];
+    }
+    return $kid;
+}
+1;
+";
+    returned_from_either_end(src, "f", "Maybe<Sequence<Sequence<Sequence<μT1. Sequence<$node, T1, unknown…>|…, unknown…>|…, T1, unknown…>>>");
+}
+
 /// A right side nothing has typed yet counts toward no width. What it turns
 /// out to be does, once the join around it is taken with the answer.
 #[test]
@@ -112,8 +167,8 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
     assert_eq!(returned(src, "f"), "'x'|…");
 }
 
-/// A recursion goes by the name of the variable it is the value of, and
-/// keeps it where the answer holds a copy of that value. From Net::Ping.
+/// A recursion goes by the sub that returns it, and keeps the name where the
+/// answer holds a copy of that value. From Net::Ping.
 #[test]
 fn a_recursion_keeps_its_name_in_a_copy() {
     let src = r#"sub new {
@@ -133,7 +188,7 @@ sub _resolv {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: $name, … }|…, … }");
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: _resolv(), … }|…, … }");
     assert_eq!(returned(src, "_resolv"), "{ host?: String|…, … }");
 }
 
@@ -715,7 +770,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
 /// A hash stored in one slot of itself, whose other keys nobody names: the
 /// slot is typed inside the recursion the hash is, which joins no arm that
 /// refers back to it. A slot that may be missing over a value that may be is
-/// one that may be missing, so the slot is what `f` returns.
+/// one that may be missing, and the hash goes by `f`, which returns it.
 #[test]
 fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
     let src = "sub f {
@@ -783,7 +838,7 @@ sub g {
 }
 1;
 ";
-    assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
+    assert_eq!(returned(src, "g"), "Hopefully<Sequence<Maybe<{ m: { k: Numeric } }|Sequence<f()>>>>");
 }
 
 /// A builtin that hands its operand back hands on the reference stored

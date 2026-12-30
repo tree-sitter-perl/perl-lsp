@@ -12,7 +12,7 @@ use super::reach::Reach;
 use crate::model::witnesses::Lands;
 use crate::solver::solve::Refusal;
 use crate::solver::graph::N;
-use crate::model::file_analysis::{DefName, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
+use crate::model::file_analysis::{DefName, GoesBy, InferredType, KTerm, Keyer, Lower, TypeOrder, Unlowered};
 use crate::solver::{HashMap, HashSet};
 
 /// Why a system could not be spelled as the solver's terms.
@@ -730,7 +730,7 @@ thread_local! {
 }
 
 /// The equation of `k` changes, or goes: what it and its holders wait on may
-/// be another name now. Called by the tables' own writes, so no writer has
+/// be another name now. GoesBy by the tables' own writes, so no writer has
 /// to remember it.
 fn retest(k: u32) {
     note_written(k);
@@ -752,7 +752,7 @@ struct Written {
     followers: usize,
 }
 
-/// The equation of `k` is written, or goes. Called by the tables' own writes,
+/// The equation of `k` is written, or goes. GoesBy by the tables' own writes,
 /// so no writer has to remember it.
 fn note_written(k: u32) {
     WRITTEN.with(|w| {
@@ -764,7 +764,7 @@ fn note_written(k: u32) {
 }
 
 /// An equation that held `held` holds `now` instead: what a row being read
-/// held through it may be held by no row now. Called where the tables write,
+/// held through it may be held by no row now. GoesBy where the tables write,
 /// so no writer has to remember it.
 fn let_go(held: Vec<u32>, now: Option<&Vec<u32>>) {
     READING.with(|r| {
@@ -784,7 +784,7 @@ struct ClosedNames {
     late: std::collections::BTreeSet<u32>,
 }
 
-/// An equation naming `names` is written. Called by the tables' own writes,
+/// An equation naming `names` is written. GoesBy by the tables' own writes,
 /// so no writer has to remember it.
 fn note_closed(names: &[u32]) {
     CLOSED.with(|c| {
@@ -2522,7 +2522,7 @@ fn unsettled_reached(t: &InferredType) -> Vec<u32> {
 /// when the body or an aux it reaches holds a frame still open above.
 /// `names`: what each frame of the system is the value of, where the
 /// engine knows (a recursion the solve closes is named by it).
-pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
+pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> GoesBy) -> Result<(Option<InferredType>, Vec<(u32, Option<InferredType>)>), Unspelled> {
     let mut out = solve_with(Some((name, body)), &system(name, body), order, untyped, names)?;
     let (_, frame) = out.remove(0);
     Ok((frame, out))
@@ -2530,7 +2530,7 @@ pub fn solve_frame(name: u32, body: &InferredType, order: &dyn TypeOrder, untype
 
 /// Solve the unknowns `inside` as one system, with the frame `closing` first
 /// where they read it.
-fn solve_with(closing: Option<(u32, &InferredType)>, inside: &[u32], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+fn solve_with(closing: Option<(u32, &InferredType)>, inside: &[u32], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> GoesBy) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs: Vec<Equation> = closing.iter().map(|(name, body)| Equation { name: *name, term: EqTerm::Body(body) }).collect();
@@ -2744,7 +2744,7 @@ impl OpenSolve {
             return Err(Unspelled::Lazy(seen));
         }
         store.print_within(crate::solver::graph::print_room(self.printed.0.min(self.printed.1.max(WRITE_SIZE_BOUND as u64)) as usize, self.runs_list_op));
-        let values = store.read_back(&roots, &[], &[], None);
+        let values = self.lowered.read_back(store, &roots, &crate::solver::value::named::Names::brought(), &[]);
         spent(store)?;
         Ok(ReadOpen::Values(wanted.into_iter().zip(values).collect()))
     }
@@ -3574,7 +3574,7 @@ pub fn sends_filled(inside: &[u32]) -> bool {
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
 /// equations name nothing outside them: each one's least value.
-pub fn solve_set_aside(inside: &[u32], order: &dyn TypeOrder, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+pub fn solve_set_aside(inside: &[u32], order: &dyn TypeOrder, names: &dyn Fn(u32) -> GoesBy) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let auxes: Vec<(u32, Aux)> = AUX.with(|a| inside.iter().filter_map(|k| a.borrow().get(k).map(|x| (*k, x.clone()))).collect());
     let frames: Vec<(u32, InferredType)> = DEFERRED.with(|d| inside.iter().filter_map(|k| d.borrow().get(k).map(|b| (*k, b.clone()))).collect());
     let mut eqs: Vec<Equation> = frames.iter().map(|(k, b)| Equation { name: *k, term: EqTerm::Body(b) }).collect();
@@ -3802,7 +3802,7 @@ pub struct SysKey {
 /// (`KTerm::recursion_names`).
 #[derive(PartialEq, Eq)]
 struct NamedBy {
-    asked: Vec<Option<DefName>>,
+    asked: Vec<GoesBy>,
     held: std::collections::BTreeSet<(u64, u32, DefName)>,
 }
 
@@ -4132,7 +4132,7 @@ impl SysKey {
     }
 
     /// The names this system's answers are written by, `asked` the asker's.
-    fn named_by(&self, asked: Vec<Option<DefName>>) -> NamedBy {
+    fn named_by(&self, asked: Vec<GoesBy>) -> NamedBy {
         let mut held = Default::default();
         self.eqs.iter().for_each(|(t, _)| t.recursion_names(&mut held));
         NamedBy { asked, held }
@@ -4163,7 +4163,7 @@ impl SysKey {
     /// charged to the asker's query (`Store::charge`).
     /// `names`: what each unknown asked for is the value of (`names_of`),
     /// asked only where an answer holds a recursion.
-    fn run(&self, untyped: Untyped, names: &dyn Fn() -> Vec<Option<DefName>>) -> Result<Solved, Refusal> {
+    fn run(&self, untyped: Untyped, names: &dyn Fn() -> Vec<GoesBy>) -> Result<Solved, Refusal> {
         use crate::solver::solve::{solve_system, Solver, System};
         // An answer may be as large as what the equations hold, and a print
         // past that is only its shared parts unfolding: as every seam that
@@ -4204,8 +4204,10 @@ impl SysKey {
         let roots: Vec<N> = sys.unknowns[..self.asked].iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)).collect();
         let shapes: Vec<(N, DefName)> = self.shapes.iter().filter_map(|(x, n)| Some((*sol.get(x)?, n.clone()))).collect();
         let named_by = std::cell::OnceCell::new();
-        let name_of = |i: usize| named_by.get_or_init(|| self.named_by(names())).asked.get(i).cloned().flatten();
-        let values = lowered.read_back(&mut store, &roots, &name_of, &shapes);
+        let asked = || named_by.get_or_init(|| self.named_by(names())).asked.clone();
+        let each = |f: &mut dyn FnMut(Option<&KTerm>)| self.eqs.iter().for_each(|(t, _)| f(Some(t)));
+        let read_by = crate::solver::value::named::Names::of_system(&each, self.asked, &self.shapes, &asked);
+        let values = lowered.read_back(&mut store, &roots, &read_by, &shapes);
         // printing settles what the solve made, which the budget may stop
         if store.spent() {
             return Err(Refusal::Spent);
@@ -4399,33 +4401,31 @@ const WRITE_SIZE_BOUND: usize = 1 << 14;
 /// types. `None` for a frame is the bottom (no value: the frame never ends).
 #[cfg(test)]
 pub fn solve_frames(eqs: &[Equation<'_>], order: &dyn TypeOrder) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
-    solve_frames_named(eqs, order, Untyped::Anything, &|_| None)
+    solve_frames_named(eqs, order, Untyped::Anything, &|_| GoesBy::by(None))
 }
 
 /// What names unknown `name`: its own name, or, for a write on a value held
 /// by name, the name of that value (`$n` after `$n->{tail} = $n` is `$n`).
-fn unknown_name(name: u32, names: &dyn Fn(u32) -> Option<DefName>) -> Option<DefName> {
+fn goes_by(name: u32, names: &dyn Fn(u32) -> GoesBy) -> GoesBy {
+    let mut called = names(name);
     let mut at = name;
     // A chain of writes on one value; bounded, as every aux was minted on
     // an older name.
     for _ in 0..64 {
-        if let Some(n) = names(at) {
-            return Some(n);
-        }
         match aux_of(at) {
-            Some(Aux { base: InferredType::Pending { pass }, op: AuxOp::Extend { .. } }) => at = pass,
-            _ => return None,
+            Some(Aux { base: InferredType::Pending { pass }, op: AuxOp::Extend { .. } }) if called.name.is_none() => at = pass,
+            _ => break,
         }
+        called.name = names(at).name;
     }
-    None
+    called
 }
 
-/// What each of `eqs` is the value of, by its position.
-fn names_of(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> Option<DefName>) -> Vec<Option<DefName>> {
-    eqs.iter().map(|e| unknown_name(e.name, names)).collect()
+fn names_of(eqs: &[Equation<'_>], names: &dyn Fn(u32) -> GoesBy) -> Vec<GoesBy> {
+    eqs.iter().map(|e| goes_by(e.name, names)).collect()
 }
 
-pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> Option<DefName>) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
+pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: Untyped, names: &dyn Fn(u32) -> GoesBy) -> Result<Vec<(u32, Option<InferredType>)>, Unspelled> {
     let key = crate::util::ghost_stats::timed("solver.key", || SysKey::of(eqs, lang_rules(order)))?;
     if crate::util::ghost_stats::enabled() {
         // the same system solved again (a memo the queries miss)
@@ -4495,7 +4495,7 @@ mod solve_memo {
     /// The answers of `k`, solved where none are held. `names` is what the
     /// asker names each unknown: answers that hold a recursion are held for
     /// askers who name it alike, and hold recursions named alike.
-    pub(super) fn solved(k: &SysKey, names: &dyn Fn() -> Vec<Option<DefName>>, solve: impl FnOnce(&dyn Fn() -> Vec<Option<DefName>>) -> Result<Solved, Unspelled>) -> Result<Every, Unspelled> {
+    pub(super) fn solved(k: &SysKey, names: &dyn Fn() -> Vec<GoesBy>, solve: impl FnOnce(&dyn Fn() -> Vec<GoesBy>) -> Result<Solved, Unspelled>) -> Result<Every, Unspelled> {
         let Some(m) = memo().filter(|_| k.asked >= MIN_EQUATIONS && !k.holds_lazy()) else { return solve(names).map(Arc::new) };
         let held = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(k).cloned();
         let hit = held.filter(|(e, _)| e.named_by.as_ref().is_none_or(|by| *by == k.named_by(names())));
@@ -5083,7 +5083,7 @@ mod tests {
         let number = InferredType::Numeric;
         let eqs: Vec<Equation> = (1..=20).map(|name| Equation { name, term: EqTerm::Body(if name == 1 { &node } else { &number }) }).collect();
         let named_for = |variable: &str| {
-            let names = |x: u32| (x == 1).then(|| DefName::new(RecName::Variable(variable.into()), None));
+            let names = |x: u32| GoesBy::by((x == 1).then(|| DefName::new(RecName::Variable(variable.into()), None)));
             let out = solve_frames_named(&eqs, &crate::model::file_analysis::Unordered, Untyped::Anything, &names).expect("spelled");
             serde_json::to_string(&out[0].1).unwrap()
         };
@@ -5112,6 +5112,67 @@ mod tests {
                 assert!(told.contains(&format!(r#"{{"Variable":"{variable}"}}"#)), "holding {holds}: {told}");
             }
         }
+    }
+
+    /// What reads a recursion never names it: `$was` takes `$tree`'s value on
+    /// each pass of a loop that keeps its own, and both answers go by `$tree`
+    /// as they do where `$tree` was closed before `$was` was asked.
+    #[test]
+    fn a_reader_of_a_recursion_does_not_name_it() {
+        use crate::model::file_analysis::RecName;
+        let _query = crate::util::query_budget::enter();
+        let tree = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [hold(1)] } } }));
+        let was = ty(json!({ "Union": [hold(1), hold(2)] }));
+        let eqs = [Equation { name: 1, term: EqTerm::Body(&tree) }, Equation { name: 2, term: EqTerm::Body(&was) }];
+        let names = |x: u32| GoesBy::by(Some(DefName::new(RecName::Variable(if x == 1 { "$tree" } else { "$was" }.into()), None)));
+        let out = solve_frames_named(&eqs, &crate::model::file_analysis::Unordered, Untyped::Anything, &names).expect("spelled");
+        for (name, answer) in &out {
+            let told = serde_json::to_string(answer).unwrap();
+            assert!(told.contains(r#"{"Variable":"$tree"}"#), "{name}: {told}");
+        }
+    }
+
+    /// `$tree = [ $x ? 'leaf' : $tree ]`: the shape that comes round is what
+    /// the list holds, a string or such a list, and no unknown is just that.
+    /// It goes by `$tree`, which builds it, and not by `@stack`, a list of
+    /// another form the same cycle runs through.
+    #[test]
+    fn a_shape_no_unknown_is_goes_by_what_builds_it() {
+        use crate::model::file_analysis::RecName;
+        let _query = crate::util::query_budget::enter();
+        let list = |form: u32, slot: serde_json::Value| ty(json!({ "Sequence": { "form": form, "rest": null, "slots": { "Def": [slot] } } }));
+        let (tree, stack) = (list(0, json!({ "Union": ["String", hold(1), hold(2)] })), list(1, hold(1)));
+        let eqs = [Equation { name: 1, term: EqTerm::Body(&tree) }, Equation { name: 2, term: EqTerm::Body(&stack) }];
+        let names = |x: u32| GoesBy::by(Some(DefName::new(RecName::Variable(if x == 1 { "$tree" } else { "@stack" }.into()), None)));
+        let out = solve_frames_named(&eqs, &crate::model::file_analysis::Unordered, Untyped::Anything, &names).expect("spelled");
+        let told = serde_json::to_string(&out[0].1).unwrap();
+        assert!(told.contains(r#"{"Variable":"$tree"}"#), "{told}");
+        assert!(!told.contains("@stack"), "{told}");
+    }
+
+    /// `while ($node = shift @stack) { $is = $node->[$i]; $node->[$i] = $is }`:
+    /// both build the list they pass on, and it goes by `$node`, which is
+    /// filled first, however many unknowns are `$is`.
+    #[test]
+    fn a_recursion_goes_by_the_variable_filled_first() {
+        use crate::model::file_analysis::RecName;
+        let _query = crate::util::query_budget::enter();
+        let list = |slot: serde_json::Value| ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [slot] } } }));
+        let (node, is) = (list(json!({ "Union": ["String", hold(3)] })), ty(json!({ "Union": [hold(1), hold(2)] })));
+        let eqs = [
+            Equation { name: 1, term: EqTerm::Body(&node) },
+            Equation { name: 2, term: EqTerm::Body(&is) },
+            Equation { name: 3, term: EqTerm::Body(&is) },
+        ];
+        let filled = |row| Some(crate::model::file_analysis::Span { start: tree_sitter::Point::new(row, 0), end: tree_sitter::Point::new(row, 1) });
+        let names = |x: u32| {
+            let (name, row) = if x == 1 { ("$node", 1) } else { ("$is", 2) };
+            GoesBy::by(Some(DefName { filled: filled(row), ..DefName::new(RecName::Variable(name.into()), None) }))
+        };
+        let out = solve_frames_named(&eqs, &crate::model::file_analysis::Unordered, Untyped::Anything, &names).expect("spelled");
+        let told = serde_json::to_string(&out[0].1).unwrap();
+        assert!(told.contains(r#"{"Variable":"$node"}"#), "{told}");
+        assert!(!told.contains("$is"), "{told}");
     }
 
     /// The room an answer has goes by what the system says, written out: a
