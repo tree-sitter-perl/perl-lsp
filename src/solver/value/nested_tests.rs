@@ -118,3 +118,21 @@ fn a_hash_that_holds_itself_under_many_keys_is_told_once() {
     });
     assert_eq!(system.expect("too deep").len(), 4 + 64);
 }
+
+/// An object takes the whole depth: what it holds is told by its places
+/// where a hash there is told whole.
+#[test]
+fn what_an_object_holds_is_past_the_depth() {
+    let object = |inside: T| T::object_with(T::ClassName("A".into()), Held::new(inside));
+    let deep = |t: &T| {
+        let mut next = 0;
+        folded(t, 3, &Unordered, &mut || {
+            next += 1;
+            next
+        })
+        .is_some()
+    };
+    let twice = |wrap: &dyn Fn(T) -> T| wrap(wrap(hash(&[("x", T::String)])));
+    assert!(!deep(&twice(&|t| hash(&[("k", t)]))));
+    assert!(deep(&twice(&|t| object(hash(&[("k", t)])))));
+}

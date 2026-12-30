@@ -433,6 +433,8 @@ struct AuxTable {
 #[derive(Default)]
 struct DeferredTable {
     map: HashMap<u32, InferredType>,
+    /// The frames whose body only takes more in (`widen_frame`).
+    widened: HashSet<u32>,
     /// The frame beneath which this one was asked (`waits_for`), and those
     /// asked beneath each.
     waits: HashMap<u32, u32>,
@@ -519,6 +521,11 @@ impl DeferredTable {
     }
 
     fn insert(&mut self, k: u32, body: InferredType) {
+        self.widened.remove(&k);
+        self.put(k, body);
+    }
+
+    fn put(&mut self, k: u32, body: InferredType) {
         let held = self.unindex(k);
         self.map.insert(k, body);
         self.index(k);
@@ -529,6 +536,7 @@ impl DeferredTable {
     fn keep(&mut self, kept: impl Fn(&u32) -> bool) {
         self.map.retain(|k, _| kept(k) || { note_written(*k); false });
         self.names.retain(|k, _| kept(k));
+        self.widened.retain(|k| kept(k));
         self.held_by.clear();
         self.waits.clear();
         self.waited.clear();
@@ -1622,6 +1630,17 @@ pub fn defer_frame(name: u32, body: InferredType) {
     DEFERRED.with(|d| d.borrow_mut().insert(name, body));
 }
 
+/// Give the frame `name`, set aside, the wider `body`: it holds all the one
+/// before does, however it spells that. A system the one before was brought
+/// to is solved on from there (`OpenSolve`).
+pub fn widen_frame(name: u32, body: InferredType) {
+    DEFERRED.with(|d| {
+        let mut d = d.borrow_mut();
+        d.put(name, body);
+        d.widened.insert(name);
+    });
+}
+
 /// `name`, set aside, was asked beneath the frame `frame` and may name
 /// nothing of it. A frame between the two that reads it solves it; until
 /// that one closes, no close of something else does, with calls in it
@@ -2384,37 +2403,82 @@ pub struct OpenSolve {
 
 #[derive(PartialEq)]
 enum Stands {
-    Body(InferredType),
+    /// The body of a frame, and whether it only takes more in.
+    Body(InferredType, bool),
     Aux(Aux),
 }
 
 impl Stands {
     /// The equation of the unknown `n` as it stands; `None` where it closed.
     fn of(n: u32) -> Option<Stands> {
-        aux_of(n).map(Stands::Aux).or_else(|| deferred_body(n).map(Stands::Body))
+        aux_of(n).map(Stands::Aux).or_else(|| DEFERRED.with(|d| {
+            let d = d.borrow();
+            d.get(&n).map(|b| Stands::Body(b.clone(), d.widened.contains(&n)))
+        }))
     }
 
     fn term(&self) -> EqTerm<'_> {
         match self {
-            Stands::Body(t) => EqTerm::Body(t),
+            Stands::Body(t, _) => EqTerm::Body(t),
             Stands::Aux(a) => EqTerm::Aux(a),
         }
     }
 
-    /// The cases `now` has that this did not, where that is all they differ
-    /// in; `None` where `now` is another equation.
-    fn gained(&self, now: &Stands) -> Option<Cases> {
-        if self == now {
-            return Some(Cases::new());
+    /// What `now` has that this did not, where that is all they differ in;
+    /// `None` where `now` is another equation.
+    fn gained(&self, now: &Stands) -> Option<Gain> {
+        let (was, now) = match (self, now) {
+            (Stands::Aux(was), Stands::Aux(now)) => (was, now),
+            (Stands::Body(was, _), Stands::Body(now, widened)) => {
+                let (before, after) = (body_arms(was), body_arms(now));
+                let kept = *widened || before.iter().all(|a| after.contains(a));
+                return kept.then(|| Gain::Arms(after.iter().filter(|a| !before.contains(a)).cloned().collect()));
+            }
+            _ => return None,
+        };
+        if was == now {
+            return Some(Gain::Cases(Cases::new()));
         }
-        let (Stands::Aux(was), Stands::Aux(now)) = (self, now) else { return None };
         let (before, after) = (was.op.cases()?, now.op.cases()?);
         let read_alike = match (&was.op, &now.op) {
             (AuxOp::Member(a), AuxOp::Member(b)) => a.step == b.step,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         };
         let kept = before.iter().all(|(on, _)| after.iter().any(|(k, _)| k == on));
-        (was.base == now.base && read_alike && kept).then(|| after.iter().filter(|case| !before.contains(case)).cloned().collect())
+        (was.base == now.base && read_alike && kept).then(|| Gain::Cases(after.iter().filter(|case| !before.contains(case)).cloned().collect()))
+    }
+}
+
+/// What an equation brought before has more.
+enum Gain {
+    /// Cases a call was answered.
+    Cases(Cases),
+    /// Arms of a body: a call asked by name is a frame of its own, and a
+    /// wider answer stands beside the one before (`Filling::widen`).
+    Arms(Vec<InferredType>),
+}
+
+impl Gain {
+    fn is_empty(&self) -> bool {
+        match self {
+            Gain::Cases(cases) => cases.is_empty(),
+            Gain::Arms(arms) => arms.is_empty(),
+        }
+    }
+
+    fn values(&self) -> Vec<&InferredType> {
+        match self {
+            Gain::Cases(cases) => cases.iter().filter_map(|(_, t)| t.as_ref()).collect(),
+            Gain::Arms(arms) => arms.iter().collect(),
+        }
+    }
+}
+
+/// Each value the body `t` may be.
+fn body_arms(t: &InferredType) -> &[InferredType] {
+    match t {
+        InferredType::Union(arms) => arms,
+        t => std::slice::from_ref(t),
     }
 }
 
@@ -2462,19 +2526,19 @@ impl OpenSolve {
 
     fn go_on(&mut self, terms: &[InferredType], written: &[u32], frame: (u32, &InferredType), untyped: Untyped) -> Result<ReadOpen, Unspelled> {
         let stands = |n: u32| match n == frame.0 {
-            true => Some(Stands::Body(frame.1.clone())),
+            true => Some(Stands::Body(frame.1.clone(), false)),
             false => Stands::of(n),
         };
-        let mut gained: Vec<(u32, Cases)> = Vec::new();
+        let mut gained: Vec<(u32, Gain)> = Vec::new();
         let mut now: Vec<(u32, Stands)> = Vec::new();
         let written: HashSet<u32> = written.iter().copied().chain([frame.0]).collect();
         for n in written {
             let Some(was) = self.brought.get(&n) else { continue };
             let Some(is) = stands(n) else { return Ok(ReadOpen::Another) };
             match was.gained(&is) {
-                Some(cases) if cases.is_empty() => {}
-                Some(cases) => {
-                    gained.push((n, cases));
+                Some(more) if more.is_empty() => {}
+                Some(more) => {
+                    gained.push((n, more));
                     now.push((n, is));
                 }
                 None => return Ok(ReadOpen::Another),
@@ -2486,7 +2550,7 @@ impl OpenSolve {
         wanted.sort_unstable();
         wanted.dedup();
         let mut stack = wanted.clone();
-        stack.extend(gained.iter().flat_map(|(_, cases)| cases).filter_map(|(_, t)| t.as_ref()).flat_map(|t| t.passes_named()));
+        stack.extend(gained.iter().flat_map(|(_, more)| more.values()).flat_map(|t| t.passes_named()));
         let mut new: Vec<u32> = Vec::new();
         while let Some(n) = stack.pop() {
             let ours = n == frame.0 || (is_unknown(n) && !is_standing(n));
@@ -2525,9 +2589,9 @@ impl OpenSolve {
         Ok(ReadOpen::Values(wanted.into_iter().zip(values).collect()))
     }
 
-    /// Brings the equations of `new`, and the cases calls `gained`. `false`
+    /// Brings the equations of `new`, and what those before them `gained`. `false`
     /// where the system has to be brought anew.
-    fn bring(&mut self, new: &[u32], gained: &[(u32, Cases)]) -> Result<bool, Unspelled> {
+    fn bring(&mut self, new: &[u32], gained: &[(u32, Gain)]) -> Result<bool, Unspelled> {
         use crate::solver::solve::Brought;
         for n in new {
             self.names.insert(*n, self.next);
@@ -2536,14 +2600,27 @@ impl OpenSolve {
         let first = self.next;
         let mut k = Keyer::sharing(&self.names, first);
         let mut values: Vec<&InferredType> = new.iter().flat_map(|n| self.brought[n].term().values()).collect();
-        values.extend(gained.iter().flat_map(|(_, cases)| cases).filter_map(|(_, t)| t.as_ref()));
+        values.extend(gained.iter().flat_map(|(_, more)| more.values()));
         k.count_lists(&values);
         let mut whole: Vec<(u32, Lowered)> = Vec::with_capacity(new.len());
         for n in new {
-            whole.push((self.names[n], lowered(&mut k, &Equation { name: *n, term: self.brought[n].term() })?));
+            let e = match &self.brought[n] {
+                Stands::Body(t, _) => Lowered::Grows(body_arms(t).iter().map(|a| k.term(a)).collect::<Result<_, _>>()?),
+                Stands::Aux(a) => lowered(&mut k, &Equation { name: *n, term: EqTerm::Aux(a) })?,
+            };
+            whole.push((self.names[n], e));
         }
         let mut arms: Vec<(u32, KTerm)> = Vec::new();
-        for (n, cases) in gained {
+        for (n, more) in gained {
+            let cases = match more {
+                Gain::Arms(ts) => {
+                    for t in ts {
+                        arms.push((self.names[n], k.term(t)?));
+                    }
+                    continue;
+                }
+                Gain::Cases(cases) => cases,
+            };
             let Stands::Aux(a) = &self.brought[n] else { continue };
             let Some((on, _)) = CasesOn::of(&mut k, a)? else { continue };
             for (receiver, answer) in cases {
@@ -2561,7 +2638,7 @@ impl OpenSolve {
         for (x, e) in &whole {
             terms.push((*x, match e {
                 Lowered::Whole(t) => Brought::Whole(lower.term(t)),
-                Lowered::Cased(ts) => Brought::Grows(ts.iter().map(|t| lower.term(t)).collect()),
+                Lowered::Grows(ts) => Brought::Grows(ts.iter().map(|t| lower.term(t)).collect()),
             }));
         }
         for (i, t) in shared.iter().enumerate() {
@@ -2606,17 +2683,60 @@ pub fn whole_system(name: u32, body: &InferredType) -> Option<HashSet<u32>> {
     (!inside.iter().any(lacks)).then_some(inside)
 }
 
-/// The unknowns of `inside` that read one of `changed`, however far down.
-pub fn readers_of(changed: &[u32], inside: &HashSet<u32>) -> HashSet<u32> {
+/// The unknowns of `inside`, the system of the open frame `frame`, that read
+/// one of `changed`, however far down. What reads the frame reads its body,
+/// which no table files while it is open.
+pub fn readers_of(changed: &[u32], inside: &HashSet<u32>, frame: (u32, &InferredType)) -> HashSet<u32> {
+    let read_by_frame: HashSet<u32> = frame.1.passes_named().into_iter().collect();
     let mut seen: HashSet<u32> = changed.iter().copied().collect();
     let mut stack = changed.to_vec();
     let mut above = Vec::new();
     while let Some(n) = stack.pop() {
         above.clear();
         holders_of(n, &mut above);
-        stack.extend(above.iter().filter(|k| inside.contains(k) && seen.insert(**k)));
+        above.extend(read_by_frame.contains(&n).then_some(frame.0));
+        stack.extend(above.iter().filter(|k| (inside.contains(k) || **k == frame.0) && seen.insert(**k)));
     }
     seen
+}
+
+/// Those of `calls`, of the open frame `frame`, that pass nothing another of
+/// them answers, or only what is answered by ones that are passed theirs too.
+pub fn waiting_for_none(calls: &HashSet<u32>, inside: &HashSet<u32>, frame: (u32, &InferredType)) -> HashSet<u32> {
+    let mut at: HashMap<u32, usize> = calls.iter().enumerate().map(|(i, k)| (*k, i)).collect();
+    let mut nodes: Vec<u32> = calls.iter().copied().collect();
+    let mut reads: Vec<Vec<usize>> = Vec::new();
+    while let Some(&k) = nodes.get(reads.len()) {
+        let passed = calls.contains(&k).then(|| with_aux(k, |a| match &a.op {
+            AuxOp::Send(call) => call.args.iter().flat_map(|t| t.passes_named()).collect(),
+            _ => Vec::new(),
+        })).flatten();
+        let names = passed.unwrap_or_else(|| match k == frame.0 {
+            true => frame.1.passes_named(),
+            false => with_names(k, <[u32]>::to_vec),
+        });
+        reads.push(names.into_iter().filter(|n| inside.contains(n) || *n == frame.0).map(|n| *at.entry(n).or_insert_with(|| {
+            nodes.push(n);
+            nodes.len() - 1
+        })).collect());
+    }
+    crate::util::query_budget::charge_work(nodes.len() as u64);
+    // Each component comes after every one it reaches.
+    let mut reaches_a_call = vec![false; nodes.len()];
+    let mut first = HashSet::default();
+    for part in crate::solver::solve::components(&reads) {
+        let waits = part.iter().any(|i| reads[*i].iter().any(|n| reaches_a_call[*n]));
+        let asked = part.iter().map(|i| nodes[*i]).filter(|k| calls.contains(k));
+        let mut holds = false;
+        for k in asked {
+            holds = true;
+            if !waits {
+                first.insert(k);
+            }
+        }
+        part.iter().for_each(|i| reaches_a_call[*i] = waits || holds);
+    }
+    first
 }
 
 /// Whether `a` is a question no index has answered yet.
@@ -3672,16 +3792,16 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
 /// An equation as the solver reads it.
 enum Lowered {
     Whole(KTerm),
-    /// Dispatched on what its base is: it is each of these, one for each
-    /// case among them, and one more for each case it is given after.
-    Cased(Vec<KTerm>),
+    /// It may be each of these, and be given more: one for each case of an
+    /// operation dispatched on what its base is, or for each arm of a body.
+    Grows(Vec<KTerm>),
 }
 
 impl Lowered {
     fn arms(&self) -> &[KTerm] {
         match self {
             Lowered::Whole(t) => std::slice::from_ref(t),
-            Lowered::Cased(arms) => arms,
+            Lowered::Grows(arms) => arms,
         }
     }
 }
@@ -3700,7 +3820,7 @@ fn lowered(k: &mut Keyer, e: &Equation) -> Result<Lowered, Unspelled> {
             arms.extend(on.arm(k, receiver, answer.as_ref())?);
         }
         arms.push(on.beside);
-        return Ok(Lowered::Cased(arms));
+        return Ok(Lowered::Grows(arms));
     }
     // What a write lays, as the slot holds it.
     let stored = |t: KTerm| KTerm::Read(Box::new(t), vec![Step::P(PStep::Stored)]);
@@ -3802,7 +3922,7 @@ impl SysKey {
         for e in eqs {
             let term = match lowered(&mut k, e)? {
                 Lowered::Whole(t) => t,
-                Lowered::Cased(arms) => KTerm::Join(arms),
+                Lowered::Grows(arms) => KTerm::Join(arms),
             };
             out.push((term, matches!(e.term, EqTerm::Aux(_))));
         }
@@ -4557,6 +4677,34 @@ mod tests {
         defer_frame(3, ty(json!({ "Union": ["Numeric", hold(1)] })));
         assert_eq!(look().0, Some((1, vec![2, 3])));
         forget_aux(&[1, 2, 3]);
+    }
+
+    /// Frame 1 reads frame 2, which takes in a wider body under another
+    /// spelling: the solve they were brought to goes on from there. Set aside
+    /// anew it is another equation, and that solve is of no use.
+    #[test]
+    fn a_solve_goes_on_past_a_wider_frame() {
+        let _query = crate::util::query_budget::enter();
+        let _scope = Scope::enter();
+        let order = &crate::model::file_analysis::Unordered;
+        let (body, two) = (ty(hold(2)), [ty(hold(2))]);
+        let mut open = OpenSolve::new(order);
+        let mut told = |written: &[u32]| match open.go_on(&two, written, (1, &body), Untyped::Anything) {
+            Ok(ReadOpen::Values(values)) => Some(values),
+            Ok(ReadOpen::Another) => None,
+            Err(_) => panic!("a system of two frames is solved"),
+        };
+        defer_frame(3, InferredType::String);
+        defer_frame(2, ty(json!({ "Union": ["Numeric", hold(1)] })));
+        assert_eq!(told(&[]), Some(vec![(2, Some(InferredType::Numeric))]));
+        widen_frame(2, ty(json!({ "Union": [hold(1), hold(3), "Numeric"] })));
+        assert_eq!(told(&[2]), Some(vec![(2, Some(ty(json!({ "Union": ["Numeric", "String"] }))))]));
+        defer_frame(4, ty(json!({ "Union": ["String", "Numeric", "HashRef"] })));
+        widen_frame(2, ty(hold(4)));
+        assert_eq!(told(&[2]), Some(vec![(2, Some(ty(json!({ "Union": ["HashRef", "Numeric", "String"] }))))]));
+        defer_frame(2, InferredType::Numeric);
+        assert_eq!(told(&[2]), None);
+        forget_aux(&[2, 3, 4]);
     }
 
     /// Systems found, and the work charged for finding them.

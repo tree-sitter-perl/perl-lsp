@@ -702,6 +702,12 @@ impl PassedArgs {
         places_of(&self.values, &self.passed_as)
     }
 
+    /// How many values they are at the least: a place whose syntax may give
+    /// a list may give none.
+    pub(super) fn at_least(&self) -> usize {
+        self.places() - self.passed_as.iter().filter(|p| matches!(p, PassedAs::Place(gives) if *gives != EntryGives::One)).count()
+    }
+
     pub fn push_one(&mut self, t: InferredType) {
         self.values.push(t);
     }
