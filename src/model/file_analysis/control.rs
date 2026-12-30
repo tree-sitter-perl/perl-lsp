@@ -551,14 +551,16 @@ pub struct Paths(super::Nested<Path>);
 enum Path {
     /// An arm, and what else its branch may run in place of it.
     Arm(Span, Span),
-    /// Code that may run more than once: a loop, a callable's body.
-    Again(Span),
+    /// Code that may run more than once: a loop.
+    Loop(Span),
+    /// And a callable's body.
+    Body(Span),
 }
 
 impl super::nested::Region for Path {
     fn span(&self) -> Span {
         match self {
-            Path::Arm(over, _) | Path::Again(over) => *over,
+            Path::Arm(over, _) | Path::Loop(over) | Path::Body(over) => *over,
         }
     }
 }
@@ -573,17 +575,18 @@ impl Paths {
             arms
         });
         let loops = of_kind(false).filter(|c| matches!(c.kind, ControlKind::Loop { .. })).map(|c| c.span);
-        Self::new(branches, loops.chain(view.bodies.iter().map(|b| b.span)))
+        Self::new(branches, loops, view.bodies.iter().map(|b| b.span))
     }
 
-    pub fn new(branches: impl IntoIterator<Item = Vec<Span>>, again: impl IntoIterator<Item = Span>) -> Self {
+    pub fn new(branches: impl IntoIterator<Item = Vec<Span>>, loops: impl IntoIterator<Item = Span>, bodies: impl IntoIterator<Item = Span>) -> Self {
         let mut paths = Vec::new();
         for arms in branches {
             for (i, &arm) in arms.iter().enumerate() {
                 paths.extend(arms[i + 1..].iter().map(|&other| Path::Arm(arm, other)));
             }
         }
-        paths.extend(again.into_iter().map(Path::Again));
+        paths.extend(loops.into_iter().map(Path::Loop));
+        paths.extend(bodies.into_iter().map(Path::Body));
         Paths(paths.into())
     }
 
@@ -597,10 +600,24 @@ impl Paths {
                 _ if !contains(region, path.span()) => break,
                 Path::Arm(_, other) if contains(region, other) => out.push(other),
                 Path::Arm(..) => {}
-                Path::Again(_) => out.clear(),
+                Path::Loop(_) | Path::Body(_) => out.clear(),
             }
         }
         out
+    }
+
+    /// Where what held at the start of `region` first meets the write at
+    /// `at`. A write in a loop reaches the loop's next pass: a variable's
+    /// loops join what reaches them (`joined`), and for a part of one, which
+    /// nothing joins there, that is where the outermost loop in the region
+    /// starts.
+    pub fn reached(&self, joined: bool, at: Point, region: Span) -> Point {
+        use super::nested::Region;
+        if joined {
+            return at;
+        }
+        let within = self.0.around(at).take_while(|p| contains(region, p.span()));
+        within.filter(|p| matches!(p, Path::Loop(_))).last().map_or(at, |p| p.span().start)
     }
 }
 
@@ -3390,11 +3407,10 @@ impl super::FileAnalysis {
                     let held = self.scopes[reach.holding_scope(&self.scopes, after.of).0 as usize].span.end;
                     let end = guards.bounds.get(&after.of).map_or(held, |&b| b.min(held));
                     laid.region(place, after, end, |region| {
-                        let cut = match place.is_variable() {
+                        match place.is_variable() {
                             true => rebinds.earliest_in(place, region),
                             false => place_cut.and_then(|idx| idx.earliest_in(place, region)),
-                        };
-                        super::cut_region(region, [cut])
+                        }
                     });
                 }
             }

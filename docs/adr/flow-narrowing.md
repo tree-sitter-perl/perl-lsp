@@ -342,7 +342,8 @@ may answer nothing, leaves its neighbours speaking.
 
 `TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
 and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
-the slot's `Expr`, stored or passed on, reads the guards of its place too.
+the slot's `Expr`, stored or passed on, reads the guards of its place too, as a
+pack's member read does.
 
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
@@ -537,6 +538,18 @@ own place where a narrowing gives that place a value
 (`Ref::access_place`), and the `readonly-write` rule asks it: a write to
 a member a guard proves unset (`!isset($this->x)`, `$this->x === null`)
 is a lazy init, as `??=` is.
+
+A member read's value is two facts on its `Expr`: the member of its receiver's
+class, and after it, where a guard gives its place a value anywhere, the place
+as it stands at the read. The last to answer speaks, so a read no guard holds
+over is the member's. That is what a tested property stored or passed on gives
+(`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
+write says nothing of the place past it (`if (!$this->dog) { $this->dog = new
+Dog; }`), as it does of a variable: the rule is a write's value over the arm it
+is in, joined past the construct as a variable's is.
+
+No loop joins a part of a variable, so a proof about one ends where a loop
+starts that writes it (`proved_region`).
 
 Python's document declares `isinstance` and C++'s `dynamic_cast` as
 `@narrow.is` atoms naming their `@narrow.type`, read through the

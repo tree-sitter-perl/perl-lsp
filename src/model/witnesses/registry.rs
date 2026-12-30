@@ -8863,12 +8863,14 @@ impl ReducerRegistry {
                     None => sub_q,
                 };
                 // A join's arm holds what the place holds where
-                // the arm leaves, a part of a variable as much as
-                // the variable.
-                let sub_q = match (q.attachment, target) {
-                    (WitnessAttachment::Join { .. }, WitnessAttachment::Place(_)) => {
+                // the arm leaves, and an expression what it holds at
+                // the read, a part of a variable as much as the
+                // variable.
+                let sub_q = match (q.attachment, target, read) {
+                    (WitnessAttachment::Join { .. }, WitnessAttachment::Place(_), _) => {
                         sub_q.at(Some(ReadPoint::position(w.span.start)))
                     }
+                    (_, WitnessAttachment::Place(_), Some(at)) => sub_q.at(Some(at)),
                     _ => sub_q,
                 };
                 // The ONE transparent frame in `materialize`: a lone

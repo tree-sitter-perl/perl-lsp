@@ -916,7 +916,7 @@ impl FileAnalysis {
                 WitnessAttachment::Place(p) => rebinds.earliest_in(p, over),
                 _ => None,
             };
-            for span in super::proved_region(w.span, since.as_slice(), &paths, written) {
+            for span in super::proved_region(true, w.span, since.as_slice(), &paths, written) {
                 held.push(crate::model::witnesses::Witness { span, ..w.clone() });
             }
         }

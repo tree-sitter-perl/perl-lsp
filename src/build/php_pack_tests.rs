@@ -3953,6 +3953,75 @@ class Holder {
     );
 }
 
+/// A tested property read as a value, stored or passed on, is what the test
+/// left of it until something may write it.
+#[cfg(feature = "php")]
+#[test]
+fn a_tested_property_reads_as_what_the_test_left() {
+    let ws = Workspace::new(&[(
+        "/w/C.php",
+        "<?php
+class Dog { public ?Dog $kid; }
+class Cat {}
+class C {
+    public ?Dog $dog; public $any; /** @var string|Dog[] */ public $mix;
+    function m(Dog $o, $c) {
+if ($this->dog !== null) {
+$it = $this->dog;
+$this->m($o, $c);
+$it = $this->dog;
+}
+if (!$o->kid) { return; }
+$it = $o->kid;
+if (is_array($this->mix)) {
+$it = $this->mix;
+} else {
+$it = $this->mix;
+}
+if ($this->any instanceof Dog && $c) {
+$it = $this->any;
+$this->any = 5;
+$it = $this->any;
+}
+    }
+}
+",
+    )]);
+    assert_eq!(ws.held("/w/C.php"), ["Dog", "Dog|null", "Dog", "array<int|float|string|…, Dog|…>", "string", "Dog", "int|float|…"]);
+}
+
+/// A loop that writes the property reaches the reads before the write on its
+/// next pass, so what a test ahead of the loop proved ends where it starts.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_that_writes_a_tested_property_ends_the_proof() {
+    let ws = Workspace::new(&[(
+        "/w/C.php",
+        "<?php
+class Dog {}
+class Cat {}
+class C {
+    public Dog|Cat $pet;
+    function m($c) {
+if (!$this->pet instanceof Dog) { return; }
+$it = $this->pet;
+while ($c) {
+$it = $this->pet;
+$this->pet = new Cat;
+}
+    }
+    function n($c) {
+if (!$this->pet instanceof Dog) { return; }
+while ($c) {
+$it = $this->pet;
+}
+    }
+}
+",
+    )]);
+    assert_eq!(ws.held("/w/C.php"), ["Dog", "Cat|Dog", "Dog"]);
+}
+
 /// `isset`, `!== null`, `=== null` and `is_null` decide whether the
 /// subject holds a value: where it holds none, it is the null value.
 #[cfg(feature = "php")]

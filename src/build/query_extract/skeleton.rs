@@ -1879,7 +1879,7 @@ impl SkeletonAnalysis {
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
                 let attachment = WA::Place(Box::new(place.clone()));
-                for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
+                for held in crate::model::file_analysis::proved_region(place.is_variable(), n.region, &[n.since], &paths, disturbed) {
                     for payload in [n.refined.clone(), n.refined.proof()] {
                         bag.push(Witness {
                             attachment: attachment.clone(),
@@ -1890,6 +1890,18 @@ impl SkeletonAnalysis {
                     }
                 }
             }
+        }
+        // A member read is the member of its receiver's class, and where a
+        // test of its place holds, what the test left: said after, so it
+        // speaks first and the member answers where the place says nothing.
+        for read in member_reads.iter().filter(|r| !r.written) {
+            let Some(place) = places.at(read.expr).filter(|p| valued.contains(p)) else { continue };
+            bag.push(crate::model::witnesses::Witness {
+                attachment: crate::model::witnesses::WitnessAttachment::Expr(read.span),
+                source: crate::model::witnesses::WitnessSource::Builder("skeleton-member".into()),
+                payload: crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Place(Box::new(place))),
+                span: read.span,
+            });
         }
         // A constant read's value is the constant's own binding, the one its
         // declaration's facts land on; a read of a constant another file

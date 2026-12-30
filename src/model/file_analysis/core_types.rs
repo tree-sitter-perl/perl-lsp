@@ -1480,14 +1480,16 @@ pub struct VariableRegion {
 /// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
 /// write inside the region ends it there; but one in an arm of a branch
 /// inside the region never runs before that branch's other arms, so there it
-/// still holds (`paths`). `disturbed` answers the earliest write of the
-/// place in a span.
-pub fn proved_region(region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
+/// still holds (`paths`). One in a loop ends it where the write reaches
+/// (`Paths::reached`). `disturbed` answers the earliest write
+/// of the place in a span.
+pub fn proved_region(joined: bool, region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
     let mut held = Vec::new();
     let mut left = Vec::from_iter(still_proved(since, &disturbed).then_some(region));
     while let Some(over) = left.pop() {
         let cut = disturbed(over);
-        held.extend(cut_region(over, [cut]));
+        let reached = cut.map(|at| paths.reached(joined, at, over));
+        held.extend(cut_region(over, [reached]));
         if let Some(at) = cut.filter(|at| *at <= over.end) {
             left.extend(paths.around_write(at, over));
         }

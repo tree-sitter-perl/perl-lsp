@@ -3511,3 +3511,15 @@ fn calling_an_object_runs_its_call_method() {
     assert_eq!(returned("s = Same(); return s(Cat())"), "Cat");
     assert_eq!(returned("return Same()"), "Same");
 }
+
+/// A tested member returned is what the test left of it.
+#[cfg(feature = "python")]
+#[test]
+fn a_tested_member_returned_is_what_the_test_left() {
+    let returned = |body: &str| {
+        let fa = py_in(&format!("class Dog: pass\nclass C:\n    pet: Dog | None\n    def f(self):\n        {body}\n"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("return self.pet"), "Dog|None");
+    assert_eq!(returned("return self.pet if self.pet is not None else Dog()"), "Dog");
+}
