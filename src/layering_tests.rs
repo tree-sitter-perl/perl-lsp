@@ -522,6 +522,7 @@ fn a_whole_read_says_why() {
     const SITES: &[(&str, usize, &str)] = &[
         ("build/cursor_sentinel.rs", 1, "cursor time: member completion goes on into the value"),
         ("index/resolve/hierarchy.rs", 1, "a member's receiver, whose slot the member may be"),
+        ("index/sub_needs.rs", 1, "an argument a sub dies on, shown in the warning, once there is one"),
         ("lsp/cli/query.rs", 4, "`--type-at` and `--dump-package` print the type"),
         ("lsp/cursor_context.rs", 2, "cursor time: key completion offers the slots"),
         ("lsp/symbols/completion.rs", 1, "whether a variable suits a parameter's type, slots included"),

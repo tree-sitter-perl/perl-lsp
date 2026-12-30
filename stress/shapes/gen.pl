@@ -424,7 +424,9 @@ sub f$i {
     \$y->go(a => pairs(), b => 1);
     \$given->enqueue('job');
     \$undeclared$i = brought$i();
+    wants$i(\$y, \$h);
 }
+sub wants$i { my (\$o, \$l) = \@_; return \$l->[0] + \$o->go }
 sub twice$i { return 1 }
 sub twice$i { return 2 }
 PIECE

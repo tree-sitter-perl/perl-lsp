@@ -23,6 +23,7 @@ Checks	--check	input.redefined.work
 Checks	--check	input.method-calls.work
 Checks	--check	input.derefs.work
 Checks	--check	input.parent-uses.work
+Checks	--check	input.broken-arguments.work
 Checks	--check	input.class-tests.work
 Checks	--check	input.guards.work
 Checks	--check	input.hiding-imports.work

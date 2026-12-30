@@ -1,0 +1,365 @@
+//! `argument-breaks-sub`: a call that passes what the body of the sub it runs
+//! dies on (`docs/adr/argument-needs.md`).
+
+use super::chain_tests::cached_under;
+use super::*;
+use crate::index::module_index::ModuleIndex;
+
+/// `line: argument: message` of each finding, over an index of `files`.
+fn broken_in(src: &str, idx: &ModuleIndex) -> Vec<String> {
+    let on = DiagnosticOptions::default();
+    collect_diagnostics(&parse_analysis(src), idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "argument-breaks-sub"))
+        .map(|d| {
+            let line = src.lines().nth(d.range.start.line as usize).unwrap();
+            let at = &line[d.range.start.character as usize..d.range.end.character as usize];
+            format!("{}: {at}: {}", d.range.start.line, d.message)
+        })
+        .collect()
+}
+
+fn index_of(files: &[(&str, &str)]) -> ModuleIndex {
+    let idx = ModuleIndex::new_for_test();
+    for (name, src) in files {
+        idx.insert_cache(name, Some(cached_under(name, src)));
+    }
+    idx
+}
+
+fn broken(src: &str) -> Vec<String> {
+    broken_in(src, &ModuleIndex::new_for_test())
+}
+
+#[test]
+fn an_argument_the_body_dies_on_is_flagged_at_the_call() {
+    let src = r#"use strict;
+sub show { my ($h, $n) = @_; return $h->{name} . $n }
+sub first { my $list = shift; return $list->[0] }
+sub run { my ($cb) = @_; return $cb->(1) }
+sub ask { my $who = shift; my $z = $who->name; return 1 }
+show('ann', {});
+first({ a => 1 });
+run([]);
+ask({}); ask(undef);
+show({ name => 1 }, 'x'); first([1]); run(sub { 1 }); ask('Folk');
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "5: 'ann': argument 1 is 'ann', and 'show' dies on it, using it as a hash reference",
+            "6: { a => 1 }: argument 1 is { a: Numeric }, and 'first' dies on it, using it as an array reference",
+            "7: []: argument 1 is Sequence<>, and 'run' dies on it, calling it",
+            "8: {}: argument 1 is HashRef, and 'ask' dies on it, calling 'name' on it",
+            "8: undef: argument 1 is Undef, and 'ask' dies on it, calling 'name' on it",
+        ]
+    );
+}
+
+/// Every call here comes back when perl runs it.
+#[test]
+fn a_call_that_comes_back_is_not_flagged() {
+    let src = r#"use strict;
+sub moved { shift; return $_[0]{x} }
+moved(5, {});
+sub written { my ($h) = @_; $h = {}; return $h->{x} }
+written(5);
+sub guarded { my ($h) = @_; return unless ref $h; return $h->{x} }
+guarded(5);
+sub loops { my ($h, @l) = @_; for (@l) { $h->{x} } 1 }
+loops(5);
+sub closed { my ($h) = @_; my $f = sub { $h->{x} }; 1 }
+closed(5);
+sub caught { my ($h) = @_; eval { $h->{x} }; 1 }
+caught(5);
+sub vivifies { my ($h) = @_; my $y = $h->{x}; 1 }
+vivifies(undef);
+sub loose { no strict 'refs'; my ($h) = @_; my $y = $h->{x}; 1 }
+loose('a');
+sub apply { my ($f, $x) = @_; $f->($x); 1 }
+sub picky { my ($h) = @_; $h->{x} }
+sub easy { 1 }
+apply(rand() < 2 ? \&easy : \&picky, 5);
+my $either = rand() < 0 ? 5 : {};
+picky($either);
+"#;
+    assert_eq!(broken(src), Vec::<String>::new());
+}
+
+#[test]
+fn an_argument_handed_on_is_held_to_what_the_next_sub_needs() {
+    let src = r#"use strict;
+sub inner { my ($h) = @_; return $h->{name} }
+sub middle { my ($n, $h) = @_; return inner($h) }
+sub outer { my ($h) = @_; return middle(1, $h) }
+sub ping { my ($h, $n) = @_; my $x = $h->[0]; return $n ? $x : pong($h) }
+sub pong { my ($h) = @_; return ping($h, 1) }
+outer('ann');
+pong('ann');
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "6: 'ann': argument 1 is 'ann', and 'outer' dies on it, handing it on to 'middle', which uses it as a hash reference",
+            "7: 'ann': argument 1 is 'ann', and 'pong' dies on it, handing it on to 'ping', which uses it as an array reference",
+        ]
+    );
+}
+
+#[test]
+fn a_sub_of_another_file_is_held_against_and_followed_from_there() {
+    let idx = index_of(&[
+        ("Show", "package Show;\nuse Exporter 'import';\nour @EXPORT_OK = qw(show wrap);\nuse Deep qw(deep);\nsub show { my ($h) = @_; return $h->{name} }\nsub wrap { my ($n, $h) = @_; return deep($h) }\n1;\n"),
+        ("Deep", "package Deep;\nuse Exporter 'import';\nour @EXPORT_OK = qw(deep);\nsub deep { my ($l) = @_; return Deep->at($l) }\nsub at { my ($class, $l) = @_; return $l->[0] }\n1;\n"),
+    ]);
+    let src = "use strict;\nuse Show qw(show wrap);\nshow('ann');\nwrap('ann', 'bob');\nShow::show('cat');\nshow({}); wrap('ann', []);\n";
+    assert_eq!(
+        broken_in(src, &idx),
+        [
+            "2: 'ann': argument 1 is 'ann', and 'show' dies on it, using it as a hash reference",
+            "3: 'bob': argument 2 is 'bob', and 'wrap' dies on it, handing it on to 'deep', which uses it as an array reference",
+            "4: 'cat': argument 1 is 'cat', and 'Show::show' dies on it, using it as a hash reference",
+        ]
+    );
+}
+
+/// A method is held against where the receiver is of one class for sure: a
+/// child may answer with its own.
+#[test]
+fn a_method_is_held_against_where_its_class_is_known() {
+    let src = r#"package Base;
+sub new { my $c = shift; return bless { a => 1 }, $c }
+sub show { my ($self, $h) = @_; return $h->{x} }
+sub wrap { my ($self, $h) = @_; return $self->show($h) }
+package Kid; our @ISA = ('Base');
+sub show { 1 }
+package main;
+Base->new->show(5);
+Base->show(6);
+Kid->new->show(7);
+Kid->new->wrap(8);
+sub any { my ($b) = @_; $b->isa('Base') or die; $b->show(9) }
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "7: 5: argument 1 is Numeric, and 'show' dies on it, using it as a hash reference",
+            "8: 6: argument 1 is Numeric, and 'show' dies on it, using it as a hash reference",
+        ]
+    );
+}
+
+/// An object that may be of a class below is held to the method where every
+/// class below answers with that one.
+#[test]
+fn a_method_no_child_replaces_is_held_against_on_any_object() {
+    let src = r#"package Base;
+sub new { my $c = shift; return bless {}, $c }
+sub kept { my ($self, $h) = @_; return $h->{x} }
+sub replaced { my ($self, $h) = @_; return $h->{x} }
+sub run { my ($self) = @_; $self->kept(1); $self->replaced(2); $self->hand(3); $self->give(4) }
+sub hand { my ($self, $h) = @_; return $self->kept($h) }
+sub give { my ($self, $h) = @_; return $self->replaced($h) }
+package Kid; our @ISA = ('Base');
+sub replaced { my ($self, $h) = @_; $self->SUPER::replaced(5); return 1 }
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "4: 1: argument 1 is Numeric, and 'kept' dies on it, using it as a hash reference",
+            "4: 3: argument 1 is Numeric, and 'hand' dies on it, handing it on to 'kept', which uses it as a hash reference",
+            "8: 5: argument 1 is Numeric, and 'SUPER::replaced' dies on it, using it as a hash reference",
+        ]
+    );
+}
+
+/// `around` runs in the method's place, and may pass it something else.
+#[test]
+fn a_wrapped_method_is_not_held_against() {
+    let src = r#"package Shop;
+use Moo;
+sub show { my ($self, $h) = @_; return $h->{x} }
+sub bare { my ($self, $h) = @_; return $h->{x} }
+sub hand { my ($self, $h) = @_; return Shop->show($h) }
+around show => sub { my ($orig, $self, $n) = @_; return $self->$orig({ x => $n }) };
+package main;
+Shop->show(5);
+Shop->hand(6);
+Shop->bare(7);
+"#;
+    assert_eq!(broken_in(src, &moo_installed_index()), ["9: 7: argument 1 is Numeric, and 'bare' dies on it, using it as a hash reference"]);
+}
+
+/// A sub is held to its needs under every name a typeglob gives it.
+#[test]
+fn a_sub_called_by_a_globs_name_is_held_against() {
+    let src = "use strict;\nsub show { my ($h) = @_; return $h->{name} }\n*display = \\&show;\ndisplay('ann');\n";
+    assert_eq!(broken(src), ["3: 'ann': argument 1 is 'ann', and 'display' dies on it, using it as a hash reference"]);
+}
+
+/// Past a list no argument's place is known.
+#[test]
+fn an_argument_past_a_list_is_not_placed() {
+    let src = "use strict;\nmy @more = (1, 2);\nsub show { my ($n, $h) = @_; return $h->{name} }\nshow(@more, 'ann');\nshow(1, 'bob');\n";
+    assert_eq!(broken(src), ["4: 'bob': argument 2 is 'bob', and 'show' dies on it, using it as a hash reference"]);
+}
+
+/// What a file's subs need is solved again once that file says otherwise,
+/// two files away included.
+#[test]
+fn a_saved_change_to_what_a_sub_needs_is_read() {
+    let idx = ModuleIndex::new_for_test();
+    let save = |name: &str, src: &str| {
+        idx.register_workspace_resident(std::path::PathBuf::from(format!("/fake/{name}.pm")), std::sync::Arc::new(parse_analysis(src)));
+    };
+    save("Far", "package Far;\nsub take { my ($x) = @_; return $x->{a} }\n1;\n");
+    save("Near", "package Near;\nsub pass { my ($x) = @_; return Far::take($x) }\n1;\n");
+    let src = "use strict;\nuse Near;\nNear::pass([]);\n";
+    assert_eq!(broken_in(src, &idx), ["2: []: argument 1 is Sequence<>, and 'Near::pass' dies on it, handing it on to 'take', which uses it as a hash reference"]);
+    save("Far", "package Far;\nsub take { my ($x) = @_; return $x->[0] }\n1;\n");
+    assert_eq!(broken_in(src, &idx), Vec::<String>::new());
+}
+
+/// The sub an argument is handed on to may be a method of a value the body
+/// makes, of the object it was found on, or of another argument.
+#[test]
+fn an_argument_is_followed_through_a_method_of_a_value() {
+    let src = r#"package Far;
+sub new { return bless {}, shift }
+sub get { my ($self, $h) = @_; return $h->{x} }
+package Near;
+sub new { return bless { far => Far->new }, shift }
+sub get { my ($self, $l) = @_; return $l->[0] }
+sub made { my ($self, $v) = @_; my $f = Far->new; return $f->get($v) }
+sub held { my ($self, $v) = @_; return $self->get($v) }
+sub handed { my ($o, $v) = @_; return $o->get($v) }
+sub twice { my ($v, $o) = @_; return handed($o, $v) }
+package main;
+Near->new->made([]);
+Near->new->held({});
+Near::handed(Far->new, []);
+Near::handed(Near->new, []);
+Near::twice({}, Near->new);
+Near::twice({}, Far->new);
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "11: []: argument 1 is Sequence<>, and 'made' dies on it, handing it on to 'get', which uses it as a hash reference",
+            "12: {}: argument 1 is HashRef, and 'held' dies on it, handing it on to 'get', which uses it as an array reference",
+            "13: []: argument 2 is Sequence<>, and 'Near::handed' dies on it, handing it on to 'get', which uses it as a hash reference",
+            "15: {}: argument 1 is HashRef, and 'Near::twice' dies on it, handing it on to 'handed', which uses it as an array reference",
+        ]
+    );
+}
+
+/// A value of another file is typed off what that file stored: its whole
+/// analysis is read once, for the row, and by nobody after.
+#[test]
+fn a_method_of_another_files_value_is_followed_off_its_rows() {
+    let rows = std::sync::Arc::default();
+    let check = || {
+        let idx = ModuleIndex::keeping_rows_for_test(std::sync::Arc::clone(&rows));
+        for (name, src) in [
+            ("Far", "package Far;\nsub new { return bless {}, shift }\nsub get { my ($self, $h) = @_; return $h->{x} }\n1;\n"),
+            ("Near", "package Near;\nuse Far;\nsub make { return Far->new }\nsub show { my ($v) = @_; my $f = make(); return $f->get($v) }\n1;\n"),
+        ] {
+            idx.insert_cache(name, Some(cached_under(name, src)));
+        }
+        broken_in("use strict;\nuse Near;\nNear::show([]);\nNear::show({});\n", &idx)
+    };
+    let want = vec!["2: []: argument 1 is Sequence<>, and 'Near::show' dies on it, handing it on to 'get', which uses it as a hash reference".to_string()];
+    let counted = || crate::util::ghost_stats::counted("needs.receiver_solved", check);
+    assert_eq!(counted(), (want.clone(), 1));
+    assert_eq!(counted(), (want, 0));
+}
+
+/// An open file is checked again after a save elsewhere only where one of its
+/// calls is then held to something else, two files away included.
+#[test]
+fn only_a_need_the_file_reads_calls_for_another_check() {
+    let idx = ModuleIndex::new_for_test();
+    let save = |name: &str, src: &str| {
+        idx.register_workspace_resident(std::path::PathBuf::from(format!("/fake/{name}.pm")), std::sync::Arc::new(parse_analysis(src)))
+    };
+    let far = |take: &str, other: &str| format!("package Far;\nsub take {{ my ($x) = @_; {take} }}\nsub _other {{ my ($x) = @_; {other} }}\n1;\n");
+    save("Far", &far("return $x->{a}", "return $x->{a}"));
+    save("Near", "package Near;\nsub pass { my ($x) = @_; return Far::take($x) }\n1;\n");
+    let mut open = parse_analysis("use strict;\nuse Near;\nNear::pass([]);\n");
+    open.set_origin(Some(std::path::Path::new("/fake/open.pl")));
+    let path = crate::util::canonical_path::CanonicalPath::resolve(std::path::Path::new("/fake/open.pl"));
+    idx.mark_doc_open(path.as_path());
+    let on = DiagnosticOptions::default();
+    assert!(idx.needs_moved(&path, &open), "not checked yet");
+    assert_eq!(collect_diagnostics(&open, &idx, on).len(), 1);
+
+    assert!(save("Far", &far("return $x->{a}", "return $x->[0]")).dirty.may_move_needs());
+    assert!(!idx.needs_moved(&path, &open), "`_other` is not what it calls");
+    save("Far", &far("my $y = 1; return $x->{b}", "return $x->[0]"));
+    assert!(!idx.needs_moved(&path, &open), "`take` still needs a hash");
+    save("Far", &far("return $x->[0]", "return $x->[0]"));
+    assert!(idx.needs_moved(&path, &open), "`take` needs an array now");
+}
+
+/// A chain of subs costs one visit to each, whoever is called.
+#[test]
+fn a_chain_of_subs_is_solved_once() {
+    let mut src = String::from("use strict;\nsub f0 { my ($h) = @_; return $h->{x} }\n");
+    for i in 1..=40 {
+        src.push_str(&format!("sub f{i} {{ my ($h) = @_; return f{}($h) }}\n", i - 1));
+    }
+    src.push_str("f40({});\nf39({});\nf5({});\n");
+    let (found, solved) = crate::util::ghost_stats::counted("needs.bodies_solved", || broken(&src));
+    assert_eq!((found, solved), (Vec::new(), 41));
+}
+
+/// A slice through an arrow uses the reference as the older spelling does.
+#[test]
+fn a_slice_through_an_arrow_is_a_use() {
+    let src = r#"use strict;
+sub sigil { my ($h) = @_; my ($x) = @{$h}{qw(a b)}; return $x }
+sub arrow { my ($h) = @_; my ($x) = $h->@{qw(a b)}; return $x }
+sub pairs { my ($h) = @_; my %x = $h->%{qw(a b)}; return \%x }
+sub array { my ($h) = @_; my ($x) = $h->@[0, 1]; return $x }
+sub gone { my ($h) = @_; delete $h->@{qw(a b)}; return 1 }
+sub last_one { my ($h) = @_; return $h->$#* }
+sub run { my ($h) = @_; return $h->&* }
+sub asks { my ($h) = @_; return defined $h->&* }
+sigil('z'); arrow('z'); pairs('z'); array('z'); gone('z'); last_one('z'); run([]); asks('z');
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "9: 'z': argument 1 is 'z', and 'sigil' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'arrow' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'pairs' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'array' dies on it, using it as an array reference",
+            "9: 'z': argument 1 is 'z', and 'gone' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'last_one' dies on it, using it as an array reference",
+            "9: []: argument 1 is Sequence<>, and 'run' dies on it, calling it",
+        ]
+    );
+}
+
+/// What an argument is does not wait on what is stored in it: no call whose
+/// answer goes under a computed key is followed.
+#[test]
+fn what_an_argument_holds_is_not_asked() {
+    let src = r#"use strict;
+sub need { my ($h) = @_; return $h->{a} }
+sub made { return { b => 1 } }
+sub fill { my ($k, @l) = @_; my $o = {}; for (@l) { $o->{$k} = made($o); need($o) } return 1 }
+"#;
+    assert_eq!(crate::util::ghost_stats::counted("expr_hop.invoke", || broken(src)), (Vec::new(), 0));
+}
+
+/// A write to a part of an undef makes it a container, which the call passes.
+#[test]
+fn an_undef_a_write_made_a_hash_is_one() {
+    let src = r#"use strict;
+sub list { my ($l) = @_; return $l->[0] }
+sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
+"#;
+    let found = broken(src);
+    assert!(matches!(&found[..], [one] if one.ends_with("and 'list' dies on it, using it as an array reference")), "{found:?}");
+}

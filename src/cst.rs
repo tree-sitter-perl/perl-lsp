@@ -1084,12 +1084,34 @@ pub(crate) struct IndirectObjectCall<'a> {
 }
 
 pub(crate) fn indirect_object_call<'a>(node: Node<'a>, src: &[u8]) -> Option<IndirectObjectCall<'a>> {
-    use crate::model::conventions::{is_bareword_class_name, PERL_SPELLINGS};
+    if !node.is(Kind::AmbiguousFunctionCallExpression) && !is_closed_by_reparse(node) {
+        return None;
+    }
+    indirect_object_of(node, node.field(Field::Arguments)?, src)
+}
+
+/// `meth Class, REST` / `meth Class(ARGS), REST`: the same spelling with a
+/// comma after it. Read as a method call it ends at the comma, and the
+/// grammar gives the list to `meth`. With it, the node the call ends at.
+pub(crate) fn indirect_object_before_a_comma<'a>(node: Node<'a>, src: &[u8]) -> Option<(IndirectObjectCall<'a>, Node<'a>)> {
     if !node.is(Kind::AmbiguousFunctionCallExpression) {
         return None;
     }
+    let list = node.field(Field::Arguments).filter(|a| a.is(Kind::ListExpression))?;
+    // `meth Class ARGS` with no parentheses takes the whole list.
+    let first = nth_element(list, 0).filter(|n| !n.is(Kind::AmbiguousFunctionCallExpression))?;
+    Some((indirect_object_of(node, first, src)?, first))
+}
+
+/// A call whose parentheses the reparse phase put in and took out again:
+/// the file writes none.
+fn is_closed_by_reparse(node: Node<'_>) -> bool {
+    node.is(Kind::FunctionCallExpression) && node.child(1).is_some_and(|open| open.start_byte() == open.end_byte())
+}
+
+fn indirect_object_of<'a>(node: Node<'a>, inner: Node<'a>, src: &[u8]) -> Option<IndirectObjectCall<'a>> {
+    use crate::model::conventions::{is_bareword_class_name, PERL_SPELLINGS};
     let method = node.field(Field::Function)?;
-    let inner = node.field(Field::Arguments)?;
     let (class, arguments) = match inner.kind_of() {
         Kind::Bareword => (inner, None),
         Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {

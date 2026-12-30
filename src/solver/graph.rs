@@ -1791,8 +1791,9 @@ impl Store {
         loop {
             // The walk is paid by the evaluations since the last one, so
             // walks at most double the rounds' work: a change that wakes a
-            // few cells evaluates them all, whoever names them.
-            if worked >= walk_cost || turns.none_waits() {
+            // few cells evaluates them all, whoever names them. Once none
+            // waits, a walk could only wake a cell that is due.
+            if worked >= walk_cost || (turns.none_waits() && !due.is_empty()) {
                 let reach = self.reached(&roots[..], &rd.deps);
                 (worked, walk_cost) = (0, reach.cost);
                 due.extend(turns.set_aside(|c| !reach.has(c)));
