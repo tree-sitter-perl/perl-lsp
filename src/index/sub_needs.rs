@@ -195,12 +195,17 @@ impl<'a> Pass<'a> {
     }
 
     /// The body at `at`, found from `fa`, which is `from`, on an object of
-    /// class `on`, and the file it is in; none for one that needs nothing.
-    fn body(&self, at: CalleeAt, on: Option<&OnClass>, from: &Option<Arc<PathBuf>>, fa: &File<'a>) -> Option<(Body, File<'a>)> {
+    /// class `on`, and the file it is in; none for one that needs nothing, or
+    /// that `scope`, the view of `fa`, may run without.
+    fn body(&self, at: CalleeAt, on: Option<&OnClass>, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> Option<(Body, File<'a>)> {
         let (file, row, theirs) = match at {
             CalleeAt::Here(id) => (from.clone(), fa.needs_row(fa.body_of(fa.symbol(id)).span.start)?, fa.clone()),
             CalleeAt::There(at) => {
                 let row = at.module.analysis.needs_row(at.decl_span.start)?;
+                let package = at.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+                if !surely_declared(scope, fa.origin(), package, &at.name) {
+                    return None;
+                }
                 (Some(Arc::new(at.module.path.to_path_buf())), row, File::Held(at.module))
             }
             CalleeAt::Installed { .. } => return None,
@@ -212,7 +217,7 @@ impl<'a> Pass<'a> {
     /// The body that `name` runs on an object of `class` for sure.
     fn method(&self, class: &OnClass, name: &str, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> Option<(Body, File<'a>)> {
         let at = fa.method_run(class, name, scope)?;
-        self.body(at, Some(class), from, fa)
+        self.body(at, Some(class), from, fa, scope)
     }
 
     /// What `body` makes of its arguments itself, in source order, and the
@@ -240,7 +245,7 @@ impl<'a> Pass<'a> {
                     fa.class_at(*at, self.idx).and_then(|class| self.method(&class, name, &body.file, fa, scope()))
                 }
                 HandedTo::Method { class, name } => self.method(&OnClass { class: class.clone(), exact: true }, name, &body.file, fa, scope()),
-                there @ HandedTo::Function { .. } => fa.handed_to(there, scope()).and_then(|at| self.body(at, None, &body.file, fa)),
+                there @ HandedTo::Function { .. } => fa.handed_to(there, scope()).and_then(|at| self.body(at, None, &body.file, fa, scope())),
             };
             if let Some((callee, theirs)) = next {
                 let name = theirs.row(&callee).names[0].clone();
@@ -426,7 +431,7 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
         count("needs.calls_resolved");
         let asker = File::Asker(fa);
         let Some((at, class)) = fa.body_run(call, idx, scope, &mut names_run) else { continue };
-        let Some((body, theirs)) = pass.body(at, class.as_ref(), &None, &asker) else { continue };
+        let Some((body, theirs)) = pass.body(at, class.as_ref(), &None, &asker, scope) else { continue };
         let solved = pass.solve(body, theirs);
         let receiver = usize::from(matches!(call.kind, RefKind::MethodCall { .. }));
         let class_of = |slot: u16| {

@@ -421,6 +421,10 @@ impl ModuleIndex {
         self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
     }
 
+    fn load_graph(&self) -> Arc<load_graph::LoadGraph> {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots())
+    }
+
     pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
         load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
     }
@@ -457,6 +461,14 @@ impl CrossFileLookup for ModuleIndex {
 
     fn callable_declared(&self, name: &str) -> bool {
         self.core.edges.declared(name)
+    }
+
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.load_graph().always_runs_one_of(asker, files)
+    }
+
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.load_graph().programs_of(asker)
     }
 
     fn member_ends(&self, class: &str, name: &str) -> crate::model::file_analysis::MemberEnds {

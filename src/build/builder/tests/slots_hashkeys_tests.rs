@@ -129,6 +129,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
     let att = WitnessAttachment::holds_of(class.to_string(), crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, key.to_string());
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         pack: &Default::default(),

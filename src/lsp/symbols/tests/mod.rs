@@ -21,3 +21,4 @@ mod ignore_tests;
 mod inlay_tests;
 mod expression_receiver_tests;
 mod signature_tests;
+mod stand_in_tests;

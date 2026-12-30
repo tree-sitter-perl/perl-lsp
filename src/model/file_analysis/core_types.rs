@@ -2372,6 +2372,8 @@ pub struct CountedCall {
     pub span: Span,
     /// Before the argument (its `from_start` counted it), else after it.
     pub before: bool,
+    /// Written as a key's value (`k => f()`), so a pair whoever is called.
+    pub after_arrow: bool,
 }
 
 impl ArgPlace {
@@ -2396,6 +2398,20 @@ impl ArgPlace {
             };
         }
         ArgPlace { from_start, from_end, as_one: Box::default() }
+    }
+
+    /// Whether the calls counted as one move this argument by an even number
+    /// of values, so a key stays one: a hash's pairs give no fixed count, but
+    /// two of them never part a key from its value.
+    pub fn keeps_pairs(&self, mut values: impl FnMut(Span) -> crate::model::file_analysis::ListValues) -> bool {
+        use crate::model::file_analysis::ListValues;
+        let from_start = self.from_start.is_some();
+        let moved = self.as_one.iter().filter(|c| c.before == from_start).try_fold(0, |moved, c| match values(c.span) {
+            ListValues::Exactly(n) => Some(moved + n + 1),
+            ListValues::Even => Some(moved + 1),
+            ListValues::Any => None,
+        });
+        moved.is_some_and(|moved| moved % 2 == 0)
     }
 
     pub fn is_key(&self, names_at: u32) -> bool {

@@ -552,10 +552,12 @@ impl<'a> Builder<'a> {
             }
             Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
                 .builtin_call_name(expr)
+                .filter(|n| self.runs_perls_own(n, expr))
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
                 .unwrap_or(ScalarReads::Value),
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func0opCallExpression => self
                 .scalar_callee_name(expr)
+                .filter(|n| self.runs_perls_own(n, expr))
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
                 .unwrap_or(ScalarReads::Value),
             _ => ScalarReads::Value,

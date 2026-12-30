@@ -15,6 +15,9 @@ pub const PACK_FILE_CAP: u64 = 2_000_000;
 pub struct Walk<'a> {
     /// The extensions that make a file the language's.
     pub extensions: &'a [&'a str],
+    /// Whether a file with one of them is the language's
+    /// (`LanguageDriver::reads`).
+    pub takes: &'a dyn Fn(&Path) -> bool,
     /// Files at or over this many bytes are left out, and listed.
     pub cap: u64,
     /// Directories the walk never enters: another tier owns them.
@@ -60,7 +63,7 @@ pub fn walk(root: &Path, w: &Walk) -> Walked {
         .filter_entry(move |e| !skip.iter().any(|r| e.path().starts_with(r)))
         .build()
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()));
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && (w.takes)(e.path()));
     for e in entries {
         let len = e.metadata().map(|m| m.len()).unwrap_or(0);
         if len >= w.cap {
@@ -70,6 +73,28 @@ pub fn walk(root: &Path, w: &Walk) -> Walked {
         }
     }
     out
+}
+
+/// How a file opens.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// A `#!` line, with what follows the mark: what runs the file.
+    RunBy(String),
+    /// Text with no such line, or a file that can't be read.
+    Text,
+    Binary,
+}
+
+pub fn opening(path: &Path) -> Opening {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(128);
+    let read = std::fs::File::open(path).and_then(|f| f.take(128).read_to_end(&mut head));
+    match head.strip_prefix(b"#!") {
+        _ if read.is_err() => Opening::Text,
+        Some(rest) => Opening::RunBy(String::from_utf8_lossy(rest.split(|b| *b == b'\n').next().unwrap_or_default()).into_owned()),
+        None if head.contains(&0) => Opening::Binary,
+        None => Opening::Text,
+    }
 }
 
 /// Say what a walk's size cap left out, once per walk: a skipped file gets

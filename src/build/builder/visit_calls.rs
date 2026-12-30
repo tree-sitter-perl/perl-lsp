@@ -462,7 +462,6 @@ impl<'a> Builder<'a> {
                 if name == "extends" {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
-                            self.extended_packages.insert(pkg.clone());
                             self.visit_extends_call(node, &pkg);
                         }
                     }
@@ -483,7 +482,7 @@ impl<'a> Builder<'a> {
                 if name == "with" {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
-                            self.visit_extends_call(node, &pkg);
+                            self.visit_with_call(node, &pkg);
                         }
                     }
                 }
@@ -494,6 +493,11 @@ impl<'a> Builder<'a> {
                 }
 
                 self.note_call_wrapped_write(node);
+
+                if name == crate::model::conventions::EXPORTER_EXPORT {
+                    let module = self.first_call_arg(node).and_then(|a| self.enumerate_string_values(a).pop());
+                    self.note_exports_of_another(module.map(String::from));
+                }
 
                 // Runtime-exporter setup in function-call form:
                 // `Sub::Exporter::setup_exporter({ exports => [...] })`.
@@ -875,7 +879,7 @@ impl<'a> Builder<'a> {
     pub(super) fn note_call_wrapped_write(&mut self, node: Node<'a>) {
         let Some(args) = node.field(Field::Arguments) else { return };
         let mut args = crate::cst::NodeExt::elements(&args);
-        let Some(declared) = args.next().filter(|n| n.is(Kind::VariableDeclaration)) else { return };
+        let Some(declared) = args.next().and_then(crate::cst::declared_argument) else { return };
         let Some(variable) = declared.field(Field::Variable) else { return };
         if let Some(list) = variable.utf8_text(self.source).ok().and_then(super::name_lists::ExportList::named) {
             for value in args {
@@ -1241,25 +1245,29 @@ impl<'a> Builder<'a> {
         self.record_container_edits(write, target, scope, edits);
     }
 
-    /// Extract exported function name(s) from a glob assignment in `sub import`.
-    /// Handles: `*{"${caller}::np"} = \&np`, `*{"$caller\::$imported"} = \&p`,
-    /// `*{$caller . '::confess'} = \&confess`, and loop patterns.
-    /// Returns one or more caller-visible names (from the glob string after "::"),
-    /// falling back to the RHS \&name if the glob name is dynamic.
+    /// What a glob assignment in `sub import` exports, as an export list
+    /// spells it: `*{"${caller}::np"} = \&np` is `np`, `*{"${caller}::Config"} =
+    /// \%Config` is `%Config`. The name is the glob's, or the sub's where the
+    /// glob computes it.
     pub(super) fn extract_glob_export_names(&self, glob_node: Node<'a>, assign_node: Node<'a>) -> Vec<String> {
-        // Try to extract from glob's interpolated string: the name after "::"
-        // AST: glob > varname > block > expression_statement > interpolated_string_literal > string_content
+        let Some(right) = self.assignment_rhs(assign_node) else { return vec![] };
         let names = self.extract_names_from_glob(glob_node);
-        if !names.is_empty() {
-            return names;
-        }
-
-        // Fallback: extract function name from RHS \&name
-        // AST: refgen_expression > function > varname
-        if let Some(right) = assign_node.field(Field::Right) {
+        if names.is_empty() {
             return self.extract_names_from_refgen(right);
         }
-        vec![]
+        names.iter().map(|name| crate::cst::exported_as(right, name)).collect()
+    }
+
+    /// `module` is whose lists this call exports (`Exporter::export 'Socket',
+    /// $caller, @_`, `Socket->export_to_level(1, @_)`). In an `import` the
+    /// caller is the file that `use`s this one.
+    pub(super) fn note_exports_of_another(&mut self, module: Option<String>) {
+        if self.enclosing_sub_name().as_deref() != Some(crate::model::conventions::IMPORT_SUB) {
+            return;
+        }
+        if let Some(module) = module {
+            self.record_reexport_edge(&module);
+        }
     }
 
     /// Synthesize a local Sub symbol for each name installed via typeglob
@@ -1294,8 +1302,6 @@ impl<'a> Builder<'a> {
             .flatten()
             .collect();
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
-        let sel_span = node_to_span(glob_node);
-        let def_span = node_to_span(assign_node);
         let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
             let params = self.extract_params(sub);
             self.ensure_anon_sub_symbol(sub, &params)
@@ -1318,25 +1324,7 @@ impl<'a> Builder<'a> {
             if local.is_empty() {
                 continue;
             }
-            let alias = self.add_symbol_in_package(
-                local,
-                SymKind::Sub,
-                def_span,
-                sel_span,
-                SymbolDetail::Sub {
-                    params: vec![],
-                    is_method: false,
-                    doc: None,
-                    opaque_return: false,
-                    is_constant: false,
-                    lexical: false,
-                    returns_own_keys: false,
-                    installs: None,
-                },
-                Namespace::Language,
-                target_pkg,
-            );
-            self.glob_installs.insert(alias);
+            let alias = self.add_glob_sub(local, glob_node, assign_node, target_pkg);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
@@ -1350,72 +1338,73 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `*a = *Pkg::b` — the alias binds `a` to whatever `Pkg::b` is. An
-    /// imported `b` becomes an import row of the same binding in `a`'s
-    /// package, so the call resolves to the producer (IO::Socket::SSL's
-    /// `*weaken = *IO::Socket::SSL::weaken` lands on Scalar::Util). A `b`
-    /// the file declares as a sub mints a local sub, as `\&Pkg::b` does.
-    /// Anything else (a scalar or array glob, a name declared elsewhere)
-    /// binds nothing: a glob alias copies every slot, so its name alone
-    /// does not say it is callable.
-    fn alias_glob(&mut self, glob_node: Node<'a>, right: Node<'a>, assign_node: Node<'a>) {
-        let at = assign_node.start_position();
-        let spellings = &crate::model::conventions::PERL_SPELLINGS;
-        let sources = self.glob_install_names(right, assign_node);
+    /// `*a = *Pkg::b` copies the glob, so `a` is whatever `Pkg::b` is. What
+    /// that is may be declared further down (Test::Warn copies its globs above
+    /// its subs), so the copy waits for the whole file (`bind_glob_copies`).
+    fn alias_glob(&mut self, glob_node: Node<'a>, right: Node<'a>, assign: Node<'a>) {
+        let sources = self.glob_install_names(right, assign);
         let [source] = sources.as_slice() else { return };
-        let source = source.clone();
-        let (src_pkg, src_local) = match crate::model::file_analysis::split_qualified(&source, spellings) {
-            (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
-            _ => (self.import_scope_at(at).package().to_string(), source.clone()),
-        };
-        let imported = self
-            .imports
-            .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
-            .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
-        let declared = imported.is_none()
-            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
-        if imported.is_none() && !declared {
-            return;
+        let from = self.glob_named(source, assign);
+        let to: Vec<(String, String)> =
+            self.glob_install_names(glob_node, assign).iter().map(|n| self.glob_named(n, assign)).filter(|(_, local)| !local.is_empty()).collect();
+        if !to.is_empty() {
+            self.glob_copies.push(GlobCopy { from, to, glob: glob_node, assign });
         }
-        let def_span = node_to_span(assign_node);
-        for name in self.glob_install_names(glob_node, assign_node) {
-            let (dst_pkg, local) = match crate::model::file_analysis::split_qualified(&name, spellings) {
-                (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
-                _ => (self.import_scope_at(at).package().to_string(), name.clone()),
-            };
-            if local.is_empty() {
+    }
+
+    /// The package and name the glob spelled `name` at `at` is.
+    fn glob_named(&self, name: &str, at: Node<'a>) -> (String, String) {
+        match crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
+            (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
+            _ => (self.import_scope_at(at.start_position()).package().to_string(), name.to_string()),
+        }
+    }
+
+    /// Give each copied glob what the one it copies holds. An imported sub
+    /// becomes an import row of the same binding, so the call resolves to the
+    /// producer (IO::Socket::SSL's `*weaken = *IO::Socket::SSL::weaken` lands
+    /// on Scalar::Util). One the file declares makes a local sub, as
+    /// `\&Pkg::b` does. Anything else (a scalar or array glob, a name declared
+    /// elsewhere) binds nothing: a copy takes every slot, so its name alone
+    /// does not say it is callable.
+    pub(super) fn bind_glob_copies(&mut self) {
+        for GlobCopy { from: (package, name), to, glob, assign } in std::mem::take(&mut self.glob_copies) {
+            let scope = ImportScope::in_package(&package).parsed_before(assign.start_position());
+            let imported = self.imports.binding(scope, &name).map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
+            let declared = || self.symbols.callables_in(&name, Some(&package)).any(|s| s.kind == SymKind::Sub);
+            if imported.is_none() && !declared() {
                 continue;
             }
-            match &imported {
-                Some((module, remote)) => self.imports.push(Import::new(
-                    module.clone(),
-                    vec![ImportedSymbol::renamed(local, remote.clone())],
-                    def_span,
-                    dst_pkg,
-                )),
-                None => {
-                    let alias = self.add_symbol_in_package(
-                        local,
-                        SymKind::Sub,
-                        def_span,
-                        node_to_span(glob_node),
-                        SymbolDetail::Sub {
-                            params: vec![],
-                            is_method: false,
-                            doc: None,
-                            opaque_return: false,
-                            is_constant: false,
-                            lexical: false,
-                            returns_own_keys: false,
-                            installs: None,
-                        },
-                        Namespace::Language,
-                        Some(dst_pkg),
-                    );
-                    self.glob_installs.insert(alias);
+            for (into, local) in to {
+                match &imported {
+                    Some((module, remote)) => {
+                        let row = vec![ImportedSymbol::renamed(local, remote.clone())];
+                        self.imports.push(Import::new(module.clone(), row, node_to_span(assign), into));
+                    }
+                    None => {
+                        let alias = self.add_glob_sub(local, glob, assign, Some(into));
+                        self.glob_aliases.push((alias, super::GlobSource::Named(package.clone(), name.clone(), assign)));
+                    }
                 }
             }
         }
+    }
+
+    /// The sub the assignment `assign` puts under `name` in `package`.
+    fn add_glob_sub(&mut self, name: String, glob: Node<'a>, assign: Node<'a>, package: Option<String>) -> SymbolId {
+        let detail = SymbolDetail::Sub {
+            params: vec![],
+            is_method: false,
+            doc: None,
+            opaque_return: false,
+            is_constant: false,
+            lexical: false,
+            returns_own_keys: false,
+            installs: None,
+        };
+        let sub = self.add_symbol_in_package(name, SymKind::Sub, node_to_span(assign), node_to_span(glob), detail, Namespace::Language, package);
+        self.glob_installs.insert(sub);
+        sub
     }
 
     /// Is this RHS node a sub/coderef rvalue (anon sub, `\&name` alias, or a
@@ -1574,62 +1563,16 @@ impl<'a> Builder<'a> {
         KnownText::all(&self.string_patterns(expr)).unwrap_or_default()
     }
 
-    /// Walk the glob's interpolated string AST to find the exported name(s) after "::".
+    /// The names a glob in the package a gap stands for spells
+    /// (`*{"${caller}::np"}`, `*{caller . '::np'}`): what an `import` puts in
+    /// the package that asks.
     pub(super) fn extract_names_from_glob(&self, glob_node: Node<'a>) -> Vec<String> {
-        // glob > (varname | glob_deref_expression) > block > expression_statement
-        //   > interpolated_string_literal — the head node differs by spelling
-        //   (`*name` vs `*{ EXPR }`) but the index walk is the same.
-        let content = (|| {
-            let head = glob_node.named_child(0)?;
-            let block = head.named_child(0)?;
-            let expr_stmt = block.named_child(0)?;
-            let interp = expr_stmt.named_child(0)?;
-            if !interp.is(Kind::InterpolatedStringLiteral) { return None; }
-            let c = interp.named_child(0)?;
-            if c.is(Kind::StringContent) { Some(c) } else { None }
-        })();
-        let content = match content {
-            Some(c) => c,
-            None => return vec![],
+        let spelled = |full: StringPattern| {
+            let (package, name) = full.around_last(crate::model::conventions::PERL_SEP)?;
+            let name = name.complete().filter(|n| !n.is_empty())?;
+            package.complete().is_none().then(|| name.to_string())
         };
-
-        // Walk string_content: find the last "::" in literal segments,
-        // then the part after it is the exported name (literal or variable).
-        let content_bytes = &self.source[content.start_byte()..content.end_byte()];
-        let content_text = match std::str::from_utf8(content_bytes) {
-            Ok(t) => t,
-            Err(_) => return vec![],
-        };
-
-        // Find the last separator in the raw content.
-        let sep = crate::model::conventions::PERL_SEP;
-        let colons_pos = match content_text.rfind(sep) {
-            Some(p) => p,
-            None => return vec![],
-        };
-        let after_colons = colons_pos + sep.len();
-
-        // Check if there's a named child (scalar variable) that starts after the "::"
-        let last_idx = match content.named_child_count().checked_sub(1) {
-            Some(i) => i,
-            None => return vec![],
-        };
-        let last_child = match content.named_child(last_idx) {
-            Some(c) => c,
-            None => return vec![],
-        };
-        if last_child.is(Kind::Scalar) && last_child.start_byte() >= content.start_byte() + after_colons {
-            // The name is a variable like $imported or $name.
-            return self.glob_name_from_scalar(last_child);
-        }
-
-        // The name is literal text after "::"
-        let suffix = &content_text[after_colons..];
-        if !suffix.is_empty() && !suffix.starts_with('$') {
-            return vec![suffix.to_string()];
-        }
-
-        vec![]
+        self.glob_patterns(glob_node).into_iter().filter_map(spelled).collect()
     }
 
     /// Extract bare function name(s) from a `\&name` or `\&$var` refgen expression.

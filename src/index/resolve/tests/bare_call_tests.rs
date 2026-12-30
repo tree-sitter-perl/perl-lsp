@@ -50,7 +50,10 @@ fn the_last_use_of_a_name_wins() {
 #[test]
 fn a_sub_another_file_of_the_package_declares_is_the_package_s() {
     let more = ("/p/lib/P/More.pm", "package P;\nsub foo { return 'a' }\n1;\n");
-    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nmy $x = foo();\n1;\n"), E1, more]), Some(InferredType::text("a")));
+    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nuse P::More;\nmy $x = foo();\n1;\n"), E1, more]), Some(InferredType::text("a")));
+    // Nothing loads `More.pm` beside it, so the sub may be another's.
+    let open = InferredType::Open(Box::new(InferredType::text("a")));
+    assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nmy $x = foo();\n1;\n"), E1, more]), Some(open));
 }
 
 #[test]

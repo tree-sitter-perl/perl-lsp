@@ -550,8 +550,8 @@ fn sigiled_forms(call: Node<'_>, src: &[u8]) -> CallForms {
 
 /// The block a block-first callee's parenless call starts its arguments
 /// with, and whether arguments follow it. The grammar, not knowing the
-/// prototype, reads it as an anonymous hash (`lives { … }`) or, with
-/// arguments after it, as an indirect object (`try_ok { … } 'name'`).
+/// prototype, reads it as an anonymous hash (`lives { … }`,
+/// `lives { … } +{ … }`) or, with other arguments after it, as an indirect object (`try_ok { … } 'name'`).
 fn block_argument<'t>(call: Node<'t>, src: &[u8]) -> Option<(Node<'t>, bool)> {
     if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
         // The braces are the object's own when what they hold reads as
@@ -563,7 +563,18 @@ fn block_argument<'t>(call: Node<'t>, src: &[u8]) -> Option<(Node<'t>, bool)> {
         return Some((body, call.field(Field::Arguments).is_some()));
     }
     let args = call.field(Field::Arguments)?;
-    args.is(Kind::AnonymousHashExpression).then_some((args, false))
+    args.is(Kind::AnonymousHashExpression).then(|| (args, starts_a_term(&src[args.end_byte()..])))
+}
+
+/// Whether what follows a block argument is the next argument. The grammar
+/// reads `{ … } +{ … }` as a sum; perl looks for a term past the block, so a
+/// character that may start one does, and a doubled one (`&&`, `//`) is its
+/// operator.
+fn starts_a_term(rest: &[u8]) -> bool {
+    match rest.trim_ascii_start() {
+        [first @ (b'+' | b'-' | b'%' | b'&' | b'*' | b'<' | b'/'), second, ..] => second != first && !matches!(second, b'=' | b'>'),
+        _ => false,
+    }
 }
 
 /// A `try` a module provides (`use Try::Tiny`, `use Error ':try'`) is a call

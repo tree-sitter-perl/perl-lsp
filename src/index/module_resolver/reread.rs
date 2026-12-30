@@ -107,7 +107,7 @@ impl Rereader {
         }
         let ask: Vec<&CanonicalPath> = match moved.values().any(|says_other| *says_other) {
             true => self.callers.iter().collect(),
-            false => moved.keys().filter(|p| self.callers.contains(p)).collect(),
+            false => moved.keys().filter(|p| self.callers.contains(*p)).collect(),
         };
         crate::util::ghost_stats::count_by("reread.asked", ask.len() as u64);
         let _session = crate::model::witnesses::ResolutionSession::enter(Some(&self.idx));
