@@ -1083,6 +1083,60 @@ pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
     }
 }
 
+/// One step from a container to a part of it, as far as it tells the parts
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PartAt {
+    Key(String),
+    At(u32),
+    /// Any of them, a map's keys among them.
+    Any,
+}
+
+/// What of `t` stands at `path`: `found` takes each value there, or each
+/// name `path` is still to be followed from, with what is left of it. A
+/// recursion is handed over as it stands, whatever is left: its parts are
+/// told apart by no step.
+///
+/// A step no arm can tell takes every part it may be: a key of a list, an
+/// index of a map (a map spilled into a list), a place in a list of unknown
+/// length. An arm that holds no parts (a class, an atom) has none here; what
+/// a class answers for its members is a read's case, never a part.
+pub fn held_at<'a, 'p, K: Kinds>(t: &'a Value<K>, path: &'p [PartAt], found: &mut dyn FnMut(&'a Value<K>, &'p [PartAt])) {
+    use Value as I;
+    let Some((step, below)) = path.split_first() else { return found(t, path) };
+    match t {
+        I::Pending { .. } | I::Rec(_) => found(t, path),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x) => held_at(x, path, found),
+        I::Object { inside, .. } => held_at(held_parts(inside).1, path, found),
+        I::Union(arms) => arms.iter().for_each(|a| held_at(a, path, found)),
+        I::HashWithKeys { keys, rest, .. } => {
+            let mut into = |h: &'a Held<K>| held_at(held_parts(h).1, below, found);
+            match step {
+                PartAt::Key(k) if keys.get(k).is_some() => keys.get(k).into_iter().filter_map(|(_, h)| h.as_ref()).for_each(&mut into),
+                PartAt::Key(_) => rest.iter().for_each(|r| into(&r.value)),
+                PartAt::At(_) | PartAt::Any => {
+                    keys.iter().filter_map(|(_, h)| h.as_ref()).for_each(&mut into);
+                    rest.iter().for_each(|r| {
+                        into(&r.key);
+                        into(&r.value);
+                    });
+                }
+            }
+        }
+        I::Sequence(s) => {
+            let at = match step {
+                PartAt::At(i) if s.is_exact() => Some(*i as usize),
+                _ => None,
+            };
+            for (_, h) in s.slots().iter().enumerate().filter(|(i, _)| at.is_none_or(|at| at == *i)) {
+                held_at(held_parts(h).1, below, found);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// A variant the solver holds as an atom, named by its whole serde form
 /// with its shared lists written out, so two equal values name one atom.
 /// `None` where the value has no serde form here (a lazy right side

@@ -8,6 +8,7 @@
 //! operators.
 
 pub use crate::solver::graph::LangRules;
+use super::reach::Reach;
 use crate::model::witnesses::Lands;
 use crate::solver::solve::Refusal;
 use crate::solver::graph::N;
@@ -479,13 +480,14 @@ impl Met {
                 (false, lower::Dispatched::Atom(t)) if t.is_text() => {}
                 (false, d) => receiver_of(d, receivers),
             };
-            match reach {
-                Reach::Itself => lower::dispatched_as(t, &mut file, &mut |n| next.push((n, reach, making))),
-                Reach::Parts => {
+            lower::held_at(t, &reach.path, &mut |t, left| match t {
+                InferredType::Pending { pass } => next.push((*pass, Reach { path: left.into(), whole: reach.whole }, making)),
+                t if reach.whole || !left.is_empty() => {
                     lower::dispatched_in(t, &mut file);
-                    next.extend(t.passes_named().into_iter().map(|n| (n, reach, making)));
+                    next.extend(t.passes_named().into_iter().map(|n| (n, Reach::parts(), making)));
                 }
-            }
+                t => lower::dispatched_as(t, &mut file, &mut |n| next.push((n, Reach::itself(), making))),
+            });
         }
         met
     }
@@ -2489,14 +2491,6 @@ fn waits_for_its_reader(inside: &[u32]) -> bool {
     inside.len() <= MOST_LEFT_OPEN && AUX.with(|a| inside.iter().any(|k| a.borrow().get(k).is_some_and(is_unanswered)))
 }
 
-/// How much of a value a walk for receivers takes: the value itself, or
-/// every value it holds as well.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Reach {
-    Itself,
-    Parts,
-}
-
 /// What a walk for receivers makes of the values it comes to: the steps
 /// that make a value of a value's class (`ref $x`, `bless {}, $x`), met on
 /// the way in. One met beside the other changes nothing (the class of an
@@ -2543,29 +2537,33 @@ impl Making {
 }
 
 /// The terms the solver reads the value of the aux `a` from (`SysKey`'s
-/// lowering of each operation), each with how much of it that value may
-/// come from: a write's base and, where the walk takes parts, what it
-/// writes; a read's base, whole where the step gives the value it reads and
-/// by its parts where it gives one of them; a call's cases (`cases`, where
+/// lowering of each operation), each with where in it stands what `reach`
+/// takes of that value: a write's base, and what it writes where that lands
+/// there; a read's base, at the place it reads; a call's cases (`cases`, where
 /// given, stands for those of a call still being filled); a question's
 /// answer. A call's receiver and arguments, and a question's, are no part
 /// of its value: they reach it only through what a case or the answer holds.
-fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reach) -> Vec<(&'a InferredType, Reach)> {
-    // A write below the value itself lands in one of its parts.
-    let written = |hops: &[crate::model::file_analysis::WriteKey], value: &'a Option<InferredType>| match reach {
-        Reach::Itself if !hops.is_empty() => None,
-        Reach::Itself | Reach::Parts => value.as_ref(),
-    };
+fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: &Reach) -> Vec<(&'a InferredType, Reach)> {
+    fn written<'a>(reach: &Reach, hops: &[crate::model::file_analysis::WriteKey], value: &'a Option<InferredType>) -> Option<(&'a InferredType, Reach)> {
+        Some((value.as_ref()?, reach.of_written(hops)?))
+    }
     let filled = |held: &'a Cases| cases.unwrap_or_else(|| held.iter().filter_map(|(_, t)| t.as_ref()).collect());
-    let alike = |ts: Vec<&'a InferredType>| ts.into_iter().map(|t| (t, reach)).collect::<Vec<_>>();
+    let alike = |ts: Vec<&'a InferredType>| ts.into_iter().map(|t| (t, reach.clone())).collect::<Vec<_>>();
+    let read = |step| reach.through(step).into_iter().map(|r| (&a.base, r));
     match &a.op {
-        AuxOp::Extend { hops, value, .. } => alike(std::iter::once(&a.base).chain(written(hops, value)).collect()),
-        AuxOp::Relay { writes } => alike(std::iter::once(&a.base).chain(writes.iter().filter_map(|(hops, v)| written(hops, v))).collect()),
+        AuxOp::Extend { hops, value, .. } => std::iter::once((&a.base, reach.of_base(hops))).chain(written(reach, hops, value)).collect(),
+        AuxOp::Relay { writes } => {
+            // A write may move what one before it wrote.
+            let reach = writes.iter().fold(reach.clone(), |r, (hops, _)| r.of_base(hops));
+            let values: Vec<_> = writes.iter().filter_map(|(hops, v)| written(&reach, hops, v)).collect();
+            std::iter::once((&a.base, reach)).chain(values).collect()
+        }
         AuxOp::Opened { .. } => alike(vec![&a.base]),
-        AuxOp::Project(step) if !step.reads_a_part() => alike(vec![&a.base]),
-        AuxOp::Project(_) | AuxOp::Reference { .. } => vec![(&a.base, Reach::Parts)],
+        AuxOp::Project(step) => read(step).collect(),
+        // The same container, held by reference.
+        AuxOp::Reference { .. } => vec![(&a.base, if reach.is_itself() { Reach::parts() } else { reach.clone() })],
         AuxOp::Send(call) => alike(filled(&call.cases)),
-        AuxOp::Member(read) => std::iter::once((&a.base, Reach::Parts)).chain(alike(filled(&read.cases))).collect(),
+        AuxOp::Member(member) => read(&member.step).chain(alike(filled(&member.cases))).collect(),
         AuxOp::Ask(ask) => alike(ask.answer.iter().collect()),
         AuxOp::When { value, .. } => alike(vec![value]),
         AuxOp::Settled(on) => alike(vec![&a.base, &on.object]),
@@ -2755,7 +2753,7 @@ impl Dispatched {
         let (mut new, mut grown, mut less) = (Vec::new(), Vec::new(), Vec::new());
         for i in written.iter().filter_map(|k| self.of.get(k)).flatten().copied().collect::<Vec<_>>() {
             let (own, next) = (std::mem::take(&mut self.reads[i].own), std::mem::take(&mut self.reads[i].next));
-            let met = self.read_off(self.reads[i].as_, in_hand);
+            let met = self.read_off(self.reads[i].as_.clone(), in_hand);
             self.link(i, met, &mut new);
             let r = &self.reads[i];
             let kept: HashSet<usize> = r.next.iter().copied().collect();
@@ -2770,7 +2768,7 @@ impl Dispatched {
         }
         for (k, case) in std::mem::take(&mut self.gained) {
             for i in self.of.get(&k).cloned().unwrap_or_default() {
-                let (_, Some((reach, making)), calls) = self.reads[i].as_ else { continue };
+                let (_, Some((reach, making)), calls) = self.reads[i].as_.clone() else { continue };
                 self.link(i, Met::of([(&case, reach)], making, calls), &mut new);
                 grown.push(i);
             }
@@ -2809,10 +2807,11 @@ impl Dispatched {
 
     /// Where the read `as_` stands, filed in `new` where it is not made yet.
     fn read(&mut self, as_: ReadAs, new: &mut Vec<usize>) -> usize {
-        *self.at.entry(as_).or_insert_with(|| {
+        *self.at.entry(as_.clone()).or_insert_with(|| {
+            let k = as_.0;
             self.reads.push(ReceiverRead { as_, own: Bits::default(), all: Bits::default(), next: Vec::new(), into: Default::default(), told: Bits::default() });
             let i = self.reads.len() - 1;
-            self.of.entry(as_.0).or_default().push(i);
+            self.of.entry(k).or_default().push(i);
             new.push(i);
             i
         })
@@ -2822,7 +2821,7 @@ impl Dispatched {
     /// the reads `grown` give to those that take it.
     fn new_reads(&mut self, mut new: Vec<usize>, in_hand: &InHand, mut grown: Vec<usize>) {
         while let Some(i) = new.pop() {
-            let met = self.read_off(self.reads[i].as_, in_hand);
+            let met = self.read_off(self.reads[i].as_.clone(), in_hand);
             self.link(i, met, &mut new);
             grown.push(i);
         }
@@ -2851,10 +2850,10 @@ impl Dispatched {
             DEFERRED.with(|d| {
                 let (auxes, frames) = (a.borrow(), d.borrow());
                 let (a, Some((reach, making))) = (auxes.get(&k), taken) else {
-                    return auxes.get(&k).map_or_else(Met::default, |a| Met::of([(&a.base, Reach::Itself)], Making::default(), calls));
+                    return auxes.get(&k).map_or_else(Met::default, |a| Met::of([(&a.base, Reach::itself())], Making::default(), calls));
                 };
                 if let Some(a) = a {
-                    return Met::of(value_terms(a, (in_hand.filling)(k), reach), making.through(&a.op), calls);
+                    return Met::of(value_terms(a, (in_hand.filling)(k), &reach), making.through(&a.op), calls);
                 }
                 let body = frames.get(&k).or_else(|| in_hand.frame.filter(|(f, _)| *f == k).map(|(_, body)| body));
                 body.map_or_else(Met::default, |b| Met::of([(b, reach)], making, calls))
