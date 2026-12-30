@@ -134,6 +134,7 @@ pub(crate) fn finish_completion(
     let typed_prefix = match slot {
         Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
         Slot::Variable { sigil, prefix, .. } => format!("{sigil}{prefix}"),
+        Slot::ModulePath { typed, .. } => typed.clone(),
         _ => String::new(),
     };
     let capped = cap_completion_items(&mut items, &typed_prefix);
@@ -653,7 +654,7 @@ fn completion_items_native(
             }
             Vec::new()
         }
-        Slot::ModulePath { ref prefix } => {
+        Slot::ModulePath { ref prefix, .. } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
             // mid-expression → the qualified-path drill (subs + sub-packages).
             // Both are candidate-level on the set; this branch is the answer,
@@ -662,12 +663,13 @@ fn completion_items_native(
             let candidates = if slot_arm == crate::lsp::cursor_slot::DetectorArm::UseModule {
                 cs.complete_module_candidates(prefix)
             } else {
-                cs.complete_qualified_path(module_index, prefix)
+                let import_slot = cursor_context::takes_use_line(tree, point);
+                let mut drill = cs.complete_qualified_path(module_index, prefix, import_slot);
+                write_import_edits(&mut drill, analysis, point, stable_packages);
+                drill
             };
             let items: Vec<CompletionItem> =
                 candidates.into_iter().map(candidate_to_completion_item).collect();
-            // The candidate sources already narrowed by the qualifier
-            // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
         }
         Slot::Variable { sigil, declaring, .. } => {
@@ -678,7 +680,7 @@ fn completion_items_native(
             }
             variables
         }
-        Slot::Identifier { .. } => {
+        Slot::Identifier { ref prefix } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.
             // (Dispatch-target completions are handled above the match
@@ -712,25 +714,20 @@ fn completion_items_native(
             // at arg-0 (they'd drown in it) — `suppress_firehose` is set
             // above when the cursor is at arg-0 of a known dispatcher
             // call, and withholds the affordance. The candidates carry the
-            // importable-from FACT; the edit is composed HERE, fact + slot
-            // affordance (`auto_import_span` needs the LSP-side stable
-            // outline) — placement is the adapter's, not the model's.
+            // importable-from FACT; the edit is composed here, fact + slot
+            // affordance (`write_import_edits`).
             let mut import_sourced = cs.complete("", !suppress_firehose);
             if !suppress_firehose {
-                let insert_at = auto_import_span(analysis, point, stable_packages);
-                for c in &mut import_sourced {
-                    match &c.import_fact {
-                        Some(crate::model::file_analysis::ImportFact::AddToQw { name, qw_close }) => {
-                            let at = crate::model::file_analysis::Span { start: *qw_close, end: *qw_close };
-                            c.additional_edits.push((at, format!(" {}", name)));
-                        }
-                        Some(crate::model::file_analysis::ImportFact::NewUse { module, name }) => {
-                            c.additional_edits
-                                .push((insert_at, format!("use {} qw({});\n", module, name)));
-                        }
-                        None => {}
+                if cursor_context::takes_use_line(tree, point) {
+                    // The class names scale with what is installed, so they
+                    // wait for a letter, and the client is told to ask again.
+                    if prefix.is_empty() {
+                        held_back = true;
+                    } else {
+                        import_sourced.extend(cs.complete_classes(prefix));
                     }
                 }
+                write_import_edits(&mut import_sourced, analysis, point, stable_packages);
             }
             items.extend(import_sourced);
 
@@ -881,40 +878,38 @@ pub fn member_completion_for_type(
 
 // ---- Import resolution helpers ----
 
-/// Where a completion-accepted auto-import `use` edit lands: the standard
-/// insertion position for the package under `point`, clamped to fall at or
-/// above the cursor — an edit below the cursor would import after the call
-/// being completed.
+/// Turn each candidate's `ImportFact` into the edit accepting it makes.
+/// Placement needs the LSP-side stable outline, so it is the adapter's, not
+/// the model's.
+fn write_import_edits(
+    candidates: &mut [CompletionCandidate],
+    analysis: &FileAnalysis,
+    point: Point,
+    stable_packages: Option<&[(String, usize)]>,
+) {
+    use crate::model::file_analysis::{ImportFact, Span};
+    if candidates.iter().all(|c| c.import_fact.is_none()) {
+        return;
+    }
+    let insert_at = auto_import_span(analysis, point, stable_packages);
+    for c in candidates {
+        let edit = match &c.import_fact {
+            Some(ImportFact::AddToQw { name, qw_close }) => (Span { start: *qw_close, end: *qw_close }, format!(" {name}")),
+            Some(ImportFact::NewUse { module, name }) => (insert_at, format!("use {module} qw({name});\n")),
+            Some(ImportFact::Load { module }) => (insert_at, format!("use {module};\n")),
+            None => continue,
+        };
+        c.additional_edits.push(edit);
+    }
+}
+
+/// `use_insertion_position` as the empty span an edit inserts at.
 fn auto_import_span(
     analysis: &FileAnalysis,
     point: Point,
     stable_packages: Option<&[(String, usize)]>,
 ) -> crate::model::file_analysis::Span {
-    let mut insert_pos = find_use_insertion_position(analysis, point, stable_packages);
-
-    // If the computed position is after the cursor, fall back to inserting
-    // after the nearest import or package statement ABOVE the cursor.
-    if insert_pos.line as usize > point.row {
-        // Find the last import above the cursor
-        let last_import_above = analysis.imports.iter().rev()
-            .find(|imp| imp.span.start.row < point.row);
-        if let Some(imp) = last_import_above {
-            insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
-        } else {
-            // Find the last package statement above the cursor
-            let last_pkg_above = analysis.symbols().every().rev()
-                .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < point.row);
-            if let Some(pkg) = last_pkg_above {
-                insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
-            }
-            // else: keep original position (top of file)
-        }
-    }
-
-    let p = tree_sitter::Point {
-        row: insert_pos.line as usize,
-        column: insert_pos.character as usize,
-    };
+    let p = position_to_point(super::code_actions::use_insertion_position(analysis, point, stable_packages));
     crate::model::file_analysis::Span { start: p, end: p }
 }
 

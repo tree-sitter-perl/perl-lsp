@@ -282,6 +282,9 @@ pub trait EngineRules: Sync {
     fn is_placeholder(&self, v: &super::ty::OpaqueValue) -> bool;
     /// What the value says, where it is a text (`Value::Text`).
     fn text_of(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// The string that says `said`, held whole; `None` where it is held as
+    /// any string (`StatedType::text`).
+    fn text(&self, said: &str) -> Option<super::ty::Opaque>;
     /// Whether the value may be a text `texts` lets through
     /// (`Value::may_be_text`).
     fn may_be_text(&self, v: &super::ty::OpaqueValue, texts: &super::value::join::Texts) -> bool;
@@ -570,7 +573,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -765,6 +768,9 @@ pub enum PStep {
     /// `ProjectionStep::Named`: the base, or where it is a string the
     /// container it names, which nothing types.
     Named,
+    /// `ProjectionStep::Compared`: the base where a test of its text let
+    /// these through ([`Core::compared`]).
+    Compared(super::value::join::Texts),
     /// What an object holds, as a read of a part of it meets it: any method
     /// of the class may have added to it, so a hash has keys it does not name
     /// and a list may go on.
@@ -786,7 +792,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
@@ -4809,6 +4815,10 @@ impl Core {
             u.arms = self.joined(u.arms.into_iter().chain([Arm::Atom(made.as_ref().into())]));
             return (self.norm(u), vec![]);
         }
+        if let PStep::Compared(texts) = ps {
+            let c = self.compared(v, texts);
+            return (self.norm(c), vec![]);
+        }
         if let PStep::Constructed = ps {
             let c = self.constructed(v);
             return (self.norm(c), vec![]);
@@ -5066,6 +5076,39 @@ impl Core {
             out = self.widened(out);
         }
         out
+    }
+
+    /// `ProjectionStep::Compared`: each arm that may be a text `texts` lets
+    /// through, by itself, so an arm still to come adds what it alone would
+    /// (Lean: `yes_join`, `no_join`). Where the test names its texts, a string
+    /// is those of them it may be, and so is the part nothing types. An object
+    /// may overload `eq`, so it stands, as does a number. A value past its cap
+    /// stays the top: a smaller one kept its objects (Lean: `top_must_stay`).
+    fn compared(&mut self, v: &Val, texts: &super::value::join::Texts) -> Val {
+        use super::value::join::Texts;
+        if v.top {
+            return v.clone();
+        }
+        let may_be = |a: &Arm, texts: &Texts| match a {
+            Arm::Atom(x) => self.opaque.get(&**x).and_then(Option::as_ref).is_none_or(|v| self.cfg.engine.may_be_text(v, texts)),
+            _ => true,
+        };
+        let string = |a: &Arm| texts.named().is_some() && self.is_string_arm(a);
+        let mut arms: Vec<Arm> = v.arms.iter().filter(|a| !string(a) && may_be(a, texts)).cloned().collect();
+        let equal = |said: &&String| v.open || v.arms.iter().any(|a| string(a) && may_be(a, &Texts::compared(said.as_str(), true)));
+        let said: Vec<&String> = texts.named().unwrap_or_default().iter().filter(equal).collect();
+        for said in said {
+            let text = self.cfg.engine.text(said);
+            if let Some(text) = &text {
+                self.keep_opaque(text);
+            }
+            arms.push(Arm::Atom(text.map_or("String".into(), |t| t.text.as_str().into())));
+        }
+        // `undef` compares as `''`.
+        let named = texts.named().is_some();
+        let undef = v.abs.undef() || v.open && named;
+        let empty = texts.admits("");
+        Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open && !named, ..v.clone() }
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one

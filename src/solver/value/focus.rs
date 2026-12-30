@@ -792,6 +792,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 | PStep::Entries(..)
                 | PStep::Every(_)
                 | PStep::Named
+                | PStep::Compared(_)
                 | PStep::Other(_),
             )
             | Step::UnderKey(_)

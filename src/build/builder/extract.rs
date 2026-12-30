@@ -1243,6 +1243,7 @@ impl<'a> Builder<'a> {
         if matches!(
             deref.kind_of(),
             Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen | Kind::ArraylenDerefExpression
+                | Kind::SliceExpression | Kind::KeyvalExpression
         ) {
             return true;
         }

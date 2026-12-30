@@ -105,7 +105,7 @@ impl AuxOp {
         use crate::model::file_analysis::WriteKey;
         match self {
             AuxOp::Extend { hops, value: None, how: Lands { replaces: false, .. } } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
-            AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_)),
+            AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_) | crate::model::witnesses::ProjectionStep::Compared(_)),
             AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
         }
     }

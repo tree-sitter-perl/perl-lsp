@@ -406,9 +406,11 @@ impl Landed {
         let ws = &bag.witnesses;
         let mut landed = Landed::default();
         // A landing is a marker and an edge to its join, made at one site.
+        // One may land over the region a guard holds in.
         let joins: HashMap<(Point, Point), Option<Span>> = order
             .windowed
             .iter()
+            .chain(&order.guarded)
             .filter_map(|&i| match &ws[i].payload {
                 WitnessPayload::Edge(j @ WitnessAttachment::Join { .. }) => bag.join_over(j).map(|over| ((ws[i].span.start, ws[i].span.end), over)),
                 _ => None,
@@ -816,6 +818,7 @@ impl WitnessBag {
             standing.push(landed.regions[k]);
             upto = k;
         }
+        standing.extend(order.guards_at(ws, from, read));
         standing.extend(order.kept.iter().copied().filter(|&i| !read.skips_site(site(i)) && reaches(&ws[i], read.at)));
         standing.sort_unstable();
         standing.dedup();
