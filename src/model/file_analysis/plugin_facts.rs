@@ -31,6 +31,10 @@ pub struct PluginFacts {
     #[serde(default)]
     pub diagnostics: Vec<PluginDiagnostic>,
 
+    /// Matches a plugin's check asks about when warnings are shown.
+    #[serde(default)]
+    pub check_sites: Vec<CheckSite>,
+
     /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL-only ancestry at build (rule #1).
     /// Re-fired by `enrich_imported_types_with_keys` when the package's
@@ -130,6 +134,7 @@ impl PluginFacts {
         h.cpp_extras += vcap(&self.loads) + vcap(&self.gated_emissions);
         h.misc += vcap(&self.namespaces)
             + vcap(&self.diagnostics)
+            + vcap(&self.check_sites)
             + vcap(&self.rails)
             + vcap(&self.meta_methods)
             + vcap(&self.receiver_owners);

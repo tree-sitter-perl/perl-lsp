@@ -838,6 +838,23 @@ my $all = 0;
     assert_eq!(shown(src, "$put", "my $all"), "Hopefully<Sequence<Numeric>>");
 }
 
+/// `$self->{$k} = {}` may land on `line`, so what `line` holds is open and
+/// the `{}` is one value of it. The dereference past it needs that `{}`
+/// typed, whichever question comes first: the second one reads what the
+/// first proved, a list. From ExtUtils::ParseXS.
+#[test]
+fn a_dereference_types_the_right_sides_an_open_slot_holds() {
+    let src = r#"while ($self->f) {
+  while (z()) {
+    { $self->{$k} = {}; }
+    my @x = grep(1, @{ $self->{line} });
+    my @y = grep(2, @{ $self->{line} });
+  }
+}
+"#;
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+}
+
 /// A recursion that passes its own calls a different number of arguments
 /// answers them all, the last one asked too. From Math::BigFloat's `bpow`.
 #[test]
@@ -999,4 +1016,36 @@ sub copy {
         { "HashWithKeys": { "form": 0, "keys": { "Def": [["_d", null], ["_n", { "Hopefully": "Unknown" }]] }, "rest": { "key": "Unknown", "value": "Unknown" } } },
     ] });
     reads_from_either_end(src, "$x", Some(serde_json::from_value(answer).expect("a type")));
+}
+
+/// `{PARENT}` holds a value read out of itself, which the solver still holds by
+/// name when it is typed. The use as a hash noted on it meets that name as a
+/// term, so it is a hash once solved. From ExtUtils::MakeMaker.
+#[test]
+fn a_noted_use_meets_a_value_still_being_solved() {
+    let src = r#"my ($class, $self) = @_;
+{
+    $self->{ARGS}{$key} eq $self->{$key};
+    $self->{$key} = $self->{PARENT}{$key};
+    $self->{$key} = $value;
+}
+if ($self->{PARENT}) {
+    $self->{PARENT}{CHILDREN}{$new} = $self;
+    foreach my $opt (qw(A B)) {
+        if (exists $self->{PARENT}{$opt} and not exists $self->{$opt}) {
+            $self->{$opt} = $self->{PARENT}{$opt};
+        }
+    }
+}
+f($self);
+"#;
+    let fa = analyze(src);
+    let start = at(src, "$self->{PARENT}{$opt}");
+    let end = Point::new(start.row, start.column + "$self->{PARENT}".len());
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = &answers.iter().find(|a| a[0] == asked).expect("asked")[1]["type"];
+        assert!(read.get("HashWithKeys").is_some(), "asked last first: {reverse}: {read}");
+    }
 }

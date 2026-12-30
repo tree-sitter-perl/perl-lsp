@@ -31,7 +31,11 @@ pub(super) struct PrototypeSurvey<'t> {
     /// read them as a prototype. Whether `signatures` is on there is the
     /// grammar's call: the feature mostly arrives through a module that
     /// re-imports it, which no `use` line in the file names.
-    declared: HashMap<&'t str, Declared<'t>>,
+    declared: HashMap<SubKey<'t>, Declared<'t>>,
+    /// The package of the last sub declared by each name.
+    last_declared: HashMap<&'t str, &'t str>,
+    /// What each glob the file gives a sub holds (`*info = sub (&) { … }`).
+    installed: HashMap<SubKey<'t>, Installed<'t>>,
     modules: HashSet<&'t str>,
     calls: Vec<Call<'t>>,
     /// Its calls with parentheses: they say where the arguments end, and a
@@ -47,6 +51,38 @@ pub(super) struct PrototypeSurvey<'t> {
     packages: Vec<(usize, &'t str)>,
     /// Where each block around the visit ends, innermost last.
     open_blocks: Vec<usize>,
+    /// Each `BEGIN` and each sub around the visit, innermost last: where it
+    /// ends, and whether its code runs before the file is all read.
+    open_code: Vec<(usize, bool)>,
+}
+
+/// A sub's package and its name in it.
+type SubKey<'t> = (&'t str, &'t str);
+
+/// The sub `name` is, written in `package`.
+fn sub_key<'t>(package: &'t str, name: &'t str) -> SubKey<'t> {
+    let (owner, leaf) = split_qualified(name, &PERL_SPELLINGS);
+    (owner.map_or(package, |owner| PERL_SPELLINGS.qualifier_package(owner)), leaf)
+}
+
+/// The sub a glob was last given.
+#[derive(Clone, Copy)]
+struct Installed<'t> {
+    sub: Handed<'t>,
+    /// Where the glob is written.
+    at: usize,
+    /// Given in a `BEGIN`: only then do the file's own calls below it have the
+    /// prototype. Another file loads this one whole, and has it either way.
+    compiling: bool,
+}
+
+/// What a glob is given, as far as its prototype goes.
+#[derive(Clone, Copy)]
+enum Handed<'t> {
+    /// `sub (&) { … }`.
+    Stating(&'t str),
+    /// `\&name`, `*name`: the sub of that name, written in that package.
+    SameAs { package: &'t str, name: &'t str },
 }
 
 /// A call and the package it is written in.
@@ -63,8 +99,6 @@ struct Declared<'t> {
     /// Where the last declaration with a prototype starts: perl checks no
     /// call before it.
     at: usize,
-    /// The packages the file declares the sub in.
-    packages: Vec<&'t str>,
 }
 
 impl<'t> Declared<'t> {
@@ -89,6 +123,37 @@ pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<
     let parens = parens.map(|text| (Spelled::Parens, text.trim().trim_start_matches('(').trim_end_matches(')')));
     let attributes = sub_node.field(Field::Attributes).into_iter().flat_map(|l| l.elements()).filter(|a| a.field_text(Field::Name, src) == Some("prototype"));
     parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
+}
+
+/// The name of the glob at `node`, where the source spells all of it: `*name`,
+/// `*{"Pkg::name"}`.
+/// TODO(glob-prototype-computed-name): `*$name = sub (&) { … }` over a list of
+/// names folds only in the walk, after this pass.
+fn glob_name<'t>(node: Node<'t>, src: &'t [u8]) -> Option<&'t str> {
+    let head = Some(node).filter(|n| n.is(Kind::Glob))?.elements().next()?;
+    let Some(inner) = head.elements().next() else { return head.text(src) };
+    let value = inner.is(Kind::Block).then(|| inner.elements().next()?.elements().next()).flatten()?;
+    let content = crate::cst::string_content(value)?;
+    // An escape or a variable in it is a child of the content.
+    content.elements().next().is_none().then(|| content.text(src)).flatten()
+}
+
+/// What a glob given `value`, in `package`, holds. A choice holds either.
+fn handed<'t>(value: Node<'t>, package: &'t str, src: &'t [u8]) -> Option<Handed<'t>> {
+    let same = |name| Handed::SameAs { package, name };
+    match value.kind_of() {
+        Kind::AnonymousSubroutineExpression => declared_prototypes(value, src).last().map(|(_, slots)| Handed::Stating(slots)),
+        Kind::Glob => glob_name(value, src).map(same),
+        Kind::RefgenExpression => {
+            let sub = value.elements().next().filter(|n| n.is(Kind::Function))?;
+            let name = sub.elements().next().filter(|name| name.elements().next().is_none())?;
+            name.text(src).map(same)
+        }
+        Kind::ConditionalExpression => {
+            [Field::Consequent, Field::Alternative].into_iter().find_map(|arm| handed(value.field(arm)?, package, src))
+        }
+        _ => None,
+    }
 }
 
 /// The subs a plugin's stub declares, or why `text` is no stub: it is made of
@@ -151,6 +216,9 @@ impl<'t> PrototypeSurvey<'t> {
         while self.open_blocks.last().is_some_and(|end| *end <= n.start_byte()) {
             self.open_blocks.pop();
         }
+        while self.open_code.last().is_some_and(|(end, _)| *end <= n.start_byte()) {
+            self.open_code.pop();
+        }
         let package = self.packages.last().map_or(PERL_ROOT_PACKAGE, |(_, name)| name);
         let call = Call { node: n, package };
         match n.kind_of() {
@@ -169,12 +237,10 @@ impl<'t> PrototypeSurvey<'t> {
             Kind::Block | Kind::BlockStatement => self.open_blocks.push(n.end_byte()),
             Kind::SubroutineDeclarationStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
-                let (owner, _) = split_qualified(name, &PERL_SPELLINGS);
-                let d = self.declared.entry(name).or_default();
-                let package = owner.unwrap_or(package);
-                if !d.packages.contains(&package) {
-                    d.packages.push(package);
-                }
+                self.open_code.push((n.end_byte(), false));
+                let key = sub_key(package, name);
+                self.last_declared.insert(key.1, key.0);
+                let d = self.declared.entry(key).or_default();
                 for (spelled, slots) in declared_prototypes(n, src) {
                     match spelled {
                         Spelled::Parens => d.parens = Some(slots),
@@ -183,6 +249,12 @@ impl<'t> PrototypeSurvey<'t> {
                     d.at = n.start_byte();
                 }
             }
+            Kind::AnonymousSubroutineExpression | Kind::MethodDeclarationStatement => self.open_code.push((n.end_byte(), false)),
+            Kind::PhaserStatement => {
+                let word = n.child(0).and_then(|word| word.text(src));
+                self.open_code.push((n.end_byte(), word == Some("BEGIN")));
+            }
+            Kind::AssignmentExpression => self.visit_install(n, package, src),
             Kind::UseStatement => {
                 if let Some(module) = n.field_text(Field::Module, src) {
                     self.modules.insert(module);
@@ -190,6 +262,30 @@ impl<'t> PrototypeSurvey<'t> {
             }
             _ => {}
         }
+    }
+
+    /// `*name = sub (&) { … }`, `*name = \&other`, `*name = *other`.
+    fn visit_install(&mut self, assign: Node<'t>, package: &'t str, src: &'t [u8]) {
+        let Some(name) = assign.field(Field::Left).and_then(|glob| glob_name(glob, src)) else { return };
+        let Some(mut sub) = assign.field(Field::Right).and_then(|value| handed(value, package, src)) else { return };
+        // The glob takes what the other one holds here, so no chain is left
+        // to follow.
+        if let Handed::SameAs { package, name } = sub {
+            sub = self.installed.get(&sub_key(package, name)).map_or(sub, |other| other.sub);
+        }
+        let new = Installed { sub, at: assign.start_byte(), compiling: self.open_code.last().is_some_and(|(_, compiling)| *compiling) };
+        let held = self.installed.entry(sub_key(package, name)).or_insert(new);
+        if new.compiling || !held.compiling {
+            *held = new;
+        }
+    }
+
+    /// What a `BEGIN` gave the glob a call of `name` in `package` reads, over
+    /// a sub the file declares above it.
+    fn installed_for_calls(&self, package: &str, name: &str) -> Option<Installed<'t>> {
+        let key = sub_key(package, name);
+        let declared_at = self.declared.get(&key).map_or(0, |own| own.at);
+        self.installed.get(&key).copied().filter(|i| i.compiling && i.at >= declared_at)
     }
 
     /// The stubbed subs in force, by the name a call may write: a module's
@@ -206,25 +302,38 @@ impl<'t> PrototypeSurvey<'t> {
             .collect()
     }
 
+    fn in_force<'s, 'i>(&'s self, plugins: &'i PluginRegistry, imported: &'i [PrototypeRow]) -> InForce<'s, 't, 'i> {
+        InForce {
+            survey: self,
+            stubbed: self.stubbed(plugins),
+            imported: imported.iter().map(|r| ((r.package.as_str(), r.name.as_str()), r.prototype.as_str())).collect(),
+        }
+    }
+
     /// What the file says of prototypes, for the analysis: read off the file
     /// as written, with the imported ones it is being read with beside it.
     pub(super) fn facts(&self, src: &[u8], plugins: &PluginRegistry, imported: &[PrototypeRow]) -> PrototypeFacts {
-        let mut declared: Vec<PrototypeRow> = self
-            .declared
-            .iter()
-            .filter_map(|(name, d)| Some((split_qualified(name, &PERL_SPELLINGS).1, d, d.prototype()?)))
-            .filter(|(_, _, prototype)| prototype_changes_calls(prototype))
-            .flat_map(|(name, d, prototype)| {
-                d.packages.iter().map(move |p| PrototypeRow { package: p.to_string(), name: name.to_string(), prototype: prototype.to_string() })
-            })
+        let force = self.in_force(plugins, &[]);
+        let own = self.declared.iter().filter_map(|(key, d)| Some((*key, d.prototype()?)));
+        // Whoever loads the file finds what the glob was given last.
+        let installed = self.installed.iter().filter_map(|(key, i)| Some((*key, force.handed(i.sub)?)));
+        let declared = own.chain(installed).collect::<BTreeMap<SubKey<'_>, &str>>().into_iter();
+        let declared: Vec<PrototypeRow> = declared
+            .filter(|(_, prototype)| prototype_changes_calls(prototype))
+            .map(|((package, name), prototype)| PrototypeRow { package: package.into(), name: name.into(), prototype: prototype.into() })
             .collect();
-        declared.sort_unstable();
 
-        let stubbed = self.stubbed(plugins);
         let mut forms: BTreeMap<(&str, &str), CallForms> = BTreeMap::new();
         let mut called = |package, name, written: CallForms| {
+            // A call of a glob that holds another name's sub is a call of that.
+            let (package, name) = match self.installed_for_calls(package, name).map(|i| i.sub) {
+                Some(Handed::SameAs { package, name }) => (package, name),
+                _ => (package, name),
+            };
+            let key = sub_key(package, name);
+            let own = self.declared.contains_key(&key) || self.installed.contains_key(&key);
             // One the file declares or a plugin states is not the module's to say.
-            if !written.is_empty() && !self.declared.contains_key(name) && !stubbed.contains_key(name) && builtin_kind(name) != Some(BuiltinKind::Function) {
+            if !written.is_empty() && !own && !force.stubbed.contains_key(name) && builtin_kind(name) != Some(BuiltinKind::Function) {
                 *forms.entry((package, name)).or_default() |= written;
             }
         };
@@ -260,11 +369,7 @@ impl<'t> PrototypeSurvey<'t> {
         if self.calls.is_empty() && self.closed_calls.is_empty() && self.tries.is_empty() {
             return Vec::new();
         }
-        let force = InForce {
-            declared: &self.declared,
-            stubbed: self.stubbed(plugins),
-            imported: imported.iter().map(|r| ((r.package.as_str(), r.name.as_str()), r.prototype.as_str())).collect(),
-        };
+        let force = self.in_force(plugins, imported);
         let mut out: Insertions = Vec::new();
         for call in self.calls.iter().chain(&self.closed_calls) {
             let Some(name) = call.node.field_text(Field::Function, src) else { continue };
@@ -318,31 +423,55 @@ impl<'t> PrototypeSurvey<'t> {
 }
 
 /// The prototypes in force over a file, the first of these to name a sub
-/// deciding: the file's own declaration of it (one with no prototype too), a
-/// plugin's stub, the module it is imported from.
-struct InForce<'s, 't, 'p, 'i> {
-    declared: &'s HashMap<&'t str, Declared<'t>>,
-    stubbed: HashMap<&'p str, &'p str>,
-    imported: HashMap<(&'i str, &'i str), &'i str>,
+/// deciding: the sub a `BEGIN` gave its glob, the file's own declaration of it
+/// (one with no prototype too), a plugin's stub, the module it is imported
+/// from, a sub of the name another package of the file declares.
+struct InForce<'s, 't, 'i> {
+    survey: &'s PrototypeSurvey<'t>,
+    stubbed: HashMap<&'i str, &'i str>,
+    imported: HashMap<SubKey<'i>, &'i str>,
 }
 
-impl InForce<'_, '_, '_, '_> {
+impl<'t> InForce<'_, 't, '_> {
     /// The prototype a call of `name` written in `package` is read with.
     /// A sub Perl runs its own function over is read with none of its own.
     fn of(&self, package: &str, name: &str) -> Option<&str> {
-        match self.declared.get(name).filter(|_| !runs_over_a_sub(name)) {
-            Some(own) => own.prototype(),
-            None => self.stubbed.get(name).or_else(|| self.imported.get(&(package, name))).copied(),
-        }
+        let installed = self.survey.installed_for_calls(package, name).filter(|_| !runs_over_a_sub(name));
+        installed.and_then(|i| self.handed(i.sub)).or_else(|| self.declared(package, name))
     }
 
     /// `of`, for a call at byte `call`: one above the file's own declaration
     /// is checked against nothing.
     fn at(&self, package: &str, name: &str, call: usize) -> Option<&str> {
-        match self.declared.get(name) {
-            Some(own) if own.at >= call => None,
+        let key = sub_key(package, name);
+        let above = |at: usize| at >= call;
+        match self.survey.installed_for_calls(package, name) {
+            Some(i) if above(i.at) => None,
+            None if self.survey.declared.get(&key).is_some_and(|own| above(own.at)) => None,
             _ => self.of(package, name),
         }
+    }
+
+    /// The prototype of what a glob was given.
+    fn handed(&self, sub: Handed<'t>) -> Option<&str> {
+        match sub {
+            Handed::Stating(prototype) => Some(prototype),
+            Handed::SameAs { package, name } => self.declared(package, name),
+        }
+    }
+
+    /// The prototype of `name`, whatever its glob was given.
+    fn declared(&self, package: &str, name: &str) -> Option<&str> {
+        let own = &self.survey.declared;
+        let key = sub_key(package, name);
+        if let Some(own) = own.get(&key).filter(|_| !runs_over_a_sub(name)) {
+            return own.prototype();
+        }
+        let elsewhere = || {
+            let package = self.survey.last_declared.get(name).filter(|_| !runs_over_a_sub(name))?;
+            own.get(&(*package, name))?.prototype()
+        };
+        self.stubbed.get(name).or_else(|| self.imported.get(&(package, name))).copied().or_else(elsewhere)
     }
 
     fn takes_block(&self, package: &str, name: &str) -> bool {

@@ -21,3 +21,13 @@ fn a_key_known_by_its_text_reads_that_part_alone() {
         ("my $by = sub { my ($k) = @_; my %c = (r => 'R', w => 'W'); return $c{$k}->new }; return $by->('w')", "W"),
     ]);
 }
+
+/// A read by an unknown key takes nothing for anything before its hash is
+/// solved: `||= 1` leaves only a true number in each slot.
+#[test]
+fn a_slot_filled_by_its_own_read_in_a_loop_holds_what_was_written() {
+    each_gives(&[
+        ("my %o; for my $k (@_) { $o{$k} ||= 1 } return $o{$_[0]} || 2", "Numeric"),
+        ("my %o; for my $k (@_) { $o{$k} ||= R->new } my ($k) = @_; return $o{$k} || W->new", "R|W"),
+    ]);
+}

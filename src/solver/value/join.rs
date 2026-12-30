@@ -864,13 +864,23 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// The value as the class a constructor was called on, put beside an
+    /// answer nothing types the rest of (`ObjectOf::supposed`).
+    pub fn supposed(&self, order: &dyn TypeOrder) -> Value<K> {
+        let mark = |t: &Value<K>| match t {
+            Value::ClassName(of) => Some(Value::ClassName(ObjectOf { supposed: true, ..of.clone() })),
+            _ => None,
+        };
+        self.rewrite(order, &mut |t| mark(t), &mut |_| None).unwrap_or_else(|| self.clone())
+    }
+
     /// Whether every method a call on the plain object `other` may run is one
     /// a call on this may run too: an object of this one's class or any below
     /// it, beside one of a class it stands above, or of its class exactly
     /// (Lean: `drop_same`). A value that says more than its class answers by
     /// that too, and stands for none.
     pub fn stands_for(&self, other: &Value<K>, order: &dyn TypeOrder) -> bool {
-        let (Value::ClassName(ObjectOf { class: up, exact: false }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
+        let (Value::ClassName(ObjectOf { class: up, exact: false, .. }) | Value::FirstParam { package: up }, Value::ClassName(of)) = (self, other) else {
             return false;
         };
         match *up == of.class {
@@ -887,14 +897,20 @@ impl<K: Kinds> Value<K> {
     /// asker's class order, and a stored value must not.
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
         self.all_of_told(order).without_arms(&|arms| {
-            let wide: Vec<&str> = arms
-                .iter()
-                .filter_map(|a| match a {
-                    Value::ClassName(of) if !of.exact => Some(of.class.as_str()),
-                    Value::FirstParam { package } => Some(package.as_str()),
-                    _ => None,
-                })
-                .collect();
+            // A class put in only as supposed covers none the code states, and
+            // is covered by the same class stated alone: beside a stated
+            // `Lib or a child` a supposed `Kid` is what tells a reader that
+            // the answer may be one (Lean `CalledOn.lean`: `warn_drop_wrong`).
+            let wide_beside = |supposed: bool| -> Vec<&str> {
+                arms.iter()
+                    .filter_map(|a| match a {
+                        Value::ClassName(of) if !of.exact && of.supposed == supposed => Some(of.class.as_str()),
+                        Value::FirstParam { package } if !supposed => Some(package.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let (stated, supposed) = (wide_beside(false), wide_beside(true));
             let named = |a: &Value<K>| match a {
                 Value::ClassName(of) => Some(of.clone()),
                 Value::RefTagOf { names: Some(c), .. } => c.object_of(),
@@ -917,6 +933,10 @@ impl<K: Kinds> Value<K> {
                     }
                     let Some(of) = named(a) else { return false };
                     if a.is_string() && held(&of) {
+                        return true;
+                    }
+                    let wide = if of.supposed { &supposed } else { &stated };
+                    if of.supposed && (held(&ObjectOf { supposed: false, ..of.clone() }) || stated.contains(&&*of.class)) {
                         return true;
                     }
                     let own = |up: &&str| **up == *of.class;
