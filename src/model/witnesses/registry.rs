@@ -9,6 +9,7 @@ use super::*;
 
 mod constructed;
 mod filled;
+mod named_callable;
 mod operand;
 use operand::{Operand, Read};
 
@@ -10606,11 +10607,7 @@ impl ReducerRegistry {
     #[allow(clippy::too_many_arguments)]
     fn run_callable(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, callable: &InferredType, mut recv: Option<InferredType>, mut args: super::reducers::PassedArgs, mut arity: ArgCount, demand: super::reducers::Handed) -> Option<InferredType> {
         let Some(runs) = callable.callable_return_edge() else {
-            // An object is called through the method its language names.
-            let method = q.context?.pack.names.called_object.as_deref().filter(|_| callable.is_object())?;
-            let callee = Callee::Method { name: method.to_string(), lookup: Lookup::Receiver, constructs: false };
-            let on = callable.clone();
-            return self.dispatch_on_each(bag, q, state, Point::new(0, 0), &callee, Some(on), args, arity, demand);
+            return self.run_named(bag, q, state, callable, args, arity, demand);
         };
         let target = Called::looked_up(bag, q.context, bag.called(runs)?);
         let named = match target.attachment() {
@@ -12927,19 +12924,10 @@ impl ReducerRegistry {
                 let q = ask.asked(q.derive(q.attachment)).with_receiver(recv);
                 super::reducers::eval_return_expr(&self.seen(bag, &q, state, re), &q)
             }
-            // Each name the method may be spelled by is that call; a callable
-            // in its place is run as it stands.
             eng::Question::Spelled { writer } => {
                 let mut passed = ask.args.clone();
                 let method = passed.take_first()?;
-                if !method.receiver_arms().iter().any(|a| a.written_text().is_some()) {
-                    return self.call_value(bag, q, state, &method, recv, passed, ask.arity, ask.demand);
-                }
-                let on = recv.map(|r| r.into_invocant());
-                method.dispatch_over_arms(class_order(q), |arm| {
-                    let named = Callee::spelled(arm.written_text()?, writer.as_deref())?;
-                    self.dispatch_on_each(bag, q, state, Point::new(0, 0), &named, on.clone(), passed.clone(), ask.arity, ask.demand)
-                })
+                self.dispatch_spelled(bag, q, state, &method, recv, writer.as_deref(), passed, ask.arity, ask.demand)
             }
             eng::Question::Constructed => self.constructed(bag, &ask.asked(q.derive(q.attachment)).with_receiver(recv), state),
             // Held for a digest alone: no index is asked.

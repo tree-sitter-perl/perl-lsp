@@ -8716,3 +8716,61 @@ $it = ['type' => 'post'];
     ];
     assert_eq!(Workspace::new(&[("/w/Text.php", SRC)]).held("Text.php"), want);
 }
+
+/// A string names the function or the static method it is called as, a list
+/// of an object or a class and a name that object's method, and `$o->$m()`
+/// the method `$m` holds the name of.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_held_in_a_value_is_called() {
+    const DOG: &str = r#"<?php
+namespace App;
+class Cat { function purr(): Cat { return $this; } }
+class Dog { function bark(): Cat { return new Cat; } static function make(): Dog { return new Dog; } }
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+class Pup extends Dog {
+  static function make(): Cat { return new Cat; }
+  function own() { $m = 'make'; return self::$m(); }
+  function late() { $m = 'make'; return static::$m(); }
+  function above() { $m = 'make'; return parent::$m(); }
+}
+function here(): Cat { return new Cat; }
+function mk(): Dog { return new Dog; }
+function apply($f) { return $f(); }
+function on($o, $m) { return $o->$m(); }
+function pair($o, $m) { return [$o, $m](); }
+$d = new Dog;
+$f = 'App\mk';
+$it = $f();
+$g = 'App\here';
+$it = $g();
+$h = 'App\Dog::make';
+$it = $h();
+$b = [$d, 'bark'];
+$it = $b();
+$it = ['App\Dog', 'make']();
+$it = [Dog::class, 'make']();
+$it = apply('App\mk');
+$it = apply([$d, 'bark']);
+$m = 'bark';
+$it = $d->$m()->purr();
+$it = on($d, 'bark');
+$it = pair($d, 'bark');
+$it = (unknown() ? 'App\mk' : [$d, 'bark'])();
+$n = 'make';
+$it = Dog::$n();
+$p = new Pup;
+$it = $p->own();
+$it = $p->late();
+$it = $p->above();
+$it = apply('App\nope');
+$it = apply([$d, 'nope']);
+$it = apply([$d, 'bark', 1]);
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", DOG), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    let want = [dog, cat, dog, cat, dog, dog, dog, cat, cat, cat, cat, "App\\Cat|App\\Dog", dog, cat, cat, dog];
+    assert_eq!(ws.held("Use.php"), [&want[..], &["unknown"; 3]].concat());
+}

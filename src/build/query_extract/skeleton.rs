@@ -202,7 +202,8 @@ pub enum Calls {
     /// token naming only the class its lookup starts at (`@member.forward`).
     Forward,
     /// The callable the expression here holds (`@expr.callee`: `$f()`,
-    /// `($o->cb)()`); the site has no callee token.
+    /// `($o->cb)()`), or on a receiver the method it holds the name of
+    /// (`$o->$m()`); the site has no callee token.
     Held(Span),
 }
 
@@ -1540,8 +1541,12 @@ impl SkeletonAnalysis {
                     Calls::Named | Calls::Constructor | Calls::Forward => None,
                 };
                 if let Some(callable) = held {
-                    let callee = crate::model::witnesses::Callee::Value(WA::Expr(callable));
-                    bag.push(mk(value, WP::Invoke { callee, receiver: None, args, demand: None }, *span));
+                    let callable = WA::Expr(callable);
+                    let (callee, receiver) = match site.receiver {
+                        Some(on) => (crate::model::witnesses::Callee::Held { method: callable, writer: None }, Some(WA::Expr(on))),
+                        None => (crate::model::witnesses::Callee::Value(callable), None),
+                    };
+                    bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
                     continue;
                 }
                 // A forwarding call (`@member.forward`) looks its method up

@@ -57,6 +57,8 @@ pub const PERL_SPELLINGS: NameSpellings = NameSpellings {
     receiver: crate::model::file_analysis::ReceiverParam::First,
     // `use overload '&{}'` names the sub, class by class.
     called_object: None,
+    // `&$name` runs the sub a string names only without `strict 'refs'`.
+    called_name: None,
 };
 
 /// Perl's language id: the native builder's, and `FileAnalysis::language`'s
@@ -524,6 +526,12 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
         Some((pkg, base)) => (Some(pkg), base),
         None => (None, name),
     }
+}
+
+/// The class and the method a string that is called names, in a language
+/// where one can (`NameSpellings::called_name`).
+pub fn called_member<'a>(text: &'a str, names: &NameSpellings) -> Option<(&'a str, &'a str)> {
+    text.split_once(names.called_name.as_deref()?)
 }
 
 /// Whether `other` is `name` but for case, or has its first part, its last

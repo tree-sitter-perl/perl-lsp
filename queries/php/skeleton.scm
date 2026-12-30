@@ -1109,15 +1109,13 @@
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.
-; TODO(callable-values): a string or array callable (`'f'`, `[$o, 'm']`) is
-; a callable held as a value too, and a call through it reaches none yet: each value is a code ref to the callable it
-; names.
 (function_call_expression
   function: (variable_name (name) @expr.read.var.name) @expr.read.var @expr.callee
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
 (function_call_expression
   function: [(parenthesized_expression) (function_call_expression) (member_call_expression)
-             (scoped_call_expression) (nullsafe_member_call_expression) (subscript_expression)] @expr.callee
+             (scoped_call_expression) (nullsafe_member_call_expression) (subscript_expression)
+             (string) (encapsed_string) (array_creation_expression)] @expr.callee
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
 ; `f(...)`, `$o->m(...)` and `A::m(...)` call nothing: each is the closure
 ; `fn(...$args) => f(...$args)`, and the `...` is what it is called with.
@@ -1182,7 +1180,8 @@
 ; ---- members ----
 ; `$x->m()` calls the method `m` of the receiver's class and `$x->p` reads
 ; its property `p`, named without the `$` it is declared with; the nullsafe
-; `?->` reaches the same members. A dynamic name (`$x->$m()`) names none.
+; `?->` reaches the same members. What `$x->$m` names is a value's
+; to say.
 (member_call_expression
   object: (_) @member.recv
   "->" @member.op
@@ -1304,6 +1303,26 @@
   name: (name) @ref.member.call
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
  (#not-is-kind? @member.recv name qualified_name relative_scope))
+; `$o->$m()` and `A::$m()` call the method `$m` holds the name of.
+(member_call_expression
+  object: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(nullsafe_member_call_expression
+  object: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(scoped_call_expression
+  scope: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(scoped_call_expression scope: [(name) (qualified_name)] @receiver.class name: (variable_name))
+((scoped_call_expression scope: (relative_scope) @receiver.enclosing name: (variable_name))
+ (#eq? @receiver.enclosing "self"))
+((scoped_call_expression scope: (relative_scope) @receiver.called name: (variable_name))
+ (#eq? @receiver.called "static"))
+((scoped_call_expression scope: (relative_scope) @receiver.super name: (variable_name))
+ (#eq? @receiver.super "parent"))
 ; The class a static call names is a class reference.
 (scoped_call_expression scope: (name) @ref.type)
 (scoped_call_expression scope: (qualified_name (name) @ref.type) @ref.spelled)

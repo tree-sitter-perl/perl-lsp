@@ -121,6 +121,13 @@ left out.
   (`NameSpellings::called_object`: php's `__invoke`, python's `__call__`),
   dispatched on the object like any member call. Perl names no one method:
   `use overload '&{}'` says the sub class by class, which is not read.
+- A value that names a callable is called as what it names
+  (`registry/named_callable.rs`), in a language where names are callable
+  (`NameSpellings::called_name`, php): `'App\mk'` the function,
+  `'Dog::make'` the static method, `[$dog, 'bark']` and `[Dog::class,
+  'make']` the method on the first. The text is the value's own
+  (`Value::Text`), so a name passed as an argument is looked up where it
+  is known. `$o->$m()` and `A::$m()` are `Held`, as Perl's `$o->$m` is.
 - A call taken as a callable (php's `f(...)`, `$o->m(...)`, `A::m(...)`) is
   the closure `fn(...$args) => f(...$args)`: `@def.anon` on the call's own
   node makes the node's value the closure, the `Invoke` is the arm that

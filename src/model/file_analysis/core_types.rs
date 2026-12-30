@@ -478,6 +478,12 @@ pub struct NameSpellings {
     /// `__call__`); `None` where calling one runs none.
     #[serde(default)]
     pub called_object: Option<std::borrow::Cow<'static, str>>,
+    /// What parts a class from its method in a string that is called
+    /// (php's `'Dog::make'`), in a language where a string names the function
+    /// it is called as and a list of an object and a name that object's
+    /// method. `None` where neither is callable.
+    #[serde(default)]
+    pub called_name: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// Which parameter a member call's receiver fills. The written arguments
@@ -628,6 +634,7 @@ impl NameSpellings {
         instance_slots: InstanceSlots::Apart,
         receiver: ReceiverParam::Declared,
         called_object: None,
+        called_name: None,
     };
 
     /// A language with a namespace separator, no sigils, and spellings
@@ -645,6 +652,7 @@ impl NameSpellings {
             instance_slots: InstanceSlots::Apart,
             receiver: ReceiverParam::Declared,
             called_object: None,
+            called_name: None,
         }
     }
 

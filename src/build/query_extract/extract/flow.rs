@@ -551,14 +551,16 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     Some((name, Some(recv)))
                 });
             if let Some(callable) = in_match(Capture::Expr(ExprCap::Callee)) {
+                let receiver = in_match(Capture::Member(MemberCap::Recv));
+                let receiver_expr = receiver.map(|r| expr_on(ad, &mut st.minted, out, r));
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span: e.span(),
                     expr,
                     callee_expr: None,
                     callee: String::new(),
                     callee_at: callable.start,
-                    receiver: None,
-                    receiver_expr: None,
+                    receiver: receiver.map(Event::span),
+                    receiver_expr,
                     scope: cur_scope,
                     args: super::members::call_args(ad, e.match_id),
                     calls: Calls::Held(callable.span()),

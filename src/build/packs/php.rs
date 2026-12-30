@@ -27,6 +27,7 @@ pub fn php_pack() -> LangPack {
             class_spelling: ClassSpelling::UseMap,
             class_call: ClassCall::FunctionCall,
             called_object: Some(std::borrow::Cow::Borrowed("__invoke")),
+            called_name: Some(std::borrow::Cow::Borrowed("::")),
             ..NameSpellings::NONE
         },
         // A bare call or constant names the one its namespace declares,
