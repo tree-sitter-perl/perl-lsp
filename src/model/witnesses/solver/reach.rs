@@ -79,7 +79,10 @@ impl Reach {
 
     /// What of the base is taken with this of it once `hops` is written.
     pub(super) fn of_base(&self, hops: &[WriteKey]) -> Self {
-        let moves = |h: &WriteKey| matches!(h, WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Reorder | WriteKey::Remove | WriteKey::Unknown);
+        let moves = |h: &WriteKey| match h {
+            WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Reorder | WriteKey::Remove | WriteKey::Unknown => true,
+            WriteKey::Extend | WriteKey::Merge | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::AnyIndex | WriteKey::Index(_) | WriteKey::Append | WriteKey::Hash(_) | WriteKey::Default(_) | WriteKey::Pop | WriteKey::Clear | WriteKey::Admits(_) => false,
+        };
         match hops.iter().any(moves) {
             true => self.moved(),
             false => self.clone(),
