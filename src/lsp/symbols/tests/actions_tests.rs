@@ -1152,6 +1152,9 @@ fn a_parent_list_offers_classes() {
     for (line, label, want) in [
         ("use parent 'Shop::B|';", "Shop::Base", "use parent 'Shop::Base';"),
         ("use parent 'Shop:|';", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent 'Shop:|", "Shop::Base", "use parent 'Shop::Base"),
+        ("use parent 'Shop:|\nmy $x = 1;", "Shop::Base", "use parent 'Shop::Base\nmy $x = 1;"),
+        ("use parent qw(Store Shop:|", "Shop::Base", "use parent qw(Store Shop::Base"),
         ("use parent Shop:|;", "Shop::Base", "use parent 'Shop::Base';"),
         ("use parent Shop:|\nif (1) { }", "Shop::Base", "use parent 'Shop::Base'\nif (1) { }"),
         ("use parent |;", "Store", "use parent 'Store';"),

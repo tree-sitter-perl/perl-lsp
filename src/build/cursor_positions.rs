@@ -119,8 +119,8 @@ impl CursorPositions {
 
 /// The position at `point` of `src`, whose tree is `written`; `None` where
 /// the language marks none. One reparse where the placeholder alone finishes
-/// the buffer, two where something is still open, and up to two more behind a
-/// version or half a separator.
+/// the buffer, two where something is still open, and up to three more behind
+/// a version or half a separator.
 pub fn cursor_position(
     doc: &CursorPositions,
     parser: &mut Parser,
@@ -138,27 +138,23 @@ pub fn cursor_position(
     let mut finish = |insert: &str| Finished::new(doc, parser, src, written, cursor, insert);
 
     let word = finish(WORD)?;
-    let whole = word.half_a_separator().map(|half| format!("{half}{WORD}"));
-    // What a letter breaks off rather than goes on with. The name's statement
-    // is ended where it runs into the next line's.
-    let goes_on = [
-        word.breaks_a_number().then(|| DIGIT.to_string()),
-        whole.clone(),
-        whole.map(|name| name + ";"),
-    ];
-    for insert in goes_on.into_iter().flatten() {
-        let position = finish(&insert)?.position();
+    // What a letter breaks off rather than goes on with.
+    if word.breaks_a_number() {
+        let version = finish(DIGIT)?.position();
+        if version.is_some() {
+            return version;
+        }
+    }
+    if let Some(half) = word.half_a_separator() {
+        let whole = format!("{half}{WORD}");
+        let position = finish(&whole)?.closed(&whole, &mut finish);
+        // The statement may run into the next line's.
+        let position = position.or_else(|| finish(&format!("{whole};"))?.position());
         if position.is_some() {
             return position;
         }
     }
-    let position = word.position();
-    // An open quote leaves its first word looking like one written bare.
-    if position.as_ref().is_some_and(|p| !matches!(p, CursorPosition::Import { unquoted: true, .. })) {
-        return position;
-    }
-    let Some(close) = word.missing_close() else { return position };
-    finish(&format!("{WORD}{close};"))?.position().or(position)
+    word.closed(WORD, &mut finish)
 }
 
 /// The buffer finished with `inserted` bytes at `cursor`.
@@ -182,6 +178,18 @@ impl<'a> Finished<'a> {
     ) -> Option<Self> {
         let (text, tree) = reparse_with(parser, src, written, cursor, insert)?;
         Some(Self { doc, src, cursor, inserted: insert.len(), text, tree })
+    }
+
+    /// The position in this buffer, finished with `insert`, or in the one
+    /// `finish` makes with what is still open closed too.
+    fn closed(&self, insert: &str, finish: &mut impl FnMut(&str) -> Option<Self>) -> Option<CursorPosition> {
+        let position = self.position();
+        // An open quote leaves its first word looking like one written bare.
+        if position.as_ref().is_some_and(|p| !matches!(p, CursorPosition::Import { unquoted: true, .. })) {
+            return position;
+        }
+        let Some(close) = self.missing_close() else { return position };
+        finish(&format!("{insert}{close};"))?.position().or(position)
     }
 
     /// Every node the document marks that touches `bytes`.

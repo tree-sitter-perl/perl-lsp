@@ -50,7 +50,8 @@ pub enum CursorContext {
     },
     /// Where only a word of the runtime's own closed vocabulary can stand.
     RuntimeWord(RuntimeWordAt),
-    /// Where a word names a class: in the import list of `use parent`.
+    /// Where a word names a class: in the import list of `use parent` or
+    /// `use base`.
     Class(ClassAt),
     /// After `next`, `last`, `redo` or `goto`, where it has labels to name,
     /// the nearest first.
@@ -469,8 +470,9 @@ fn outward(node: Node) -> impl Iterator<Item = Node> {
 }
 
 /// The context of a position the language's document marks. `conventions`
-/// say which modules' import lists are a closed vocabulary. `None` for a list
-/// that takes no name its module exports: it is code like any other.
+/// say which modules' import lists are a closed vocabulary, and which name
+/// classes. `None` for one that takes neither these nor a name its module
+/// exports: it is code like any other.
 pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> Option<CursorContext> {
     let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
     Some(match position {

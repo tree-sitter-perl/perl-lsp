@@ -357,11 +357,6 @@ impl LanguageConventions {
         (self.runs_over_a_sub)(name)
     }
 
-    #[cfg(test)]
-    pub fn class_slots(&self) -> &'static [ClassSlot] {
-        self.class_slots
-    }
-
     /// The slot `module`'s import list is, where its words name classes.
     pub fn class_slot(&self, module: &str) -> Option<&'static ClassSlot> {
         self.class_slots.iter().find(|slot| slot.import_of == module)
