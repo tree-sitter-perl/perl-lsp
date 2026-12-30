@@ -1802,7 +1802,8 @@ pub(crate) enum SigiledArg {
 /// TODO(sliced-reference-argument): `f(@l[0, 1])` of `sub f(\$)` passes a
 /// reference to the slice's last element, where `\@l[0, 1]` is one to each:
 /// the slice is left as written, and so is an assignment (`f(my $x = 1)`),
-/// whose `\` needs parentheses.
+/// whose `\` needs parentheses. Rule: each is read as the reference perl passes,
+/// to the slice's last element and to the variable assigned.
 pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
     let named = match arg.kind_of() {
         Kind::VariableDeclaration => arg.field(Field::Variable)?,
