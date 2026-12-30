@@ -570,6 +570,11 @@ pub enum Reads<'a> {
     /// key nothing writes, so it takes no write to a named one, and may lack
     /// any key.
     Top,
+    /// The value as the writes of its whole leave it (`Part::Identity`): no
+    /// write to a part of it is taken, not even one under a computed key,
+    /// which `Top` takes. Such a write leaves what is there as it is, but
+    /// makes a container of an undef, so an undef told here may be one.
+    Kind,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
     /// other key, and holds the top at those it has. `WriteKey::Remove` last
@@ -584,6 +589,7 @@ impl Reads<'_> {
         match self {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
+            Reads::Kind => Part::Identity,
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -5477,7 +5483,8 @@ impl ReducerRegistry {
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
             part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state),
-            Part::Whole | Part::Identity => self.query_rec(bag, q, state),
+            Part::Identity => self.query_rec(bag, &q.whole().for_identity(), state),
+            Part::Whole => self.query_rec(bag, q, state),
         })
     }
 
@@ -8266,12 +8273,12 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         let told = |t: InferredType| match reads {
             Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
-            Reads::Keys | Reads::Top => t.classes_alone(order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => t.classes_alone(order_in(ctx)),
         };
         let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Keys | Reads::Top => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
         told(t)

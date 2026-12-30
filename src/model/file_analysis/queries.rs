@@ -621,6 +621,14 @@ impl FileAnalysis {
         self.expr_type_reading(span, module_index, Reads::Top).map(Top::of)
     }
 
+    /// The kind of the value of the expression occupying `span`
+    /// (`Reads::Kind`), where it settles what `expr_top` would say of kind and
+    /// class: a value that is known and never undef. It asks for nothing the
+    /// value holds.
+    pub fn expr_kind(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.expr_type_reading(span, module_index, Reads::Kind).map(Top::of).filter(Top::is_settled)
+    }
+
     /// Test-only spelling of `expr_type_whole`.
     #[cfg(test)]
     pub fn expr_type_at_span(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {

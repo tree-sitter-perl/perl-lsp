@@ -27,6 +27,11 @@ impl Top {
         self.0.is_undef()
     }
 
+    /// Whether a write to a part of the value leaves what is told of it.
+    pub(super) fn is_settled(&self) -> bool {
+        self.0.is_known() && !self.0.receiver_is_open() && !self.0.may_be_undef()
+    }
+
     pub fn may_be_undef(&self) -> bool {
         self.0.may_be_undef()
     }

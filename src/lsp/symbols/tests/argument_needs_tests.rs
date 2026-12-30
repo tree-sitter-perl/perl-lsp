@@ -340,3 +340,26 @@ sigil('z'); arrow('z'); pairs('z'); array('z'); gone('z'); last_one('z'); run([]
         ]
     );
 }
+
+/// What an argument is does not wait on what is stored in it: no call whose
+/// answer goes under a computed key is followed.
+#[test]
+fn what_an_argument_holds_is_not_asked() {
+    let src = r#"use strict;
+sub need { my ($h) = @_; return $h->{a} }
+sub made { return { b => 1 } }
+sub fill { my ($k, @l) = @_; my $o = {}; for (@l) { $o->{$k} = made($o); need($o) } return 1 }
+"#;
+    assert_eq!(crate::util::ghost_stats::counted("expr_hop.invoke", || broken(src)), (Vec::new(), 0));
+}
+
+/// A write to a part of an undef makes it a container, which the call passes.
+#[test]
+fn an_undef_a_write_made_a_hash_is_one() {
+    let src = r#"use strict;
+sub list { my ($l) = @_; return $l->[0] }
+sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
+"#;
+    let found = broken(src);
+    assert!(matches!(&found[..], [one] if one.ends_with("and 'list' dies on it, using it as an array reference")), "{found:?}");
+}

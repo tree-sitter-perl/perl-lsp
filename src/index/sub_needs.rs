@@ -161,7 +161,7 @@ impl File<'_> {
     /// The one class the value written at `at` is of.
     fn class_at(&self, at: Span, idx: &ModuleIndex) -> Option<OnClass> {
         let top = match self {
-            File::Asker(f) => f.expr_top(at, Some(idx)),
+            File::Asker(f) => f.expr_kind(at, Some(idx)).or_else(|| f.expr_top(at, Some(idx))),
             File::Held(m) => Top::written_in(m, at, idx),
         };
         top?.one_class(&self.bag_context(Some(idx)))
@@ -467,14 +467,14 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
     for Held { call, args, receiver, needs } in &calls {
         for nth in 0..args.len() {
             let slot = (nth + receiver) as u16;
-            let mut asked = needs.iter().filter(|(at, ..)| *at == slot).peekable();
-            if asked.peek().is_none() {
+            let asked: Vec<_> = needs.iter().filter(|(at, ..)| *at == slot).collect();
+            if asked.is_empty() {
                 continue;
             }
             let Some(at) = written(fa, idx, args, *receiver, slot) else { break };
             count("needs.arguments_typed");
-            let Some(top) = fa.expr_top(at, Some(idx)) else { continue };
-            if let Some((_, by, handed_on)) = asked.find(|(_, by, _)| top.dies_used(by, &order)) {
+            let Some(top) = fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))) else { continue };
+            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| top.dies_used(by, &order)) {
                 out.push(BrokenNeed {
                     at,
                     nth: nth + 1,
