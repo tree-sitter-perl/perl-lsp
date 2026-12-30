@@ -434,7 +434,7 @@ impl CrossFileLookup for ModuleIndex {
         visible_declarers,
         by_program,
         visible_def_candidates_widening,
-        parents_cached,
+        above_cached,
         is_scoped,
         include_scope,
         flat_scope,
@@ -715,7 +715,7 @@ impl CrossFileLookup for ModuleIndex {
         self.gated_view(cached, view, false)
     }
 
-    // `parents_cached`: the trait default unions over `def_candidates`
+    // `above_cached`: the trait default unions over `def_candidates`
     // (every file declaring the package), which is the honest Perl relation.
 
     fn module_path_cached(&self, module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath> {

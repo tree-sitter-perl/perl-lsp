@@ -100,6 +100,14 @@ impl WrittenType {
         WrittenType::Composed(Composed::Choice(Box::new(choice)))
     }
 
+    /// The class it names, with type arguments or without.
+    pub fn class_word(&self) -> Option<&str> {
+        match self {
+            WrittenType::Says(t) => t.bare_class(),
+            of => of.generic_class(),
+        }
+    }
+
     /// The class it is of, where it gives that type arguments.
     pub fn generic_class(&self) -> Option<&str> {
         match self {

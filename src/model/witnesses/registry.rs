@@ -4720,7 +4720,8 @@ impl QueryState {
 /// The rows can only speak for the candidate's BAG; the chase has three
 /// candidate-LOCAL routes that answer without any bag witness for the
 /// name, each gated here from the never-evicted lanes:
-///   * the attempt walks the candidate's own `declared_parents` (and its
+///   * the attempt walks the candidate's own `declared_parents` and
+///     `declared_forwards` (and its
 ///     dynamic-parents marker — undecidable, so it always fails open);
 ///   * the rails the class looks in, keyed off the candidate's `rails`;
 ///   * declarative attachment names with no backing row — parametric
@@ -4729,7 +4730,7 @@ impl QueryState {
 ///     `unrowed_attachment_names`, derived generically from the final bag
 ///     so no push site can bypass it.
 /// Everything else an attempt can relay (the re-entrant sweep, the
-/// idx-wide `parents_cached` union, the global bridge enumeration) is
+/// idx-wide `above_cached` union, the global bridge enumeration) is
 /// candidate-INDEPENDENT: the consumer's own chase arms reach it whether
 /// or not this candidate is skipped.
 ///
@@ -4742,7 +4743,7 @@ pub(super) fn sweep_candidate_may_answer(
     attributed: bool,
 ) -> bool {
     let fa = &cached.analysis;
-    if !fa.declared_parents(class).is_empty() {
+    if !fa.declared_parents(class).is_empty() || !fa.declared_forwards(class).is_empty() {
         return true;
     }
     if fa.has_dynamic_parents(class) {
@@ -6901,12 +6902,7 @@ impl ReducerRegistry {
         ladder: &ClassLadder,
         rekey: fn(&WitnessAttachment, String) -> WitnessAttachment,
     ) -> Option<ReducedValue> {
-        let parents = crate::model::file_analysis::parents_of(
-            ladder.owner,
-            ctx.package_parents,
-            ctx.index.lookup(),
-            ctx.rails,
-        );
+        let parents = looked_in_past(bag, ctx, rekey, ladder.owner, q.attachment);
         let mut rungs = RungAnswers::new(q);
         for p in parents {
             let parent_att = rekey(q.attachment, p);
@@ -11194,7 +11190,11 @@ impl ReducerRegistry {
             if dynamic {
                 return None;
             }
-            let parents = crate::model::file_analysis::parents_of(&k, ctx.package_parents, ctx.index.lookup(), ctx.rails);
+            let in_parent: fn(&WitnessAttachment, String) -> WitnessAttachment = |att, p| match att {
+                WitnessAttachment::Member { name, .. } => WitnessAttachment::returns_of(p, name.clone()),
+                _ => unreachable!("a callable's return is a member"),
+            };
+            let parents = looked_in_past(bag, ctx, in_parent, &k, &returns);
             // Depth first, left to right: Perl's default MRO.
             stack.extend(parents.into_iter().rev().map(|p| (p, name.to_string())));
         }
@@ -11637,6 +11637,48 @@ fn imported_callable(ctx: &BagContext, att: &WitnessAttachment) -> Option<Witnes
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return None };
     let found = crate::model::file_analysis::import_run_as_method(ctx.imports, ctx.package_parents, owner, name, ctx.index.answering()?)?;
     Some(WitnessAttachment::Member { owner: found.module, space: *space, name: found.remote, aspect: MemberAspect::Returns })
+}
+
+/// The classes the member `att` of `owner` is asked of where `owner` does not
+/// answer: each parent, or, below a class that forwards (php's `@mixin`), the
+/// first inherited class that declares the member, and past all of them what
+/// they forward to (`Line`). A parent asked for a member it lacks would look
+/// in what it forwards to itself, ahead of the next parent.
+fn looked_in_past(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    rekey: fn(&WitnessAttachment, String) -> WitnessAttachment,
+    owner: &str,
+    att: &WitnessAttachment,
+) -> Vec<String> {
+    let idx = ctx.index.lookup();
+    let parents = crate::model::file_analysis::parents_of(owner, ctx.package_parents, idx, ctx.rails);
+    let line = crate::model::file_analysis::line_above(owner, ctx.package_parents, idx);
+    if line.forwards.is_empty() {
+        return parents;
+    }
+    let declares = |class: &str| {
+        let att = rekey(att, class.to_string());
+        let WitnessAttachment::Member { space, name, aspect, .. } = &att else { return false };
+        bag.iter_attachment(&att).next().is_some()
+            || defines_member_here(bag, class, *space, name)
+            || idx.is_some_and(|idx| {
+                let called = matches!(aspect, MemberAspect::Returns | MemberAspect::Beneath(_));
+                idx.visible_def_candidates(class, Acquire::Land)
+                    .iter()
+                    .any(|c| idx.candidate_may_declare(c, name, class) && idx.symbols_present(c).declares_member(class, name, called))
+            })
+    };
+    if let Some(first) = line.inherited.iter().find(|c| declares(c)) {
+        return vec![first.clone()];
+    }
+    let mut out = if declares(owner) { Vec::new() } else { line.forwards };
+    for p in parents {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 /// Whether the class whose return `att` asks for, or any class above it,

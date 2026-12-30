@@ -5,7 +5,7 @@
 use super::*;
 
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
-/// cross-file `parents_cached`. One of `parents_of`'s two component
+/// cross-file `above_cached`. One of `parents_of`'s two component
 /// spellers — the graph's `EdgeKind::Inherits` derivation reads this
 /// directly so the rail edge stays maskable.
 pub fn real_parents_of(
@@ -13,15 +13,78 @@ pub fn real_parents_of(
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> Vec<String> {
-    let mut parents: Vec<String> = local.declared_parents(class).to_vec();
+    above(class, local, module_index).parents
+}
+
+/// The classes above `class` that are written: the file's own, then every
+/// other file's.
+pub fn above(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Above {
+    let mut out = Above::default();
+    out.add(local.declared_parents(class), local.declared_forwards(class));
     if let Some(idx) = module_index {
-        for p in idx.parents_cached(class) {
-            if !parents.contains(&p) {
-                parents.push(p);
+        let there = idx.above_cached(class);
+        out.add(&there.parents, &there.forwards);
+    }
+    out
+}
+
+/// The classes a class looks in for a member it does not have, each once and
+/// in order.
+#[derive(Debug, Clone, Default)]
+pub struct Above {
+    /// What it inherits from.
+    pub parents: Vec<String>,
+    /// What it hands a member to that nothing it inherits has (php's
+    /// `@mixin`). It is no object of these.
+    pub forwards: Vec<String>,
+}
+
+impl Above {
+    pub fn add(&mut self, parents: &[String], forwards: &[String]) {
+        for (all, more) in [(&mut self.parents, parents), (&mut self.forwards, forwards)] {
+            for class in more {
+                if !all.contains(class) {
+                    all.push(class.clone());
+                }
             }
         }
     }
-    parents
+}
+
+/// What stands above a class where a member it may not have is looked for,
+/// each class once and in order.
+#[derive(Debug, Default)]
+pub struct Line {
+    /// Everything it inherits.
+    pub inherited: Vec<String>,
+    /// What it and those forward to, looked in past all of them, the
+    /// nearest class's first.
+    pub forwards: Vec<String>,
+}
+
+/// The [`Line`] above `class`.
+pub fn line_above(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Line {
+    use crate::model::graph::{bounded_dfs, WalkBound, WalkControl};
+    let mut line = Line::default();
+    let forwards = &mut line.forwards;
+    bounded_dfs(
+        class.to_string(),
+        WalkBound::GRAPH,
+        |c, out, _| {
+            let above = above(c, local, module_index);
+            out.extend(above.parents);
+            for f in above.forwards {
+                if !forwards.contains(&f) {
+                    forwards.push(f);
+                }
+            }
+        },
+        &mut |c, _| {
+            line.inherited.push(c.clone());
+            WalkControl::Continue
+        },
+    );
+    line
 }
 
 /// The rails `class` looks in, as class-graph nodes. The ONE speller of the
@@ -32,12 +95,12 @@ pub fn rails_reached_from<'a>(class: &'a str, rails: &'a [Rail]) -> impl Iterato
     rails.iter().filter(move |r| r.reached_from.iter().any(|c| c == class)).map(|r| rail_node(&r.name))
 }
 
-/// The full parent enumeration: real ancestors ∪ the rails the class looks
-/// in. Every direct parent-enumeration site
+/// The full parent enumeration: real ancestors ∪ the classes it forwards to
+/// ∪ the rails it looks in. Every direct parent-enumeration site
 /// (`collect_ancestor_methods`, the `Member` inheritance walk in
 /// `witnesses/`) routes through here so they can't drift; graph walks
 /// compose the same two spellers per edge kind. Real ancestors come
-/// first; rails are appended last so same-name overrides on a real parent
+/// first; the rest are appended last so same-name overrides on a real parent
 /// win. A rail has no parents of its own, so the walk's seen-set + depth
 /// cap bound it like any edge.
 pub fn parents_of(
@@ -46,10 +109,10 @@ pub fn parents_of(
     module_index: Option<&dyn CrossFileLookup>,
     rails: &[Rail],
 ) -> Vec<String> {
-    let mut parents = real_parents_of(class, local, module_index);
-    for rail in rails_reached_from(class, rails) {
-        if !parents.contains(&rail) {
-            parents.push(rail);
+    let Above { mut parents, forwards } = above(class, local, module_index);
+    for other in forwards.into_iter().chain(rails_reached_from(class, rails)) {
+        if !parents.contains(&other) {
+            parents.push(other);
         }
     }
     parents
@@ -58,7 +121,7 @@ pub fn parents_of(
 /// The isa family's face of THE bounded DFS (`graph::bounded_dfs` — one
 /// engine under this and `GraphView::walk`, `docs/adr/sibling-forks.md`).
 /// `parents_of` supplies the per-node parent seam (local
-/// `PackageFacts::parents` ∪ cross-file `parents_cached`); `predicate` says
+/// `PackageFacts::parents` ∪ cross-file `above_cached`); `predicate` says
 /// whether a visited class ends the walk; `bound` is the call site's declared
 /// guarantee (`WalkBound::ISA` — 200 visited classes, depth unbounded). Returns `true` iff one did; an exhausted walk answers
 /// `false`. Ancestors are visited in MRO order (left parent's line first),
@@ -79,7 +142,7 @@ pub(super) fn walk_ancestry(
     crate::model::graph::bounded_dfs(
         origin.to_string(),
         bound,
-        |cur, out| out.extend(parents_of(cur)),
+        |cur, out, _| out.extend(parents_of(cur)),
         &mut |cur, _| {
             hit = predicate(cur);
             if hit { WalkControl::Stop } else { WalkControl::Continue }
@@ -103,7 +166,7 @@ pub fn class_or_ancestor(class: &str, local: &dyn LocalParents, mut holds: impl 
 
 /// The local+cross-file parent seam for the isa walkers: the file's own
 /// declared parents first (preserving push order under a budget
-/// truncation), then the cross-file graph via `module_index.parents_cached`
+/// truncation), then the cross-file graph via `module_index.above_cached`
 /// (keyed by module name, which coincides with the class name here).
 fn isa_parents(
     cur: &str,
@@ -112,7 +175,7 @@ fn isa_parents(
 ) -> Vec<String> {
     let mut v = local.declared_parents(cur).to_vec();
     if let Some(idx) = module_index {
-        v.extend(idx.parents_cached(cur));
+        v.extend(idx.above_cached(cur).parents);
     }
     v
 }
@@ -258,7 +321,7 @@ impl FileAnalysis {
 
     /// Single-source-of-truth DFS ancestor walk for every per-class
     /// lookup on this file: walks `class_name` and every ancestor
-    /// (local `PackageFacts::parents` ∪ cross-file `parents_cached`),
+    /// (local `PackageFacts::parents` ∪ cross-file `above_cached`),
     /// cycle-safe via a `seen` set, depth-capped at 20 (Perl's default
     /// MRO bound). Visitor decides when to stop via `ControlFlow::Break`.
     ///
@@ -319,7 +382,8 @@ impl FileAnalysis {
         graph.walk_with_depth(
             crate::model::graph::Node::Class(class_name.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::RAIL,
+                | crate::model::graph::EdgeKindMask::RAIL
+                | crate::model::graph::EdgeKindMask::FORWARD,
             &mut |n, depth| match n {
                 crate::model::graph::Node::Class(c) => match visit(c, depth) {
                     std::ops::ControlFlow::Break(()) => crate::model::graph::WalkControl::Stop,
@@ -565,6 +629,15 @@ impl FileAnalysis {
         want: MemberKind,
     ) -> Option<MethodResolution> {
         self.member_resolution_on_class_pass(cls, member, module_index, want)
+    }
+
+    /// Whether `class` declares the member `name` here: a callable where it
+    /// is `called`, else a data member.
+    pub fn declares_member(&self, class: &str, name: &str, called: bool) -> bool {
+        match called {
+            true => !self.callables_in_class(name, class).is_empty(),
+            false => self.named_in_class(name, class).into_iter().any(|s| self.symbol_is_class_content(s)),
+        }
     }
 
     fn member_resolution_on_class_pass(
@@ -1052,7 +1125,8 @@ impl FileAnalysis {
         graph.walk(
             crate::model::graph::Node::Class(enclosing.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::RAIL,
+                | crate::model::graph::EdgeKindMask::RAIL
+                | crate::model::graph::EdgeKindMask::FORWARD,
             &mut |n| {
                 let crate::model::graph::Node::Class(cls) = n else {
                     return crate::model::graph::WalkControl::Continue;

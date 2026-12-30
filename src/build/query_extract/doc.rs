@@ -21,10 +21,10 @@ pub struct Doc {
     /// The type parameters it declares.
     #[cfg(any(test, feature = "php"))]
     pub templates: Vec<String>,
-    /// Each class above the one it documents that it states with type
-    /// arguments (`@extends C<User>`), and where.
+    /// Each class above the one it documents that it names (`@extends
+    /// C<User>`), and where.
     #[cfg(any(test, feature = "php"))]
-    pub above: Vec<(Range<usize>, WrittenType)>,
+    pub above: Vec<NamedAbove>,
     /// What the callable returns.
     pub returns: Option<WrittenType>,
     /// Each parameter it types, by name.
@@ -55,6 +55,17 @@ impl Doc {
     pub fn var(&self, name: &str) -> Option<&WrittenType> {
         self.vars.iter().find(|c| c.name.as_ref().is_none_or(|(n, _)| n == name)).map(|c| &c.ty)
     }
+}
+
+/// A class above the one a comment documents.
+#[cfg(any(test, feature = "php"))]
+#[derive(Debug, Clone)]
+pub struct NamedAbove {
+    pub ty: WrittenType,
+    /// Whether the comment alone makes it one (php's `@mixin`), a class its
+    /// members are looked for in.
+    pub forwards: bool,
+    pub at: Range<usize>,
 }
 
 /// A member a class's documentation declares, which answers with no

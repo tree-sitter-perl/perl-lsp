@@ -966,8 +966,8 @@ fn enriched_present_default_is_the_raw_bag() {
         fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
         }
-        fn parents_cached(&self, _m: &str) -> Vec<String> {
-            Vec::new()
+        fn above_cached(&self, _m: &str) -> crate::model::file_analysis::Above {
+            Default::default()
         }
         fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
             Vec::new()

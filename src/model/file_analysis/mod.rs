@@ -438,6 +438,11 @@ pub struct PackageFacts {
     #[serde(default)]
     pub parents: Vec<String>,
 
+    /// The classes a member nothing it inherits has is looked for in
+    /// (php's `@mixin`). None is a parent.
+    #[serde(default)]
+    pub forwards: Vec<String>,
+
     /// Modules `use`-d inside the package. Powers trigger-matching for
     /// plugin query hooks (emit-path builder state isn't visible at
     /// cursor time).
@@ -535,6 +540,11 @@ impl FileAnalysis {
     /// cross-file parents and the rails.
     pub fn declared_parents(&self, pkg: &str) -> &[String] {
         self.packages.declared_parents(pkg)
+    }
+
+    /// The classes `pkg` hands a member it lacks to, as this file says.
+    pub fn declared_forwards(&self, pkg: &str) -> &[String] {
+        self.packages.declared_forwards(pkg)
     }
 
     /// Every package this file records, with its locally declared parents
@@ -640,6 +650,10 @@ impl FileAnalysis {
 /// which side holds the facts.
 pub trait LocalParents {
     fn declared_parents(&self, package: &str) -> &[String];
+    /// The classes `package` hands a member it lacks to.
+    fn declared_forwards(&self, _package: &str) -> &[String] {
+        &[]
+    }
     /// The packages here naming `parent` as a parent, sorted.
     fn local_children(&self, parent: &str) -> &[String];
     /// Whether `package`'s parents are set at run time beyond those named.

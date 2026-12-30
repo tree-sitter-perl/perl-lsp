@@ -40,6 +40,8 @@ pub struct PackageSurface {
     pub name: String,
     /// Resolved isa/roles/loaded components, post-fold (`PackageFacts::parents`).
     pub parents: Vec<String>,
+    /// The classes it hands a member it lacks to (`PackageFacts::forwards`).
+    pub forwards: Vec<String>,
     /// Is this package a role (plugin-declared role-maker verdict)?
     pub is_role: bool,
     /// Class-flavor flag bits (`PackageFacts::flavor`): a class turning
@@ -409,6 +411,7 @@ impl Surface {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
+                forwards,
                 is_role,
                 flavor,
                 // ---- File-internal: shape THIS file's own answers, not
@@ -430,6 +433,7 @@ impl Surface {
                     entry.parents.push(p.clone());
                 }
             }
+            entry.forwards = forwards.clone();
             entry.is_role = *is_role;
             entry.flavor = flavor.bits();
         }

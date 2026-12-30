@@ -42,9 +42,9 @@ fn documents(st: &ExtractState, comment: &Event) -> bool {
 #[cfg(any(test, feature = "php"))]
 fn state_above(st: &mut ExtractState, class: &str, comment: &Event, doc: &Doc) {
     let mut places = Places::of(comment);
-    for (at, ty) in &doc.above {
+    for NamedAbove { ty, forwards, at } in &doc.above {
         let at = Span { start: places.point(at.start), end: places.point(at.end) };
-        st.above.push(Above { class: class.to_string(), ty: ty.clone(), at });
+        st.above.push(Above { class: class.to_string(), ty: ty.clone(), forwards: *forwards, at });
     }
 }
 
@@ -53,6 +53,7 @@ fn state_above(st: &mut ExtractState, class: &str, comment: &Event, doc: &Doc) {
 pub(super) struct Above {
     class: String,
     ty: WrittenType,
+    forwards: bool,
     at: Span,
 }
 
@@ -61,9 +62,16 @@ pub(super) struct Above {
 #[cfg(any(test, feature = "php"))]
 fn see_above(st: &mut ExtractState) {
     use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
-    for Above { class, ty, at } in std::mem::take(&mut st.above) {
+    let mut forwarded = Vec::new();
+    for Above { class, ty, forwards, at } in std::mem::take(&mut st.above) {
         let site = TypeSite { out: &st.out, names: &st.pack.names, at: at.start, on: Some(&class), of: None };
-        let Some(of) = ty.generic_class().and_then(|c| Some(site.resolve(StatedType::class(c)).bare_class()?.to_string())) else { continue };
+        let Some(of) = ty.class_word().and_then(|c| Some(site.resolve(StatedType::class(c)).bare_class()?.to_string())) else { continue };
+        if forwards {
+            forwarded.push(SkelParent { child: class.clone(), parent: of.clone(), edge: ParentEdge::Forward });
+        }
+        if ty.generic_class().is_none() {
+            continue;
+        }
         let Some(seen) = Written::of(ty, || Some(class.clone())).returned(&site, st.pack) else { continue };
         let spaces = crate::model::conventions::member_spaces_for(st.pack.id);
         st.out.witnesses.push(Witness {
@@ -73,6 +81,7 @@ fn see_above(st: &mut ExtractState) {
             span: at,
         });
     }
+    st.out.parents.extend(forwarded);
 }
 
 /// What a comment over a statement says variables hold. One the statement

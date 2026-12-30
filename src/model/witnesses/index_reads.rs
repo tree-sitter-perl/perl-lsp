@@ -377,9 +377,9 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("imported_elsewhere", &[package, name]);
         self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
-    fn parents_cached(&self, module_name: &str) -> Vec<String> {
-        self.asked("parents_cached", &[module_name]);
-        self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
+    fn above_cached(&self, module_name: &str) -> crate::model::file_analysis::Above {
+        self.asked("above_cached", &[module_name]);
+        self.inner().map_or_else(Default::default, |i| i.above_cached(module_name))
     }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
         self.asked("module_path_cached", &[module_name]);

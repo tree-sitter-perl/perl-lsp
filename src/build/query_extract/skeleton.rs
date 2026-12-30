@@ -657,6 +657,10 @@ pub enum ParentEdge {
     /// `@parent.mixin`: its members are the class's own unless the class
     /// writes them, so it is looked in before every base.
     Mixin,
+    /// A class its members are looked for in last, which it is no object of
+    /// (php's `@mixin`).
+    #[cfg(any(test, feature = "php"))]
+    Forward,
 }
 
 impl SkeletonAnalysis {
@@ -2250,6 +2254,10 @@ impl SkeletonAnalysis {
         > = std::collections::HashMap::new();
         // The order members are looked up in: a mixin's stand in place of
         // what the class inherits, wherever each is written.
+        #[cfg(any(test, feature = "php"))]
+        for p in self.parents.extract_if(.., |p| p.edge == ParentEdge::Forward) {
+            packages.entry(p.child).or_default().forwards.push(p.parent);
+        }
         let (mixins, inherited): (Vec<_>, Vec<_>) = self.parents.iter().partition(|p| p.edge == ParentEdge::Mixin);
         for p in mixins.into_iter().chain(inherited) {
             packages.entry(p.child.clone()).or_default().parents.push(p.parent.clone());

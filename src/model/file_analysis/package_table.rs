@@ -28,7 +28,7 @@ impl PackageTable {
 
     pub fn heap_bytes(&self) -> usize {
         let name = std::mem::size_of::<String>();
-        let facts = self.facts.iter().map(|(k, f)| k.capacity() + (f.parents.capacity() + f.uses.capacity() + f.requires.capacity()) * name);
+        let facts = self.facts.iter().map(|(k, f)| k.capacity() + (f.parents.capacity() + f.forwards.capacity() + f.uses.capacity() + f.requires.capacity()) * name);
         let children = self.children.get().into_iter().flatten().map(|(k, c)| k.capacity() + name + c.capacity() * name);
         self.facts.capacity() * std::mem::size_of::<(String, PackageFacts)>() + facts.sum::<usize>() + children.sum::<usize>()
     }
@@ -68,6 +68,9 @@ impl From<HashMap<String, PackageFacts>> for PackageTable {
 impl LocalParents for PackageTable {
     fn declared_parents(&self, package: &str) -> &[String] {
         self.get(package).map_or(&[], |f| f.parents.as_slice())
+    }
+    fn declared_forwards(&self, package: &str) -> &[String] {
+        self.get(package).map_or(&[], |f| f.forwards.as_slice())
     }
     fn local_children(&self, parent: &str) -> &[String] {
         self.children_of(parent)

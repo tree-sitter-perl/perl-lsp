@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::spelling::documented;
-use crate::build::query_extract::{Claim, Doc, DocMember, DocNames, WrittenType};
+use crate::build::query_extract::{Claim, Doc, DocMember, DocNames, NamedAbove, WrittenType};
 use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
 
 /// What a tag says.
@@ -32,6 +32,8 @@ pub(crate) enum TagRole {
     Import,
     /// `C<T>`: a class above the documented one, and its type arguments.
     Above,
+    /// `C<T>`: a class whose members answer where the documented one has none.
+    Mixin,
     /// `T`: a type that says nothing of the declaration's own.
     Names,
 }
@@ -71,6 +73,7 @@ impl Vocabulary {
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
                         "above" => TagRole::Above,
+                        "mixin" => TagRole::Mixin,
                         "names" => TagRole::Names,
                         _ => return Err(format!("`{line}`: no tag says `{role}`")),
                     };
@@ -198,9 +201,10 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
                 let (read, _) = documented(text, &doc.names, &mut classes);
                 doc.returns = doc.returns.or(read);
             }
-            TagRole::Above => {
+            TagRole::Above | TagRole::Mixin => {
                 let (read, rest) = documented(text, &doc.names, &mut classes);
-                doc.above.extend(read.map(|ty| (from(text.trim_start())..from(rest), ty)));
+                let at = from(text.trim_start())..from(rest);
+                doc.above.extend(read.map(|ty| NamedAbove { ty, forwards: role == TagRole::Mixin, at }));
             }
             TagRole::Names => {
                 documented(text, &doc.names, &mut classes);

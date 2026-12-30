@@ -817,7 +817,8 @@ pub trait CrossFileLookup {
     /// parents come first (candidates are path-ordered), so the DFS MRO
     /// stays deterministic. The `packages` lane is never evicted, so the
     /// raw candidate analyses answer without rehydration.
-    fn parents_cached(&self, module_name: &str) -> Vec<String>;
+    /// What it forwards to comes the same way.
+    fn above_cached(&self, module_name: &str) -> Above;
     fn modules_with_symbol(&self, name: &str) -> Vec<String>;
     /// Whether `module` is in `modules_with_symbol(name)`, without
     /// materializing the bucket: a per-query membership test.
@@ -1227,18 +1228,14 @@ macro_rules! lookup_defaults {
             None
         }
     };
-    (@one parents_cached) => {
-        fn parents_cached(&self, module_name: &str) -> Vec<String> {
-            let mut out: Vec<String> = Vec::new();
+    (@one above_cached) => {
+        fn above_cached(&self, module_name: &str) -> $crate::model::file_analysis::Above {
+            let mut out = $crate::model::file_analysis::Above::default();
             // A module member's parents are those of the class it names.
             let (cands, verdict) = self.visible_def_candidates_widening(module_name, $crate::model::file_analysis::Acquire::Land);
             let declared = verdict.identity(module_name);
             for c in cands {
-                for p in c.analysis.declared_parents(declared) {
-                    if !out.iter().any(|x| x == p) {
-                        out.push(p.clone());
-                    }
-                }
+                out.add(c.analysis.declared_parents(declared), c.analysis.declared_forwards(declared));
             }
             out
         }
@@ -1949,7 +1946,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     crate::model::file_analysis::lookup_defaults!(
         sweep_consult_answer,
         remember_sweep_consult,
-        parents_cached,
+        above_cached,
     );
     // Facts about a file, the same whoever asks.
     fn stored_row(
@@ -2225,7 +2222,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     ) -> Option<std::sync::Arc<CachedModule>> {
         self.inner.cached_by_path(path)
     }
-    // `parents_cached` deliberately NOT delegated: the provided default
+    // `above_cached` deliberately NOT delegated: the provided default
     // unions over THIS decorator's `visible_def_candidates`, so the scope
     // (pack closure narrowing) applies to the parent relation too.
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {

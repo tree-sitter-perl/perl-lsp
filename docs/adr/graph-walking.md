@@ -39,15 +39,24 @@ that machinery until a profiler asks.
 
 ## `EdgeKind` is a closed enum; `edges_from` is exhaustive
 
-The edge kinds are a closed `enum EdgeKind { Inherits, Rail,
+The edge kinds are a closed `enum EdgeKind { Inherits, Rail, Forward,
 InheritsInv, Bridges, Specializes }`, and `edges_from` matches it
 **exhaustively** — adding a kind is a compile error until its
 derivation is written. This is the "one match site, never a parallel
 walker" rule with compiler teeth. A rail a class looks in is
 its OWN kind: walks that must not treat the class as
 a descendant of the rail (trigger views, the isa gates) pass bare
-`INHERITS`; full-MRO consumers pass `INHERITS | RAIL`. The two
-component spellers (`real_parents_of`, `rails_reached_from`) also
+`INHERITS`; full-MRO consumers pass `INHERITS | RAIL`. A class
+documented to hand what it lacks to another (php's `@mixin C`,
+`PackageFacts::forwards`) looks in it by a kind of its own, `Forward`,
+which only a member lookup passes: it is no `C`. The walk takes those
+edges last (`bounded_dfs`'s second list): everything the class inherits,
+then what it forwards to itself, then what each class above it does.
+Laravel needs that order: a relation has `@mixin Eloquent\Builder`, and an
+interface it implements has `@mixin Query\Builder`, and both have a
+`where`. The type lookup, which asks class by class, reads the same order
+off `line_above` (`looked_in_past`). The two
+component spellers (`above`, `rails_reached_from`) also
 compose `parents_of` for the direct (non-graph) enumeration sites, so
 the edge condition is spelled once either way.
 The `EdgeKindMask` bitflags exists only for set membership + ergonomic

@@ -8335,3 +8335,107 @@ $it = $dog;
         ]
     );
 }
+
+/// A class documented `@mixin C` answers with `C`'s members where it has
+/// none of its own or its parents', typed as on itself, and is no `C`.
+#[cfg(feature = "php")]
+#[test]
+fn a_mixin_answers_what_a_class_lacks() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+/** @template T */
+class Query {
+    /** @return $this */
+    public function where() {}
+    /** @return T */
+    public function first() {}
+    public function name(): int {}
+}
+class Base { public function name(): Dog {} }
+/** @template T
+ * @mixin Query<T> */
+class Relation extends Base {}
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Dog, Relation};
+/** @extends Relation<Dog> */
+class Kids extends Relation {}
+/** @param Relation<Dog> $rel */
+function f($rel, Kids $kids) {
+$it = $rel->first();
+$it = $rel->where()->first();
+$it = $rel->name();
+$it = $kids->first();
+$it = $kids->where();
+if ($kids instanceof \\Lib\\Query) { return; }
+$it = $kids;
+}
+",
+        ),
+    ]);
+    assert_eq!(ws.held("/w/App.php"), ["Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "App\\Kids", "App\\Kids"]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->first", 7), [site("Lib.php", 8, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->name", 7), [site("Lib.php", 11, 29)]);
+}
+
+/// What a class inherits comes before what any class above it mixes in, and
+/// what it mixes in itself before what they do.
+#[cfg(feature = "php")]
+#[test]
+fn a_nearer_mixin_comes_before_an_inherited_one() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+class Query {
+    public function where(): Cat {}
+    public function kept(): Cat {}
+    public $row = new Cat;
+}
+class Builder {
+    public function where(): Dog {}
+}
+/** @mixin Query */
+interface Contract {}
+class Base {
+    public function kept(): Dog {}
+    public Dog $row;
+}
+/** @mixin Builder */
+class Relation extends Base implements Contract {}
+/** @mixin Query */
+trait Asks {}
+class Kids extends Base { use Asks; }
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Kids, Relation};
+function f(Relation $rel, Kids $kids) {
+$it = $rel->where();
+$it = $rel->kept();
+$it = $kids->kept();
+$it = $kids->row;
+$it = $kids->where();
+}
+",
+        ),
+    ]);
+    assert_eq!(ws.held("/w/App.php"), ["Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Cat"]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->where", 7), [site("Lib.php", 10, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$kids->kept", 8), [site("Lib.php", 15, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$kids->row", 8), [site("Lib.php", 16, 16)]);
+}

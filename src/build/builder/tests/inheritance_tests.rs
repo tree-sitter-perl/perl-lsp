@@ -685,7 +685,7 @@ sub fetch {
 }
 
 #[test]
-fn test_parents_cached() {
+fn test_above_cached() {
     use crate::index::module_index::ModuleIndex;
     use std::path::PathBuf;
 
@@ -702,9 +702,9 @@ fn test_parents_cached() {
         )),
     );
 
-    let parents = idx.parents_cached("Child::Mod");
+    let parents = idx.above_cached("Child::Mod").parents;
     assert_eq!(parents, vec!["Parent::Mod", "Mixin::Role"]);
-    assert!(idx.parents_cached("Unknown::Mod").is_empty());
+    assert!(idx.above_cached("Unknown::Mod").parents.is_empty());
 }
 
 #[test]

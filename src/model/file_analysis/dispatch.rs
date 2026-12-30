@@ -797,7 +797,7 @@ impl<T> ReceiverGated<T> {
     /// or an unresolved name yields `ReceiverUntyped`. Otherwise the inner
     /// value is handed back iff the receiver `isa` the gate, walking the
     /// single `class_isa` seam (local `PackageFacts::parents` ∪ cross-file
-    /// `parents_cached`).
+    /// `above_cached`).
     pub fn resolve_for(
         &self,
         receiver_class: Option<&str>,
