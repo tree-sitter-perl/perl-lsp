@@ -656,7 +656,7 @@ fn run_one(
         "signature-help" => {
             let doc = cli_open_document(file, idx)?;
             let scope = crate::index::resolve::origin_scope(idx, &doc.analysis, Some(&doc.canonical_path));
-            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scope) {
+            match symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &scope, Some(&doc.canonical_path), Some(&doc.cursor)) {
                 Some(sh) => {
                     let active = sh.active_signature.unwrap_or(0) as usize;
                     let mut out = String::new();
@@ -674,6 +674,11 @@ fn run_one(
                                     })
                                     .unwrap_or_default();
                                 out.push_str(&format!("    active param: {} ({})\n", p, plabel));
+                            }
+                            if let Some(tower_lsp::lsp_types::Documentation::String(said)) = &sig.documentation {
+                                for line in said.lines().filter(|l| !l.is_empty()) {
+                                    out.push_str(&format!("    {line}\n"));
+                                }
                             }
                         }
                     }
