@@ -12,7 +12,7 @@ cargo nextest run                       # unit tests, each under its budget (.co
                                         # Plain `cargo test` refuses to start: no budget, no signal
 ./e2e/run.sh                            # e2e tests (needs nvim + release build)
 gold-corpus/run.pl                      # gold harness (needs release build + installed substrate)
-                                        # BUILD IT `--features cpp`: a plain release build
+                                        # BUILD IT `--features cpp,php,python`: a plain build
                                         # lang-skips 253 rows (PASS 249 vs 498) — half the
                                         # corpus silently unexercised, reported as skips,
                                         # not failures. Check `lang-skip 0` in the summary.

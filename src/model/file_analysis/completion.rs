@@ -941,7 +941,7 @@ impl FileAnalysis {
     ) -> Vec<SignatureInfo> {
         self.find_subs_for_call(name, is_method, receiver, point, module_index)
             .into_iter()
-            .filter_map(|resolved| self.signature_of(name, resolved))
+            .filter_map(|resolved| self.signature_of(name, resolved, is_method))
             .collect()
     }
 
@@ -951,16 +951,21 @@ impl FileAnalysis {
     pub fn taken_type(&self, sig: &SignatureInfo, i: usize, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
         match &sig.param_types {
             Some(types) => types.get(i).cloned().flatten(),
-            None => {
-                let param = sig.params.get(i)?;
-                self.param_declared_type(param, module_index).or_else(|| {
-                    self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(sig.body_end), module_index)
-                })
-            }
+            None => self.param_type_by(sig.params.get(i)?, sig.body_end, module_index),
         }
     }
 
-    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>) -> Option<SignatureInfo> {
+    /// The type a parameter this file declares takes: what its declaration
+    /// states, else what its body makes of it by `end`.
+    pub fn param_type_by(&self, param: &ParamInfo, end: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.param_declared_type(param, module_index)
+            .or_else(|| self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(end), module_index))
+    }
+
+    /// What `resolved` takes, less the receiver where the call supplies one
+    /// (`has_receiver`): a method called as a function (`Cart::add $c, 1`)
+    /// is passed it as any other argument.
+    fn signature_of(&self, name: &str, resolved: ResolvedSub<'_>, has_receiver: bool) -> Option<SignatureInfo> {
         match resolved {
             ResolvedSub::Local(sub_sym) => {
                 if !matches!(sub_sym.detail, SymbolDetail::Sub { .. }) {
@@ -971,7 +976,7 @@ impl FileAnalysis {
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
                 // helpers), or a guessed head.
-                if params.first().is_some_and(ParamInfo::is_invocant) {
+                if has_receiver && params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                 }
 
@@ -992,7 +997,7 @@ impl FileAnalysis {
 
                 // Same invocant-strip as the local branch, settled by the
                 // callee's own file (`SubInfo::params`).
-                if params.first().is_some_and(ParamInfo::is_invocant) {
+                if has_receiver && params.first().is_some_and(ParamInfo::is_invocant) {
                     params.remove(0);
                     if !param_types.is_empty() {
                         param_types.remove(0);
@@ -1369,7 +1374,7 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
     let params: Vec<ParamInfo> = sub_info.params().to_vec();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
-        .map(|p| sub_info.param_inferred_type(&p.name, idx))
+        .map(|p| sub_info.param_type(p, idx))
         .collect();
     ResolvedSub::CrossFile {
         params,

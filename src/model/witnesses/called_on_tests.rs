@@ -5,7 +5,7 @@
 use crate::index::module_index::ModuleIndex;
 use crate::model::file_analysis::{format_type_shape, FileAnalysis};
 
-fn build(path: &str, src: &str) -> FileAnalysis {
+pub(super) fn build(path: &str, src: &str) -> FileAnalysis {
     let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
     let mut fa = crate::build::builder::build(&tree, src.as_bytes());
     fa.set_origin(Some(std::path::Path::new(path)));
@@ -14,7 +14,7 @@ fn build(path: &str, src: &str) -> FileAnalysis {
 
 /// What `my $x = <call>` holds, `classes` written in the asking file or in
 /// one of their own.
-fn made(classes: &str, call: &str, apart: bool) -> String {
+pub(super) fn made(classes: &str, call: &str, apart: bool) -> String {
     let idx = ModuleIndex::new_for_test();
     let asks = format!("package main;\nmy $x = {call};\n1;\n");
     let asker = match apart {
@@ -24,9 +24,18 @@ fn made(classes: &str, call: &str, apart: bool) -> String {
         }
         false => format!("{classes}{asks}"),
     };
-    let fa = build("/w/use.pl", &asker);
+    held(&idx, &asker)
+}
+
+/// What `my $x = <call>` holds in a file of its own, with `idx`.
+pub(super) fn asked(idx: &ModuleIndex, call: &str) -> String {
+    held(idx, &format!("package main;\nmy $x = {call};\n1;\n"))
+}
+
+fn held(idx: &ModuleIndex, asker: &str) -> String {
+    let fa = build("/w/use.pl", asker);
     let end = tree_sitter::Point::new(asker.lines().count() - 1, 0);
-    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(end), Some(&idx));
+    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(end), Some(idx));
     t.map_or("-".into(), |t| format_type_shape(&t))
 }
 
@@ -74,4 +83,19 @@ fn a_constructor_that_only_calls_itself_never_returns() {
     for apart in [false, true] {
         assert_eq!(made(emp, "Emp->new", apart), "never");
     }
+}
+
+/// The calls that come back round are met the same whichever file asks.
+#[test]
+fn a_recursive_call_on_other_arguments_is_met_from_another_file() {
+    let classes = "package Cart;\nsub new { my $c = shift; return bless {}, $c }\npackage Hat;\nsub new { my $c = shift; return bless {}, $c }\n\
+        package D;\nsub f { my ($x) = @_; return $ENV{Z} ? f(Hat->new) : $x }\n\
+        sub m { my ($c, $x) = @_; return $ENV{Z} ? D->m(Hat->new) : $x }\n\
+        sub same { my ($c, $x) = @_; return $ENV{Z} ? D->same($x) : $x }\n\
+        sub rec { my $c = shift; my $s = bless { @_ }, $c; return $ENV{Z} ? D->rec(row => Hat->new) : $s }\n";
+    let held = |call: &str| [false, true].map(|apart| made(classes, call, apart));
+    assert_eq!(held("D::f(Cart->new)"), ["Cart|Hat", "Cart|Hat"]);
+    assert_eq!(held("D->m(Cart->new)"), ["Cart|Hat", "Cart|Hat"]);
+    assert_eq!(held("D->same(Cart->new)"), ["Cart", "Cart"]);
+    assert_eq!(held("D->rec(row => Cart->new)->{row}"), ["Cart|…", "Cart|…"]);
 }

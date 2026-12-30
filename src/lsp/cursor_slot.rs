@@ -191,8 +191,10 @@ impl Slot {
         let types: Vec<_> = analysis
             .signatures_for_call(&c.name, c.is_method, c.receiver.as_ref(), point, module_index)
             .iter()
-            .filter(|sig| sig.params.get(*index).is_some_and(|p| !p.is_invocant()))
-            .filter_map(|sig| analysis.taken_type(sig, *index, module_index))
+            .filter_map(|sig| {
+                let i = crate::model::file_analysis::parameter_filled(&sig.params, &c.site.passed(&sig.params, *index))?;
+                (!sig.params[i].is_invocant()).then(|| analysis.taken_type(sig, i, module_index)).flatten()
+            })
             .collect();
         crate::model::file_analysis::join_all(&types, &analysis.type_order(module_index))
     }
@@ -210,6 +212,16 @@ pub fn syntax_doc_at(
 ) -> Option<crate::build::syntax_docs::SyntaxDocAt> {
     let docs = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?.syntax_docs()?;
     crate::build::syntax_docs::syntax_doc_at(docs, tree, source.as_bytes(), point)
+}
+
+/// The driver's own analysis of a buffer finished at the cursor. A keystroke
+/// never waits for a cold include gather; the document's own rebuild makes
+/// the same bargain (`spawn_debounced_rebuild`).
+pub(crate) fn finished_buffer<'a>(
+    driver: &'a dyn crate::build::language_driver::LanguageDriver,
+    path: Option<&'a std::path::Path>,
+) -> impl Fn(&str) -> FileAnalysis + 'a {
+    move |patched| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path))
 }
 
 /// The one identity-question entry (`docs/adr/cursor-slots.md`). Which
@@ -246,10 +258,7 @@ pub fn detect_slot(
         return bare_identifier();
     };
     let mut parser = driver.make_parser();
-    // A keystroke never waits for a cold include gather; the document's own
-    // rebuild makes the same bargain (`spawn_debounced_rebuild`).
-    let completed =
-        |patched: &str| crate::build::cpp_reparse::gathering_cached_only(|| driver.analyze_with_path(patched, path));
+    let completed = finished_buffer(driver, path);
     // One sentinel reparse serves every arm that reads the finished buffer.
     let sp = crate::build::cursor_sentinel::sentinel_parse(&mut parser, &lang_pack, source, tree, cursor);
     if let Some(ctx) = sp.as_ref().and_then(|sp| {

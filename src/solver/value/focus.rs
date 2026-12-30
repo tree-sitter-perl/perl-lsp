@@ -256,6 +256,11 @@ fn containers<'v, K: Kinds>(v: &'v Value<K>, out: &mut Vec<&'v Value<K>>) {
     }
 }
 
+/// Whether nothing of a write's path is left but how it lands.
+fn ends(below: &[Step]) -> bool {
+    below.iter().all(|s| matches!(s, Step::W(Hop::Replaces | Hop::ByValue)))
+}
+
 /// Whether all `v` may be is a list. A write by index makes a list, or where
 /// a list is a hash a key, of what is none (undef), and names it by the place
 /// it was asked for; read as an array it is the empty list, which meets each
@@ -653,8 +658,8 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 self.ask_kinds(&found);
                 self.along(vs, below, written)
             }
-            Step::W(Hop::Replaces) if below.is_empty() => self.along(vs, below, written),
-            Step::W(Hop::Remove) if below.is_empty() => {}
+            Step::W(Hop::Replaces | Hop::ByValue) if ends(below) => self.along(vs, below, written),
+            Step::W(Hop::Remove) if ends(below) => {}
             Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) => {
                 if let Step::P(_) = step {
                     let part = |v: &&Value<K>| if let Value::HashWithKeys { keys, rest: Some(_), .. } = v { Some(keys.held(k)?.as_ref()?.term().clone()) } else { None };
@@ -704,7 +709,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             }
             // Those that touch an end of a list, and leave each other slot as
             // it is.
-            Step::W(Hop::Append | Hop::Prepend | Hop::Extend | Hop::Shift | Hop::Pop) if matches!(below, [] | [Step::W(Hop::Replaces)]) && (!self.maps || of_lists(&found)) && found.iter().all(|v| !matches!(v, Value::Sequence(_)) || self.free(v)) => {
+            Step::W(Hop::Append | Hop::Prepend | Hop::Extend | Hop::Shift | Hop::Pop) if ends(below) && (!self.maps || of_lists(&found)) && found.iter().all(|v| !matches!(v, Value::Sequence(_)) || self.free(v)) => {
                 found.iter().for_each(|v| if let Value::HashWithKeys { keys, .. } = v {
                     self.ask_key(keys, None);
                 });
@@ -767,10 +772,10 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 held.iter().for_each(|v| self.along(&[v], below, written));
                 self.meet(&held);
             }
-            Step::W(Hop::Clear) if below.is_empty() => self.ask_kinds(&found),
+            Step::W(Hop::Clear) if ends(below) => self.ask_kinds(&found),
             // These build an answer out of all a container holds, or go on
             // past a step that ends a write.
-            Step::W(Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Extend | Hop::Merge | Hop::Clear | Hop::Reorder | Hop::Other(_) | Hop::Remove | Hop::Replaces)
+            Step::W(Hop::Index(_) | Hop::AnyIndex | Hop::Append | Hop::Prepend | Hop::Shift | Hop::Pop | Hop::Insert(_) | Hop::Extend | Hop::Merge | Hop::Clear | Hop::Reorder | Hop::Other(_) | Hop::Remove | Hop::Replaces | Hop::ByValue)
             | Step::P(
                 PStep::ArrayIndex(_)
                 | PStep::Element

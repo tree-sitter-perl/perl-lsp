@@ -130,6 +130,7 @@ impl FileAnalysis {
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
             flow_edges: _flow_edges,             // own-file value provenance
+            writes_unnamed_slots: _writes_unnamed_slots, // as `unrowed_attachment_names`: says of the evicted bag what no row does
             unrowed_attachment_names: _unrowed_attachment_names, // derived residency digest for the consult pre-filter; changes only when the bag/tables it derives from change, so it carries no Surface edge of its own
 
             // ---- Consumer-side / own-file enrichment inputs and local
