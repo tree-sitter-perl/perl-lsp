@@ -431,6 +431,8 @@ struct AuxTable {
     /// Who holds whom: for each name, the aux whose equation names it.
     held_by: HashMap<u32, Holders>,
     by_shape: HashMap<u64, Vec<u32>>,
+    /// Those whose equation holds a right side nobody has typed yet.
+    lazy: HashSet<u32>,
     /// The names this question gave a value (`forget_solved`).
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
@@ -452,6 +454,8 @@ struct DeferredTable {
     map: HashMap<u32, InferredType>,
     /// The frames whose body only takes more in (`widen_frame`).
     widened: HashSet<u32>,
+    /// Those whose body holds a right side nobody has typed yet.
+    lazy: HashSet<u32>,
     /// The frame beneath which this one was asked (`waits_for`), and those
     /// asked beneath each.
     waits: HashMap<u32, u32>,
@@ -523,6 +527,9 @@ fn unhold(held_by: &mut HashMap<u32, Holders>, k: u32, names: &[u32]) {
 impl DeferredTable {
     fn index(&mut self, k: u32) {
         let Some(b) = self.map.get(&k) else { return };
+        if b.holds_lazy() {
+            self.lazy.insert(k);
+        }
         let ns: Vec<u32> = b.passes_named().into_iter().filter(|n| *n != k).collect();
         note_closed(&ns);
         hold(&mut self.held_by, k, &ns);
@@ -533,6 +540,7 @@ impl DeferredTable {
     #[must_use = "a name no longer held is let go"]
     fn unindex(&mut self, k: u32) -> Vec<u32> {
         retest(k);
+        self.lazy.remove(&k);
         let ns = self.names.remove(&k).unwrap_or_default();
         unhold(&mut self.held_by, k, &ns);
         ns
@@ -555,6 +563,7 @@ impl DeferredTable {
         self.map.retain(|k, _| kept(k) || { note_written(*k); false });
         self.names.retain(|k, _| kept(k));
         self.widened.retain(|k| kept(k));
+        self.lazy.retain(|k| kept(k));
         self.held_by.clear();
         self.waits.clear();
         self.waited.clear();
@@ -634,6 +643,7 @@ impl AuxTable {
                 }
             }
         }
+        self.lazy.remove(&k);
         let ns = self.names.remove(&k).unwrap_or_default();
         unhold(&mut self.held_by, k, &ns);
         ns
@@ -641,6 +651,9 @@ impl AuxTable {
 
     fn index(&mut self, k: u32) {
         let Some(a) = self.map.get(&k) else { return };
+        if aux_terms(a).iter().any(|t| t.holds_lazy()) {
+            self.lazy.insert(k);
+        }
         let ns = aux_names(a);
         note_closed(&ns);
         hold(&mut self.held_by, k, &ns);
@@ -2216,10 +2229,13 @@ fn rewrite_in(x: &mut InferredType, order: &dyn TypeOrder, at: At) -> bool {
 /// The lazy right sides in the set-aside equations the names of `t` reach.
 pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::RightSides> {
     let mut out: Vec<crate::model::witnesses::RightSides> = Vec::new();
-    if !t.names_a_pass() {
+    let holds_one = |k: &u32| AUX.with(|a| a.borrow().lazy.contains(k)) || DEFERRED.with(|d| d.borrow().lazy.contains(k));
+    let none = AUX.with(|a| a.borrow().lazy.is_empty()) && DEFERRED.with(|d| d.borrow().lazy.is_empty());
+    if none || !t.names_a_pass() {
         return out;
     }
-    for k in aux_reached(t) {
+    crate::util::ghost_stats::count("lazies.walked");
+    for k in aux_reached(t).into_iter().filter(holds_one) {
         let mut meet = |x: &InferredType| {
             if x.holds_lazy() {
                 x.rewrite(
