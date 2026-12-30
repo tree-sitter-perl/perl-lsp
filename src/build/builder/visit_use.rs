@@ -1279,32 +1279,8 @@ impl<'a> Builder<'a> {
                 self.note_export_write(super::name_lists::ExportWrite::List(list, rhs));
             }
 
-            // Glob assignment inside sub import: *{"$caller::name"} = \&name
-            // Detect custom import() that exports via typeglob manipulation.
-            if left.is(Kind::Glob) {
-                if self.enclosing_sub_name().as_deref() == Some(crate::model::conventions::IMPORT_SUB) {
-                    // One installed under a condition is there for a `use`
-                    // that asks (Exporter's own `import`), not for a bare one.
-                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
-                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
-                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
-                        nearest.is_some_and(|n| Some(n.start_position()) > import)
-                    });
-                    for name in self.extract_glob_export_names(left, node) {
-                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
-                        if !list.contains(&name) {
-                            list.push(name);
-                        }
-                    }
-                }
-                // Typeglob sub installation: `*name = sub {...}`, `*name = \&other`,
-                // `*{ 'literal' } = $coderef`, loop `*$m = sub {...}`. The builder
-                // would otherwise never register these as symbols, so every call site
-                // flags unresolved. Recognize by shape (rule #10): synthesize only
-                // when the RHS produces a sub/coderef AND the LHS name is statically
-                // derivable. Truly-dynamic names (`*{$runtime}`) stay out of scope.
-                self.synthesize_glob_assigned_sub(left, node);
-                self.record_computed_glob(left, node);
+            for write in crate::cst::glob_writes(node, &|n| self.entry_gives(n)) {
+                self.visit_glob_write(&write, node);
             }
 
             // Fold the write into the constant table. A plain write's fold is

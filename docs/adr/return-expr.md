@@ -132,8 +132,18 @@ shapes. What a plugin says of a method in terms of its receiver is Perl
 `*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
 which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
 {…}; goto &mtime }` answers through both). So each later install of a name is
-one more return arm of the first (`join_glob_installs`), and may end any way.
+one more return arm of the first (`join_alternates`), and may end any way.
 A sub told apart by its argument count still reads only its own arms.
+
+`cst::glob_writes` reads every form of the assignment: `*f = V`, a list
+(`(*f, *g) = (V, W)`), and either under `local`. What `local` gives is there on
+some paths only, so it never takes the name over. A value that may be a sub or
+not (`*f = $h->{f}`, `(*f, *g) = @{$h}{qw(f g)}`) makes no symbol, but a sub
+the file declares by that name gets one more arm for it: a call of whatever the
+value holds when read, unknown where the source does not say which value of the
+list it is. Without that arm a stub (`sub f { die 'not set' }`) some code fills
+in later reads as never coming back. Another package's sub filled in from this
+file is not reached: only the declaring file's own assignments count.
 
 ### Class-scoped union via `publish_class_accessor_union`
 

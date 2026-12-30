@@ -1073,6 +1073,61 @@ pub(crate) fn localized_target(target: Node) -> Node {
     target
 }
 
+/// One glob an assignment gives a value.
+pub(crate) struct GlobWrite<'a> {
+    pub glob: Node<'a>,
+    /// What it is given, `None` where the source does not say which value of
+    /// the list that is (`(*f, *g) = @subs{qw(f g)}`).
+    pub value: Option<Node<'a>>,
+    /// Under `local`: the glob has what it had again once the block ends.
+    pub local: bool,
+}
+
+/// The globs `assign` gives a value, in order: `*f = V`, `(*f, *g) = LIST`,
+/// and either under `local`. `gives` says how many values an entry of the
+/// list gives.
+pub(crate) fn glob_writes<'a>(
+    assign: Node<'a>,
+    gives: &dyn Fn(Node<'a>) -> crate::model::file_analysis::EntryGives,
+) -> Vec<GlobWrite<'a>> {
+    let (Some(left), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) else { return vec![] };
+    let target = localized_target(left);
+    let local = target != left;
+    if target.is(Kind::Glob) {
+        return vec![GlobWrite { glob: target, value: Some(right), local }];
+    }
+    if !is_list_literal(target) {
+        return vec![];
+    }
+    let targets = list_elements(target);
+    if !targets.iter().any(|t| localized_target(*t).is(Kind::Glob)) {
+        return vec![];
+    }
+    let mut values = list_elements_or_self(right).into_iter();
+    let mut lined_up = true;
+    let mut writes = Vec::new();
+    for slot in targets {
+        // An array or hash takes all that is left.
+        if is_flattening(slot) {
+            break;
+        }
+        let value = if lined_up { values.next() } else { None };
+        if lined_up && value.is_none() {
+            break;
+        }
+        let count = value.map(gives);
+        // `my @all` and `my ($a, $b)` take more than one.
+        let takes_one = !slot.is(Kind::VariableDeclaration) || slot.field(Field::Variable).is_some_and(|v| !is_flattening(v));
+        lined_up = takes_one && count.is_some_and(|c| c.is_one());
+        let glob = localized_target(slot);
+        if glob.is(Kind::Glob) {
+            let value = value.filter(|_| count != Some(crate::model::file_analysis::EntryGives::List));
+            writes.push(GlobWrite { glob, value, local: local || glob != slot });
+        }
+    }
+    writes
+}
+
 /// Whether a loop runs while assigning `node` to a list gives it values
 /// (`while (my ($k, $v) = each %h)`): the test counts them, so the body runs
 /// only where there were some.
@@ -2748,6 +2803,7 @@ pub(crate) fn entry_gives<'a>(
         | Kind::AnonymousHashExpression
         | Kind::AnonymousSubroutineExpression
         | Kind::AnonymousMethodExpression
+        | Kind::Glob
         | Kind::UnaryExpression
         | Kind::LogicalNotExpression
         | Kind::PreincExpression

@@ -186,8 +186,9 @@ Mouse, MooseX::Types).
 
 A sub's prototype is its package's: a file of two packages that both declare
 `on` keeps two. A typeglob assignment gives a name one too: `*on = sub (&) {
-… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, and a ternary whose
-arms are any of these, where either one's prototype counts. perl reads a call
+… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, one of a list of
+globs, and a ternary whose arms are any of these, where either one's prototype
+counts. One under `local` does not: it is gone before later code compiles. perl reads a call
 by the prototype in force when it compiles the call, so the file's own calls
 are read with it only where a `BEGIN` block above them did the assigning.
 Other files are told of every one, because the file has run by the time they
