@@ -518,6 +518,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
+        unread_installs: Vec::new(),
         glob_copies: Vec::new(),
         glob_installs: Default::default(),
         taken_subs: Default::default(),
@@ -1236,24 +1237,44 @@ impl<'a> Builder<'a> {
     /// sub {…}` some call makes) runs whichever was given last, and when that
     /// was is not ours to order: a call reaches the callable that answers for
     /// the name, so each alternate is one more way out of it. An install that
-    /// states nothing leaves the answer open, never what the others say.
+    /// states nothing leaves the answer open, never what the others say, and
+    /// so does one given a value that is no sub when read.
     fn join_alternates(&mut self) {
-        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Callee, StatedType, WitnessAttachment, WitnessPayload};
         let every = super::ArmRuns::always();
+        for super::UnreadInstall { name: (package, name), value, assign } in std::mem::take(&mut self.unread_installs) {
+            let Some(held) = self.symbols.callables_in(&name, Some(&package)).next().map(|s| s.id) else { continue };
+            let gives = value.map_or_else(
+                || StatedType::unknown().into(),
+                |value| {
+                    self.emit_expr_witness(value);
+                    let held = WitnessAttachment::Expr(node_to_span(value));
+                    WitnessPayload::Invoke { callee: Callee::Runs(held), receiver: None, args: None, demand: None }
+                },
+            );
+            self.join_alternate(held, node_to_span(assign), gives);
+        }
         for (held, other) in self.symbols.alternates() {
             let arms = WitnessAttachment::SymbolReturnArm(held);
             if self.glob_installs.contains(&held) && self.bag.iter_attachment(&arms).next().is_none() {
-                self.push_return_arm(held, self.symbols[held.0 as usize].span, crate::model::witnesses::StatedType::unknown().into(), every);
+                self.push_return_arm(held, self.symbols[held.0 as usize].span, StatedType::unknown().into(), every);
             }
             let span = self.symbols[other.0 as usize].span;
-            self.push_return_arm(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)), every);
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::SymbolEffects(held),
-                source: WitnessSource::Builder("glob_install".into()),
-                payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
-                span,
-            });
+            self.join_alternate(held, span, WitnessPayload::Edge(WitnessAttachment::Symbol(other)));
         }
+    }
+
+    /// `held` may be the sub installed at `span` instead, which gives `gives`
+    /// and may end any way.
+    fn join_alternate(&mut self, held: SymbolId, span: Span, gives: crate::model::witnesses::WitnessPayload) {
+        use crate::model::witnesses::{Effect, Ends, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        self.push_return_arm(held, span, gives, super::ArmRuns::always());
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::SymbolEffects(held),
+            source: WitnessSource::Builder("glob_install".into()),
+            payload: WitnessPayload::Effect(Effect::Ends(Ends::all())),
+            span,
+        });
     }
 
     /// File every write through a value read out of storage on its slot's
