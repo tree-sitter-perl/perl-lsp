@@ -190,11 +190,11 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Does this stand for a value nothing has answered yet: one still being
-    /// solved, or a right side nobody has typed? What it answers may be an
+    /// solved, a right side nobody has typed, or a part a question left out? What it answers may be an
     /// arm already there, so it is no arm of its own and no width counts it.
     /// The join that puts its answer in its place counts that answer.
     pub fn is_to_come(&self) -> bool {
-        matches!(self, Value::Pending { .. } | Value::Lazy(_))
+        matches!(self, Value::Pending { .. } | Value::Lazy(_)) || super::focus::stands_in(self)
     }
 
     /// Does any part of this value name a pass (`Pending`)? No answer that
@@ -256,6 +256,19 @@ impl<K: Kinds> Value<K> {
                 super::join::join_all(&read, order)
             }
             t => Some(t),
+        }
+    }
+
+    /// What a cut counts this arm of a union as (`graph::kinds`).
+    pub fn counts_as(&self) -> crate::solver::graph::CountsAs {
+        use crate::solver::graph::CountsAs;
+        match self {
+            v if v.is_to_come() => CountsAs::Nothing,
+            Value::Sequence(seq) => CountsAs::List(seq.form.into()),
+            Value::ArrayRef => CountsAs::List(super::ListForm::Ref.into()),
+            Value::RefTagOf { .. } | Value::Text(_) => CountsAs::Tag,
+            v if v.facts().iter().any(|f| f.object_of().is_some()) => CountsAs::Object,
+            _ => CountsAs::Itself,
         }
     }
 

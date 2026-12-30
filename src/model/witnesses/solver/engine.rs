@@ -223,10 +223,7 @@ impl AskCall {
     /// `rq` asked as this question was: with its arguments, their count and
     /// its demand, and none of what the asker of the whole answer passes.
     pub fn asked<'q>(&self, rq: crate::model::witnesses::ReducerQuery<'q>) -> crate::model::witnesses::ReducerQuery<'q> {
-        rq.at(None)
-            .with_arity(self.arity)
-            .handed(self.demand)
-            .with_args(crate::model::witnesses::reducers::CallArgs::passed_args(self.args.clone(), self.arity))
+        rq.same_call(self.args.clone(), self.arity).at(None).handed(self.demand)
     }
 }
 

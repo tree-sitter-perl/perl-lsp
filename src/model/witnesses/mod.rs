@@ -27,6 +27,8 @@ mod later_bodies;
 mod part_window;
 mod reducers;
 pub use reducers::*;
+mod called;
+pub(crate) use called::Called;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
@@ -1149,7 +1151,7 @@ impl WitnessBag {
                     // a call is no write: whether its callee is a setter is another question
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
-                    (_, WitnessPayload::Starts(_)) => continue,
+                    (_, WitnessPayload::Starts { .. }) => continue,
                     // nor is an accessor that may be called (`has_setter`)
                     (slot, payload) if stored_by_calls(payload) => {
                         of.settable.push(slot.clone());
@@ -1276,7 +1278,7 @@ impl WitnessBag {
             return true;
         }
         let from: Vec<&WitnessAttachment> = match payload {
-            WitnessPayload::Edge(a) | WitnessPayload::Starts(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Edge(a) | WitnessPayload::Starts { from: a, .. } | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
             WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
             WitnessPayload::Where { then, otherwise, .. } => {
                 return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));

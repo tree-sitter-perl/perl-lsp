@@ -2,7 +2,7 @@ use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
-pub(super) fn parse_analysis(source: &str) -> FileAnalysis {
+pub(in crate::lsp::symbols) fn parse_analysis(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_parser_perl::LANGUAGE.into())
@@ -1808,6 +1808,38 @@ fn an_object_of_two_classes_has_a_method_either_has() {
 #[test]
 fn a_method_neither_class_of_an_object_has_names_both() {
     assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
+/// What warns on `$pet`, a `Cat`, over the statement `code`.
+fn cat_diags(code: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}use Scalar::Util qw(blessed reftype); sub g {{ my $pet = Cat->new; {code} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn a_pattern_that_picked_the_class_may_have_picked_a_child() {
+    for code in [
+        "$pet->bark if ref($pet) =~ /Loud$/;",
+        "$pet->bark if blessed $pet && blessed($pet) =~ $re;",
+        "return unless ref($pet) =~ /Loud$/; $pet->bark;",
+        "return if ref($pet) !~ /Loud$/; $pet->bark;",
+    ] {
+        assert!(cat_diags(code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_speaks_only_for_the_value_it_was_asked_of_where_it_matched() {
+    let warned = ["'bark' is not defined in Cat"];
+    for code in [
+        "$pet->bark if ref($other) =~ /Loud$/;",
+        "$pet->bark if ref($pet) !~ /Loud$/;",
+        "if (ref($pet) =~ /Loud$/) { 1 } $pet->bark;",
+        "$pet->bark if reftype($pet) =~ /HASH/;",
+    ] {
+        assert_eq!(cat_diags(code), warned, "{code}");
+    }
 }
 
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
