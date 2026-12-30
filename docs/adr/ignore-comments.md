@@ -34,8 +34,8 @@ statements), and the list and item rules are read off commas. A file that
 never says `perl-lsp:` runs no query.
 
 Whether a name is a check is asked when findings are reported
-(`lsp::symbols::finding::reported`), the one step both `collect_diagnostics`
-and `pack_diagnostics` end with, so the editor and `--check` hide the same
+(`lsp::symbols::finding::reported`), the step `collect_diagnostics` ends with
+for every language, so the editor and `--check` hide the same
 findings. A finding is hidden when it starts in covered text.
 
 Every finding is a `Finding`, made from a `Check` or by a plugin, so a check
@@ -52,8 +52,8 @@ that no ignore can name does not compile. A plugin's names are the ones its
   hint, so a perl-lsp that got smarter never fails a build.
 
 A leftover is reported only if it would be one anywhere. Before saying so the
-file is checked once more with every check on, so an ignore for a check that is
-off here stays quiet. It stays quiet too where a module the file uses was not
+check it names runs once more, on or off, so an ignore for a check that is off
+here stays quiet. No other check runs for it. It stays quiet too where a module the file uses was not
 found, since the finding may be missing for want of it.
 
 ## The quick fixes

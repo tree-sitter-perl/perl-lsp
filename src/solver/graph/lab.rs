@@ -37,7 +37,7 @@ impl EngineRules for NoRules {
     fn is_lazy(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }
-    fn lazy_escaped(&self, _: &crate::solver::ty::OpaqueValue) -> Option<crate::solver::ty::Opaque> {
+    fn lazy_past(&self, _: &crate::solver::ty::OpaqueValue, _: crate::solver::graph::LazyUse) -> Option<crate::solver::ty::Opaque> {
         None
     }
     fn read_spelled(&self, _: &str) -> Option<crate::solver::ty::OpaqueValue> {
