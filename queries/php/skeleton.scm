@@ -492,7 +492,7 @@
   .
   [(string . (string_content) @drill.key .) (encapsed_string . (string_content) @drill.key .) (integer) @drill.key]
   .) @expr.drill
-; Any other key drills nothing on a read; written, it may be any entry.
+; Any other key reads by its value; written, it may be any entry.
 ; `$a[]` names no entry: written, it appends.
 ((subscript_expression . (_) @drill.base . (_) @drill.computed .) @expr.drill
  (#not-is-kind? @drill.computed string encapsed_string integer))
