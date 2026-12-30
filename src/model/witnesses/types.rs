@@ -1017,55 +1017,86 @@ impl WitnessPayload {
 }
 
 impl ReturnExpr {
+    /// The expressions it is written over, whichever of them a call reads.
+    pub fn parts(&self) -> Vec<&ReturnExpr> {
+        match self {
+            ReturnExpr::Concrete(_) | ReturnExpr::ReceiverOr(_) | ReturnExpr::Receiver | ReturnExpr::Arg(_) => Vec::new(),
+            ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => Vec::new(),
+            ReturnExpr::Operator(op) => match op {
+                ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => vec![of],
+                ParametricOp::InstanceOf { args, .. } => args.iter().collect(),
+                ParametricOp::MapOf(of) => vec![&of.0, &of.1],
+            },
+            ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) => vec![of],
+            ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
+            ReturnExpr::Refined { says, under } => vec![says, under],
+            ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
+            ReturnExpr::Picked { picks, otherwise } => picks.iter().chain([&**otherwise]).collect(),
+            ReturnExpr::When { of, then, otherwise, is: _ } => vec![of, then, otherwise],
+        }
+    }
+
+    /// Each parameter it reads from the call, with whether that has a
+    /// default.
+    pub fn for_each_given(&self, f: &mut dyn FnMut(&Takes, bool)) {
+        if let ReturnExpr::Given { takes, default } = self {
+            f(takes, default.is_some());
+        }
+        self.parts().into_iter().for_each(|p| p.for_each_given(f));
+    }
+
     /// The attachments inside the types this expression names.
     #[cfg(feature = "pack-langs")]
     pub fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
         match self {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on_mut().for_each_attachment_mut(f),
-            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_attachment_mut(f),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => {
-                args.iter_mut().for_each(|r| r.for_each_attachment_mut(f))
-            }
+            ReturnExpr::Operator(op) => match op {
+                ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => of.for_each_attachment_mut(f),
+                ParametricOp::InstanceOf { args, .. } => args.iter_mut().for_each(|r| r.for_each_attachment_mut(f)),
+                ParametricOp::MapOf(of) => {
+                    of.0.for_each_attachment_mut(f);
+                    of.1.for_each_attachment_mut(f);
+                }
+            },
             ReturnExpr::UnionOnArgs { branches } => {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.for_each_attachment_mut(f),
-            ReturnExpr::AnyOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) => {
+                of.for_each_attachment_mut(f)
+            }
+            ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
-            ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
             ReturnExpr::Refined { says, under } => {
                 says.for_each_attachment_mut(f);
                 under.for_each_attachment_mut(f);
             }
+            ReturnExpr::Given { default, .. } => default.iter_mut().for_each(|d| d.for_each_attachment_mut(f)),
+            ReturnExpr::Picked { picks, otherwise } => {
+                picks.iter_mut().for_each(|p| p.for_each_attachment_mut(f));
+                otherwise.for_each_attachment_mut(f);
+            }
+            ReturnExpr::When { of, is, then, otherwise } => {
+                if let ArgTest::Is(t) | ArgTest::Among(t) = is {
+                    t.handed_on_mut().for_each_attachment_mut(f);
+                }
+                [of, then, otherwise].into_iter().for_each(|e| e.for_each_attachment_mut(f));
+            }
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
-}
 
-impl ReturnExpr {
     /// Every class name the expression states: in the types it names and the
     /// classes its operators build.
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on().for_each_class_name(f),
-            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.for_each_class_name(f),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { base, args }) => {
-                f(base);
-                args.iter().for_each(|a| a.for_each_class_name(f));
-            }
-            ReturnExpr::UnionOnArgs { branches } => branches.iter().for_each(|(_, r)| r.for_each_class_name(f)),
-            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
-                inner.for_each_class_name(f)
-            }
-            ReturnExpr::AnyOf(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) | ReturnExpr::When { is: ArgTest::Is(t) | ArgTest::Among(t), .. } => t.handed_on().for_each_class_name(f),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { base, .. }) => f(base),
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
-            ReturnExpr::Refined { says, under } => {
-                says.for_each_class_name(f);
-                under.for_each_class_name(f);
-            }
-            ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
+            _ => {}
         }
+        self.parts().into_iter().for_each(|p| p.for_each_class_name(f));
     }
 }
 
@@ -2259,7 +2290,7 @@ pub struct Parameter {
 }
 
 /// The arguments a parameter takes. Places are counted past the receiver.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Takes {
     /// The one at this place or under this name.
     One { place: Option<u32>, name: Option<String> },
@@ -2810,6 +2841,52 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     Refined { says: Box<ReturnExpr>, under: Box<ReturnExpr> },
+    /// What the call gives the parameter that `takes` these arguments: its
+    /// `default` where it passes none, no answer where it has none, and any
+    /// value where what is passed is not known.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Given { takes: Takes, default: Option<Box<ReturnExpr>> },
+    /// What a value holds or says, read off the inner expression's.
+    Read(ValueRead, Box<ReturnExpr>),
+    /// The type a call picks for a type parameter (a docblock's `@template
+    /// T`): the join of what each argument that names it says, held to
+    /// `otherwise`, its bound, which stands where none says anything.
+    Picked { picks: Vec<ReturnExpr>, otherwise: Box<ReturnExpr> },
+    /// `then` where `of` passes the test and `otherwise` where it does not
+    /// (a docblock's `($x is T ? A : B)`); either where what is known of it
+    /// does not say.
+    When { of: Box<ReturnExpr>, is: ArgTest, then: Box<ReturnExpr>, otherwise: Box<ReturnExpr> },
+    /// An object of every one of these (`MockObject&T`), one that names no
+    /// class left out.
+    AllOf(Vec<ReturnExpr>),
+}
+
+/// What [`ReturnExpr::Read`] reads off a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ValueRead {
+    /// Any value of the list or map.
+    Element,
+    /// Any key of it.
+    Key,
+    /// The value, null left out.
+    Set,
+    /// An object of the class it names, or the object it is.
+    Object,
+}
+
+/// What [`ReturnExpr::When`] asks of a value.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ArgTest {
+    /// It names a class.
+    NamesClass,
+    /// It is one of this type's.
+    Is(BagType),
+    /// It is among this type's, which the test asks more of than the type
+    /// says (`non-empty-string`).
+    Among(BagType),
+    /// Something no reader answers.
+    Unread,
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -2858,7 +2935,23 @@ impl ReturnExpr {
                     base: base.clone(),
                     args: args.iter().map(|a| a.map_of(f)).collect(),
                 },
+                ParametricOp::ListOf(of) => ParametricOp::ListOf(Box::new(of.map_of(f))),
+                ParametricOp::MapOf(of) => ParametricOp::MapOf(Box::new((of.0.map_of(f), of.1.map_of(f)))),
             }),
+            ReturnExpr::Given { takes, default } => {
+                ReturnExpr::Given { takes: takes.clone(), default: default.as_ref().map(|d| Box::new(d.map_of(f))) }
+            }
+            ReturnExpr::AllOf(parts) => ReturnExpr::AllOf(parts.iter().map(|p| p.map_of(f)).collect()),
+            ReturnExpr::Read(what, of) => ReturnExpr::Read(*what, Box::new(of.map_of(f))),
+            ReturnExpr::Picked { picks, otherwise } => {
+                ReturnExpr::Picked { picks: picks.iter().map(|p| p.map_of(f)).collect(), otherwise: Box::new(otherwise.map_of(f)) }
+            }
+            ReturnExpr::When { of, is, then, otherwise } => ReturnExpr::When {
+                of: Box::new(of.map_of(f)),
+                is: is.clone(),
+                then: Box::new(then.map_of(f)),
+                otherwise: Box::new(otherwise.map_of(f)),
+            },
             // `Called` reads its inner expression under the call; the
             // registry resolves it there, not here.
             ReturnExpr::Concrete(_)
@@ -2875,36 +2968,18 @@ impl ReturnExpr {
     /// value naming one of the file's unknowns. Only such a contract goes
     /// into a stored row for a reader to apply.
     pub fn stands_alone(&self) -> bool {
-        match self {
+        let here = match self {
             ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::Passed { .. } => false,
-            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on().passes_named().is_empty(),
-            ReturnExpr::Receiver | ReturnExpr::Arg(_) => true,
-            ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
-            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
-            ReturnExpr::AnyOf(arms) => arms.iter().all(ReturnExpr::stands_alone),
-            ReturnExpr::Refined { says, under } => says.stands_alone() && under.stands_alone(),
-            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.stands_alone(),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
-        }
+            ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) | ReturnExpr::When { is: ArgTest::Is(t) | ArgTest::Among(t), .. } => t.handed_on().passes_named().is_empty(),
+            _ => true,
+        };
+        here && self.parts().into_iter().all(ReturnExpr::stands_alone)
     }
 
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
-        match self {
-            ReturnExpr::Of(_) | ReturnExpr::Called(_) => true,
-            ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
-            ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
-            ReturnExpr::AnyOf(arms) => arms.iter().any(ReturnExpr::reads_attachments),
-            ReturnExpr::Refined { says, under } => says.reads_attachments() || under.reads_attachments(),
-            ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
-            ReturnExpr::Concrete(_)
-            | ReturnExpr::Receiver
-            | ReturnExpr::Arg(_)
-            | ReturnExpr::ReceiverOr(_)
-            | ReturnExpr::Passed { .. } => false,
-        }
+        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_)) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
     }
 }
 
@@ -2925,6 +3000,10 @@ pub enum ParametricOp {
     /// arg evaluating to `None` fails the whole instance (an
     /// under-substituted spelling would lie).
     InstanceOf { base: String, args: Vec<ReturnExpr> },
+    /// A list of the inner expression's values.
+    ListOf(Box<ReturnExpr>),
+    /// A map of these keys to these values.
+    MapOf(Box<(ReturnExpr, ReturnExpr)>),
 }
 
 /// How many values the call behind a question passes. A call that passes a

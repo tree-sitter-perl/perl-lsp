@@ -24,6 +24,11 @@ pub enum ReturnExpr {
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     Arg(u32),                               // n-th call argument, the positional mirror of Receiver
     AnyOf(Vec<ReturnExpr>),                 // one of the arms' values (php `static|false`, `?static`)
+    AllOf(Vec<ReturnExpr>),                 // an object of every one of them (`MockObject&T`)
+    Given { takes, default },               // what the call gives a parameter, by place or name, else its default
+    Read(ValueRead, Box<ReturnExpr>),       // a value's element, key, itself without null, or the class it names
+    Picked { picks, otherwise },            // a callable's own type parameter
+    When { of, is, then, otherwise },       // `($x is T ? A : B)`
 }
 
 pub enum ArgGuard { Empty, Exact(u32), AtLeast(N), AtMost(N), Any }
@@ -46,6 +51,28 @@ side projection problem the parametric ADR solved: every reader
 of `InferredType::Foo(ReturnExpr)` would need to ask "is this
 fully-evaluated?" before consuming, and a missed projection
 would silently surface as a type the analyzer can't name.
+
+### A callable's own type parameter is what its arguments say
+
+`@template T`, `@param class-string<T> $id`, `@return T` is no type of its
+own: each place a `@param` names `T` is a path from an argument to it
+(`Read(Object, Given)` for `class-string<T>`, `Read(Element, Given)` for
+`T[]`), and `Picked` joins what the paths give. A result that says nothing, or
+that steps outside the parameter's bound, leaves the bound, and with no bound
+any value: never what the body gives, which the comment is there to replace.
+
+A path is left out where the argument does not show it. `T|string` leaves open
+which arm a value is, so it picks nothing; `T|class-string<T>` reads as the
+object either way.
+
+`When` has three answers. A test a value may pass or fail gives both branches,
+and so does one that asks more than the type we read it as: `ArgTest::Among`
+for `non-empty-string` or a literal, whose pass shows nothing and whose
+failure does. A class's name reads as the class, so `is string` on one stays
+open.
+
+What a site says where no call is (`StatedReturn::OfCall::at_site`, the type of
+`$x` in the body of a callable with `@param T $x`) is the bound.
 
 ### `Receiver` is a placeholder, evaluated at the consumer
 

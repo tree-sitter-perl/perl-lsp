@@ -10,6 +10,8 @@ use crate::model::witnesses::{StatedReturn, StatedType};
 mod composed;
 #[cfg(any(test, feature = "php"))]
 use composed::Composed;
+#[cfg(any(test, feature = "php"))]
+pub use composed::{Choice, Subject};
 
 /// What a written type says. Class names stand as spelled, and a class named
 /// by where it is written (php's `self`) stands open: [`WrittenType::at`]
@@ -29,6 +31,13 @@ pub trait WrittenAt {
     /// The class a relative word names, written in the class `home`.
     #[cfg(any(test, feature = "php"))]
     fn relative(&self, rel: RelativeClass, home: &str) -> Option<String>;
+    /// What a call of the callable declaring it says of its type parameter
+    /// `name`; nothing where it is no callable's own.
+    #[cfg(any(test, feature = "php"))]
+    fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr>;
+    /// What a call of that callable gives its parameter `name`.
+    #[cfg(any(test, feature = "php"))]
+    fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr>;
 }
 
 impl WrittenType {

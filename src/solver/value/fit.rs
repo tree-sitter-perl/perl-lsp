@@ -91,6 +91,21 @@ pub fn sharper<'v, K: Kinds>(says: &'v Value<K>, held: &'v Value<K>, order: &dyn
     }
 }
 
+/// Whether `value` names a class (`Dog::class`), as a comment's
+/// `class-string` asks. A string nothing says the text of may.
+pub fn names_class<K: Kinds>(value: &Value<K>) -> Fit {
+    if !value.is_known() || value.is_open() {
+        return Fit::Undecided;
+    }
+    let one = |arm: &Value<K>| match arm.without_hope().bare() {
+        Value::Text(_) => Fit::No,
+        t if t.is_string() || t.is_pending() => Fit::Undecided,
+        t => yes_if(t.is_object()),
+    };
+    let null = if holds_undef(value) { Fit::No } else { Fit::Yes };
+    null.and(|| Fit::all(value.receiver_arms().iter().map(|a| one(a))))
+}
+
 /// One [`fit`] under way.
 struct Fitting<'o, K: Kinds> {
     order: &'o dyn TypeOrder,

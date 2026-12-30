@@ -2,13 +2,13 @@
 //! does (PHPStan's grammar, which holds PHP's own).
 
 use super::doc::vocabulary;
-use crate::build::query_extract::{DocNames, RelativeClass, WrittenType};
+use crate::build::query_extract::{Choice, DocNames, RelativeClass, Subject, WrittenType};
 use crate::model::witnesses::StatedType;
 
 /// A declared type (`int`, `?Foo`, `(A&B)|null`, `static|false`), read whole
 /// or not at all: one it can't read types nothing.
 pub(super) fn declared(text: &str) -> Option<WrittenType> {
-    let mut spelling = Spelling { rest: text, names: None, depth: 0, classes: Vec::new() };
+    let mut spelling = Spelling { rest: text, names: None, depth: 0, read_as: ReadAs::Whole, classes: Vec::new() };
     let read = spelling.union();
     spelling.space();
     spelling.rest.is_empty().then_some(read).flatten()
@@ -17,7 +17,7 @@ pub(super) fn declared(text: &str) -> Option<WrittenType> {
 /// The type a docblock's text starts with, under the `names` in force there,
 /// and the text after it. Each class it spells joins `classes`.
 pub(super) fn documented<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<&'s str>) -> (Option<WrittenType>, &'s str) {
-    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0, classes: Vec::new() };
+    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0, read_as: ReadAs::Whole, classes: Vec::new() };
     let read = spelling.union();
     classes.append(&mut spelling.classes);
     // A bracket or an operator left over is a spelling this can't read, so
@@ -29,6 +29,17 @@ pub(super) fn documented<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<
 /// How deep a type may nest and still be read.
 const DEEPEST: u8 = 64;
 
+/// How the type a spelling is read as stands to the values it means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ReadAs {
+    /// All of them and no other.
+    Whole,
+    /// All of them and more: `'on'` is read as any string.
+    Wider,
+    /// Not all of them: a string can be `callable` too.
+    Other,
+}
+
 /// What is left of a type's spelling, read from its start. A reader moves
 /// past what it reads even where the part means nothing to us, so what
 /// follows is still read as what it is.
@@ -38,6 +49,8 @@ struct Spelling<'s, 'n> {
     /// which has only PHP's own spellings.
     names: Option<&'n DocNames>,
     depth: u8,
+    /// How what was read stands to its spelling.
+    read_as: ReadAs,
     /// The class names passed so far, as written.
     classes: Vec<&'s str>,
 }
@@ -47,6 +60,8 @@ enum Head<'s> {
     Array,
     List,
     Callable,
+    /// The name of a class (`class-string<T>`).
+    ClassName,
     Class(&'s str),
     /// This, whatever is written between brackets after it.
     Is(Option<WrittenType>),
@@ -160,10 +175,9 @@ impl<'s> Spelling<'s, '_> {
     /// `(T)`, a name, a literal, or a docblock's `$x is T ? A : B`.
     fn single(&mut self) -> Option<WrittenType> {
         if self.next("(") {
-            let inner = self.union();
-            let inner = match self.names.is_some() && self.eat("is ") {
-                true => self.conditional(),
-                false => inner,
+            let inner = match self.subject() {
+                Some(of) => self.conditional(of),
+                None => self.union(),
             };
             return self.eat(")").then_some(inner).flatten();
         }
@@ -174,10 +188,12 @@ impl<'s> Spelling<'s, '_> {
             if let Some(quote) = self.rest.chars().next().filter(|c| matches!(c, '\'' | '"')) {
                 let (_, past) = self.rest[1..].split_once(quote)?;
                 self.rest = past;
+                self.read_as = self.read_as.max(ReadAs::Wider);
                 return Some(WrittenType::Says(StatedType::string()));
             }
             if self.rest.trim_start_matches(['-', '+']).starts_with(|c: char| c.is_ascii_digit()) {
                 self.rest = self.rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '+' | '.' | '_'));
+                self.read_as = self.read_as.max(ReadAs::Wider);
                 return Some(WrittenType::Says(StatedType::number()));
             }
             if self.next("*") {
@@ -185,6 +201,7 @@ impl<'s> Spelling<'s, '_> {
             }
         }
         let word = self.word();
+        self.read_as = self.read_as.max(read_as(word, self.names));
         let head = head(word, self.names);
         if matches!(head, Head::Class(c) if c == word) {
             self.classes.push(word);
@@ -192,13 +209,38 @@ impl<'s> Spelling<'s, '_> {
         self.headed(head)
     }
 
-    /// Either branch, whichever the test picks at the call.
-    fn conditional(&mut self) -> Option<WrittenType> {
-        self.eat("not ");
-        self.union();
-        let then = self.eat("?").then(|| self.union()).flatten();
-        let otherwise = self.eat(":").then(|| self.union()).flatten();
-        WrittenType::any_of(vec![then, otherwise])
+    /// The `$x is` or `T is` a conditional opens with; with none there,
+    /// nothing is read.
+    fn subject(&mut self) -> Option<Subject> {
+        let names = self.names?;
+        let at = self.rest;
+        self.space();
+        let of = match self.next("$") {
+            true => Some(Subject::Given(self.word().to_string())),
+            false => {
+                let word = self.word();
+                let named = names.0.get(word).and_then(|t| t.as_ref()?.parameter_name());
+                named.map(|n| Subject::Picked(n.to_string()))
+            }
+        };
+        let of = of.filter(|_| self.eat("is "));
+        if of.is_none() {
+            self.rest = at;
+        }
+        of
+    }
+
+    /// The test and the two branches after `of`.
+    fn conditional(&mut self, of: Subject) -> Option<WrittenType> {
+        let not = self.eat("not ");
+        let around = std::mem::replace(&mut self.read_as, ReadAs::Whole);
+        let is = self.union();
+        let read_as = std::mem::replace(&mut self.read_as, around);
+        let (is, whole) = (is.filter(|_| read_as != ReadAs::Other), read_as == ReadAs::Whole);
+        let mut branch = |token| self.eat(token).then(|| self.union()).flatten();
+        let (then, otherwise) = (branch("?"), branch(":"));
+        let (then, otherwise) = if not { (otherwise, then) } else { (then, otherwise) };
+        Some(WrittenType::choice(Choice { of, is, whole, then, otherwise }))
     }
 
     /// What `head` is with what is written right after it: type arguments, a
@@ -224,6 +266,7 @@ impl<'s> Spelling<'s, '_> {
         match head {
             Head::Is(t) => t,
             Head::Callable => Some(WrittenType::Says(StatedType::callable(None))),
+            Head::ClassName => Some(WrittenType::class_name(args.pop())),
             Head::Array | Head::List if shape.is_some() => shape,
             Head::List => Some(match args.pop() {
                 Some(value) => WrittenType::list(value),
@@ -332,6 +375,23 @@ fn array_key() -> WrittenType {
     WrittenType::any_of(either.into()).unwrap_or_else(unknown)
 }
 
+/// How the type `word` is read as stands to what it means.
+fn read_as(word: &str, names: Option<&DocNames>) -> ReadAs {
+    let spelled = names.and_then(|names| match names.0.contains_key(word) {
+        true => Some(ReadAs::Wider),
+        false => {
+            let word = vocabulary().words.get(word)?;
+            let some = if word.some { ReadAs::Wider } else { ReadAs::Whole };
+            Some(word.is.split('|').map(|w| read_as(w, None)).fold(some, ReadAs::max))
+        }
+    });
+    spelled.unwrap_or_else(|| match word.to_ascii_lowercase().as_str() {
+        "int" | "float" | "true" | "false" => ReadAs::Wider,
+        "callable" | "iterable" => ReadAs::Other,
+        _ => ReadAs::Whole,
+    })
+}
+
 /// The type one name spells, under a docblock's `names`. A class spelling
 /// resolves through the use-map at its site.
 fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
@@ -340,13 +400,15 @@ fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
             return Head::Is(named.clone());
         }
         if let Some(spelled) = vocabulary().words.get(word) {
-            return match spelled.contains('|') {
-                true => Head::Is(declared(spelled)),
-                false => head(spelled, Some(names)),
+            return match spelled.is.contains('|') {
+                true => Head::Is(declared(spelled.is)),
+                false => head(spelled.is, Some(names)),
             };
         }
-        if word == "list" {
-            return Head::List;
+        match word {
+            "list" => return Head::List,
+            "class-string" => return Head::ClassName,
+            _ => {}
         }
     }
     let says = |t| Head::Is(Some(WrittenType::Says(t)));

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use super::spelling::documented;
-use crate::build::query_extract::{Claim, Doc, DocMember, DocNames};
+use crate::build::query_extract::{Claim, Doc, DocMember, DocNames, WrittenType};
 use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
 
 /// What a tag says.
@@ -34,13 +34,22 @@ pub(crate) enum TagRole {
     Names,
 }
 
+/// A type only a docblock spells.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Word {
+    /// The type it is.
+    pub(crate) is: &'static str,
+    /// Whether it is only some of that type's values.
+    pub(crate) some: bool,
+}
+
 /// `queries/php/docblock`, read.
 #[derive(Debug, Default)]
 pub(crate) struct Vocabulary {
     tags: HashMap<&'static str, TagRole>,
     prefixes: Vec<&'static str>,
     /// Each type only a docblock spells, and the type it is.
-    pub(crate) words: HashMap<&'static str, &'static str>,
+    pub(crate) words: HashMap<&'static str, Word>,
 }
 
 impl Vocabulary {
@@ -65,10 +74,10 @@ impl Vocabulary {
                     out.tags.insert(spelling, role);
                 }
                 ["prefix", prefix] => out.prefixes.push(prefix),
-                ["word", spelling, means] => {
-                    out.words.insert(spelling, means);
+                [line @ ("word" | "some"), spelling, is] => {
+                    out.words.insert(spelling, Word { is, some: line == "some" });
                 }
-                _ => return Err(format!("`{line}` is no `tag`, `prefix` or `word` line")),
+                _ => return Err(format!("`{line}` is no `tag`, `prefix`, `word` or `some` line")),
             }
         }
         Ok(out)
@@ -136,12 +145,14 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     // Every name first: a type may use one declared below it.
     let mut named = Vec::new();
     let mut imported = Vec::new();
+    let mut templates = Vec::new();
     for &(role, _, text) in &tags {
         let mut said = text.split_whitespace();
         match (role, said.next()) {
             (TagRole::Template, Some(name)) => {
                 let bound = matches!(said.next(), Some("of" | "as")).then(|| after(text, 2));
                 named.push((name, bound));
+                templates.push(name.to_string());
             }
             (TagRole::Alias, Some(name)) => named.push((name, Some(after(text, 1).trim_start_matches(['=', ' '])))),
             (TagRole::Import, Some(name)) => {
@@ -158,8 +169,13 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     }
     for (name, spelled) in named {
         let read = spelled.and_then(|s| documented(s, &doc.names, &mut classes).0);
+        let read = match templates.iter().any(|t| t == name) {
+            true => Some(WrittenType::parameter(name, read)),
+            false => read,
+        };
         doc.names.0.insert(name.to_string(), read);
     }
+    doc.templates = templates;
     for from in imported {
         documented(from, &doc.names, &mut classes);
     }

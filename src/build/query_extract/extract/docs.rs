@@ -107,7 +107,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         });
         let row = st.out.symbols.len();
         match (kind, ty) {
-            (DefCap::Method, Some(says)) => st.returns.push((row, Declared { under: None, says: Some(says) }, token.start)),
+            (DefCap::Method, Some(says)) => st.returns.push((row, Declared { says: Some(says), ..Declared::default() }, token.start)),
             (_, Some(says)) => super::flow::declare_member(st, &name, scope, token, says),
             _ => {}
         }

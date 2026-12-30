@@ -506,6 +506,17 @@ struct TypeSite<'a> {
     out: &'a SkeletonAnalysis,
     names: &'a crate::model::file_analysis::NameSpellings,
     at: Point,
+    /// The callable whose declaration writes it.
+    #[cfg(any(test, feature = "php"))]
+    of: Option<&'a Callable<'a>>,
+}
+
+/// A callable, as its own documentation names its parameters.
+#[cfg(any(test, feature = "php"))]
+struct Callable<'a> {
+    doc: &'a Doc,
+    params: &'a [SkelParam],
+    shape_name: fn(&str) -> String,
 }
 
 impl WrittenAt for TypeSite<'_> {
@@ -520,6 +531,24 @@ impl WrittenAt for TypeSite<'_> {
     #[cfg(any(test, feature = "php"))]
     fn relative(&self, rel: RelativeClass, home: &str) -> Option<String> {
         self.out.relative_class(rel, home)
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr> {
+        let mut out = Vec::new();
+        let Some(of) = self.of.filter(|of| of.doc.templates.iter().any(|t| t == name)) else { return out };
+        for (param, ty) in &of.doc.params {
+            if let Some(given) = self.given(param) {
+                ty.picks(name, given, &mut out);
+            }
+        }
+        out
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+        let of = self.of?;
+        super::skeleton::given(of.params, &(of.shape_name)(name))
     }
 }
 
@@ -537,12 +566,30 @@ struct Written {
 struct Declared {
     under: Option<Written>,
     says: Option<Written>,
+    /// The documentation `says` is in.
+    #[cfg(any(test, feature = "php"))]
+    doc: Option<Rc<Doc>>,
 }
 
 impl Declared {
-    /// What a callable declaring it at `at` returns.
-    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedReturn> {
-        let read = |w: Option<Written>| w?.returned(out, pack, at);
+    /// What the callable `row`, declaring it at `at`, returns.
+    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, row: usize, at: Point) -> Option<StatedReturn> {
+        #[cfg(any(test, feature = "php"))]
+        let of = self.doc.as_deref().map(|doc| Callable {
+            doc,
+            params: out.symbols[row].params.as_deref().unwrap_or_default(),
+            shape_name: pack.shape_name,
+        });
+        #[cfg(not(any(test, feature = "php")))]
+        let _ = row;
+        let site = TypeSite {
+            out,
+            names: &pack.names,
+            at,
+            #[cfg(any(test, feature = "php"))]
+            of: of.as_ref(),
+        };
+        let read = |w: Option<Written>| w?.returned(&site, pack);
         StatedReturn::refined(read(self.says), read(self.under))
     }
 }
@@ -558,15 +605,21 @@ impl Written {
         Some(Written::of((pack.annot_type)(text)?, home))
     }
 
-    /// What a callable declaring it at `at` returns.
-    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedReturn> {
-        let site = TypeSite { out, names: &pack.names, at };
-        self.ty.at(self.home.as_deref(), &site, &pack.lattice)
+    /// What a callable declaring it at `site` returns.
+    fn returned(self, site: &TypeSite, pack: &LangPack) -> Option<StatedReturn> {
+        self.ty.at(self.home.as_deref(), site, &pack.lattice)
     }
 
     /// The value of a name declared with it at `at`.
     fn value(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedType> {
-        self.returned(out, pack, at)?.at_the_site(&pack.lattice)
+        let site = TypeSite {
+            out,
+            names: &pack.names,
+            at,
+            #[cfg(any(test, feature = "php"))]
+            of: None,
+        };
+        self.returned(&site, pack)?.at_the_site(&pack.lattice)
     }
 }
 
@@ -825,7 +878,8 @@ pub fn extract_in(
     // resolves once every row is in.
     scopes::resolve_parents(&mut st);
     docs::finish(&mut st);
-    // A return type likewise.
+    members::finish(&mut st);
+    // A return type likewise, over the callable's parameters.
     defs::resolve_returns(&mut st);
     defs::dedup(&mut st);
     // Reads the deduped defs; the flow lane reads the writes it finds.
@@ -837,7 +891,6 @@ pub fn extract_in(
     st.out.class_scopes = scopes::class_scope_rows(&st);
     // The narrowing cutoff reads the flow edges.
     narrowing::finish(&mut st);
-    members::finish(&mut st);
     // Reads each ref's row, so no pass after it may.
     refs::drop_declarations(&mut st);
     dump_for_equivalence(source, &language, file_module, &st.out);

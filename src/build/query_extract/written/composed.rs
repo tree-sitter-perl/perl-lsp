@@ -3,7 +3,7 @@
 use super::super::vocab::{class_by_site, RelativeClass};
 use super::{WrittenAt, WrittenType};
 use crate::model::file_analysis::{ListForm, TypeOrder};
-use crate::model::witnesses::{StatedReturn, StatedType};
+use crate::model::witnesses::{ArgTest, ParametricOp, ReturnExpr, StatedReturn, StatedType, ValueRead};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Composed {
@@ -23,6 +23,33 @@ pub enum Composed {
     Shape { keys: Vec<(String, bool, WrittenType)>, open: bool },
     /// A class with its type arguments.
     Generic(String, Vec<WrittenType>),
+    /// A type parameter (`@template T of Bound`), and its bound.
+    Parameter(String, Option<Box<WrittenType>>),
+    /// The name of a class, of this one or below where it says
+    /// (`class-string<T>`).
+    ClassName(Option<Box<WrittenType>>),
+    Choice(Box<Choice>),
+}
+
+/// `($x is T ? A : B)`: what an argument decides. A branch nothing reads is
+/// any value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub of: Subject,
+    pub is: Option<WrittenType>,
+    /// Whether `is` says all the test asks (`non-empty-string` does not).
+    pub whole: bool,
+    pub then: Option<WrittenType>,
+    pub otherwise: Option<WrittenType>,
+}
+
+/// What a [`Choice`] asks about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Subject {
+    /// What the call gives this parameter.
+    Given(String),
+    /// What the call picks for this type parameter.
+    Picked(String),
 }
 
 impl WrittenType {
@@ -61,9 +88,54 @@ impl WrittenType {
         WrittenType::Composed(Composed::Generic(class.to_string(), args))
     }
 
-    /// The value of a part of a type, any value where its site says nothing.
-    fn part_at(self, home: Option<&str>, site: &dyn WrittenAt, order: &dyn TypeOrder) -> StatedType {
-        self.at(home, site, order).and_then(|t| t.at_the_site(order)).unwrap_or_else(StatedType::unknown)
+    pub fn parameter(name: &str, bound: Option<WrittenType>) -> WrittenType {
+        WrittenType::Composed(Composed::Parameter(name.to_string(), bound.map(Box::new)))
+    }
+
+    pub fn class_name(of: Option<WrittenType>) -> WrittenType {
+        WrittenType::Composed(Composed::ClassName(of.map(Box::new)))
+    }
+
+    pub fn choice(choice: Choice) -> WrittenType {
+        WrittenType::Composed(Composed::Choice(Box::new(choice)))
+    }
+
+    /// The type parameter it is, bare.
+    pub fn parameter_name(&self) -> Option<&str> {
+        match self {
+            WrittenType::Composed(Composed::Parameter(name, _)) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// What a value `from`, passed where this type is declared, says of the
+    /// type parameter `name`, once for each place that names it.
+    pub fn picks(&self, name: &str, from: ReturnExpr, out: &mut Vec<ReturnExpr>) {
+        let WrittenType::Composed(of) = self else { return };
+        let read = |what| ReturnExpr::Read(what, Box::new(from.clone()));
+        match of {
+            Composed::Parameter(n, _) if n == name => out.push(from),
+            Composed::ClassName(Some(of)) => of.picks(name, read(ValueRead::Object), out),
+            Composed::List(of) => of.picks(name, read(ValueRead::Element), out),
+            Composed::Map(of) => {
+                of.0.picks(name, read(ValueRead::Key), out);
+                of.1.picks(name, read(ValueRead::Element), out);
+            }
+            Composed::AllOf(parts) => parts.iter().for_each(|p| p.picks(name, from.clone(), out)),
+            Composed::AnyOf(arms) => {
+                let null = WrittenType::Says(StatedType::null());
+                let class_name = |a: &WrittenType| matches!(a, WrittenType::Composed(Composed::ClassName(Some(of))) if of.parameter_name() == Some(name));
+                // `T|string` leaves open which arm the value is; `T|class-string<T>`
+                // is an object either way, as its class name reads.
+                let bare = arms.iter().all(|a| *a == null || a.parameter_name() == Some(name));
+                for arm in arms.iter().filter(|a| bare || class_name(a) || a.parameter_name() != Some(name)) {
+                    arm.picks(name, read(ValueRead::Set), out);
+                }
+            }
+            // TODO(doc-class-templates): a class's own type arguments.
+            Composed::Generic(..) | Composed::Parameter(..) | Composed::ClassName(None) => {}
+            Composed::Relative(_) | Composed::Tuple(_) | Composed::Shape { .. } | Composed::Choice(_) => {}
+        }
     }
 }
 
@@ -94,23 +166,56 @@ impl Composed {
             Composed::List(of) => of.is_relative(),
             Composed::Map(of) => of.0.is_relative() || of.1.is_relative(),
             Composed::Shape { keys, .. } => keys.iter().any(|(_, _, t)| t.is_relative()),
+            Composed::Parameter(_, of) | Composed::ClassName(of) => of.as_ref().is_some_and(|of| of.is_relative()),
+            Composed::Choice(of) => [&of.is, &of.then, &of.otherwise].into_iter().flatten().any(WrittenType::is_relative),
         }
     }
 
     /// [`WrittenType::at`].
     pub(super) fn at(self, home: Option<&str>, site: &dyn WrittenAt, order: &dyn TypeOrder) -> Option<StatedReturn> {
-        let part = |t: WrittenType| t.part_at(home, site, order);
-        let says = match self {
+        let read = |t: WrittenType| t.at(home, site, order).unwrap_or_else(|| StatedReturn::Type(StatedType::unknown()));
+        let value = |t: StatedReturn| t.at_the_site(order).unwrap_or_else(StatedType::unknown);
+        let part = |t: WrittenType| value(read(t));
+        let picked = |name: &str, bound: Option<StatedReturn>| {
+            let bound = bound.unwrap_or_else(|| StatedReturn::Type(StatedType::unknown()));
+            ReturnExpr::Picked { picks: site.picks(name), otherwise: Box::new(bound.of_the_call()) }
+        };
+        // What the call decides a part of, the call decides.
+        let over = |parts: Vec<StatedReturn>, now: &dyn Fn(Vec<StatedType>) -> StatedType, late: &dyn Fn(Vec<ReturnExpr>) -> ReturnExpr| {
+            let called = parts.iter().any(|p| !matches!(p, StatedReturn::Type(_)));
+            let at_site = now(parts.iter().cloned().map(value).collect());
+            match called {
+                true => StatedReturn::OfCall { gives: Box::new(late(parts.into_iter().map(StatedReturn::of_the_call).collect())), at_site: Some(at_site) },
+                false => StatedReturn::Type(at_site),
+            }
+        };
+        Some(match self {
             Composed::Relative(rel) => return site.relative(rel, home?).map(|c| rel.returns(c)),
             Composed::AnyOf(arms) => {
                 return StatedReturn::any_of(arms.into_iter().map(|a| a.at(home, site, order)).collect(), order);
             }
             Composed::AllOf(parts) => {
-                StatedType::all_of(parts.into_iter().map(|p| p.at(home, site, order)?.at_the_site(order)), order)?
+                let parts: Vec<_> = parts.into_iter().map(|p| p.at(home, site, order)).collect::<Option<_>>()?;
+                let at_site = StatedType::all_of(parts.iter().map(|p| p.clone().at_the_site(order)), order);
+                match parts.iter().all(|p| matches!(p, StatedReturn::Type(_))) {
+                    true => StatedReturn::Type(at_site?),
+                    false => {
+                        let gives = ReturnExpr::AllOf(parts.into_iter().map(StatedReturn::of_the_call).collect());
+                        StatedReturn::OfCall { gives: Box::new(gives), at_site }
+                    }
+                }
             }
-            Composed::List(of) => StatedType::list_of(part(*of), ListForm::Ref),
-            Composed::Map(of) => StatedType::map_of(part(of.0), part(of.1), ListForm::Ref),
-            Composed::Tuple(of) => StatedType::tuple_of(of.into_iter().map(part).collect(), ListForm::Ref),
+            Composed::List(of) => over(
+                vec![read(*of)],
+                &|mut v| StatedType::list_of(v.remove(0), ListForm::Ref),
+                &|mut v| ReturnExpr::Operator(ParametricOp::ListOf(Box::new(v.remove(0)))),
+            ),
+            Composed::Map(of) => over(
+                vec![read(of.0), read(of.1)],
+                &|mut v| StatedType::map_of(v.remove(0), v.remove(0), ListForm::Ref),
+                &|mut v| ReturnExpr::Operator(ParametricOp::MapOf(Box::new((v.remove(0), v.remove(0))))),
+            ),
+            Composed::Tuple(of) => StatedReturn::Type(StatedType::tuple_of(of.into_iter().map(part).collect(), ListForm::Ref)),
             Composed::Shape { keys, open } => {
                 let keys = keys
                     .into_iter()
@@ -120,13 +225,47 @@ impl Composed {
                     })
                     .collect();
                 let rest = open.then(|| (StatedType::unknown(), StatedType::unknown()));
-                StatedType::shape_of(keys, rest, ListForm::Ref)
+                StatedReturn::Type(StatedType::shape_of(keys, rest, ListForm::Ref))
             }
             Composed::Generic(class, args) => {
-                let class = site.resolve(StatedType::class(class));
-                StatedType::generic(class.bare_class()?, args.into_iter().map(part).collect())
+                let class = site.resolve(StatedType::class(class)).bare_class()?.to_string();
+                over(
+                    args.into_iter().map(read).collect(),
+                    &|args| StatedType::generic(&class, args),
+                    &|args| ReturnExpr::Operator(ParametricOp::InstanceOf { base: class.to_string(), args }),
+                )
             }
-        };
-        Some(StatedReturn::Type(says))
+            Composed::Parameter(name, bound) => {
+                let bound = bound.and_then(|b| b.at(home, site, order));
+                if site.picks(&name).is_empty() {
+                    return bound;
+                }
+                let at_site = bound.clone().and_then(|b| b.at_the_site(order));
+                StatedReturn::OfCall { gives: Box::new(picked(&name, bound)), at_site }
+            }
+            // TODO(class-string-returns): the class it names is not in it.
+            Composed::ClassName(_) => StatedReturn::Type(StatedType::string()),
+            Composed::Choice(of) => {
+                let Choice { of, is, whole, then, otherwise } = *of;
+                let of = match &of {
+                    Subject::Given(name) => site.given(name),
+                    Subject::Picked(name) => Some(picked(name, None)).filter(|_| !site.picks(name).is_empty()),
+                };
+                let is = match is {
+                    Some(WrittenType::Composed(Composed::ClassName(_))) => ArgTest::NamesClass,
+                    is => is
+                        .and_then(|t| t.at(home, site, order)?.at_the_site(order))
+                        .filter(StatedType::is_known)
+                        .map_or(ArgTest::Unread, |t| ArgTest::of(t, whole)),
+                };
+                let branches = [then, otherwise].map(|b| b.and_then(|b| b.at(home, site, order)));
+                let either = StatedReturn::any_of(branches.to_vec(), order);
+                let Some(of) = of else { return either };
+                let at_site = either.and_then(|e| e.at_the_site(order));
+                let [then, otherwise] =
+                    branches.map(|b| Box::new(b.map_or_else(|| ReturnExpr::stated(StatedType::unknown()), StatedReturn::of_the_call)));
+                StatedReturn::OfCall { gives: Box::new(ReturnExpr::When { of: Box::new(of), is, then, otherwise }), at_site }
+            }
+        })
     }
 }

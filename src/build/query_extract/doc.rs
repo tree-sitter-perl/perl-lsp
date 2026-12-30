@@ -18,6 +18,9 @@ pub struct DocNames(#[cfg(any(test, feature = "php"))] pub HashMap<String, Optio
 pub struct Doc {
     /// The description.
     pub text: Option<String>,
+    /// The type parameters it declares.
+    #[cfg(any(test, feature = "php"))]
+    pub templates: Vec<String>,
     /// What the callable returns.
     pub returns: Option<WrittenType>,
     /// Each parameter it types, by name.

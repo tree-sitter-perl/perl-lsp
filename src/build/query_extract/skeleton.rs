@@ -2632,27 +2632,48 @@ fn settle_rounds(
 
 const MEMBER_WRITE: &str = "member_write";
 
-/// Which of a call's arguments each parameter of `callable` holds, with the
-/// variable it binds and where. The receiver's is no argument.
-fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<(String, Point, crate::model::witnesses::Parameter)> {
+/// Each parameter with which of a call's arguments it takes. The receiver's
+/// is no argument.
+fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, crate::model::witnesses::Takes)> {
     use crate::model::file_analysis::ParamPass;
-    use crate::model::witnesses::{Parameter, Takes, WitnessAttachment};
-    let names = || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
+    use crate::model::witnesses::Takes;
+    let names = move || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
     let written = params.iter().filter(|p| !p.info.is_invocant());
     let places = crate::model::file_analysis::arguments_of(params.iter().map(|p| &p.info));
-    written
-        .zip(places)
-        .filter_map(|(p, (info, place))| {
-            let from = place.unwrap_or(0);
-            let takes = match info.pass {
-                ParamPass::RestPositional => Takes::Places { from, beside: None },
-                ParamPass::Rest => Takes::Places { from, beside: Some(names()) },
-                ParamPass::RestNamed => Takes::Names { but: names() },
-                ParamPass::Positional | ParamPass::Either | ParamPass::Named => Takes::One { place, name: info.label().map(str::to_string) },
-            };
-            Some((p.binds.clone(), info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr) }))
-        })
-        .collect()
+    written.zip(places).map(move |(p, (info, place))| {
+        let from = place.unwrap_or(0);
+        let takes = match info.pass {
+            ParamPass::RestPositional => Takes::Places { from, beside: None },
+            ParamPass::Rest => Takes::Places { from, beside: Some(names()) },
+            ParamPass::RestNamed => Takes::Names { but: names() },
+            ParamPass::Positional | ParamPass::Either | ParamPass::Named => Takes::One { place, name: info.label().map(str::to_string) },
+        };
+        (p, takes)
+    })
+}
+
+/// What each parameter of `callable` holds, with the variable it binds and
+/// where.
+fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<(String, Point, crate::model::witnesses::Parameter)> {
+    use crate::model::witnesses::{Parameter, WitnessAttachment};
+    let parameter = |(p, takes): (&SkelParam, _)| {
+        Some((p.binds.clone(), p.info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr) }))
+    };
+    taken(params).filter_map(parameter).collect()
+}
+
+/// What a call gives the parameter that binds `name`: one value of those a
+/// rest parameter takes, as its declared type is.
+#[cfg(any(test, feature = "php"))]
+pub(super) fn given(params: &[SkelParam], name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+    use crate::model::witnesses::{ReturnExpr, ValueRead, WitnessAttachment};
+    let (p, takes) = taken(params).find(|(p, _)| p.binds == name)?;
+    let default = p.default.map(|d| Box::new(ReturnExpr::Of(WitnessAttachment::Expr(d))));
+    let given = ReturnExpr::Given { takes, default };
+    Some(match p.info.pass.is_rest() {
+        true => ReturnExpr::Read(ValueRead::Element, Box::new(given)),
+        false => given,
+    })
 }
 
 /// The model symbol a skeleton def mints, as the `i`-th symbol.

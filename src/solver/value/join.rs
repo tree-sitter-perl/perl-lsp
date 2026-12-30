@@ -1219,6 +1219,15 @@ impl<K: Kinds> Value<K> {
         join_all(&answers, order)
     }
 
+    /// An object of the class this names (`Dog::class`), or one below it, and
+    /// an object as it is; no answer for what is neither.
+    pub fn named_object(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        self.join_over_arms(order, |arm| match arm.bare() {
+            Value::ClassName(of) => Some(Value::ClassName(ObjectOf::or_below(of.class.clone()))),
+            other => other.is_object().then(|| arm.clone()),
+        })
+    }
+
     /// [`Self::join_over_arms`] for a call: open beside what the known arms
     /// answer where one of the values may run anything
     /// ([`Self::dispatches_open`]).

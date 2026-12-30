@@ -185,6 +185,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     let declared = Declared {
         under: returned.and_then(|t| Written::read(pack, &t.text, home)),
         says: doc.as_ref().and_then(|d| Some(Written::of(d.returns.clone()?, home))),
+        #[cfg(any(test, feature = "php"))]
+        doc: doc.clone(),
     };
     let declared_at = returned.map_or(e.start, |t| t.start);
     // Flags another pattern states about the def's name token
@@ -278,7 +280,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
 /// way a parameter's declared type is.
 pub(super) fn resolve_returns(st: &mut ExtractState) {
     for (row, declared, at) in std::mem::take(&mut st.returns) {
-        st.out.symbols[row].return_type = declared.returned(&st.out, st.pack, at);
+        st.out.symbols[row].return_type = declared.returned(&st.out, st.pack, row, at);
     }
 }
 

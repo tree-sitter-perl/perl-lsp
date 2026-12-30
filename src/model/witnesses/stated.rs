@@ -225,11 +225,27 @@ impl WitnessPayload {
     }
 }
 
+impl super::ArgTest {
+    /// Whether a value is one of `t`'s, or, where the test asks more than
+    /// `t` says, whether it can be (`whole` false).
+    pub fn of(t: StatedType, whole: bool) -> super::ArgTest {
+        match whole {
+            true => super::ArgTest::Is(t.into()),
+            false => super::ArgTest::Among(t.into()),
+        }
+    }
+}
+
 impl ReturnExpr {
     /// The receiver's class, or `fallback` where no call supplies one
     /// ([`ReturnExpr::ReceiverOr`]).
     pub fn receiver_or(fallback: StatedType) -> ReturnExpr {
         ReturnExpr::ReceiverOr(fallback.into())
+    }
+
+    /// `t`, whatever the call.
+    pub fn stated(t: StatedType) -> ReturnExpr {
+        ReturnExpr::Concrete(t.into())
     }
 
     /// What a call passes, under what the callable
@@ -282,6 +298,9 @@ pub enum StatedReturn {
     AnyOf(Vec<StatedReturn>),
     /// Declared twice ([`ReturnExpr::Refined`]).
     Refined { says: Box<StatedReturn>, under: Box<StatedReturn> },
+    /// What the call's arguments decide, and the type where it is written,
+    /// if one is said there.
+    OfCall { gives: Box<ReturnExpr>, at_site: Option<StatedType> },
 }
 
 impl StatedReturn {
@@ -326,12 +345,14 @@ impl StatedReturn {
             StatedReturn::Type(t) | StatedReturn::Receiver(t) => Some(t),
             StatedReturn::AnyOf(arms) => StatedType::any_of(arms.into_iter().map(|a| a.at_the_site(order)), order),
             StatedReturn::Refined { under, .. } => under.at_the_site(order),
+            StatedReturn::OfCall { at_site, .. } => at_site,
         }
     }
 
     /// The value where it is read from what the call hands over.
-    fn of_the_call(self) -> ReturnExpr {
+    pub fn of_the_call(self) -> ReturnExpr {
         match self {
+            StatedReturn::OfCall { gives, .. } => *gives,
             StatedReturn::Type(t) => ReturnExpr::Concrete(t.into()),
             StatedReturn::Receiver(otherwise) => ReturnExpr::receiver_or(otherwise),
             StatedReturn::AnyOf(arms) => ReturnExpr::AnyOf(arms.into_iter().map(StatedReturn::of_the_call).collect()),

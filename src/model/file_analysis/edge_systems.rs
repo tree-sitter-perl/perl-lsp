@@ -184,7 +184,25 @@ impl Shapes {
         let mut arities = std::collections::BTreeSet::from([0u32]);
         // The lengths tests let through, and how far into a list a tail starts.
         let (mut lengths, mut tail) = (Vec::new(), 0u32);
+        let (mut places, mut placed_arities) = (0u32, Vec::new());
+        let mut takes = |takes: &Takes, default: bool| {
+            defaults |= default;
+            match takes {
+                Takes::One { place: Some(n), .. } => places = places.max(n + 1),
+                Takes::One { place: None, name } => names.extend(name.clone()),
+                // One place more than those before it says what it makes of
+                // the rest.
+                Takes::Places { from, .. } => {
+                    places = places.max(from + 1);
+                    placed_arities.push(from + 1);
+                }
+                Takes::Names { .. } => collects = true,
+            }
+        };
         for w in fa.witnesses.all() {
+            if let WitnessPayload::ReturnExpr(re) = &w.payload {
+                re.for_each_given(&mut takes);
+            }
             match &w.payload {
                 WitnessPayload::Tested(c) => lengths.extend(c.tests.iter().filter_map(|(_, holds)| match holds {
                     Holds::Length(lengths) => Some(lengths.bound()),
@@ -201,20 +219,7 @@ impl Shapes {
                     _ => {}
                 },
                 WitnessPayload::Extend(x) if x.hops == [crate::model::file_analysis::WriteKey::Shift] && w.attachment.names_arguments() => *shifts.entry(&w.attachment).or_default() += 1,
-                WitnessPayload::Parameter(p) => {
-                    defaults |= p.default.is_some();
-                    match &p.takes {
-                        Takes::One { place: Some(n), .. } => index = index.max(n + 1),
-                        Takes::One { place: None, name } => names.extend(name.clone()),
-                        // One place more than those before it says what it
-                        // makes of the rest.
-                        Takes::Places { from, .. } => {
-                            index = index.max(from + 1);
-                            arities.insert(from + 1);
-                        }
-                        Takes::Names { .. } => collects = true,
-                    }
-                }
+                WitnessPayload::Parameter(p) => takes(&p.takes, p.default.is_some()),
                 WitnessPayload::ReturnExpr(ReturnExpr::Arg(n)) => index = index.max(*n + 1),
                 WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }) => {
                     for (g, _) in branches {
@@ -228,6 +233,8 @@ impl Shapes {
                 _ => {}
             }
         }
+        index = index.max(places);
+        arities.extend(placed_arities);
         if collects {
             names.extend(keys.into_iter().cloned());
         }

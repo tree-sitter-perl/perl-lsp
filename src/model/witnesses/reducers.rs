@@ -1,7 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
-use crate::model::file_analysis::EntryGives;
+use crate::model::file_analysis::{fit, names_class, EntryGives, Fit, ListForm};
 use super::*;
 
 // ---- Reducers ----
@@ -2494,19 +2494,17 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
     let free = |inner: &ReturnExpr| {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
-    match re {
-        ReturnExpr::Operator(ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
-            free(inner) || projects_free_value(inner, q)
-        }
-        ReturnExpr::AnyOf(arms) => arms.iter().any(|a| free(a) || projects_free_value(a, q)),
-        ReturnExpr::Refined { says, under } => [says, under].iter().any(|a| free(a) || projects_free_value(a, q)),
-        ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
-        ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
-            projects_free_value(inner, q)
-        }
-        ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, sub)| projects_free_value(sub, q)),
-        ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::ReceiverOr(_) | ReturnExpr::Arg(_) | ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => false,
-    }
+    let projects = match re {
+        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::When { of, .. } => free(of),
+        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
+        _ => false,
+    };
+    projects || re.parts().into_iter().any(|p| projects_free_value(p, q))
+}
+
+/// What `re` gives, any value where it says nothing.
+fn or_any(re: &ReturnExpr, q: &ReducerQuery) -> InferredType {
+    eval_return_expr(re, q).unwrap_or(InferredType::Unknown)
 }
 
 /// Evaluate a `ReturnExpr` against a query. Pure substitution — the only
@@ -2542,6 +2540,54 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             (Some(s), Some(u)) => Some(crate::model::file_analysis::refined(&s, &u, class_order(q))),
             (s, u) => u.or(s),
         },
+        ReturnExpr::Given { takes, default } => match q.args().given(takes) {
+            Given::Value(t) => Some(t),
+            Given::Nothing => default.as_ref().map(|d| or_any(d, q)),
+            Given::Untold => Some(InferredType::Unknown),
+        },
+        ReturnExpr::Read(what, of) => {
+            let t = eval_return_expr(of, q)?;
+            match what {
+                ValueRead::Element => t.any_element(class_order(q)),
+                ValueRead::Key => t.any_key(class_order(q)),
+                ValueRead::Set => t.without_undef(),
+                ValueRead::Object => t.named_object(class_order(q)),
+            }
+        }
+        ReturnExpr::Picked { picks, otherwise } => {
+            let picks: Vec<_> = picks.iter().filter_map(|p| eval_return_expr(p, q)).collect();
+            let otherwise = or_any(otherwise, q);
+            let picked = crate::model::file_analysis::join_all(&picks, class_order(q)).filter(|t| t.is_known());
+            Some(match picked {
+                Some(t) if fit(&t, &otherwise, class_order(q)) != Fit::No => t,
+                _ => otherwise,
+            })
+        }
+        ReturnExpr::AllOf(parts) => {
+            let objects = parts.iter().filter_map(|p| eval_return_expr(p, q)).filter(|t| t.is_object());
+            InferredType::all_of(objects.collect(), class_order(q))
+        }
+        ReturnExpr::When { of, is, then, otherwise } => {
+            let of = or_any(of, q);
+            let passes = match is {
+                ArgTest::NamesClass => names_class(&of),
+                // A class's name reads as the class, so which of the two a
+                // value is does not show.
+                ArgTest::Is(t) if t.handed_on().is_string() && of.is_object() => Fit::Undecided,
+                ArgTest::Is(t) => fit(&of, t.handed_on(), class_order(q)),
+                ArgTest::Among(t) => match fit(&of, t.handed_on(), class_order(q)) {
+                    Fit::No => Fit::No,
+                    _ => Fit::Undecided,
+                },
+                ArgTest::Unread => Fit::Undecided,
+            };
+            let branch = |e: &ReturnExpr| or_any(e, q);
+            Some(match passes {
+                Fit::Yes => branch(then),
+                Fit::No => branch(otherwise),
+                Fit::Undecided => crate::model::file_analysis::join(&branch(then), &branch(otherwise), class_order(q)),
+            })
+        }
         // A slot is open until the whole program vouches for every writer,
         // as a `$self->{k}` read of it is: what the writes seen hold AND `…`.
         ReturnExpr::StoredDefault(inner) => Some(match eval_return_expr(inner, q).filter(|t| !t.is_undef()) {
@@ -2572,6 +2618,10 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     base: base.clone(),
                     args: out,
                 }))
+            }
+            ParametricOp::ListOf(of) => Some(InferredType::list_of(eval_return_expr(of, q)?, ListForm::Ref)),
+            ParametricOp::MapOf(of) => {
+                Some(InferredType::map_of(eval_return_expr(&of.0, q)?, eval_return_expr(&of.1, q)?, ListForm::Ref))
             }
         },
         ReturnExpr::UnionOnArgs { branches } => {

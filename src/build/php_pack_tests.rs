@@ -1138,6 +1138,15 @@ impl Workspace {
         self.ask(file, needle, offset, |cs| Self::sites(cs.definitions()))
     }
 
+    /// What `$it` holds after each line of `file` that writes it.
+    fn held(&self, file: &str) -> Vec<String> {
+        let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
+        let fa = self.idx.workspace_file_for_test(path).unwrap();
+        let after = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, l)| tree_sitter::Point::new(row, l.len()));
+        let held = |at| fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(at), Some(&self.idx));
+        after.map(|at| held(at).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))).collect()
+    }
+
     fn renames(&self, file: &str, needle: &str, offset: usize) -> Sites {
         self.ask(file, needle, offset, |cs| Self::sites(cs.rename_edits("renamed").unwrap().into_iter().map(|(l, _)| l)))
     }
@@ -8020,4 +8029,127 @@ trait U { function u() { return new C; } }
     assert_eq!(ws.renames("use.php", "go; T::", 0), go);
     assert_eq!(ws.renames("traits.php", "sized(", 0), [site("traits.php", 4, 11), site("use.php", 3, 25)]);
     assert_eq!(ws.renames("traits.php", "u()", 0), [site("traits.php", 7, 19), site("use.php", 3, 48)]);
+}
+
+/// What a docblock's type parameter is, a call's arguments say: a class
+/// name's class, a list's element, one of several, the default of one left
+/// out. One that says nothing, or steps outside the bound, leaves the bound.
+#[test]
+fn a_call_picks_a_docblocks_type_parameter() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+class Dog implements Pet {}
+class Cat implements Pet {}
+class Mock {}
+interface Pet {}
+class Of {
+/**
+ * @template T of object
+ * @param class-string<T> $id
+ * @return T
+ */
+public static function make(int $n, string $id = Cat::class) { return x($id); }
+/** @template T
+ * @param T[] $of
+ * @return T|null */
+public static function first(array $of) { return x($of); }
+/** @template K
+ * @template V
+ * @param iterable<K, V> $of
+ * @return array<K, list<V>> */
+public static function group($of) { return x($of); }
+/** @template T
+ * @param T ...$of
+ * @return T */
+public static function any(...$of) { return x($of); }
+/** @template T of object
+ * @param class-string<T>|T $id
+ * @return Mock&T */
+public static function mock($id) { return x($id); }
+/** @template T of Pet
+ * @param T|null $pet
+ * @return T */
+public static function pet($pet) { return x($pet); }
+}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\{Dog, Cat, Mock, Of};
+$it = Of::make(1, Dog::class);
+$it = Of::make(id: Dog::class, n: 1);
+$it = Of::make(1);
+$it = Of::make(1, $any);
+$it = Of::first([new Dog, new Cat]);
+$it = Of::group([new Dog])[0][0];
+$it = Of::any(new Dog, new Cat);
+$it = Of::mock(Dog::class);
+$it = Of::mock(new Dog);
+$it = Of::mock($any);
+$it = Of::pet(new Dog);
+$it = Of::pet(new Mock);
+"#;
+    let says = [
+        "Lib\\Dog",
+        "Lib\\Dog",
+        "Lib\\Cat",
+        "unknown",
+        "Lib\\Cat|Lib\\Dog|null",
+        "Hopefully<Lib\\Dog>",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Dog&Lib\\Mock",
+        "Lib\\Dog&Lib\\Mock",
+        "Lib\\Mock",
+        "Lib\\Dog",
+        "Lib\\Pet",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
+}
+
+/// `($x is T ? A : B)` gives the branch the call's argument takes, and
+/// either where that does not show: a test may ask more than the type we
+/// read it as.
+#[test]
+fn a_call_picks_a_docblocks_branch() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+class Box {
+    /** @template T
+     * @param string|class-string<T>|null $id
+     * @return ($id is class-string<T> ? T : ($id is null ? Box : mixed)) */
+    public function get($id = null) { return x($id); }
+    /** @return ($n is not string ? Dog : Cat) */
+    public static function either($n) { return x($n); }
+    /** @return ($n is non-empty-string ? Dog : Cat) */
+    public static function some($n) { return x($n); }
+    /** @return ($n is callable ? Dog : Cat) */
+    public static function call($n) { return x($n); }
+}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\{Dog, Cat, Box};
+$it = (new Box)->get(Dog::class);
+$it = (new Box)->get();
+$it = (new Box)->get('router');
+$it = Box::either('a');
+$it = Box::either(1);
+$it = Box::either($any);
+$it = Box::some(null);
+$it = Box::some('a');
+$it = Box::call('strlen');
+"#;
+    let says = [
+        "Lib\\Dog",
+        "Lib\\Box",
+        "unknown",
+        "Lib\\Cat",
+        "Lib\\Dog",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Cat",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Cat|Lib\\Dog",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
 }
