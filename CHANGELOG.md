@@ -4,6 +4,107 @@ All notable changes to perl-lsp are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions are the published
 crate / VS Code extension versions.
 
+## v0.11.2 — 2026-12-30
+
+The Linux download is several times faster, perl-lsp warns when a call
+passes something the sub dies on, and signature help works in every
+call.
+
+**The [demo](https://tree-sitter-perl.github.io/perl-lsp/) has eight new
+scenes**, so you can try most of what's below in your browser. (#1400)
+
+### Performance
+
+- **The Linux download is several times faster.** It's the build that
+  runs on any distro, and the one the VS Code extension installs on
+  Linux. It now comes with jemalloc, so Bugzilla (785 Perl files) takes
+  50 seconds the first time and 16 after that on four cloud cores. The
+  0.11.1 download took over three minutes, then over a minute and a half.
+  Building it yourself on Alpine now needs `make`. (#1399, #1407)
+- **No more endless checks.** Two shapes of ordinary code kept a check
+  running forever, and both now finish in seconds: RT's whole `lib`, and
+  xCAT's `esx.pm`. One of them was a method that starts with
+  `my %args = (a => undef, @_)` and calls itself with `%args`.
+  (#1370, #1375)
+- **All of Bugzilla checks in 22 seconds, and in 8 after that.** That's
+  785 Perl files on a laptop, built from source. Znuny's 3,096 take 28
+  seconds, then 11. In 0.11.1 Bugzilla took 21 and 7, and Znuny 27 and
+  11.
+
+### Warnings
+
+- **A call that will die gets a warning.** With
+  `sub show { my ($h) = @_; return $h->{name} }`, calling `show('ann')`
+  says "argument 1 is 'ann', and 'show' dies on it, using it as a hash
+  reference". It follows the argument through other subs and other
+  files. The check is `argument-breaks-sub`, on by default. Turn it off
+  with `--disable-argument-breaks-sub`. (#1288, #1291, #1299)
+- **Plugins can write checks about values.** A plugin can ask if an
+  argument may be undef, which class it is, which strings it can hold,
+  or whether the code runs at all. The
+  [plugin guide](docs/PLUGIN_AUTHORING.md) shows how. (#1293, #1307)
+
+### Types
+
+- **Objects remember their constructor's arguments.** When `new` ends in
+  `bless { @_ }, $class`, `Rest->new(row => Cart->new)->{row}` is a
+  `Cart`. It works through `SUPER::new` and across files. (#1314)
+- **`if ($mode eq 'read')` tells you what `$mode` is.** Inside it,
+  `$class_for{$mode}->new` is a `Reader`, not a `Reader|Writer`. `ne`,
+  `next if` and `return unless` work the same way. (#1281)
+- **Constants have values.** After `use constant READER => 'Reader'`,
+  `READER->new` is a `Reader`. A constant list takes as many places in a
+  call as it has values. (#1286)
+- **A table of subs can be called.** With
+  `my %cb = (read => sub { Reader->new }, write => sub { Writer->new })`,
+  `$cb{$mode}->()` is a `Reader|Writer`. (#1290)
+- **Slices take keys from variables.** After `my $k = 'b'`, `@h{$k}` has
+  the type of `$h{b}`. (#1287)
+- **PHP, Python and R look things up by variable too.** `$o[$mode]` in
+  PHP and `items[i]` in Python have the types of what they can give you.
+  In PHP, so does `new $c()` when `$c` came from a table of classes.
+  (#1295, #1298)
+
+### Editor
+
+- **Signature help works without parentheses**, and while you're still
+  typing: `shop_total 1, ` lights up the second parameter. If you pass
+  more than the sub takes, it says so. (#1322)
+- **Signature help covers Perl's built-ins**, from `substr` to `map`,
+  with the form that fits what you've written. (#1323)
+- **Signature help for PHP and Python**: functions, methods,
+  constructors and named arguments. (#1324)
+- **Completing a class adds its `use` line.** Accept `Data::Printer` and
+  `use Data::Printer;` appears with your other `use` lines. In a big
+  namespace the list now narrows as you type. (#1319)
+
+### Fixes
+
+- **Fixed: hovering `substr`, `open`, `lc` and other built-ins with more
+  than one form showed no text.** (#1325)
+- **Fixed: `f(new Foo, $x)` was read as one argument**, and the object
+  could get the wrong class. (#1335)
+- **Fixed: methods were called "not defined" when only part of a
+  constructor was understood.** The object now keeps the class you
+  called `new` on. (#1310)
+- **Fixed: `if (ref($x) =~ /Reader$/)` didn't count as a test**, so good
+  calls inside it were flagged. (#1302)
+- **Fixed: a block after a sub made with `*name = sub (&) {...}` was
+  read as a hash.** (#1316)
+- **Fixed: after `push @names, 'x'`, a global `@names` was taken for an
+  array reference.** (#1328)
+- **Fixed: `$h->@{qw(a b)}` didn't show that `$h` is a hash reference**,
+  though `@{$h}{qw(a b)}` did. (#1321)
+- **Fixed: an imported or inherited sub wrapped with `around` still had
+  the type of the unwrapped one.** (#1280)
+- **Fixed: some types depended on what you looked at first**, for
+  example in Math::BigRat, Math::BigFloat and Locale::Maketext. (#1262,
+  #1283, #1312, #1313, #1328, #1330, #1338)
+- **Fixed: a plugin whose check had the same name as another one didn't
+  load at all.** Both now run. (#1289)
+- **Fixed: a plugin's warning about calls on a class never showed when
+  the class's parent was in another file.** (#1306)
+
 ## v0.11.1 — 2026-12-29
 
 Objects keep their type through constructors you didn't write, a class
