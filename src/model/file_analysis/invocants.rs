@@ -1024,6 +1024,10 @@ impl FileAnalysis {
                 .map(|cached| cached.analysis.role_requires(c).to_vec())
         };
 
+        // Whether a file defines a name anywhere is asked again by every
+        // package that takes a role requiring it, and reads each marker of
+        // that name.
+        let mut anywhere: HashMap<(crate::util::canonical_path::CanonicalPath, String), bool> = HashMap::new();
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
         let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
@@ -1081,7 +1085,9 @@ impl FileAnalysis {
                                 if package_bound {
                                     whole.provides_method_in_package(&name, a)
                                 } else {
-                                    whole.provides_method_anywhere(&name)
+                                    *anywhere
+                                        .entry((c.path.clone(), name.clone()))
+                                        .or_insert_with(|| whole.provides_method_anywhere(&name))
                                 }
                             })
                         })

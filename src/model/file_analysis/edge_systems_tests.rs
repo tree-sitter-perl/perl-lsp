@@ -45,12 +45,11 @@ fn answers(fa: &FileAnalysis, idx: Option<&dyn CrossFileLookup>) -> std::collect
             for n in 0..=passed.len() {
                 for demand in [CallDemand::Scalar, CallDemand::List] {
                     let arity = crate::model::witnesses::ArgCount::Exactly(n as u32);
-                    let args = PassedArgs::new(passed[..n].to_vec());
                     let q = ReducerQuery::new(&att, Some(&ctx))
                         .with_receiver(receiver.clone())
                         .with_arity(arity)
                         .with_demand(Some(demand))
-                        .with_args(CallArgs::passed_args(args, arity));
+                        .with_args(crate::model::witnesses::CallArgs::passed(passed[..n].to_vec(), arity));
                     let answer = match ReducerRegistry::with_defaults().query(&fa.witnesses, &q) {
                         ReducedValue::Type(t) => format_type_shape(&t),
                         ReducedValue::None => "-".into(),

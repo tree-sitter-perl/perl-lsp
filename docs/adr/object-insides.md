@@ -80,9 +80,9 @@ A field is read by name, so its variable is the read
 what the field starts as, or anything. The slot is named for the class too
 (`Box::$item`), since a child's field of the same name is another one. A
 field its class writes after it is declared is not remembered; no other code
-can write one. A `has` attribute is remembered where no accessor sets it
-(`is => 'ro'` or `'lazy'`, with no `writer`, `clearer` or `coerce`), under
-the same check for code that replaces the slot as a written constructor's.
+can write one. A `has` attribute is remembered, unless `coerce` makes
+something else of what was passed, under the same check for code that replaces
+the slot as a written constructor's.
 
 What a slot starts as is an edge that is no write (`WitnessPayload::Starts`),
 so a default never counts as code replacing what the call passed. A default
@@ -93,13 +93,44 @@ that say all this are the plugin's (`FillOptions`). A `builder` names a method
 and declares none: the class, a child, or whoever takes the role writes it, so
 the name is a reference to it, and one nobody wrote is no finding.
 
+## An attribute with a setter
+
+```perl
+package Box; use Moo; has item => (is => 'rw');
+
+my $box = Box->new(item => Cart->new);
+$box->item;              # Cart|…
+$box->item(Hat->new);    # in a file that declares Box
+$box->item;              # Cart|Hat|…
+```
+
+Whoever holds the object may call the setter, and the object is fixed when it
+is made. So the slot holds what `new` was given, or anything (`settable_as`).
+A read of a part the object is not sure of asks the class as well, which adds
+what the setter calls in the files declaring the class store, and the
+attribute's default. No call
+is followed: which came last, and on which object, is not known. This is so for `is => 'rw'` and `'rwp'`, a
+`writer`, an `accessor`, a `clearer`, every Mojo::Base attribute, and a core
+field's `:writer`, by whichever constructor made the object.
+
+An attribute with a setter that `new` was not given one for, or was given
+`undef`, is not remembered: its default is the same for every object, so the
+class answers, with the default and the setter calls.
+
+A setter is no write that replaces the slot, unlike `$self->{item} = …`: it is
+declared with the attribute, so its calls can be read back beside what the
+object holds.
+
 ## A constructor in another file
 
 A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
 class is known, so `new` answers "an object of the class you ask on, holding
 this": `AuxOp::Blessed`, solved per class as a method call is. The reader's
 index says which files declare that class, so the check on a child's file is
-made there.
+made there. A constructor nobody wrote has parts in several files, so the
+stored answer of one that states a part is the question itself
+(`Question::Constructed`), put together where it is read. It is not the call of
+`new`: a file whose answer to that call is the call again knows nothing of it.
 
 A method called on such an object is one of the stored answer's cases
 (`engine::send_receivers`), and the case is asked of the object whole, with
@@ -118,12 +149,13 @@ join as one object holding either (`Core::with_its_twin`).
 ## Not covered
 
 - A slot replaced by a file that declares none of the object's classes:
-  the object still says what its constructor put there.
+  the object still says what its constructor put there. A setter called there
+  adds nothing, but the slot is open already (`Cart|…`).
 - A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
   one a helper fills (`$self->_init(@_)`): the class answers.
 - Arrays and code references that were blessed.
-- An attribute with a setter (`is => 'rw'`, every Mojo::Base one), and one a
-  child changes (`has '+x'`): the class answers.
+- An attribute a child changes (`has '+x'`): the class answers.
+- A name Mojo::Base's `new` is passed that no `has` declares.
 - `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of
   its keys, for every call and not only this one. `SUPER::new(@_)` into another
   file loses the arguments the same way.

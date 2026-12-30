@@ -27,6 +27,8 @@ mod later_bodies;
 mod part_window;
 mod reducers;
 pub use reducers::*;
+mod called;
+pub(crate) use called::Called;
 pub(crate) mod registry;
 pub use registry::*;
 mod mutation_extension;
@@ -87,6 +89,12 @@ struct SlotOrigins {
     replaced: HashSet<String>,
     /// Each value blessed that its body was handed, or a call gave it.
     taken: HashSet<WitnessAttachment>,
+}
+
+/// Whether a slot's witness is what the calls of its setter pass: an edge to
+/// what is stored under a callable's name.
+fn stored_by_calls(payload: &WitnessPayload) -> bool {
+    matches!(payload, WitnessPayload::Edge(WitnessAttachment::Member { space: NamespaceId::CALLABLES, aspect: MemberAspect::Holds, .. }))
 }
 
 /// One question asked of many values (`WitnessBag::leads`), each walked
@@ -1114,6 +1122,11 @@ impl WitnessBag {
         self.slot_origins(scopes).handed.get(&sid).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a method declared with `slot` stores in it.
+    pub(super) fn has_setter(&self, slot: &WitnessAttachment) -> bool {
+        self.iter_attachment(slot).any(|w| stored_by_calls(&w.payload))
+    }
+
     /// Whether code here replaces the member `name` of an object made
     /// elsewhere, by whichever name holds it: what a constructor put there
     /// does not stand.
@@ -1146,7 +1159,9 @@ impl WitnessBag {
                     // a call is no write: whether its callee is a setter is another question
                     (WitnessAttachment::SlotWrites { space: NamespaceId::CALLABLES, .. }, _) => continue,
                     (WitnessAttachment::SlotWrites { space, name }, WitnessPayload::SlotWrite { receiver, value }) => (*space, name, Some(receiver), value),
-                    (_, WitnessPayload::Starts(_)) => continue,
+                    (_, WitnessPayload::Starts { .. }) => continue,
+                    // nor is an accessor that may be called (`has_setter`)
+                    (_, payload) if stored_by_calls(payload) => continue,
                     (WitnessAttachment::Member { name, aspect: MemberAspect::Holds, .. }, _) => {
                         of.replaced.insert(name.clone());
                         continue;
@@ -1206,7 +1221,7 @@ impl WitnessBag {
             return true;
         }
         let from: Vec<&WitnessAttachment> = match payload {
-            WitnessPayload::Edge(a) | WitnessPayload::Starts(a) | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
+            WitnessPayload::Edge(a) | WitnessPayload::Starts { from: a, .. } | WitnessPayload::ScalarOf { of: a, .. } | WitnessPayload::MayBe(a) => vec![a],
             WitnessPayload::Gated { arm: Some(arm), .. } | WitnessPayload::KeyedArm { arm, .. } => return self.payload_leads(arm, on, passed),
             WitnessPayload::Where { then, otherwise, .. } => {
                 return self.payload_leads(then, on, passed) || otherwise.as_ref().is_some_and(|o| self.payload_leads(o, on, passed));
