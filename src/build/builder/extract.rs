@@ -476,7 +476,7 @@ impl<'a> Builder<'a> {
         self.push_witness(Witness {
             attachment: WitnessAttachment::Expr(span),
             source: WitnessSource::Builder("held_elsewhere".into()),
-            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, replaces: false, weak: false, written_by: None }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, how: Default::default(), weak: false, written_by: None }),
             span,
         });
     }
@@ -1243,6 +1243,7 @@ impl<'a> Builder<'a> {
         if matches!(
             deref.kind_of(),
             Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen | Kind::ArraylenDerefExpression
+                | Kind::SliceExpression | Kind::KeyvalExpression
         ) {
             return true;
         }
@@ -1533,7 +1534,7 @@ impl<'a> Builder<'a> {
         span: Span,
     ) {
         root.hops.extend(below);
-        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false, written_by: None };
+        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, how: crate::model::witnesses::Lands::by_reference(replaces), weak: false, written_by: None };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
     }
 

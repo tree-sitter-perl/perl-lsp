@@ -50,6 +50,22 @@ impl CachedModule {
             .loads_from(self.path.as_path(), name)
     }
 
+    /// The module whose load brings `name`, which this file declares: `name`
+    /// itself where the file is found by it, else the package the file is
+    /// found by (`Shop` for the `Shop::Line` that `Shop.pm` also declares).
+    /// `None` for a file no load finds by a name it declares (a script).
+    pub fn loader_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.loads_as(name) {
+            return Some(name);
+        }
+        self.analysis
+            .namespace_ranges
+            .iter()
+            .map(|r| r.namespace.as_str())
+            .filter(|n| self.loads_as(n))
+            .max_by_key(|n| n.len())
+    }
+
     /// The search root that load would have to start from
     /// (`FileIdentity::load_root`).
     pub fn load_root(&self, name: &str) -> Option<&std::path::Path> {
@@ -240,19 +256,9 @@ impl<'a> SubInfo<'a> {
         &self.input_keys
     }
 
-    /// The type a param takes, by name: its declared type when a
-    /// declaration states one, else what the body makes of it, through the
-    /// canonical bag-aware query so framework rules (Mojo `$self` etc.)
-    /// apply consistently across every consumer.
-    pub fn param_inferred_type(&self, param_name: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        let declared = match &self.primary.detail {
-            SymbolDetail::Sub { params, .. } => params
-                .iter()
-                .find(|p| p.name == param_name)
-                .and_then(|p| self.analysis.param_declared_type(p, idx)),
-            _ => None,
-        };
-        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+    /// The type one of this sub's parameters takes.
+    pub fn param_type(&self, param: &ParamInfo, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.analysis.param_type_by(param, self.primary.span.end, idx)
     }
 }
 

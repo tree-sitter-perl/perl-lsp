@@ -71,8 +71,8 @@ jobs:
       # Perl only, so the pack half of the repo goes unchecked while the run stays
       # green — 61 unit tests never compiled, and gold reports its 255 pack rows
       # as lang-SKIPS rather than failures, which is the mode that hides a
-      # regression behind a passing check. The unit gate adds `python`: its
-      # cross-file tests run files through the driver, which only it compiles.
+      # regression behind a passing check. The unit gate and gold add `python`:
+      # both run its files through the driver, which only it compiles.
       - name: Build
         run: cargo build --features cpp,php,python
 
@@ -240,7 +240,7 @@ jobs:
           cpm install -L local --resolver snapshot
 
       - name: Build release binary
-        run: cargo build --release --features cpp,php   # see rust-tests' Build step
+        run: cargo build --release --features cpp,php,python   # see rust-tests' Build step
 
       - name: Run gold-corpus harness
         run: perl gold-corpus/run.pl

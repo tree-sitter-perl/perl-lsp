@@ -271,8 +271,9 @@ key so far; elsewhere it opens the shape.
 A subscript read is `@expr.drill` with its `@drill.base` and a literal
 `@drill.key`, zero-based `@drill.index` (negative from the end) or one-based
 `@drill.ordinal` (R's `x[[1]]`): a `Projected` edge to the collection, as
-Perl's `$x->{k}` and `$x->[0]` are. A key or index that is not a literal
-drills nothing. PHP writes every subscript as a key (`$a[-1]` is the key
+Perl's `$x->{k}` and `$x->[0]` are. A `@drill.computed` key or index
+reads by its value ([structural shapes](structural-shapes.md) §Reads by a
+key's value). PHP writes every subscript as a key (`$a[-1]` is the key
 `-1`, not the last entry), and a key read of a list reads its positions as
 keys where the lattice makes a list a map.
 
@@ -315,6 +316,14 @@ edit writes below. What a delta does to the list it lands on
   a list of what it held at no known length. It makes no level: where the
   container is not there, nothing changes (Perl's `delete $h{n}{m}` still
   makes `n`, because the delete reads through it, `lay_vivify`).
+
+Where nothing stands under a write, or something the file does not know, the
+write makes the container, and what it goes through says in which form
+(`Lands::form`, stated where the write is minted): an array or hash is its
+values (`push @a, 1` on a global another file may have filled leaves a
+list), a scalar, a slot or an element holds a reference to one
+(`push @$r, 1`). The value under the write cannot say it, since it is
+unknown exactly where the question comes up.
 
 A store lands where its statement ends (`cst::value_end`), past everything
 its right side reads and writes. That is also where the join of a construct

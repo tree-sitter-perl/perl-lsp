@@ -908,15 +908,13 @@ fn test_shift_params() {
         }
         ",
     );
-    // signatures_for_call strips $self when first param is $self
     let sig = fa
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 2);
-    assert_eq!(sig.params[0].name, "$file");
-    assert_eq!(sig.params[1].name, "$opts");
-    assert_eq!(sig.params[1].default, Some("{}".into()));
+    // Called as a function, it is passed its receiver like any argument.
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$file", "$opts"]);
+    assert_eq!(sig.params[2].default, Some("{}".into()));
 
     // Check raw params via symbol detail
     let sub_sym = fa.symbols().iter().find(|s| s.name == "process").unwrap();
@@ -945,14 +943,8 @@ fn test_shift_then_list_assign() {
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(
-        sig.params.len(),
-        2,
-        "should have $file and @opts (stripped $self)"
-    );
-    assert_eq!(sig.params[0].name, "$file");
-    assert_eq!(sig.params[1].name, "@opts");
-    assert!(sig.params[1].pass.is_rest());
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$file", "@opts"]);
+    assert!(sig.params[2].pass.is_rest());
 
     // Check raw params
     let sub_sym = fa.symbols().iter().find(|s| s.name == "process").unwrap();
@@ -978,9 +970,8 @@ fn test_shift_with_double_pipe_default() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$timeout");
-    assert_eq!(sig.params[0].default, Some("30".into()));
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$timeout"]);
+    assert_eq!(sig.params[1].default, Some("30".into()));
 }
 
 #[test]
@@ -997,9 +988,8 @@ fn test_shift_with_defined_or_default() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$verbose");
-    assert_eq!(sig.params[0].default, Some("0".into()));
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$verbose"]);
+    assert_eq!(sig.params[1].default, Some("0".into()));
 }
 
 #[test]
@@ -1016,8 +1006,7 @@ fn test_subscript_param() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$data");
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$data"]);
 }
 
 #[test]

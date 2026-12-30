@@ -804,6 +804,25 @@ impl WitnessPayload {
     }
 }
 
+impl Witness {
+    /// Where the guard this is the fact of read its subject, when that guard
+    /// narrows what it read (`Proves::Narrows`) and this answers
+    /// all that read knew: a fact holding there from before this one says
+    /// nothing this one does not. `None` for one that states a type of its own
+    /// or may answer nothing (`Unstripped`), whose neighbours still speak, and
+    /// for a guard written after what it guards (`… if ref and $_->isa('A')`),
+    /// whose facts all hold from one place and speak side by side.
+    pub fn restates_from(&self) -> Option<Point> {
+        use ProjectionStep as P;
+        let from = match &self.payload {
+            WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: P::Compared(_) | P::Admits(_) | P::Every(_) | P::Defined(Unstripped::Itself) } => Some(read.start),
+            WitnessPayload::Edge(WitnessAttachment::Join { of, role: JoinRole::After, .. }) => Some(of.start),
+            _ => None,
+        };
+        from.filter(|&from| from < self.span.start)
+    }
+}
+
 impl WitnessPayload {
     /// Every attachment this payload reaches, mutably — edge targets, call
     /// operands, and the attachments inside a carried type. Exhaustive so a
@@ -1824,10 +1843,8 @@ pub struct KeyExtension {
     /// before the statement, as Perl evaluates it, so it sees the shape
     /// without this key.
     pub value: Option<WrittenValue>,
-    /// The write stores `value` whatever it is (`KeyWrite::replaces`): an
-    /// unknown one leaves the key untyped rather than as it was.
     #[serde(default)]
-    pub replaces: bool,
+    pub how: Lands,
     /// The write may land on what this place holds, or on a container
     /// another name holds instead (a closed alias group's member,
     /// `build/builder/aliases.rs`): the place keeps what it had, joined.
@@ -1840,6 +1857,25 @@ pub struct KeyExtension {
     /// Boxed: a witness carries this inline (`row_types_keep_their_size`).
     #[serde(default)]
     pub written_by: Option<Box<WitnessAttachment>>,
+}
+
+/// How a write lands, whatever keys it goes through.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Lands {
+    /// The write stores its value whatever it is (`KeyWrite::replaces`): an
+    /// unknown one leaves the key untyped rather than as it was.
+    pub replaces: bool,
+    /// What the write makes where nothing stands: a reference to a container
+    /// under a scalar or a slot (`$x->[0] = 1`), the container's own values
+    /// under an array or hash (`push @a, 1`).
+    pub form: crate::model::file_analysis::ListForm,
+}
+
+impl Lands {
+    /// A write through a scalar or a slot.
+    pub fn by_reference(replaces: bool) -> Lands {
+        Lands { replaces, form: crate::model::file_analysis::ListForm::Ref }
+    }
 }
 
 /// The value a write stores.
@@ -2346,6 +2382,11 @@ pub enum ProjectionStep {
     /// may be any string or number, any part or none. Kept at the END for
     /// bincode variant-index stability (bump `EXTRACT_VERSION`).
     Lookup(crate::solver::graph::LookupBy),
+    /// The base where a test of its text (`$m eq 'read'`) let these through:
+    /// the arms that may be one of them, and in place of a string that said
+    /// nothing, or of what nothing types, the texts themselves. Kept at the
+    /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
+    Compared(crate::model::file_analysis::Texts),
 }
 
 /// What each value of a list passed (`ProjectionStep::Every`): all of these
@@ -2508,6 +2549,7 @@ impl ProjectionStep {
                 | ProjectionStep::Entries { .. }
                 | ProjectionStep::Every(_)
                 | ProjectionStep::Lookup(_)
+                | ProjectionStep::Compared(_)
         )
     }
 
@@ -2547,7 +2589,7 @@ impl ProjectionStep {
     pub(in crate::model::witnesses) fn reads_a_part(&self) -> bool {
         !matches!(
             self,
-            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Invocant | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_)
+            ProjectionStep::Defined(_) | ProjectionStep::Admits(_) | ProjectionStep::ConstrainedInner | ProjectionStep::Constructed | ProjectionStep::Invocant | ProjectionStep::Named | ProjectionStep::RefTag { .. } | ProjectionStep::List(_) | ProjectionStep::Entries { .. } | ProjectionStep::Every(_) | ProjectionStep::Compared(_)
         )
     }
 
@@ -2836,6 +2878,16 @@ impl ArgCount {
             ArgCount::NoCall => ArgCount::NoCall,
             ArgCount::Exactly(n) => ArgCount::Exactly(n.saturating_sub(1)),
             ArgCount::AtLeast(n) => ArgCount::AtLeast(n.saturating_sub(1)),
+        }
+    }
+
+    /// The same call, its first value a list of `n`, counted as one before.
+    pub(crate) fn with_first_giving(self, n: usize) -> ArgCount {
+        let count = |c: u32| c.saturating_sub(1).saturating_add(n as u32);
+        match self {
+            ArgCount::NoCall => ArgCount::NoCall,
+            ArgCount::Exactly(c) => ArgCount::Exactly(count(c)),
+            ArgCount::AtLeast(c) => ArgCount::AtLeast(count(c)),
         }
     }
 

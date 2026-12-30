@@ -98,7 +98,10 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
   unknowns are solved by the system that waits for them. That this gives no
   type too narrow is proved (formalisms `Solver/OtherArgs.lean`,
   `round_sound`, `joined_sound`); that it does not turn on the order of asking
-  is only tested.
+  is only tested. Which file asks makes no difference: the callable open above
+  is known by its name in no file (`named_anywhere`), the round's unknowns
+  cross into the declaring file as they are, and a round asked for any
+  arguments is asked for any number of them. Its answers stay in the query.
 - A question of a place no call enters (what a slot holds, a parameter's
   declared type, an alias) is asked without the arguments its asker was called
   with (`ReducerQuery::leaving_call`). A slot holds what its writers put there,

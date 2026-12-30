@@ -429,8 +429,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         }
         Capture::Expr(ExprCap::Drill) => {
             // A subscript read edges to its collection with the step its
-            // literal key or index names; anything else drills nothing.
-            use crate::model::witnesses::ProjectionStep;
+            // literal key or index names; a computed one reads by its value.
+            use crate::model::witnesses::{Composite, ProjectionStep};
             let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
             let step = if let Some(k) = part(DrillCap::Key) {
                 Some(ProjectionStep::HashKey(k.text.to_string()))
@@ -442,13 +442,20 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     .filter(|&n| n >= 1)
                     .map(|n| ProjectionStep::ArrayIndex(n - 1))
             };
-            if let (Some(step), Some(base)) = (step, part(DrillCap::Base)) {
-                out.witnesses.push(skeleton_witness(
-                    WitnessAttachment::Expr(e.span()),
-                    "skeleton-drill",
-                    WitnessPayload::Projected { base: WitnessAttachment::Expr(base.span()), step },
-                    e.span(),
-                ));
+            let read = part(DrillCap::Base).and_then(|base| {
+                let base = WitnessAttachment::Expr(base.span());
+                let computed = || {
+                    let key = WitnessAttachment::Expr(part(DrillCap::Computed)?.span());
+                    let by = crate::solver::graph::LookupBy::Either;
+                    Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of: base.clone(), key, by })))
+                };
+                match step {
+                    Some(step) => Some(WitnessPayload::Projected { base, step }),
+                    None => computed(),
+                }
+            });
+            if let Some(read) = read {
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "skeleton-drill", read, e.span()));
             }
         }
         Capture::Expr(ExprCap::Wrapper) => {
@@ -898,7 +905,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     "mutation_extension",
                     WitnessPayload::SlotWrite {
                         receiver: WitnessAttachment::Expr(receiver),
-                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, replaces, weak: false, written_by: None }),
+                        value: crate::model::witnesses::SlotValue::Extends(crate::model::witnesses::KeyExtension { hops, value, how: crate::model::witnesses::Lands::by_reference(replaces), weak: false, written_by: None }),
                     },
                     Span { start: lands, end: lands },
                 ));
