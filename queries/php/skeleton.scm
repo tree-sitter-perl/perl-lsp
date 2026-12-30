@@ -1109,9 +1109,8 @@
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.
-; TODO(callable-values): an object with `__invoke`, and a string or array
-; callable (`'f'`, `[$o, 'm']`) are callables held as values too, and a call
-; through them reaches none yet: each value is a code ref to the callable it
+; TODO(callable-values): a string or array callable (`'f'`, `[$o, 'm']`) is
+; a callable held as a value too, and a call through it reaches none yet: each value is a code ref to the callable it
 ; names.
 (function_call_expression
   function: (variable_name (name) @expr.read.var.name) @expr.read.var @expr.callee

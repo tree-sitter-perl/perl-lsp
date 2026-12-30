@@ -3471,3 +3471,16 @@ fn a_body_fills_in_what_its_declared_return_leaves_out() {
     assert_eq!(returned("def f() -> list:\n    return [Dog()]\n"), "tuple[Dog]");
     assert_eq!(returned("def f() -> Dog:\n    return Puppy()\n"), "Dog");
 }
+
+/// Calling an object runs its class's `__call__`; calling a class makes one.
+#[cfg(feature = "python")]
+#[test]
+fn calling_an_object_runs_its_call_method() {
+    let returned = |body: &str| {
+        let fa = py_in(&format!("class Cat: pass\nclass Same:\n    def __call__(self, x):\n        return x\ndef f():\n    {body}\n"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("return Same()(Cat())"), "Cat");
+    assert_eq!(returned("s = Same(); return s(Cat())"), "Cat");
+    assert_eq!(returned("return Same()"), "Same");
+}

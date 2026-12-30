@@ -474,6 +474,10 @@ pub struct NameSpellings {
     /// Which of a callable's parameters a member call's receiver binds.
     #[serde(default)]
     pub receiver: ReceiverParam,
+    /// The method a call of an object runs (php's `__invoke`, python's
+    /// `__call__`); `None` where calling one runs none.
+    #[serde(default)]
+    pub called_object: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// Which parameter a member call's receiver fills. The written arguments
@@ -623,6 +627,7 @@ impl NameSpellings {
         enclosing_class: EnclosingClass::ScopeChain,
         instance_slots: InstanceSlots::Apart,
         receiver: ReceiverParam::Declared,
+        called_object: None,
     };
 
     /// A language with a namespace separator, no sigils, and spellings
@@ -639,6 +644,7 @@ impl NameSpellings {
             enclosing_class: EnclosingClass::ScopeChain,
             instance_slots: InstanceSlots::Apart,
             receiver: ReceiverParam::Declared,
+            called_object: None,
         }
     }
 

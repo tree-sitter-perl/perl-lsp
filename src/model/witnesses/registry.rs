@@ -10605,7 +10605,14 @@ impl ReducerRegistry {
     /// What running the one sub `callable` answers.
     #[allow(clippy::too_many_arguments)]
     fn run_callable(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, callable: &InferredType, mut recv: Option<InferredType>, mut args: super::reducers::PassedArgs, mut arity: ArgCount, demand: super::reducers::Handed) -> Option<InferredType> {
-        let target = Called::looked_up(bag, q.context, bag.called(callable.callable_return_edge()?)?);
+        let Some(runs) = callable.callable_return_edge() else {
+            // An object is called through the method its language names.
+            let method = q.context?.pack.names.called_object.as_deref().filter(|_| callable.is_object())?;
+            let callee = Callee::Method { name: method.to_string(), lookup: Lookup::Receiver, constructs: false };
+            let on = callable.clone();
+            return self.dispatch_on_each(bag, q, state, Point::new(0, 0), &callee, Some(on), args, arity, demand);
+        };
+        let target = Called::looked_up(bag, q.context, bag.called(runs)?);
         let named = match target.attachment() {
             WitnessAttachment::Symbol(sub) => q.context.is_some_and(|ctx| {
                 use crate::model::file_analysis::{SymKind, SymbolFlags};

@@ -55,6 +55,8 @@ pub const PERL_SPELLINGS: NameSpellings = NameSpellings {
     instance_slots: crate::model::file_analysis::InstanceSlots::Apart,
     // A method's receiver is `$_[0]`, whatever the sub names it.
     receiver: crate::model::file_analysis::ReceiverParam::First,
+    // `use overload '&{}'` names the sub, class by class.
+    called_object: None,
 };
 
 /// Perl's language id: the native builder's, and `FileAnalysis::language`'s
@@ -1571,12 +1573,7 @@ mod tests {
             namespace_sep: Some(std::borrow::Cow::Borrowed("\\")),
             sigils: std::borrow::Cow::Borrowed(&['$']),
             class_spelling: ClassSpelling::UseMap,
-            root_package: None,
-            imports: NameSpellings::NONE.imports,
-            class_call: NameSpellings::NONE.class_call,
-            enclosing_class: NameSpellings::NONE.enclosing_class,
-            instance_slots: NameSpellings::NONE.instance_slots,
-            receiver: NameSpellings::NONE.receiver,
+            ..NameSpellings::NONE
         };
         assert_eq!(super::split_qualified("App\\Models\\User", &php), (Some("App\\Models"), "User"));
         assert_eq!(super::name_match_key("App\\Models\\User", &php), "User");

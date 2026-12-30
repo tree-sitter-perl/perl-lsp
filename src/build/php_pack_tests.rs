@@ -8597,6 +8597,28 @@ $it = $again(1, $dog);
     assert_eq!(ws.held("Call.php"), [cat, cat, dog, dog, cat, "callable", dog, cat, dog, cat, dog]);
 }
 
+/// Calling an object runs its `__invoke`, its parent's where it has none.
+#[cfg(feature = "php")]
+#[test]
+fn calling_an_object_runs_its_invoke() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {}
+class Same { public function __invoke($x) { return $x; } }
+class Kid extends Same {}
+class Maker { public function __invoke(): Dog { return new Dog; } }
+class Uses { private Maker $m; public function go() { return ($this->m)(); } }
+$o = new Kid;
+$it = $o(new Cat);
+$it = (new Maker)();
+$it = (new Uses)->go();
+$taken = $o(...);
+$it = $taken(new Dog);
+"#;
+    let ws = Workspace::new(&[("/w/Call.php", SRC)]);
+    assert_eq!(ws.held("Call.php"), ["Cat", "Dog", "Dog", "Dog"]);
+}
+
 /// A declared return is what a call gives; what it leaves out (a list's
 /// contents, a class's type arguments) is read off the body, from another file
 /// too.

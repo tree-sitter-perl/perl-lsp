@@ -117,6 +117,10 @@ left out.
   the variable is the file's own and the file declares a function of that
   name. A named function read as a value (python's `g = mk`) holds no
   callable yet, nor does a C++ lambda (`TODO(callable-values)`).
+- A value that is an object is called through the method its language names
+  (`NameSpellings::called_object`: php's `__invoke`, python's `__call__`),
+  dispatched on the object like any member call. Perl names no one method:
+  `use overload '&{}'` says the sub class by class, which is not read.
 - A call taken as a callable (php's `f(...)`, `$o->m(...)`, `A::m(...)`) is
   the closure `fn(...$args) => f(...$args)`: `@def.anon` on the call's own
   node makes the node's value the closure, the `Invoke` is the arm that

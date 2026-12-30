@@ -41,6 +41,7 @@ pub fn python_pack() -> LangPack {
             },
             class_call: ClassCall::Constructs,
             instance_slots: InstanceSlots::BeforeClass,
+            called_object: Some(std::borrow::Cow::Borrowed("__call__")),
             ..NameSpellings::NONE
         },
         free_names: FreeNameLookup::Global,
