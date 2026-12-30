@@ -1296,7 +1296,9 @@ impl<'a> Builder<'a> {
             },
             SliceSlots::Array(at) => match at.into_iter().next()? {
                 SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
-                // TODO(lookup-by-index)
+                // TODO(lookup-by-index): a slice's index in a variable reads
+                // nothing. Rule: it reads as `$a[$i]` does, a
+                // `LookupBy::Index` lookup.
                 SliceKey::Computed(_) => return None,
             },
         };
@@ -1329,7 +1331,7 @@ impl<'a> Builder<'a> {
                 SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
                 SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
             })),
-            // TODO(lookup-by-index)
+            // TODO(lookup-by-index): the same, in `picked_one`.
             SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
                 SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
                 SliceKey::Computed(key) => computed(self, key, None),
