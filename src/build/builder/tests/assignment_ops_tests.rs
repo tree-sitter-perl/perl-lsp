@@ -254,7 +254,11 @@ sub c { my $x = maybe(1) || return; $x }\n\
     let fa = build_fa(src);
     let ret = |s: &str| fa.sub_return_type_at_arity(s, None);
     let bar = || Some(InferredType::ClassName(ObjectOf::exactly("Bar")));
-    assert!(!ret("a").is_some_and(|t| t.is_undef()), "{:?}", ret("a"));
+    // `a` only ever leaves through `return ()`, which a scalar call reads as
+    // undef; `$x` itself never holds it.
+    assert_eq!(ret("a"), Some(InferredType::Undef));
+    let x = fa.inferred_type_via_bag("$x", tree_sitter::Point::new(4, src.lines().nth(4).unwrap().rfind("$x").unwrap()));
+    assert!(!x.as_ref().is_some_and(|t| t.is_undef()), "{x:?}");
     assert_eq!(ret("b"), bar());
     // `c` also returns from the bare `return`.
     assert_eq!(ret("c"), Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))));

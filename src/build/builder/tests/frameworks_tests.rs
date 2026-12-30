@@ -1578,10 +1578,13 @@ sub import {
     *{"${to}::run"} = \&go;
     *{'Other::X'} = \%X;
     *{"${to}::ASKED"} = \%ASKED if @_;
+    (*{"${to}::one"}, *{"${to}::Two"}) = (\&one, \%two);
+    (*{"${to}::three"}) = @subs{three};
+    local *{"${to}::gone"} = \&gone;
 }
 "#,
     );
-    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run"]);
+    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run", "one", "%Two", "three"]);
     assert_eq!(fa.export_ok, ["%ASKED"]);
 }
 

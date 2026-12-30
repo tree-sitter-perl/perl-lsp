@@ -294,6 +294,17 @@ struct GlobCopy<'a> {
     to: Vec<(String, String)>,
     glob: Node<'a>,
     assign: Node<'a>,
+    /// Under `local`.
+    local: bool,
+}
+
+/// `*f = $h->{f}`: a glob, by its package and name, given a value only a read
+/// can call a sub.
+struct UnreadInstall<'a> {
+    name: (String, String),
+    /// `None` where the source does not say which expression it is.
+    value: Option<Node<'a>>,
+    assign: Node<'a>,
 }
 
 struct Builder<'a> {
@@ -424,6 +435,9 @@ struct Builder<'a> {
     glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
     /// The globs copied from another (`*a = *b`), bound once the walk ends.
     glob_copies: Vec<GlobCopy<'a>>,
+    /// The globs given a value that may be a sub or not (`*f = $h->{f}`). A
+    /// sub declared by that name may be it no longer (`join_alternates`).
+    unread_installs: Vec<UnreadInstall<'a>>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
     /// The subs a glob installs or the file declares again, by package and

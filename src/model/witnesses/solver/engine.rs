@@ -478,13 +478,15 @@ impl Met {
         let mut met = Met::default();
         for (t, reach) in terms {
             let Met { receivers, next, .. } = &mut met;
-            let mut file = |d: lower::Dispatched<'_, _>| match (calls, d) {
-                (true, lower::Dispatched::Object(c)) => making.file_invocants(InferredType::ClassName(c.clone()), receivers),
-                (true, lower::Dispatched::Atom(t)) => making.file_invocants(t.clone(), receivers),
+            let mut file = |d: lower::Dispatched<'_, _>| match d {
+                // A call runs on the class a string names, and `bless` makes
+                // an object of it, whoever reads that object.
+                lower::Dispatched::Object(c) if calls || making.object => making.file_invocants(InferredType::ClassName(c.clone()), receivers),
+                lower::Dispatched::Atom(t) if calls || making.object => making.file_invocants(t.clone(), receivers),
                 // A member is read off the object, never off a string naming its class.
-                (false, _) if making.tag => {}
-                (false, lower::Dispatched::Atom(t)) if t.is_text() => {}
-                (false, d) => receiver_of(d, receivers),
+                _ if making.tag => {}
+                lower::Dispatched::Atom(t) if t.is_text() => {}
+                d => receiver_of(d, receivers),
             };
             lower::held_at(t, &reach.path, &mut |t, left| match t {
                 InferredType::Pending { pass } => next.push((*pass, Reach { path: left.into(), whole: reach.whole }, making)),

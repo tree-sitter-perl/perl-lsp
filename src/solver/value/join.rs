@@ -2523,7 +2523,8 @@ fn union_arms<K: Kinds>(t: &Value<K>) -> &[Value<K>] {
 /// `return;`, `return undef`, or an `undef` branch): the value arms'
 /// [`join_all`], joined with `Undef` when an undef arm exists —
 /// `{Foo, undef} → Optional<Foo>`, `{Foo, Bar, undef} → Optional<Bar|Foo>`.
-/// Only-undef arms stay `None` (no useful value type). See
+/// `Never` is the join's identity here too, so arms that all leave beside an
+/// undef arm are `Undef`, as the solver reads them. See
 /// `docs/adr/optional-types.md`.
 pub fn join_return_arms<K: Kinds>(
     value_types: &[Value<K>],
@@ -2531,10 +2532,6 @@ pub fn join_return_arms<K: Kinds>(
     order: &dyn TypeOrder,
 ) -> Option<Value<K>> {
     let base = join_all(value_types, order)?;
-    // Arms that all leave beside an undef arm: only undef comes back.
-    if base.is_never() && has_undef_arm {
-        return None;
-    }
     Some(if has_undef_arm { join(&base, &Value::Undef, order) } else { base })
 }
 
