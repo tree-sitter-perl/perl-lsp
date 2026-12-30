@@ -47,11 +47,11 @@ show({ name => 1 }, 'x'); first([1]); run(sub { 1 }); ask('Folk');
     assert_eq!(
         broken(src),
         [
-            "5: 'ann': argument 1 is 'ann', but 'show' uses it as a hash reference; this dies at runtime",
-            "6: { a => 1 }: argument 1 is { a: Numeric }, but 'first' uses it as an array reference; this dies at runtime",
-            "7: []: argument 1 is Sequence<>, but 'run' calls it; this dies at runtime",
-            "8: {}: argument 1 is HashRef, but 'ask' calls 'name' on it; this dies at runtime",
-            "8: undef: argument 1 is Undef, but 'ask' calls 'name' on it; this dies at runtime",
+            "5: 'ann': argument 1 is 'ann', and 'show' dies on it, using it as a hash reference",
+            "6: { a => 1 }: argument 1 is { a: Numeric }, and 'first' dies on it, using it as an array reference",
+            "7: []: argument 1 is Sequence<>, and 'run' dies on it, calling it",
+            "8: {}: argument 1 is HashRef, and 'ask' dies on it, calling 'name' on it",
+            "8: undef: argument 1 is Undef, and 'ask' dies on it, calling 'name' on it",
         ]
     );
 }
@@ -100,8 +100,8 @@ pong('ann');
     assert_eq!(
         broken(src),
         [
-            "6: 'ann': argument 1 is 'ann', but 'outer' hands it on to 'middle', which uses it as a hash reference; this dies at runtime",
-            "7: 'ann': argument 1 is 'ann', but 'pong' hands it on to 'ping', which uses it as an array reference; this dies at runtime",
+            "6: 'ann': argument 1 is 'ann', and 'outer' dies on it, handing it on to 'middle', which uses it as a hash reference",
+            "7: 'ann': argument 1 is 'ann', and 'pong' dies on it, handing it on to 'ping', which uses it as an array reference",
         ]
     );
 }
@@ -116,9 +116,9 @@ fn a_sub_of_another_file_is_held_against_and_followed_from_there() {
     assert_eq!(
         broken_in(src, &idx),
         [
-            "2: 'ann': argument 1 is 'ann', but 'show' uses it as a hash reference; this dies at runtime",
-            "3: 'bob': argument 2 is 'bob', but 'wrap' hands it on to 'deep', which uses it as an array reference; this dies at runtime",
-            "4: 'cat': argument 1 is 'cat', but 'Show::show' uses it as a hash reference; this dies at runtime",
+            "2: 'ann': argument 1 is 'ann', and 'show' dies on it, using it as a hash reference",
+            "3: 'bob': argument 2 is 'bob', and 'wrap' dies on it, handing it on to 'deep', which uses it as an array reference",
+            "4: 'cat': argument 1 is 'cat', and 'Show::show' dies on it, using it as a hash reference",
         ]
     );
 }
@@ -143,8 +143,8 @@ sub any { my ($b) = @_; $b->isa('Base') or die; $b->show(9) }
     assert_eq!(
         broken(src),
         [
-            "7: 5: argument 1 is Numeric, but 'show' uses it as a hash reference; this dies at runtime",
-            "8: 6: argument 1 is Numeric, but 'show' uses it as a hash reference; this dies at runtime",
+            "7: 5: argument 1 is Numeric, and 'show' dies on it, using it as a hash reference",
+            "8: 6: argument 1 is Numeric, and 'show' dies on it, using it as a hash reference",
         ]
     );
 }
@@ -166,9 +166,9 @@ sub replaced { my ($self, $h) = @_; $self->SUPER::replaced(5); return 1 }
     assert_eq!(
         broken(src),
         [
-            "4: 1: argument 1 is Numeric, but 'kept' uses it as a hash reference; this dies at runtime",
-            "4: 3: argument 1 is Numeric, but 'hand' hands it on to 'kept', which uses it as a hash reference; this dies at runtime",
-            "8: 5: argument 1 is Numeric, but 'SUPER::replaced' uses it as a hash reference; this dies at runtime",
+            "4: 1: argument 1 is Numeric, and 'kept' dies on it, using it as a hash reference",
+            "4: 3: argument 1 is Numeric, and 'hand' dies on it, handing it on to 'kept', which uses it as a hash reference",
+            "8: 5: argument 1 is Numeric, and 'SUPER::replaced' dies on it, using it as a hash reference",
         ]
     );
 }
@@ -187,21 +187,21 @@ Shop->show(5);
 Shop->hand(6);
 Shop->bare(7);
 "#;
-    assert_eq!(broken_in(src, &moo_installed_index()), ["9: 7: argument 1 is Numeric, but 'bare' uses it as a hash reference; this dies at runtime"]);
+    assert_eq!(broken_in(src, &moo_installed_index()), ["9: 7: argument 1 is Numeric, and 'bare' dies on it, using it as a hash reference"]);
 }
 
 /// A sub is held to its needs under every name a typeglob gives it.
 #[test]
 fn a_sub_called_by_a_globs_name_is_held_against() {
     let src = "use strict;\nsub show { my ($h) = @_; return $h->{name} }\n*display = \\&show;\ndisplay('ann');\n";
-    assert_eq!(broken(src), ["3: 'ann': argument 1 is 'ann', but 'display' uses it as a hash reference; this dies at runtime"]);
+    assert_eq!(broken(src), ["3: 'ann': argument 1 is 'ann', and 'display' dies on it, using it as a hash reference"]);
 }
 
 /// Past a list no argument's place is known.
 #[test]
 fn an_argument_past_a_list_is_not_placed() {
     let src = "use strict;\nmy @more = (1, 2);\nsub show { my ($n, $h) = @_; return $h->{name} }\nshow(@more, 'ann');\nshow(1, 'bob');\n";
-    assert_eq!(broken(src), ["4: 'bob': argument 2 is 'bob', but 'show' uses it as a hash reference; this dies at runtime"]);
+    assert_eq!(broken(src), ["4: 'bob': argument 2 is 'bob', and 'show' dies on it, using it as a hash reference"]);
 }
 
 /// What a file's subs need is solved again once that file says otherwise,
@@ -215,7 +215,7 @@ fn a_saved_change_to_what_a_sub_needs_is_read() {
     save("Far", "package Far;\nsub take { my ($x) = @_; return $x->{a} }\n1;\n");
     save("Near", "package Near;\nsub pass { my ($x) = @_; return Far::take($x) }\n1;\n");
     let src = "use strict;\nuse Near;\nNear::pass([]);\n";
-    assert_eq!(broken_in(src, &idx), ["2: []: argument 1 is Sequence<>, but 'Near::pass' hands it on to 'take', which uses it as a hash reference; this dies at runtime"]);
+    assert_eq!(broken_in(src, &idx), ["2: []: argument 1 is Sequence<>, and 'Near::pass' dies on it, handing it on to 'take', which uses it as a hash reference"]);
     save("Far", "package Far;\nsub take { my ($x) = @_; return $x->[0] }\n1;\n");
     assert_eq!(broken_in(src, &idx), Vec::<String>::new());
 }
@@ -245,10 +245,10 @@ Near::twice({}, Far->new);
     assert_eq!(
         broken(src),
         [
-            "11: []: argument 1 is Sequence<>, but 'made' hands it on to 'get', which uses it as a hash reference; this dies at runtime",
-            "12: {}: argument 1 is HashRef, but 'held' hands it on to 'get', which uses it as an array reference; this dies at runtime",
-            "13: []: argument 2 is Sequence<>, but 'Near::handed' hands it on to 'get', which uses it as a hash reference; this dies at runtime",
-            "15: {}: argument 1 is HashRef, but 'Near::twice' hands it on to 'handed', which uses it as an array reference; this dies at runtime",
+            "11: []: argument 1 is Sequence<>, and 'made' dies on it, handing it on to 'get', which uses it as a hash reference",
+            "12: {}: argument 1 is HashRef, and 'held' dies on it, handing it on to 'get', which uses it as an array reference",
+            "13: []: argument 2 is Sequence<>, and 'Near::handed' dies on it, handing it on to 'get', which uses it as a hash reference",
+            "15: {}: argument 1 is HashRef, and 'Near::twice' dies on it, handing it on to 'handed', which uses it as an array reference",
         ]
     );
 }
@@ -268,7 +268,7 @@ fn a_method_of_another_files_value_is_followed_off_its_rows() {
         }
         broken_in("use strict;\nuse Near;\nNear::show([]);\nNear::show({});\n", &idx)
     };
-    let want = vec!["2: []: argument 1 is Sequence<>, but 'Near::show' hands it on to 'get', which uses it as a hash reference; this dies at runtime".to_string()];
+    let want = vec!["2: []: argument 1 is Sequence<>, and 'Near::show' dies on it, handing it on to 'get', which uses it as a hash reference".to_string()];
     let counted = || crate::util::ghost_stats::counted("needs.receiver_solved", check);
     assert_eq!(counted(), (want.clone(), 1));
     assert_eq!(counted(), (want, 0));
@@ -311,4 +311,32 @@ fn a_chain_of_subs_is_solved_once() {
     src.push_str("f40({});\nf39({});\nf5({});\n");
     let (found, solved) = crate::util::ghost_stats::counted("needs.bodies_solved", || broken(&src));
     assert_eq!((found, solved), (Vec::new(), 41));
+}
+
+/// A slice through an arrow uses the reference as the older spelling does.
+#[test]
+fn a_slice_through_an_arrow_is_a_use() {
+    let src = r#"use strict;
+sub sigil { my ($h) = @_; my ($x) = @{$h}{qw(a b)}; return $x }
+sub arrow { my ($h) = @_; my ($x) = $h->@{qw(a b)}; return $x }
+sub pairs { my ($h) = @_; my %x = $h->%{qw(a b)}; return \%x }
+sub array { my ($h) = @_; my ($x) = $h->@[0, 1]; return $x }
+sub gone { my ($h) = @_; delete $h->@{qw(a b)}; return 1 }
+sub last_one { my ($h) = @_; return $h->$#* }
+sub run { my ($h) = @_; return $h->&* }
+sub asks { my ($h) = @_; return defined $h->&* }
+sigil('z'); arrow('z'); pairs('z'); array('z'); gone('z'); last_one('z'); run([]); asks('z');
+"#;
+    assert_eq!(
+        broken(src),
+        [
+            "9: 'z': argument 1 is 'z', and 'sigil' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'arrow' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'pairs' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'array' dies on it, using it as an array reference",
+            "9: 'z': argument 1 is 'z', and 'gone' dies on it, using it as a hash reference",
+            "9: 'z': argument 1 is 'z', and 'last_one' dies on it, using it as an array reference",
+            "9: []: argument 1 is Sequence<>, and 'run' dies on it, calling it",
+        ]
+    );
 }

@@ -66,18 +66,18 @@ pub(super) fn list_in_pairs(lists: &PairLists, out: &mut Findings) {
 
 pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Findings) {
     for b in &arguments.broken {
-        let uses = match &b.by {
+        let (uses, using) = match &b.by {
             ArgumentUse::Reference(needs) => match needs.rep {
-                RefRep::Hash => "uses it as a hash reference".to_string(),
-                RefRep::Array => "uses it as an array reference".to_string(),
-                RefRep::Code => "calls it".to_string(),
+                RefRep::Hash => ("uses it as a hash reference".to_string(), "using it as a hash reference".to_string()),
+                RefRep::Array => ("uses it as an array reference".to_string(), "using it as an array reference".to_string()),
+                RefRep::Code => ("calls it".to_string(), "calling it".to_string()),
             },
-            ArgumentUse::Method(name) => format!("calls '{name}' on it"),
+            ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
         };
-        let does = match &b.handed_on {
-            Some(to) => format!("hands it on to '{to}', which {uses}"),
-            None => uses,
+        let how = match &b.handed_on {
+            Some(to) => format!("handing it on to '{to}', which {uses}"),
+            None => using,
         };
-        out.at(b.at, format!("argument {} is {}, but '{}' {does}; this dies at runtime", b.nth, arguments.is(b), b.called));
+        out.at(b.at, format!("argument {} is {}, and '{}' dies on it, {how}", b.nth, arguments.is(b), b.called));
     }
 }
