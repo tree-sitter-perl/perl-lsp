@@ -826,6 +826,11 @@ bitflags::bitflags! {
         /// It may hold the name in place of the one that answers for it (a
         /// redefinition some call makes).
         const ALTERNATE = 1 << 36;
+        /// A callable declared without a body (Perl's `sub f;`, an XS sub's
+        /// declaration): a definition of the same name, in any file, is
+        /// where it lands; the declaration answers only when none exists.
+        /// Minted by the walker, never spelled as an attribute.
+        const BODILESS = 1 << 37;
     }
 }
 
@@ -1521,6 +1526,14 @@ impl Symbol {
         }
     }
 
+    /// The prototype a sub's declaration states, without its parentheses.
+    pub fn prototype(&self) -> Option<&str> {
+        match &self.detail {
+            SymbolDetail::Sub { prototype, .. } => prototype.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The name listing views (outline, hover) show the symbol by.
     pub fn listed_name(&self) -> &str {
         self.presentation.label().unwrap_or(&self.name)
@@ -2066,6 +2079,10 @@ pub enum SymbolDetail {
         /// call to the name runs. Read it through `FileAnalysis::body_of`.
         #[serde(default)]
         installs: Option<SymbolId>,
+        /// The prototype the declaration states (`&@` for `sub first(&@)`,
+        /// `$$` for `:prototype($$)`), without its parentheses.
+        #[serde(default)]
+        prototype: Option<Box<str>>,
     },
     Class {
         parent: Option<String>,
@@ -2960,6 +2977,8 @@ pub struct SymRowSeed {
     /// bit 3: exported — the name is in this file's `@EXPORT` / `@EXPORT_OK`
     /// surface (`exports_name`), baked so the unused-exports query selects the
     /// export set straight from the rows, no blob rehydrate.
+    /// bit 4: bodiless — `SymbolFlags::BODILESS`, so the rows-backed
+    /// workspace/symbol prefers a definition as the resident sweep does.
     pub flags: u8,
 }
 
@@ -2968,6 +2987,7 @@ impl SymRowSeed {
     pub const FLAG_HIDDEN_IN_OUTLINE: u8 = 1 << 1;
     pub const FLAG_LEXICAL_SUB: u8 = 1 << 2;
     pub const FLAG_EXPORTED: u8 = 1 << 3;
+    pub const FLAG_BODILESS: u8 = 1 << 4;
 }
 
 /// Inverse of `sym_kind_code` — rehydrating a row's kind for consumers

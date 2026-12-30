@@ -120,12 +120,18 @@ pub(super) enum Spelled {
 }
 
 /// The prototypes the sub declared at `sub_node` states, the text between
-/// the parentheses.
+/// the parentheses. A bare `:prototype` states none.
 pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<(Spelled, &'t str)> {
     let parens = sub_node.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src));
     let parens = parens.map(|text| (Spelled::Parens, text.trim().trim_start_matches('(').trim_end_matches(')')));
     let attributes = sub_node.field(Field::Attributes).into_iter().flat_map(|l| l.elements()).filter(|a| a.field_text(Field::Name, src) == Some("prototype"));
-    parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
+    parens.into_iter().chain(attributes.filter_map(|a| Some((Spelled::Attribute, a.field_text(Field::Value, src)?)))).collect()
+}
+
+/// The prototype in force for the sub declared at `sub_node`: the
+/// attribute's, which Perl lets override the parentheses.
+pub(super) fn stated_prototype<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Option<&'t str> {
+    declared_prototypes(sub_node, src).last().map(|(_, slots)| *slots)
 }
 
 /// The name of the glob at `node`, where the source spells all of it: `*name`,

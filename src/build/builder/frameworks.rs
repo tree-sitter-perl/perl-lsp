@@ -34,6 +34,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
             self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
@@ -530,6 +531,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
@@ -603,6 +605,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
@@ -645,6 +648,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                             },
                         );
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
@@ -710,6 +714,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
@@ -749,6 +754,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     // Same name+span as the getter — hide so the outline

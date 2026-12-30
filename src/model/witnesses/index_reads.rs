@@ -358,6 +358,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("declaring_files", &[package, name]);
         self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
     }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("bodiless_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.bodiless_files(package, name))
+    }
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))

@@ -27,6 +27,8 @@ fn the_last_declaration_of_a_sub_answers_for_its_name() {
         ("package main;\nsub x { 1 }\npackage Other;\nsub x { [] }\npackage main;\nsub x { 'a' }\n", 5, "'a'"),
         // A forward declaration takes nothing over.
         ("sub x { 'a' }\nsub x;\n", 0, "'a'"),
+        ("sub x;\nsub x { 'a' }\n", 1, "'a'"),
+        ("sub x;\n*x = sub { 'a' };\n", 1, "'a'"),
         // What the file installs as it runs comes after every `sub`.
         ("*x = sub { 'a' };\nsub x { 1 }\n", 0, "'a'"),
         ("sub x { 1 }\nsub y { 'a' }\n*x = \\&y;\n", 2, "'a'"),

@@ -433,8 +433,7 @@ impl FileAnalysis {
         // untyped `$x->` call site. Native entries stay — those are
         // always valid candidates regardless of receiver.
         let mut seen = HashSet::<String>::new();
-        self.symbols
-            .every()
+        self.listed_symbols()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             // An anonymous sub (name `(anon)`) has no callable name — never a
             // method candidate. Gate on callability, not the `(anon)` spelling.
@@ -749,7 +748,7 @@ impl FileAnalysis {
         }
 
         // Subs
-        for sym in self.symbols.every() {
+        for sym in self.listed_symbols() {
             if matches!(sym.kind, SymKind::Sub | SymKind::Method)
                 && crate::model::conventions::is_callable_sub_name(&sym.name, self.names())
             {
@@ -996,7 +995,7 @@ impl FileAnalysis {
                     return None;
                 }
 
-                let mut params = self.params_of(sub_sym).into_owned();
+                let mut params = self.signature_params_of(sub_sym).into_owned();
                 // Strip the implicit invocant from the display list: a
                 // `method`'s, a plugin-marked framework invocant (`$c` for
                 // helpers), or a guessed head.
@@ -1395,7 +1394,7 @@ pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<
 
 /// Build a `ResolvedSub::CrossFile` from a SubInfo view, snapshotting owned data.
 fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>) -> ResolvedSub<'static> {
-    let params: Vec<ParamInfo> = sub_info.params().to_vec();
+    let params: Vec<ParamInfo> = sub_info.signature_params().into_owned();
     let param_types: Vec<Option<InferredType>> = params
         .iter()
         .map(|p| sub_info.param_type(p, idx))

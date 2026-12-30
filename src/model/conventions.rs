@@ -844,20 +844,28 @@ pub enum PrototypeSlot {
 
 /// The slots of a prototype, the text between its parentheses.
 pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
-    let mut chars = proto.chars().filter(|c| !c.is_whitespace() && *c != ';');
+    spelled_slots(proto).into_iter().map(|(slot, _)| slot).collect()
+}
+
+/// `prototype_slots`, each with its spelling: `\@$;$` is `\@`, `$`, `$`, and
+/// `\[$@%]` is one slot. The `;` that makes the rest optional is none.
+fn spelled_slots(proto: &str) -> Vec<(PrototypeSlot, &str)> {
     let mut out = Vec::new();
-    while let Some(c) = chars.next() {
-        out.push(match c {
+    let mut chars = proto.char_indices().filter(|(_, c)| !c.is_whitespace() && *c != ';');
+    while let Some((start, c)) = chars.next() {
+        let slot = match c {
             '\\' => {
-                if chars.next() == Some('[') {
-                    chars.by_ref().find(|c| *c == ']');
+                if chars.next().is_some_and(|(_, c)| c == '[') {
+                    chars.by_ref().find(|(_, c)| *c == ']');
                 }
                 PrototypeSlot::Reference
             }
             '+' => PrototypeSlot::ContainerReference,
             '@' | '%' => PrototypeSlot::Rest,
             _ => PrototypeSlot::Value,
-        });
+        };
+        let end = chars.clone().next().map_or(proto.len(), |(next, _)| next);
+        out.push((slot, proto[start..end].trim_end_matches(|c: char| c.is_whitespace() || c == ';')));
     }
     out
 }
@@ -883,6 +891,23 @@ pub fn prototype_is_unary(proto: &str) -> bool {
 /// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
 pub fn prototype_takes_block(proto: &str) -> bool {
     proto.chars().find(|c| !c.is_whitespace() && *c != ';') == Some('&')
+}
+
+/// A prototype's slots as the parameters a call fills, each named as it is
+/// written: a list slot (`@`, `%`) takes every argument left.
+pub fn prototype_params(proto: &str) -> Vec<crate::model::file_analysis::ParamInfo> {
+    use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
+    spelled_slots(proto)
+        .into_iter()
+        .map(|(slot, spelled)| ParamInfo {
+            name: spelled.to_string(),
+            pass: if slot == PrototypeSlot::Rest { ParamPass::RestPositional } else { ParamPass::Positional },
+            default: None,
+            key: None,
+            invocant: Invocant::No,
+            binding_site: None,
+        })
+        .collect()
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special
@@ -1553,6 +1578,15 @@ pub fn is_next_method_token(token: &str) -> bool {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_prototype_names_the_slots_a_call_fills() {
+        let slots = |proto: &str| super::prototype_params(proto).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(slots("&@"), ["&", "@"]);
+        assert_eq!(slots("\\@$;$"), ["\\@", "$", "$"]);
+        assert_eq!(slots("\\[$@%];_"), ["\\[$@%]", "_"]);
+        assert_eq!(slots(" "), [""; 0]);
+    }
 
     #[test]
     fn a_name_through_core_is_the_builtins() {

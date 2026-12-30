@@ -48,6 +48,25 @@ impl FileAnalysis {
         r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
     }
 
+    /// The callable this file defines with a body for `sym`, a bodiless
+    /// declaration (`sub NAME;`), in the same package. `None` when `sym`
+    /// is no declaration or nothing here defines it. The in-file half of
+    /// the declaration rule; `prefer_definitions` is the half across hits.
+    pub fn definition_of_declaration(&self, sym: &Symbol) -> Option<&Symbol> {
+        if !sym.flags.contains(SymbolFlags::BODILESS) {
+            return None;
+        }
+        // A name's callables come with the one that answers for it first, and a
+        // declaration never does where a definition exists.
+        self.symbols.callables_in(&sym.name, sym.package.as_deref()).next().filter(|s| !s.flags.contains(SymbolFlags::BODILESS))
+    }
+
+    /// The symbols a listing (outline, completion, workspace/symbol) shows:
+    /// every symbol except a declaration this file also defines.
+    pub fn listed_symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.symbols.every().filter(|s| self.definition_of_declaration(s).is_none())
+    }
+
     /// The local callable a package-scoped `FunctionCall` targets: the
     /// Sub/Method whose `package` equals `resolved_package`, keyed by the
     /// call's unqualified tail (symbols are stored under the bare name).
@@ -186,4 +205,24 @@ impl FileAnalysis {
         self.symbols.named(key.name).filter(move |s| self.handler_answers(s, key, module_index))
     }
 
+}
+
+/// The declaration rule across a set of hits (`definition_of_declaration`
+/// is the in-file half). A bodiless declaration (`sub NAME;`) is dropped
+/// when another hit defines the same callable with a body, and kept when
+/// nothing does. `hits` pairs each hit with whether it is bodiless;
+/// `callable` names a callable hit by `(package, name)`, `None` for any
+/// other kind.
+pub fn prefer_definitions<T>(hits: &mut Vec<(T, bool)>, callable: impl Fn(&T) -> Option<(Option<&str>, &str)>) {
+    let defined: std::collections::HashSet<(Option<String>, String)> = hits
+        .iter()
+        .filter(|(_, bodiless)| !bodiless)
+        .filter_map(|(h, _)| callable(h).map(|(p, n)| (p.map(str::to_string), n.to_string())))
+        .collect();
+    if defined.is_empty() {
+        return;
+    }
+    hits.retain(|(h, bodiless)| {
+        !bodiless || callable(h).is_none_or(|(p, n)| !defined.contains(&(p.map(str::to_string), n.to_string())))
+    });
 }
