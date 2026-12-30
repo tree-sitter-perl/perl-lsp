@@ -7406,18 +7406,19 @@ impl ReducerRegistry {
             return t;
         }
         let order = class_order(q);
-        // As one write on such a value is (`extend_in_place`): laid one by one
-        // below, each round would hold the last under new unknowns, and none
-        // would be the one before.
-        if t.names_a_pass() {
-            return eng::mint_aux(t, eng::AuxOp::Opened { by });
-        }
-        if let Some(opened) = eng::opened_closed(&t, &by, order) {
-            return opened;
-        }
-        crate::util::ghost_stats::count("opened.one_by_one");
         let mut t = t;
         loop {
+            // As one write on such a value is (`extend_in_place`): laid one by
+            // one below, each round would hold the last under new unknowns, and
+            // none would be the one before. A right side typed below may be the
+            // first to name one, so each round asks.
+            if t.names_a_pass() {
+                return eng::mint_aux(t, eng::AuxOp::Opened { by });
+            }
+            if let Some(opened) = eng::opened_closed(&t, &by, order) {
+                return opened;
+            }
+            crate::util::ghost_stats::count("opened.one_by_one");
             let before = t.clone();
             for (hops, replaces) in by.ways() {
                 // A right side put off is typed where the escape goes through
