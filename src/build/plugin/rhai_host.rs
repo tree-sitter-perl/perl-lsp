@@ -933,6 +933,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("env", include_str!("../../../frameworks/env.rhai")),
     ("by-name", include_str!("../../../frameworks/by-name.rhai")),
     ("log4perl", include_str!("../../../frameworks/log4perl.rhai")),
+    ("log-contextual", include_str!("../../../frameworks/log-contextual.rhai")),
     ("vars", include_str!("../../../frameworks/vars.rhai")),
     ("strict", include_str!("../../../frameworks/strict.rhai")),
     ("namespace-clean", include_str!("../../../frameworks/namespace-clean.rhai")),
