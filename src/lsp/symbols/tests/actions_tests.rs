@@ -1135,6 +1135,11 @@ fn a_parent_list_offers_classes() {
         ("use parent 'Store', -nor|;", &[]),
         ("use parent -|;", &["-norequire"]),
         ("use base '|';", &["Shop::Base", "Shop::Local", "Store"]),
+        // One colon of a `::` typed.
+        ("use parent 'Shop:|';", &["Shop::Base"]),
+        ("use base qw(\n  Store\n  Shop:|\n);", &["Shop::Base", "Shop::Local"]),
+        ("use base Shop:|;", &["Shop::Base", "Shop::Local"]),
+        ("use parent -norequire, Shop:|", &["Shop::Base", "Shop::Local"]),
         // Past the list, any code: Perl's functions, every package of the file.
         ("use parent 'Store'; |", &["Shop::Child", "Shop::Local", "abs"]),
     ] {
@@ -1146,6 +1151,9 @@ fn a_parent_list_offers_classes() {
     }
     for (line, label, want) in [
         ("use parent 'Shop::B|';", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent 'Shop:|';", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent Shop:|;", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent Shop:|\nif (1) { }", "Shop::Base", "use parent 'Shop::Base'\nif (1) { }"),
         ("use parent |;", "Store", "use parent 'Store';"),
         ("use parent -no|;", "-norequire", "use parent -norequire;"),
         ("use base qw(Store Shop::|);", "Shop::Base", "use base qw(Store Shop::Base);"),

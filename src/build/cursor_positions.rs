@@ -148,7 +148,7 @@ pub fn cursor_position(
     ];
     for insert in goes_on.into_iter().flatten() {
         let position = finish(&insert)?.position();
-        if matches!(position, Some(CursorPosition::Version { .. } | CursorPosition::Module { .. })) {
+        if position.is_some() {
             return position;
         }
     }
