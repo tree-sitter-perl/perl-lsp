@@ -530,7 +530,6 @@ fn a_whole_read_says_why() {
         ("model/file_analysis/child_contracts.rs", 1, "a value handed to a parent's method"),
         ("model/file_analysis/class_queries.rs", 2, "a member's declared type, shown or gone into"),
         ("model/file_analysis/completion.rs", 1, "a parameter's type, shown"),
-        ("model/file_analysis/cross_file.rs", 1, "a parameter's type, shown"),
         ("model/file_analysis/enrichment.rs", 2, "a load's config; the arms a message names, once there is one"),
         ("model/file_analysis/hover.rs", 2, "the type, shown"),
         ("model/file_analysis/invocants.rs", 2, "a test-only entry, and an invocant's value, whose member is read on"),
@@ -685,7 +684,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("lsp/symbols/mod.rs", 1, "a re-export"),
         ("model/file_analysis/child_contracts.rs", 5, "(b) key owners, narrowing and the lints they decide: the arms a child hands its parent's code"),
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
-        ("model/file_analysis/completion.rs", 5, "(d) completion by expected type: signature param types and what a parameter takes"),
+        ("model/file_analysis/completion.rs", 6, "(d) completion by expected type: signature param types and what a parameter takes"),
         ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/dispatch.rs", 3, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 4, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
@@ -2738,7 +2737,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("lsp/backend/server.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/mod.rs", 1, "std::path::Path, not a tree"),
         ("lsp/cli/query.rs", 1, "std::path::Path, not a tree"),
-        ("lsp/cursor_context.rs", 13, "the Perl cursor detector (rule #6): one climb per request"),
+        ("lsp/cursor_context.rs", 12, "the Perl cursor detector (rule #6): one climb per request"),
         ("lsp/symbols/signature.rs", 3, "cursor time: one climb per signature-help request"),
     ];
     let drift = allowlist_drift("tree steps (cst::SyntaxForest)", &seen, allow);

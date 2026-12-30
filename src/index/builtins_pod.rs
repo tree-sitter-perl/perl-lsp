@@ -15,6 +15,10 @@
 //! version tag changes.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use crate::model::builtins::{builtin_kind, BuiltinKind};
+use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
 
 /// Parsed entries: builtin name → markdown body (already rendered,
 /// with the per-perl-version footer appended).
@@ -72,6 +76,85 @@ fn render_entries(pod: &str, perl_version_tag: &str) -> HashMap<String, String> 
         body.push_str(&footer);
     }
     entries
+}
+
+/// How perlfunc writes a call of a builtin.
+#[derive(Debug, Default)]
+pub struct BuiltinUsage {
+    /// Each way to call it, in perlfunc's order, less the ones that only
+    /// leave out another's last arguments.
+    pub forms: Vec<BuiltinForm>,
+    /// What it does, in perlfunc's one line.
+    pub summary: &'static str,
+}
+
+/// One way to call a builtin (`splice ARRAY,OFFSET,LENGTH,LIST`).
+#[derive(Debug, Clone)]
+pub struct BuiltinForm {
+    pub params: Vec<ParamInfo>,
+    /// Whether no comma follows the first argument (`print FILEHANDLE LIST`).
+    pub leads: bool,
+}
+
+impl BuiltinForm {
+    /// Off what follows the name on an `=item` line.
+    fn read(written: &str) -> BuiltinForm {
+        let written = written.trim().trim_start_matches('(').trim_end_matches(')').trim();
+        // perlfunc puts a comma between arguments wherever Perl does, so a
+        // space alone is the one place Perl takes none.
+        let (first, rest) = written.split_once(',').map_or((written, None), |(f, r)| (f, Some(r)));
+        let lead = first.trim().split_once(char::is_whitespace);
+        let names = match lead {
+            Some((lead, next)) => vec![lead, next],
+            None => vec![first],
+        };
+        let params = names.into_iter().chain(rest.into_iter().flat_map(|r| r.split(',')));
+        BuiltinForm { params: params.map(str::trim).filter(|n| !n.is_empty()).map(param).collect(), leads: lead.is_some() }
+    }
+
+    /// Whether `self` is `other` with arguments left off the end.
+    fn shortens(&self, other: &BuiltinForm) -> bool {
+        // One argument alone has none after it to take a comma or not.
+        let same_lead = self.leads == other.leads || self.params.len() < 2;
+        let names = |form: &BuiltinForm| form.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        self.params.len() < other.params.len() && same_lead && names(other).starts_with(&names(self))
+    }
+}
+
+fn param(name: &str) -> ParamInfo {
+    // perlfunc's word for every argument left.
+    let pass = if name == "LIST" { ParamPass::RestPositional } else { ParamPass::Positional };
+    ParamInfo { name: name.to_string(), default: None, pass, key: None, invocant: Invocant::No, binding_site: None }
+}
+
+/// How the builtin function `name` is called. Off the bundled perlfunc,
+/// whichever perl runs the project: a form is a line of it, so there is
+/// nothing to keep, and every mode has it.
+pub fn builtin_usage(name: &str) -> Option<&'static BuiltinUsage> {
+    static USAGES: LazyLock<HashMap<&str, BuiltinUsage>> = LazyLock::new(|| read_usages(BUNDLED_POD));
+    USAGES.get(name)
+}
+
+fn read_usages(pod: &'static str) -> HashMap<&'static str, BuiltinUsage> {
+    let mut usages: HashMap<&str, BuiltinUsage> = HashMap::new();
+    let mut last = None;
+    for line in pod.lines() {
+        if let Some(item) = line.strip_prefix("=item ") {
+            let end = item.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(item.len());
+            let (name, written) = item.split_at(end);
+            last = (builtin_kind(name) == Some(BuiltinKind::Function)).then_some(name);
+            if let Some(name) = last {
+                usages.entry(name).or_default().forms.push(BuiltinForm::read(written));
+            }
+        } else if let Some((summary, name)) = line.strip_prefix("=for Pod::Functions ").zip(last) {
+            usages.entry(name).or_default().summary = summary;
+        }
+    }
+    for usage in usages.values_mut() {
+        let all = usage.forms.clone();
+        usage.forms.retain(|f| !all.iter().any(|other| f.shortens(other)));
+    }
+    usages
 }
 
 #[cfg(test)]

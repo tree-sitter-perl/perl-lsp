@@ -198,3 +198,41 @@ fn builtin_pod_functions_are_the_builtin_namespace() {
         "BUILTIN_NAMESPACE_FUNCTIONS is builtin.pod's function list",
     );
 }
+
+/// Each way to call `name`, as `LEAD | FIRST, SECOND, REST...`.
+fn forms(name: &str) -> Vec<String> {
+    let usage = builtin_usage(name).expect("a builtin perlfunc has");
+    let form = |f: &BuiltinForm| {
+        let shown: Vec<String> =
+            f.params.iter().map(|p| format!("{}{}", p.name, if p.pass.is_rest() { "..." } else { "" })).collect();
+        match shown.split_first() {
+            Some((lead, rest)) if f.leads => format!("{lead} | {}", rest.join(", ")),
+            _ => shown.join(", "),
+        }
+    };
+    usage.forms.iter().map(form).collect()
+}
+
+/// A form is one of perlfunc's own lines; one that only leaves the last
+/// arguments of another off says nothing more.
+#[test]
+fn a_builtins_forms_are_perlfuncs_lines() {
+    assert_eq!(forms("substr"), ["EXPR, OFFSET, LENGTH, REPLACEMENT"]);
+    assert_eq!(forms("push"), ["ARRAY, LIST..."]);
+    assert_eq!(forms("chomp"), ["VARIABLE", "LIST..."]);
+    assert_eq!(forms("printf"), ["FILEHANDLE | FORMAT, LIST...", "FORMAT, LIST..."]);
+    assert_eq!(forms("map"), ["BLOCK | LIST...", "EXPR, LIST..."]);
+    assert_eq!(forms("select"), ["FILEHANDLE", "RBITS, WBITS, EBITS, TIMEOUT"]);
+    assert_eq!(forms("time"), [""]);
+    assert_eq!(builtin_usage("substr").unwrap().summary, "get or alter a portion of a string");
+}
+
+/// Every function the language owns can be called some way, and says what
+/// it does.
+#[test]
+fn every_builtin_function_has_a_usage() {
+    let missing: Vec<&str> = crate::model::builtins::builtin_functions()
+        .filter(|n| builtin_usage(n).is_none_or(|u| u.forms.is_empty() || u.summary.is_empty()))
+        .collect();
+    assert_eq!(missing, [""; 0]);
+}

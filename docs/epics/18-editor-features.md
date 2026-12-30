@@ -24,10 +24,10 @@ serve every language once the language states its own spellings.
 | Completing a class name adds its import | no | no | yes | yes | A |
 | Fix: import this class | no | no | yes | yes | A |
 | Import on completing a function | yes | no | yes | yes | A |
-| Signature help for methods, constructors, functions | yes | no | yes | yes | B |
-| … for built-ins | no | no | yes | yes | B |
-| … for calls without parentheses | no | n/a | n/a | Perl only | B |
-| Say when there are too many arguments | no | no | – | yes | B |
+| Signature help for methods, constructors, functions | yes | yes | yes | yes | B |
+| … for built-ins | yes | no | yes | yes | B |
+| … for calls without parentheses | yes | n/a | n/a | Perl only | B |
+| Say when there are too many arguments | yes | yes | – | yes | B |
 | Complete a method to override | no | no | yes | yes | C |
 | Fix: write the methods a role or interface requires | no | no | yes | yes | C |
 | Fix: declare an undeclared variable | no | n/a | n/a | Perl only | C |
@@ -72,8 +72,8 @@ Kept elsewhere, so not repeated here:
 - `find_use_insertion_position`: where a new `use` line goes. Perl only.
 - `IndexCore::available_names`: every module name the dependency map can
   place, for every language with a map.
-- `struct DriverCaps` in `src/build/language_driver.rs`: `signature_help` and
-  `selection_range` are on for Perl alone.
+- `struct DriverCaps` in `src/build/language_driver.rs`: `selection_range` is
+  on for Perl alone.
 - `fn detect_call_slot` in `src/lsp/cursor_slot.rs`: which argument the cursor
   is in.
 - `unfulfilled_role_requires`: the missing methods, already known.
@@ -105,26 +105,12 @@ in the same file gets no edit.
 
 ### Phase B — signature help everywhere
 
-```perl
-substr($text, |)          # nothing today
-shop_total 1, |           # nothing today
-shop_total(1, 2, 3|)      # shop_total takes one: no sign of it
-```
+Done for Perl, PHP and Python: `docs/adr/cursor-slots.md` and
+`docs/adr/cursor-context-completion.md` say how the call around the cursor is
+found. Left:
 
-1. Built-ins, from the table `src/model/builtins.rs` keys and the text
-   `src/index/builtins_pod.rs` holds.
-2. Calls without parentheses.
-3. **Too many arguments.** Say it in the popup itself: no parameter is
-   highlighted and the label says the sub takes one.
-4. PHP and Python: the call slot for each grammar, the active parameter by
-   place, and a named argument picking its parameter by name.
-
-Typing the popup's label runs on the server's main thread today. Moving it off
-is its own fix in 0.11.1, and comes first: (4) brings the label to larger
-files.
-
-**Acceptance:** one gold row per bullet and language, with the active
-parameter asserted; an unclosed call still answers.
+- Built-ins of PHP and Python. They need the stubs `docs/ROADMAP.md` plans.
+- C and C++: the document states no argument labels, so the capability is off.
 
 ### Phase C — write the missing code
 
