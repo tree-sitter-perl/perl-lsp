@@ -2968,7 +2968,7 @@ impl QueryState {
                     // the system closing here, solved with it, or the
                     // group gives up as one.
                     let v = match (v, system) {
-                        (Some(ReducedValue::Type(t)), _) if eng::aux_holding(name).is_empty() && eng::aux_reached(&t).is_empty() => Some(ReducedValue::Type(t)),
+                        (Some(ReducedValue::Type(t)), _) if eng::aux_holding(name).is_empty() && !eng::reaches_unknown(&t) => Some(ReducedValue::Type(t)),
                         (Some(r @ ReducedValue::Type(_)), Some((reg, bag, q))) => {
                             let r = s.solve_frame_system(reg, bag, name, r, q, false, fan_out_name(&key)).unwrap_or_else(|v| v);
                             if eng::is_deferred(name) {
@@ -3510,7 +3510,7 @@ impl QueryState {
             t.without_pass(name).is_some_and(|rest| rest.passes_named().contains(&name)) && eng::holds_frame_open_above(name, t)
         };
         let round = self.waits_with(q);
-        if round.is_none() && !rounds && holding.is_empty() && eng::aux_reached(t).is_empty() && !binds_beside_open(t) {
+        if round.is_none() && !rounds && holding.is_empty() && !eng::reaches_unknown(t) && !binds_beside_open(t) {
             return Err(ReducedValue::Type(t.clone()));
         }
         // A system holding a frame still open above is one of that frame's
@@ -5692,7 +5692,7 @@ impl ReducerRegistry {
             (v, own.into_effect(q))
         };
         let stands = |(v, _): &(std::sync::Arc<ReducedValue>, ChaseTrace)| match &**v {
-            ReducedValue::Type(t) => !t.names_a_pass() && !t.holds_lazy() && super::solver::engine::aux_reached(t).is_empty(),
+            ReducedValue::Type(t) => !t.names_a_pass() && !t.holds_lazy() && !super::solver::engine::reaches_unknown(t),
             ReducedValue::Effects(_) | ReducedValue::None => true,
         };
         let ((v, effect), _) = on_own_lane(stamp, key, walk, stands)?;
@@ -12947,11 +12947,7 @@ impl ReducerRegistry {
         let r = self.answer_residual(bag, reader, state, &t, askers);
         // The row's own unknowns are gone with its answer, those it no
         // longer reaches too (a question answered nothing, a bound name).
-        let held = match &r {
-            Ok(Some(t)) => super::solver::engine::aux_reached(t),
-            _ => Vec::new(),
-        };
-        super::solver::engine::forget_unread(&loaded.iter().copied().filter(|n| !held.contains(n)).collect::<Vec<_>>());
+        super::solver::engine::forget_unread(&loaded, &r.as_ref().ok().and_then(Option::as_ref).map(|t| t.passes_named()).unwrap_or_default());
         match r {
             Ok(Some(t)) => Some(ReducedValue::Type(t)),
             Ok(None) => Some(ReducedValue::None),
@@ -13403,7 +13399,7 @@ impl ReducerRegistry {
             closed.sort_unstable_by_key(|(k, _)| *k);
             state.solved(closed, &Closing::of(q));
         }
-        if !eng::aux_reached(&t).is_empty() {
+        if eng::reaches_unknown(&t) {
             // A system holding a frame open above it is one of that frame's,
             // as a body holding it is: its unknowns stay live, and that
             // frame's system fills and solves them when it closes. A round

@@ -2467,6 +2467,12 @@ pub fn or_else(t: &InferredType, before: &InferredType) -> Option<InferredType> 
     Some(mint_aux(aux.base, AuxOp::Ask(Box::new(AskCall { otherwise: Some(before.clone()), ..*ask }))))
 }
 
+/// Whether `t` reaches an unknown ([`aux_reached`]): one it names, since only
+/// an unknown is looked into for more.
+pub fn reaches_unknown(t: &InferredType) -> bool {
+    t.passes_named().into_iter().any(is_unknown)
+}
+
 /// The aux unknowns `t` reaches, through each aux's base and value, in the
 /// order met.
 pub fn aux_reached(t: &InferredType) -> Vec<u32> {
@@ -2914,7 +2920,16 @@ pub fn asked_with(name: u32) -> Option<Vec<InferredType>> {
 
 /// Whether `t` reaches a question.
 pub fn holds_a_question(t: &InferredType) -> bool {
-    aux_reached(t).iter().any(|k| with_aux(*k, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true))
+    let mut met = false;
+    walk_names(t, &mut |n| match is_unknown(n) {
+        true if with_aux(n, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true) => {
+            met = true;
+            Walk::Stop
+        }
+        true => Walk::Into,
+        false => Walk::Past,
+    });
+    met
 }
 
 /// The most equations a loop is left to its reader with, who solves them
@@ -3740,15 +3755,16 @@ pub fn forget_solved(names: &[u32]) {
     AUX.with(|a| a.borrow_mut().solved.extend(names));
 }
 
-/// The unknowns `names` a stored row brought, once it is answered: those no
-/// frame set aside reads, however far up, are gone. A question the row asked
-/// is kept for the next to ask it (`Entry`), with what its answer names.
-pub fn forget_unread(names: &[u32]) {
+/// The unknowns `names` a stored row brought, once its answer names `answer`: those
+/// neither they nor a frame set aside read, however far up, are gone. A
+/// question the row asked is kept for the next to ask it (`Entry`), with what
+/// its answer names.
+pub fn forget_unread(names: &[u32], answer: &[u32]) {
     let (mut found, mut walked) = (HashMap::default(), 0);
     let gone: Vec<u32> = names.iter().copied().filter(|n| {
         !walk_meets(*n, &mut found, &mut walked, &mut |at, up| {
             holders_of(at, up);
-            is_deferred(at)
+            is_deferred(at) || answer.contains(&at)
         })
     }).collect();
     crate::util::query_budget::charge_work(walked);
@@ -4628,7 +4644,7 @@ mod tests {
 
     /// A stored row's answer is given, and a frame set aside meanwhile reads
     /// part of the row through another unknown: that part stays, and what
-    /// nothing reads is gone.
+    /// nothing reads is gone. So does what its answer reads.
     #[test]
     fn a_name_a_frame_set_aside_reads_outlives_its_row() {
         let _scope = Scope::enter();
@@ -4639,11 +4655,13 @@ mod tests {
         let (read, a) = part(InferredType::ClassName("A".into()));
         let (between, over) = part(a);
         let (unread, _) = part(InferredType::ClassName("B".into()));
-        defer_frame(7, over);
-        forget_unread(&[read, unread]);
+        defer_frame(7, over.clone());
+        forget_unread(&[read, unread], &[]);
         assert_eq!([read, between, unread].map(is_live), [true, true, false]);
         forget_aux(&[7]);
-        forget_unread(&[read, between]);
+        forget_unread(&[read, between], &over.passes_named());
+        assert_eq!([read, between].map(is_live), [true, true]);
+        forget_unread(&[read, between], &[]);
         assert_eq!([read, between].map(is_live), [false, false]);
     }
 
