@@ -532,7 +532,7 @@ impl<'a> Builder<'a> {
             // `new Foo(...)` read as `Foo->new(...)`; a site only the index
             // decides holds the function reading too, once the callee it
             // would call is in the symbol table.
-            Kind::AmbiguousFunctionCallExpression if self.indirect_reading(node).is_some() => {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression if self.indirect_reading(node).is_some() => {
                 match self.indirect_reading(node)? {
                     super::visit_method::IndirectReading::Method(io) => self.indirect_method_payload(node, io),
                     super::visit_method::IndirectReading::Held(io, site) => {
