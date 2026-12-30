@@ -238,7 +238,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         Capture::Flow(FlowCap::Escape) => {
             // Whoever the value is handed to may write any key of it, from
             // here on.
-            out.key_writes.push(crate::model::file_analysis::KeyWrite {
+            out.key_writes.push((e.span(), crate::model::file_analysis::KeyWrite {
                 var_text: (pack.shape_name)(&e.text),
                 key: WriteKey::Unknown,
                 path: Vec::new(),
@@ -247,7 +247,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 rhs: None,
                 replaces: false,
                 written_by: None,
-            });
+            }));
         }
         Capture::Receiver => {
             let expr = expr_on(ad, &mut st.minted, out, e);
@@ -994,7 +994,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         match root {
             PartRoot::Var(row) => {
                 let read = &out.var_reads[row];
-                out.key_writes.push(crate::model::file_analysis::KeyWrite {
+                out.key_writes.push((read.token, crate::model::file_analysis::KeyWrite {
                     var_text: read.name.clone(),
                     key,
                     path,
@@ -1003,7 +1003,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     rhs: value,
                     replaces,
                     written_by: None,
-                });
+                }));
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();

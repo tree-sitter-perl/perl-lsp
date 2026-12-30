@@ -7276,6 +7276,56 @@ fn a_php_swap_swaps() {
     assert_eq!(returned("$x = new B; $y = new C; [$x, $y] = [$y, $x]; return $y;").as_deref(), Some("B"));
 }
 
+/// Most operators and casts say by their name what they give.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_operator_states_its_value() {
+    for (value, shown) in [
+        ("'a' . $n", "string"),
+        ("($n . 'a')", "string"),
+        ("(string) $n", "string"),
+        ("$n * 2", "int|float"),
+        ("-$n", "int|float"),
+        ("(int) $n", "int|float"),
+        ("$n == 2", "bool"),
+        ("$n && $n", "bool"),
+        ("$n instanceof B", "bool"),
+        ("!$n", "bool"),
+        ("(bool) $n", "bool"),
+    ] {
+        assert_eq!(returned(&format!("$x = {value}; return $x;")).as_deref(), Some(shown), "{value}");
+    }
+}
+
+/// A compound write leaves the variable holding what it gives: `??=` what
+/// was there, or the right side where that was nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_compound_write_stores_its_value() {
+    for (body, shown) in [
+        ("$x = new B; $x .= 'b'; return $x;", "string"),
+        ("$x = 'b'; $x -= 1; return $x;", "int|float"),
+        ("$x = null; $x++; return $x;", "int|float"),
+        ("$x = null; $x ??= new B; return $x;", "B"),
+        ("$x = new B; $x ??= new C; return $x;", "B|C"),
+        ("$x = 1; return $x .= 'b';", "string"),
+        ("$x = ['a' => 1]; $x['a'] .= 'b'; return $x['a'];", "string"),
+        ("$x = ['a' => null]; $x['a'] ??= new B; return $x['a'];", "B"),
+        ("$x = []; $x['a'] ??= new B; return $x['a'];", "B"),
+        ("$x = 1; $x += 2; return $x;", "int|float"),
+    ] {
+        assert_eq!(returned(body).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// A choice on the right side of an element's write is the value written,
+/// not code around the write, so the element holds nothing it held before.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_element_written_with_a_choice_is_replaced() {
+    assert_eq!(returned("$x = ['a' => 1]; $x['a'] = $n ? new B : new C; return $x['a'];").as_deref(), Some("B|C"));
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn a_php_copy_or_a_silenced_value_is_its_operand() {

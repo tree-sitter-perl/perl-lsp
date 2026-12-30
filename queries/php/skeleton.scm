@@ -613,6 +613,41 @@
   (match_default_expression return_expression: (_) @expr.choice.arm)])) @expr.choice
 (throw_expression) @expr.throw
 
+; What most operators and casts give, their name says, stated as a literal's
+; kind is, only where the value flows on.
+; TODO(php-array-plus): `+` and `+=` add numbers or merge arrays, and which
+; is the operands' to say; until a value says it, `+` states nothing and `+=`
+; keeps what the variable held. `&`, `|` and `^` work on two strings too.
+([(binary_expression operator: ".") (cast_expression type: (cast_type) @_to)] @expr.lit.string
+ (#any-of? @_to "string" "binary")
+ (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+([(binary_expression operator: ["-" "*" "/" "%" "**" "<<" ">>" "<=>"])
+  (unary_op_expression ["-" "+"])
+  (cast_expression type: (cast_type) @_to)] @expr.lit.number
+ (#any-of? @_to "int" "integer" "float" "double" "real")
+ (#has-parent? @expr.lit.number assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+([(binary_expression operator: ["==" "!=" "<>" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "and" "or" "xor" "instanceof"])
+  (unary_op_expression "!")
+  (cast_expression type: (cast_type) @_to)] @expr.lit.bool
+ (#any-of? @_to "bool" "boolean")
+ (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+; A compound write gives what it stores, and `$x++` a number either way.
+; `??=` gives what the place held, or the right side where that was nothing.
+(augmented_assignment_expression operator: ".=") @expr.lit.string
+(augmented_assignment_expression operator: ["-=" "*=" "/=" "%=" "**=" "<<=" ">>="]) @expr.lit.number
+(update_expression) @expr.lit.number
+(augmented_assignment_expression left: (_) @expr.choice.set operator: "??=") @expr.choice
+(augmented_assignment_expression operator: "??=" right: (_) @expr.choice.floor) @expr.choice
+
 ; ---- writes ----
 ; A variable belongs to its function: the first write declares it, and
 ; every later write and every read in the body is that one variable. It
@@ -624,9 +659,15 @@
 (reference_assignment_expression
   left: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   right: (_) @flow.source) @flow.assign
-; A compound write keeps the kind of value the variable holds.
+; A compound write stores what it gives.
 (augmented_assignment_expression
-  left: (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
+  left: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
+  operator: [".=" "-=" "*=" "/=" "%=" "**=" "<<=" ">>=" "??="]) @flow.source @flow.assign
+(augmented_assignment_expression
+  left: (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled
+  operator: ["+=" "&=" "|=" "^="])
+(update_expression
+  argument: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled) @flow.source @flow.assign
 ; A `list(...)` or `[...]` that is written takes its value apart: each
 ; element takes the slot its place or its key names, one nested in it takes
 ; its slot apart in turn, and all of them are written where the whole is.
@@ -674,16 +715,18 @@
   name: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   value: (_)? @flow.source)
 ; An assignment writes the place its left side denotes, whatever that is
-; (`$x->p = v` writes the property); a compound one writes it too, with a
-; value it does not name.
+; (`$x->p = v` writes the property); a compound one writes it too.
 (assignment_expression left: (_) @flow.place right: (_) @flow.source) @flow.assign
 (reference_assignment_expression left: (_) @flow.place right: (_) @flow.source) @flow.assign
-(augmented_assignment_expression left: (_) @flow.place)
+(augmented_assignment_expression
+  left: (_) @flow.place
+  operator: [".=" "-=" "*=" "/=" "%=" "**=" "<<=" ">>=" "??="]) @flow.source @flow.assign
+(augmented_assignment_expression left: (_) @flow.place operator: ["+=" "&=" "|=" "^="])
 ; `??=` writes only while the place holds nothing: it initialises it.
 (augmented_assignment_expression left: (_) @flow.init operator: "??=")
 ; An increment writes the place it reads, and an unset takes an element out
 ; of its container.
-(update_expression argument: (_) @flow.place)
+(update_expression argument: (_) @flow.place) @flow.source @flow.assign
 (unset_statement (subscript_expression) @flow.place @flow.remove)
 (unset_statement [(variable_name) (dynamic_variable_name) (member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression)] @flow.place)
 
@@ -815,7 +858,7 @@
      right: (_) @narrow.value) @narrow.truthy)
  (#not-eq? @narrow.var "this"))
 ; A condition built of atoms decides them through its connectives.
-(unary_op_expression operator: "!") @narrow.not
+(unary_op_expression "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and
 (binary_expression operator: ["||" "or"]) @narrow.or
 (parenthesized_expression) @narrow.group

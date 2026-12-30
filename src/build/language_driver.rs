@@ -1336,7 +1336,8 @@ fn remap_spans(
             *key = rspan(*key);
         }
     }
-    for w in key_writes.iter_mut() {
+    for (token, w) in key_writes.iter_mut() {
+        *token = rspan(*token);
         w.span = rspan(w.span);
         let mut remap = |att: &mut crate::model::witnesses::WitnessAttachment| {
             if let crate::model::witnesses::WitnessAttachment::Expr(s) = att {

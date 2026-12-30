@@ -3388,3 +3388,12 @@ fn a_python_value_is_taken_apart_into_places() {
     assert_eq!(returns("u").as_deref(), Some("C"));
     assert!(fa.symbols().every().any(|s| s.name == "y" && s.package.as_deref() == Some("P")), "`self.y` is declared on P");
 }
+
+/// The arm an element's write ends with is part of the value written, so
+/// the element holds nothing it held before.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_element_written_with_a_choice_is_replaced() {
+    let fa = py_in("class B: pass\nclass C: pass\ndef t(n):\n    x = {'a': 1}\n    x['a'] = B() if n else C()\n    return x['a']\n", None);
+    assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some("B|C"));
+}

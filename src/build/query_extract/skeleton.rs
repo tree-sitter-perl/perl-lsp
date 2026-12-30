@@ -277,8 +277,10 @@ pub struct SkeletonAnalysis {
     pub var_reads: Vec<VarRead>,
     /// Writes to a part of a variable (a subscript write, an append, an
     /// escape), by the variable's name and the scope it is read in: each a
-    /// delta on the place the variable is, once bindings are known.
-    pub key_writes: Vec<crate::model::file_analysis::KeyWrite>,
+    /// delta on the place the variable is, once bindings are known. Each
+    /// with the token that names the variable: the write lands past the value
+    /// it stores, and what the value holds is not around the write.
+    pub key_writes: Vec<(Span, crate::model::file_analysis::KeyWrite)>,
     /// Writes of a variable a def the write can see already declares (a
     /// `@def.assigned` that is not its name's first): (name, scope, name
     /// token span). Each resolves like a read and is minted as a write.
@@ -2242,7 +2244,7 @@ impl SkeletonAnalysis {
         fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &self.control, &untraced);
         // A write to a part of a variable is a delta on the place it binds,
         // and a construct holding it joins the variable past it.
-        let key_writes = std::mem::take(&mut self.key_writes);
+        let (tokens, key_writes): (Vec<Span>, Vec<_>) = std::mem::take(&mut self.key_writes).into_iter().unzip();
         let bindings: Vec<_> = key_writes.iter().map(|w| fa.variable_binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(
             &mut fa.witnesses,
@@ -2255,8 +2257,9 @@ impl SkeletonAnalysis {
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes
             .iter()
-            .filter(|w| !w.escapes())
-            .map(|w| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token: w.span })
+            .zip(tokens)
+            .filter(|(w, _)| !w.escapes())
+            .map(|(w, token)| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token })
             .collect();
         let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds), disturbances.as_ref(), &untraced);
         let handed_on = crate::model::file_analysis::handed_on(key_writes.iter().zip(bindings.iter().map(|(b, _)| b)));
