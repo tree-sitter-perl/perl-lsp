@@ -775,6 +775,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // proves the query path before it subsumes the manual minting.
     bphase!("alias_groups", b.close_alias_groups());
     bphase!("flow_query", b.mint_flow_edges_via_query());
+    b.mint_topic_reads();
 
     // Narrowing cutoffs: now that the FlowEdges exist, truncate each recognized
     // narrowed region at the first edge that rebinds its subject (the

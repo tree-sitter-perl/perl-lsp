@@ -470,6 +470,7 @@ impl FileAnalysis {
 
             member_spaces: crate::model::conventions::member_spaces_for(&self.language),
 
+            variable_holds: crate::model::conventions::conventions_of(&self.language).variable_holds,
             iteration: &crate::model::conventions::conventions_of(&self.language).iteration,
         }
     }

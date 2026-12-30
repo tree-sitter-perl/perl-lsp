@@ -77,7 +77,10 @@ pub struct LanguageConventions {
     special_variable: fn(&str) -> bool,
     /// The variables the runtime defines, sigil-led, as source spells them:
     /// what a bare sigil completes to besides the file's own.
-    runtime_variables: &'static [(&'static str, crate::model::builtins::VariableHome)],
+    runtime_variables: crate::model::builtins::RuntimeVariables,
+    /// What the runtime keeps in a variable of its own, by its sigil-led
+    /// name.
+    pub variable_holds: fn(&str) -> Option<crate::model::builtins::Holds>,
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
@@ -273,6 +276,7 @@ impl LanguageConventions {
             lattice,
             special_variable: no_special_variable,
             runtime_variables: &[],
+            variable_holds: |_| None,
             runtime_functions: no_runtime_functions,
             runs_over_a_sub: |_| false,
             type_display,
@@ -294,7 +298,7 @@ impl LanguageConventions {
     }
 
     /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
-    pub fn runtime_variables(&self) -> &'static [(&'static str, crate::model::builtins::VariableHome)] {
+    pub fn runtime_variables(&self) -> crate::model::builtins::RuntimeVariables {
         self.runtime_variables
     }
 
@@ -410,6 +414,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::BoolIntoNumeric]),
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
+    variable_holds: crate::model::builtins::variable_holds,
     runtime_functions: perl_runtime_functions,
     runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
     type_display: engine_type_words,
@@ -461,6 +466,7 @@ static UNREGISTERED: LanguageConventions =
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
         runtime_variables: &[],
+        variable_holds: |_| None,
         runtime_functions: no_runtime_functions,
         runs_over_a_sub: |_| false,
         type_display: engine_type_words,
@@ -705,6 +711,50 @@ pub const TOPIC_VARIABLE: &str = "$_";
 
 /// What a `sort` block binds to the two elements it compares.
 pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
+
+/// Whether the pattern `text` writes a group that captures: a `(` that is
+/// not escaped, not in a character class or a comment, and opens neither an
+/// extended group (`(?:`, `(?=`) nor a verb (`(*SKIP)`), or a named one
+/// (`(?<year>`, `(?'year'`, `(?P<year>`).
+pub fn pattern_captures(text: &str) -> bool {
+    let mut rest = text;
+    let mut in_class = false;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        rest = match c {
+            '\\' => after.chars().next().map_or("", |e| &after[e.len_utf8()..]),
+            // A `]` that opens a class is one of its characters.
+            '[' if !in_class => {
+                in_class = true;
+                let body = after.strip_prefix('^').unwrap_or(after);
+                body.strip_prefix(']').unwrap_or(body)
+            }
+            // `[[:alpha:]]`: the inner brackets are the class's own.
+            '[' if after.starts_with(':') => after.split_once(":]").map_or(after, |(_, r)| r),
+            ']' => {
+                in_class = false;
+                after
+            }
+            '(' if !in_class => match after.strip_prefix('?') {
+                Some(ext) => {
+                    let named = ext.strip_prefix('P').unwrap_or(ext);
+                    let named = named.strip_prefix('<').is_some_and(|n| !n.starts_with(['=', '!'])) || ext.starts_with('\'');
+                    if named {
+                        return true;
+                    }
+                    match ext.strip_prefix('#') {
+                        Some(comment) => comment.split_once(')').map_or("", |(_, r)| r),
+                        None => ext,
+                    }
+                }
+                None if after.starts_with('*') => after,
+                None => return true,
+            },
+            _ => after,
+        };
+    }
+    false
+}
 
 /// A variable Perl itself defines (perlvar): punctuation (`$_`, `$@`, `@_`),
 /// digit (`$0`, `$1`), caret (`${^W}`) and the identifiers Perl forces into

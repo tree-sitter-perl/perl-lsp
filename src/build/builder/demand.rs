@@ -560,7 +560,13 @@ impl<'a> Builder<'a> {
                 .filter(|n| self.runs_perls_own(n, expr))
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
                 .unwrap_or(ScalarReads::Value),
-            _ => ScalarReads::Value,
+            // A match read as one value is whether it matched.
+            _ if matches!(crate::cst::pattern_op(expr, self.source), Some(crate::cst::PatternOp::Match { .. })) => {
+                ScalarReads::Gives(crate::model::witnesses::OneValueKind::Bool)
+            }
+            _ => crate::cst::builtin_written_as_operator(expr)
+                .and_then(crate::model::builtins::builtin_scalar_reads)
+                .unwrap_or(ScalarReads::Value),
         }
     }
 

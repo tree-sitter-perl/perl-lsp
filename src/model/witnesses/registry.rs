@@ -6368,7 +6368,7 @@ impl ReducerRegistry {
             return self.settled(bag, q, pos, state, v);
         }
         match self.stated_value(bag, q, pos, state) {
-            ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q)) => {
+            ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q), q.context.map_or(|_| None, |c| c.variable_holds)) => {
                 ReducedValue::Type(super::read_from_store(t, class_order(q)))
             }
             // A body that may have run before the read (a closure, a call
@@ -11853,7 +11853,9 @@ fn bound_since<'b>(
     last_write: impl Fn() -> Option<Point>,
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
-    bounds.peek()?;
+    if bounds.peek().is_none() {
+        return super::stated::runtime_bound(q);
+    }
     let point = q.point();
     let mut retired: Option<Option<Point>> = None;
     let mut best: Option<(&Witness, &BoundType, Evidence, Extent)> = None;
@@ -12940,6 +12942,7 @@ impl ReducerRegistry {
             lattice: ctx.lattice,
             member_spaces: ctx.member_spaces,
             iteration: ctx.iteration,
+            variable_holds: ctx.variable_holds,
         };
         let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare)).with_values_handed(receiver, args);
         let answer = self.read_row(bag, &reader, state, row);

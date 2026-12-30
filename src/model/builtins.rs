@@ -40,13 +40,16 @@ pub enum BuiltinKind {
 use BuiltinKind as K;
 
 // Column shorthands for the table below.
-const N: Option<OneValueKind> = Some(OneValueKind::Numeric);
-const S: Option<OneValueKind> = Some(OneValueKind::String);
-const B: Option<OneValueKind> = Some(OneValueKind::Bool);
+const N: Option<HeldKind> = Some(HeldKind::One(OneValueKind::Numeric));
+const S: Option<HeldKind> = Some(HeldKind::One(OneValueKind::String));
+const B: Option<HeldKind> = Some(HeldKind::One(OneValueKind::Bool));
 // perlfunc's "returns undef if …": the value may be undef on every input.
-const MN: Option<OneValueKind> = Some(OneValueKind::NumericOrUndef);
-const MS: Option<OneValueKind> = Some(OneValueKind::StringOrUndef);
-const X: Option<OneValueKind> = None;
+const MN: Option<HeldKind> = Some(HeldKind::One(OneValueKind::NumericOrUndef));
+const MS: Option<HeldKind> = Some(HeldKind::One(OneValueKind::StringOrUndef));
+// A list of strings (`split`, the lines `readline` reads); what one value of
+// it is stands in the last column.
+const LS: Option<HeldKind> = Some(HeldKind::ListOf(OneValueKind::String));
+const X: Option<HeldKind> = None;
 // What passing a value as the first argument reveals about it.
 const NU: Option<ScalarUse> = Some(ScalarUse::Numeric);
 const SU: Option<ScalarUse> = Some(ScalarUse::String);
@@ -96,12 +99,18 @@ pub enum Handles {
     /// Runs the text it is handed as code, in the lexical scope the call is
     /// written in (`eval $code`, `evalbytes $code`).
     RunsText,
+    /// Cuts text by the pattern it is handed first: what a group in the
+    /// pattern matched stands among the parts, undef where the group took no
+    /// part (`split /(,)|;/, $s`).
+    CutsBy,
     /// Reports the demand its callable was asked under (`wantarray`).
     ReportsDemand,
     /// Assigns the scalars it is handed at these argument positions
-    /// (`read($fh, $buf, …)` fills `$buf`, `open(my $fh, …)` makes `$fh`);
-    /// empty: every one it is handed (`chomp($a, $b)`).
+    /// (`open(my $fh, …)` makes `$fh`); empty: every one it is handed.
     Assigns(&'static [u8]),
+    /// As `Assigns`, and what it leaves there is a string: `read($fh, $buf,
+    /// …)` fills `$buf`, `chomp($a, $b)` cuts each.
+    Fills(&'static [u8]),
 }
 
 /// What an asking builtin says of its operand.
@@ -118,7 +127,7 @@ pub enum Asked {
 /// come from perlfunc.pod (see the module doc's tripwire). Type columns
 /// carry only stable scalar contracts.
 #[rustfmt::skip]
-static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
+static BUILTINS: &[(&str, BuiltinKind, Option<HeldKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
     // The file tests (perlfunc `-X`): each asks the file system about the name
     // or handle it is handed, and writes neither.
     ("-A", K::Keyword, X, XU, XE, XH, XS),
@@ -167,8 +176,8 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("catch", K::Keyword, X, XU, XE, XH, XS),
     ("chdir", K::Function, B, XU, XE, XH, XS),
     ("chmod", K::Function, N, XU, XE, XH, XS),
-    ("chomp", K::Function, N, SU, XE, Some(Handles::Assigns(&[])), XS),
-    ("chop", K::Function, X, SU, XE, Some(Handles::Assigns(&[])), XS),
+    ("chomp", K::Function, N, SU, XE, Some(Handles::Fills(&[])), XS),
+    ("chop", K::Function, X, SU, XE, Some(Handles::Fills(&[])), XS),
     ("chown", K::Function, N, XU, XE, XH, XS),
     ("chr", K::Function, S, NU, XE, XH, XS),
     ("chroot", K::Function, B, XU, XE, XH, XS),
@@ -245,7 +254,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("getsockname", K::Function, MS, XU, XE, XH, XS),
     ("getsockopt", K::Function, X, XU, XE, XH, XS),
     ("given", K::Keyword, X, XU, XE, XH, XS),
-    ("glob", K::Function, X, XU, XE, XH, GMS),
+    ("glob", K::Function, LS, XU, XE, XH, GMS),
     ("gmtime", K::Function, X, XU, XE, XH, GS),
     ("goto", K::Keyword, X, XU, XE, XH, XS),
     ("grep", K::Function, X, XU, XE, XH, CT),
@@ -279,7 +288,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("mkdir", K::Function, B, XU, XE, XH, XS),
     ("msgctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("msgget", K::Function, X, XU, XE, XH, XS),
-    ("msgrcv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("msgrcv", K::Function, X, XU, XE, Some(Handles::Fills(&[1])), XS),
     ("msgsnd", K::Function, X, XU, XE, XH, XS),
     ("my", K::Keyword, X, XU, XE, XH, XS),
     ("ne", K::Keyword, X, XU, XE, XH, XS),
@@ -303,12 +312,12 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("push", K::Function, N, XU, XE, Some(Handles::Edits(WriteKey::Append)), XS),
     ("quotemeta", K::Function, S, SU, XE, XH, XS),
     ("rand", K::Function, N, XU, XE, XH, XS),
-    ("read", K::Function, MN, XU, XE, Some(Handles::Assigns(&[1])), XS),
-    ("readdir", K::Function, X, XU, XE, XH, GMS),
-    ("readline", K::Function, MS, XU, XE, XH, GMS),
+    ("read", K::Function, MN, XU, XE, Some(Handles::Fills(&[1])), XS),
+    ("readdir", K::Function, LS, XU, XE, XH, GMS),
+    ("readline", K::Function, LS, XU, XE, XH, GMS),
     ("readlink", K::Function, MS, XU, XE, XH, XS),
-    ("readpipe", K::Function, X, XU, XE, XH, GMS),
-    ("recv", K::Function, MS, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("readpipe", K::Function, LS, XU, XE, XH, GMS),
+    ("recv", K::Function, MS, XU, XE, Some(Handles::Fills(&[1])), XS),
     ("redo", K::Keyword, X, XU, XE, XH, XS),
     ("ref", K::Function, S, XU, XE, XH, XS),
     ("rename", K::Function, B, XU, XE, XH, XS),
@@ -341,7 +350,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("shift", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Shift)), XS),
     ("shmctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
     ("shmget", K::Function, X, XU, XE, XH, XS),
-    ("shmread", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("shmread", K::Function, X, XU, XE, Some(Handles::Fills(&[2])), XS),
     ("shmwrite", K::Function, X, XU, XE, XH, XS),
     ("shutdown", K::Function, X, XU, XE, XH, XS),
     ("sin", K::Function, X, NU, XE, XH, XS),
@@ -350,7 +359,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("sort", K::Function, X, XU, XE, XH, UK),
     ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), UK),
-    ("split", K::Function, X, XU, XE, XH, CT),
+    ("split", K::Function, LS, XU, XE, Some(Handles::CutsBy), CT),
     ("sprintf", K::Function, S, XU, XE, XH, XS),
     ("sqrt", K::Function, N, NU, XE, XH, XS),
     ("srand", K::Function, X, XU, XE, XH, XS),
@@ -362,7 +371,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("symlink", K::Function, B, XU, XE, XH, XS),
     ("syscall", K::Function, X, XU, XE, XH, XS),
     ("sysopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
-    ("sysread", K::Function, MN, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("sysread", K::Function, MN, XU, XE, Some(Handles::Fills(&[1])), XS),
     ("sysseek", K::Function, X, XU, XE, XH, XS),
     ("system", K::Function, N, XU, XE, XH, XS),
     ("syswrite", K::Function, MN, XU, XE, XH, XS),
@@ -401,7 +410,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, 
     ("y", K::Keyword, X, XU, XE, XH, XS),
 ];
 
-type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
+type Row = (&'static str, BuiltinKind, Option<HeldKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
 
 /// The row of the builtin `name` calls, written bare or through the
 /// namespace Perl keeps its own in (`push`, `CORE::push`): every question
@@ -443,31 +452,98 @@ pub enum VariableHome {
 
 use VariableHome::{Main as M, Package as P};
 
+/// What the runtime keeps in a variable of its own, where that is one kind
+/// of value: the type a read has when nothing in sight wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Holds {
+    pub kind: HeldKind,
+    /// A value written there becomes the kind (`$ENV{A} = $object` stores the
+    /// object's string). Where it does not (`local @ARGV = ($object)`), what
+    /// the source wrote is what it reads.
+    pub converts: bool,
+}
+
+/// The value of a [`Holds`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldKind {
+    One(OneValueKind),
+    ListOf(OneValueKind),
+    MapOf(OneValueKind),
+}
+
+impl HeldKind {
+    pub fn every() -> impl Iterator<Item = HeldKind> {
+        use OneValueKind::*;
+        [Numeric, String, Bool, NumericOrUndef, StringOrUndef]
+            .into_iter()
+            .flat_map(|one| [HeldKind::One(one), HeldKind::ListOf(one), HeldKind::MapOf(one)])
+    }
+}
+
+const fn converted(kind: HeldKind) -> Option<Holds> {
+    Some(Holds { kind, converts: true })
+}
+
+const fn as_written(kind: HeldKind) -> Option<Holds> {
+    Some(Holds { kind, converts: false })
+}
+
+// The variable table's shorthands: text, text a match may leave undef, and
+// numbers, alone or in a list (`S`) or map (`M`). A `W` one keeps a value of
+// any kind written to it.
+const TX: Option<Holds> = converted(HeldKind::One(OneValueKind::String));
+const MT: Option<Holds> = converted(HeldKind::One(OneValueKind::StringOrUndef));
+const TM: Option<Holds> = converted(HeldKind::MapOf(OneValueKind::String));
+const MTS: Option<Holds> = converted(HeldKind::ListOf(OneValueKind::StringOrUndef));
+const NM: Option<Holds> = converted(HeldKind::One(OneValueKind::Numeric));
+const MNS: Option<Holds> = converted(HeldKind::ListOf(OneValueKind::NumericOrUndef));
+const TW: Option<Holds> = as_written(HeldKind::One(OneValueKind::String));
+const MTW: Option<Holds> = as_written(HeldKind::One(OneValueKind::StringOrUndef));
+const TSW: Option<Holds> = as_written(HeldKind::ListOf(OneValueKind::String));
+const NW: Option<Holds> = as_written(HeldKind::One(OneValueKind::Numeric));
+const XV: Option<Holds> = None;
+
+/// What the runtime keeps in the variable `name` (sigil-led). Every number
+/// past the table's `$9` names a capture too.
+pub fn variable_holds(name: &str) -> Option<Holds> {
+    static ROWS: std::sync::LazyLock<std::collections::HashMap<&str, Holds>> =
+        std::sync::LazyLock::new(|| PERL_VARIABLES.iter().filter_map(|(n, _, h)| Some((*n, (*h)?))).collect());
+    let digits = name.strip_prefix('$').filter(|d| !d.starts_with('0') && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    ROWS.get(name).copied().or(if digits.is_some() { MT } else { None })
+}
+
+/// The rows of a language's own variables: name, home, what it holds.
+pub type RuntimeVariables = &'static [(&'static str, VariableHome, Option<Holds>)];
+
 /// The variables `perlvar` documents, sigil-led and spelled as source
 /// writes them: a one-letter caret name bare (`$^W`), a longer one braced
-/// (`${^MATCH}`), with where each lives. English.pm's aliases (`$ERRNO`)
+/// (`${^MATCH}`), with where each lives and what
+/// it holds (`None`: any value, or one the program sets). English.pm's aliases (`$ERRNO`)
 /// are not rows: they exist only after `use English`. Of the captures,
 /// `$1` to `$9`; perlvar's deprecated and removed variables are left out.
 ///
 /// Anti-drift tripwire: `builtins_pod_tests.rs` checks the rows against
 /// the vendored `perlvar.pod`, and each row's home against
 /// `is_forced_into_main`.
-pub const PERL_VARIABLES: &[(&str, VariableHome)] = &[
-    ("$_", M), ("@_", M), ("$0", M), ("$1", M), ("$2", M), ("$3", M), ("$4", M), ("$5", M), ("$6", M),
-    ("$7", M), ("$8", M), ("$9", M), ("$&", M), ("$`", M), ("$'", M), ("$+", M), ("$^N", M), ("@+", M),
-    ("@-", M), ("%+", M), ("%-", M), ("$.", M), ("$/", M), ("$|", M), ("$,", M), ("$\\", M), ("$\"", M),
-    ("$;", M), ("$!", M), ("%!", M), ("$^E", M), ("$@", M), ("$$", M), ("$<", M), ("$>", M), ("$(", M),
-    ("$)", M), ("$]", M), ("$^V", M), ("$^O", M), ("$^T", M), ("$^X", M), ("$^W", M), ("$^H", M),
-    ("%^H", M), ("$^C", M), ("$^D", M), ("$^F", M), ("$^I", M), ("$^L", M), ("$^M", M), ("$^P", M),
-    ("$^R", M), ("$^S", M), ("$^A", M), ("$%", M), ("$=", M), ("$-", M), ("$~", M), ("$^", M), ("$:", M),
-    ("$?", M), ("$a", P), ("$b", P), ("$ARGV", M), ("@ARGV", M), ("%ENV", M), ("@INC", M), ("%INC", M),
-    ("$INC", M), ("%SIG", M), ("@F", P), ("@ISA", P), ("${^CHILD_ERROR_NATIVE}", M),
-    ("${^GLOBAL_PHASE}", M), ("${^LAST_FH}", M), ("${^LAST_SUCCESSFUL_PATTERN}", M), ("${^MATCH}", M),
-    ("${^PREMATCH}", M), ("${^POSTMATCH}", M), ("${^MAX_NESTED_EVAL_BEGIN_BLOCKS}", M), ("${^OPEN}", M),
-    ("${^RE_COMPILE_RECURSION_LIMIT}", M), ("${^RE_DEBUG_FLAGS}", M), ("${^RE_TRIE_MAXBUF}", M),
-    ("${^SAFE_LOCALES}", M), ("${^TAINT}", M), ("${^UNICODE}", M), ("${^UTF8CACHE}", M),
-    ("${^UTF8LOCALE}", M), ("${^WARNING_BITS}", M), ("@{^CAPTURE}", M), ("%{^CAPTURE}", M),
-    ("%{^CAPTURE_ALL}", M), ("%{^HOOK}", M),
+pub const PERL_VARIABLES: RuntimeVariables = &[
+    ("$_", M, XV), ("@_", M, XV), ("$0", M, TX), ("$1", M, MT), ("$2", M, MT), ("$3", M, MT), ("$4", M, MT),
+    ("$5", M, MT), ("$6", M, MT), ("$7", M, MT), ("$8", M, MT), ("$9", M, MT), ("$&", M, MT), ("$`", M, MT),
+    ("$'", M, MT), ("$+", M, MT), ("$^N", M, MT), ("@+", M, MNS), ("@-", M, MNS), ("%+", M, TM), ("%-", M, XV),
+    ("$.", M, XV), ("$/", M, XV), ("$|", M, XV), ("$,", M, XV), ("$\\", M, XV), ("$\"", M, XV), ("$;", M, XV),
+    ("$!", M, XV), ("%!", M, XV), ("$^E", M, XV), ("$@", M, XV), ("$$", M, NW), ("$<", M, NM), ("$>", M, NM),
+    ("$(", M, XV), ("$)", M, XV), ("$]", M, NM), ("$^V", M, XV), ("$^O", M, TX), ("$^T", M, NM),
+    ("$^X", M, TW), ("$^W", M, XV), ("$^H", M, XV), ("%^H", M, XV), ("$^C", M, XV), ("$^D", M, XV),
+    ("$^F", M, XV), ("$^I", M, XV), ("$^L", M, XV), ("$^M", M, XV), ("$^P", M, XV), ("$^R", M, XV),
+    ("$^S", M, XV), ("$^A", M, XV), ("$%", M, XV), ("$=", M, XV), ("$-", M, XV), ("$~", M, XV), ("$^", M, XV),
+    ("$:", M, XV), ("$?", M, NM), ("$a", P, XV), ("$b", P, XV), ("$ARGV", M, MTW), ("@ARGV", M, TSW),
+    ("%ENV", M, TM), ("@INC", M, XV), ("%INC", M, XV), ("$INC", M, XV), ("%SIG", M, XV), ("@F", P, XV),
+    ("@ISA", P, XV), ("${^CHILD_ERROR_NATIVE}", M, NM), ("${^GLOBAL_PHASE}", M, TX), ("${^LAST_FH}", M, XV),
+    ("${^LAST_SUCCESSFUL_PATTERN}", M, XV), ("${^MATCH}", M, MT), ("${^PREMATCH}", M, MT),
+    ("${^POSTMATCH}", M, MT), ("${^MAX_NESTED_EVAL_BEGIN_BLOCKS}", M, XV), ("${^OPEN}", M, XV),
+    ("${^RE_COMPILE_RECURSION_LIMIT}", M, XV), ("${^RE_DEBUG_FLAGS}", M, XV), ("${^RE_TRIE_MAXBUF}", M, XV),
+    ("${^SAFE_LOCALES}", M, XV), ("${^TAINT}", M, XV), ("${^UNICODE}", M, XV), ("${^UTF8CACHE}", M, XV),
+    ("${^UTF8LOCALE}", M, XV), ("${^WARNING_BITS}", M, XV), ("@{^CAPTURE}", M, MTS), ("%{^CAPTURE}", M, TM),
+    ("%{^CAPTURE_ALL}", M, XV), ("%{^HOOK}", M, XV),
 ];
 
 /// The identifiers besides `_` that Perl forces into `main` under any
@@ -547,10 +623,11 @@ pub fn gives_operand_as_one_value(name: &str) -> bool {
 
 /// Whether a builtin hands on the values of the container it is handed
 /// (`values %h`, `shift @q`, `map … @l`): not where it reads the container
-/// as one value (`scalar @a`), lists only its keys (`keys %h`) or answers a
-/// question about it (`defined $x`).
+/// as one value (`scalar @a`), lists only its keys (`keys %h`), answers a
+/// question about it (`defined $x`) or edits each value where it stands
+/// (`chomp @a`).
 pub fn hands_on_operand_values(name: &str) -> bool {
-    !matches!(handles(name), Some(Handles::OneValue | Handles::Asks(_) | Handles::Views(super::file_analysis::ListOp::Keys)))
+    !matches!(handles(name), Some(Handles::OneValue | Handles::Fills(&[]) | Handles::Asks(_) | Handles::Views(super::file_analysis::ListOp::Keys)))
 }
 
 /// What a builtin that asks about its operand asks (`defined $x`).
@@ -574,15 +651,11 @@ pub fn handled_names() -> impl Iterator<Item = &'static str> {
     BUILTINS.iter().filter(|r| r.5.is_some()).map(|r| r.0)
 }
 
-// TODO(list-context-builtins): a builtin whose row carries a scalar return
-// but gives a list where a list is read (`readline`, `<$fh>`) counts as one
-// value here. Rule: the row says whether the builtin gives a list in list
-// context, and such a builtin is measured like a call.
 /// The builtins whose value where a list is read is one value: a stable
 /// scalar contract, the operand read as one value, the slot an end edit
 /// takes off, the count an append leaves, the demand reported.
 pub fn gives_one_value(name: &str) -> bool {
-    builtin_returns(name).is_some()
+    matches!(builtin_returns(name), Some(HeldKind::One(_)))
         || matches!(
             handles(name),
             Some(
@@ -600,16 +673,22 @@ pub fn assigns_argument(name: Option<&str>, pos: usize) -> bool {
     match name.and_then(row) {
         None => true,
         Some(r) => match &r.5 {
-            Some(Handles::Assigns(at)) => at.is_empty() || at.iter().any(|&p| p as usize == pos),
+            Some(Handles::Assigns(at) | Handles::Fills(at)) => at.is_empty() || at.iter().any(|&p| p as usize == pos),
             _ => false,
         },
     }
 }
 
+/// Whether what the builtin `name` assigns to a scalar it is handed is a
+/// string (`Handles::Fills`).
+pub fn fills_with_text(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Fills(_)))
+}
+
 /// The builtins that assign whatever they are handed, `$_` where that is
 /// nothing (`chomp`, `chop`).
 pub fn assigns_every_argument(name: &str) -> bool {
-    matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
+    matches!(handles(name), Some(Handles::Assigns(at) | Handles::Fills(at)) if at.is_empty())
 }
 
 /// Whether a call of `name` writes the string its value is a part of
@@ -627,7 +706,7 @@ pub fn writes_the_string_it_parts(name: &str, passes: impl FnOnce(usize) -> bool
 pub fn assigns_a_flattened_argument(name: &str, pos: usize) -> bool {
     match row(name).map(|r| &r.5) {
         None => true,
-        Some(Some(Handles::Assigns(at))) => at.is_empty() || at.iter().any(|&p| p as usize >= pos),
+        Some(Some(Handles::Assigns(at) | Handles::Fills(at))) => at.is_empty() || at.iter().any(|&p| p as usize >= pos),
         Some(_) => false,
     }
 }
@@ -686,8 +765,17 @@ pub fn builtin_scalar_reads(name: &str) -> Option<ScalarReads> {
 }
 
 /// What a Perl builtin gives, `None` when its row says nothing of it.
-pub fn builtin_returns(name: &str) -> Option<OneValueKind> {
+pub fn builtin_returns(name: &str) -> Option<HeldKind> {
     row(name).and_then(|r| r.2)
+}
+
+/// The builtins a `while` assigns to `$_` when a call to one is its whole
+/// test, and asks whether what it gave is defined (perlop, "I/O Operators").
+pub const LOOPS_INTO_THE_TOPIC: &[&str] = &["each", "glob", "readdir", "readline"];
+
+/// Whether the builtin `name` cuts text by a pattern (`Handles::CutsBy`).
+pub fn cuts_by_a_pattern(name: &str) -> bool {
+    handles(name) == Some(&Handles::CutsBy)
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.

@@ -1662,9 +1662,31 @@ impl<'a> Builder<'a> {
             _ => condition,
         };
         let enter = stmt.child(0).is_none_or(|k| k.kind() != "until");
-        let mut subjects = self.narrow_arm(condition, body, enter);
+        // A test that assigns the topic asks whether what it read is defined.
+        let topic = self.topic_test(stmt).map(|(test, read)| GuardFact {
+            subject: NarrowSubject::Place {
+                place: Place::variable(self.binding_key_here(crate::model::conventions::TOPIC_VARIABLE, read.start)),
+                spelling: crate::model::conventions::TOPIC_VARIABLE.to_string(),
+                key_vars: Vec::new(),
+            },
+            op: NarrowOp::Defined { read, unstripped: Unstripped::Itself },
+            asserts_when_true: true,
+            read: test,
+        });
+        let proves = |b: &Self, holds| {
+            let mut facts = facts_for_region(b, condition, holds);
+            facts.extend(topic.as_ref().and_then(|f| {
+                f.op_for_region(holds).map(|op| Proven { subject: f.subject.clone(), op, read: f.read, since: Vec::new(), held: None })
+            }));
+            facts
+        };
+        let mut subjects = Vec::new();
+        for proven in proves(self, enter) {
+            subjects.push(proven.subject.clone());
+            self.narrow_by(proven, node_to_span(body));
+        }
         let of = node_to_span(stmt);
-        for proven in facts_for_region(self, condition, !enter) {
+        for proven in proves(self, !enter) {
             subjects.push(proven.subject.clone());
             self.prove_untaken(proven, of);
         }
@@ -1764,11 +1786,15 @@ impl<'a> Builder<'a> {
     fn narrow_region(&mut self, condition: Node<'a>, region: Span, holds: bool) -> Vec<NarrowSubject> {
         let mut subjects = Vec::new();
         for proven in facts_for_region(self, condition, holds) {
-            self.note_narrowed_arm(&proven.subject, &proven.op, region);
             subjects.push(proven.subject.clone());
-            self.emit_narrowing_fact(proven, region);
+            self.narrow_by(proven, region);
         }
         subjects
+    }
+
+    fn narrow_by(&mut self, proven: Proven<'a>, region: Span) {
+        self.note_narrowed_arm(&proven.subject, &proven.op, region);
+        self.emit_narrowing_fact(proven, region);
     }
 
     /// The arm at `region` carries what its test proves of `subject`, for
@@ -2510,6 +2536,35 @@ impl<'a> Builder<'a> {
                     );
                 }
             }
+        }
+    }
+
+    /// The test of `stmt` that assigns the topic for each pass
+    /// ([`crate::cst::test_into_the_topic`]), and the `Expr` of what it
+    /// assigned: the point past the test.
+    fn topic_test(&self, stmt: Node<'a>) -> Option<(Node<'a>, Span)> {
+        let test = crate::cst::test_into_the_topic(stmt, self.source)?;
+        let own = crate::cst::callee_word(test, self.source).is_none_or(|name| self.runs_perls_own(name, test));
+        let read = test.end_position();
+        own.then_some((test, Span { start: read, end: read }))
+    }
+
+    /// `while (<$fh>)` is `while (defined($_ = <$fh>))`: the test writes the
+    /// topic. What it proves of it is `narrow_loop`'s.
+    pub(super) fn mint_topic_reads(&mut self) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        for stmt in self.syntax.file_nodes_of_kind(crate::cst::TESTED_LOOPS) {
+            let Some((test, read)) = self.topic_test(stmt.ts()) else { continue };
+            self.emit_expr_witness(test);
+            let payload = WitnessPayload::ScalarOf { of: WitnessAttachment::Expr(node_to_span(test)), reads: self.scalar_reads(test) };
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(read),
+                source: WitnessSource::Builder("topic_read".into()),
+                payload,
+                span: read,
+            });
+            let topic = crate::model::conventions::TOPIC_VARIABLE.to_string();
+            self.push_flow_edge(topic, test, test, read.start, read, crate::model::file_analysis::Extraction::Whole, true);
         }
     }
 

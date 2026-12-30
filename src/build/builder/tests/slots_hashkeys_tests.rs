@@ -145,6 +145,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
 
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
 
+        variable_holds: crate::model::conventions::conventions_of(&fa.language).variable_holds,
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let q = ReducerQuery::new(&att, Some(&ctx));
