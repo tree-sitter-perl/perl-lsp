@@ -61,11 +61,11 @@ fn an_expression_effect_never_answers_its_type() {
     let cannot = WitnessAttachment::Expr(Span { start: at(3), end: at(4) });
     push(&mut bag, may.clone(), builder(), ends(Ends::COMPLETES | Ends::UNWINDS));
     push(&mut bag, cannot.clone(), builder(), ends(Ends::UNWINDS));
-    let q = |attachment| ReducerQuery::new(attachment, FrameworkFact::Plain, None);
+    let q = |attachment| ReducerQuery::new(attachment, None);
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&may)), ReducedValue::None);
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&cannot)), ReducedValue::Type(InferredType::Never));
-    push(&mut bag, may.clone(), builder(), WitnessPayload::InferredType(InferredType::String));
-    push(&mut bag, cannot.clone(), builder(), WitnessPayload::InferredType(InferredType::String));
+    push(&mut bag, may.clone(), builder(), WitnessPayload::InferredType(BagType::of(InferredType::String)));
+    push(&mut bag, cannot.clone(), builder(), WitnessPayload::InferredType(BagType::of(InferredType::String)));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&may)), ReducedValue::Type(InferredType::String));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q(&cannot)), ReducedValue::Type(InferredType::Never));
 }

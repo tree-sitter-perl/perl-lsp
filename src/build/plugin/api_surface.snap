@@ -1,10 +1,40 @@
 PLUGIN_API 2
 
+hooks
+patterns
+on_match
+on_check
+on_use
+on_signature_help
+on_completion
+overrides
+dispatch_verbs
+load_verbs
+param_types
+type_constraint_names
+type_constraint_inner
+rails
+role_makers
+framework_mode_makers
+ref_tag_functions
+stubs
+type_check_functions
+type_check_methods
+constraint_libraries
+column_keyed_verbs
+containers
+input_keys
+callback_contracts
+checks
+meta_methods
+topic_route_dsl
+attribute_macros
+
 pub struct ArgInfo {
 pub text: String,
-pub string_value: Option<String>,
+pub string_value: Option<KnownText>,
 #[serde(default)]
-pub string_values: Vec<String>,
+pub string_values: Vec<KnownText>,
 pub span: Span,
 #[serde(default)]
 pub content_span: Option<Span>,
@@ -13,33 +43,24 @@ pub value_shape: ValueShape,
 #[serde(default)]
 pub sub_params: Vec<EmittedParam>,
 #[serde(default)]
-pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
+pub is_callable: bool,
 #[serde(default)]
 pub ref_sub_name: Option<String>,
 }
 
 pub enum ValueShape {
-Str(String),
+Str(KnownText),
 Num(String),
-HashPairs(Vec<(String, String)>),
-ArrayItems(Vec<String>),
+HashPairs(Vec<(KnownText, KnownText)>),
+ArrayItems(Vec<KnownText>),
 Other(String),
 }
 
 pub struct UseContext {
 pub module_name: String,
-pub imports: Vec<String>,
-pub raw_args: Vec<String>,
-#[serde(default)]
-pub import_words: Vec<ImportWord>,
-#[serde(default)]
+pub args: std::sync::Arc<Vec<ArgInfo>>,
 pub negated: bool,
 pub current_package: Option<String>,
-pub span: Span,
-}
-
-pub struct ImportWord {
-pub text: String,
 pub span: Span,
 }
 
@@ -65,9 +86,21 @@ Elements(Span),
 After(Span),
 }
 
-pub struct MarkRead {
-pub at: Span,
-pub key: String,
+pub enum CallReceiver {
+Class(String),
+Rail(String),
+At(Span),
+Bridged {
+token: String,
+#[serde(default)]
+match_mode: crate::model::conventions::BridgedMatch,
+},
+Mark {
+at: Span,
+key: String,
+#[serde(default)]
+match_mode: crate::model::conventions::BridgedMatch,
+},
 }
 
 pub struct QualifierRead {
@@ -95,10 +128,10 @@ span: Span,
 selection_span: Span,
 params: Vec<EmittedParam>,
 is_method: bool,
-return_type: Option<InferredType>,
+return_type: Option<Code>,
 doc: Option<String>,
 #[serde(default)]
-on_class: Option<String>,
+owner: Option<Home>,
 #[serde(default)]
 display: Option<HandlerDisplay>,
 #[serde(default)]
@@ -110,13 +143,17 @@ outline_label: Option<String>,
 #[serde(default)]
 verb: Option<String>,
 #[serde(default)]
-return_via_edge: Option<crate::model::witnesses::WitnessAttachment>,
-#[serde(default)]
-return_via_call: Option<crate::model::witnesses::WitnessAttachment>,
+returns_value: Option<Span>,
 #[serde(default)]
 attr: Option<String>,
 #[serde(default)]
-callable: Option<crate::model::witnesses::WitnessAttachment>,
+callable: Option<Span>,
+},
+WrapMethod {
+name: String,
+span: Span,
+callable: Span,
+around: bool,
 },
 HashKeyDef {
 name: String,
@@ -127,7 +164,6 @@ selection_span: Span,
 HashKeyAccess {
 name: String,
 owner: HashKeyOwner,
-var_text: String,
 span: Span,
 access: AccessKind,
 },
@@ -154,7 +190,7 @@ outline_label: Option<String>,
 #[serde(default)]
 verb: Option<String>,
 #[serde(default)]
-callable: Option<crate::model::witnesses::WitnessAttachment>,
+callable: Option<Span>,
 #[serde(default)]
 qualifier: Option<QualifierRead>,
 },
@@ -171,26 +207,20 @@ qualifier: Option<String>,
 PluginLoad {
 name: String,
 #[serde(default)]
-config_span: Option<Span>,
+config: Option<PassedConfig>,
 #[serde(default)]
 namespace: Option<String>,
 },
 MethodCallRef {
 method_name: String,
-invocant: String,
+receiver: CallReceiver,
 span: Span,
-#[serde(default)]
-invocant_span: Option<Span>,
-#[serde(default)]
-bridged: Option<crate::model::conventions::BridgedMatch>,
-#[serde(default)]
-invocant_mark: Option<MarkRead>,
 },
 Diagnostic {
 message: String,
 span: Span,
 #[serde(default = "default_diag_severity")]
-severity: String,
+severity: LintSeverity,
 code: String,
 },
 Symbol {
@@ -200,7 +230,7 @@ span: Span,
 selection_span: Span,
 detail: SymbolDetail,
 #[serde(default)]
-return_type: Option<InferredType>,
+return_type: Option<Code>,
 #[serde(default)]
 display: Option<HandlerDisplay>,
 #[serde(default)]
@@ -211,7 +241,7 @@ verb: Option<String>,
 PluginNamespace {
 id: String,
 kind: String,
-bridges: Vec<Bridge>,
+bridges: Vec<Home>,
 #[serde(default)]
 entity_names: Vec<String>,
 decl_span: Span,
@@ -224,19 +254,39 @@ span: Span,
 PackageVariable { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
-VarHolds {
-variable: String,
-at: Span,
-value: Span,
+CleanImports {
+reach: crate::model::file_analysis::CleanReach,
+names: crate::model::file_analysis::CleanedNames,
+span: Span,
 },
 SyntheticUse {
 module: String,
 #[serde(default)]
 args: Vec<String>,
-#[serde(default)]
-imports: Vec<String>,
 span: Span,
 },
+}
+
+pub struct PluginCheck {
+#[serde(deserialize_with = "check_name")]
+pub name: String,
+#[serde(default)]
+pub on: Option<String>,
+#[serde(default)]
+pub asks: std::collections::BTreeMap<String, Vec<Ask>>,
+}
+
+#[serde(untagged)]
+pub enum AnsweredCapture {
+Many(Vec<Answers>),
+One(Box<Answers>),
+}
+
+pub struct PluginWarning {
+pub message: String,
+pub span: Span,
+#[serde(default = "default_diag_severity")]
+pub severity: LintSeverity,
 }
 
 pub struct PatternExpect {
@@ -248,41 +298,55 @@ pub captures: std::collections::HashMap<String, String>,
 
 pub struct PatternSpec {
 pub name: String,
-#[serde(default = "default_pattern_language")]
-pub language: String,
 pub query: String,
 #[serde(default)]
-pub projections: std::collections::HashMap<String, Vec<String>>,
+pub projections: std::collections::HashMap<String, Vec<Projection>>,
 #[serde(default)]
 pub receiver: Option<String>,
+#[serde(default)]
+pub triggers: Option<Vec<Trigger>>,
 #[serde(default)]
 pub bind_args: Option<ArgBinding>,
 #[serde(default)]
 pub expect: Vec<PatternExpect>,
 }
 
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+Str,
+Strs,
+ContentSpan,
+Shape,
+SubParams,
+List,
+IsPackageReceiver,
+Args,
+Elements,
+CallArgs,
+RefSubName,
+CallName,
+}
+
 pub struct ArgBinding {
 pub of: String,
-pub names: Vec<String>,
+pub names: std::collections::BTreeMap<String, SlotPlace>,
 }
 
 pub struct CaptureData {
 pub text: String,
 pub span: Span,
 #[serde(rename = "str", default)]
-pub string_value: Option<String>,
+pub string_value: Option<KnownText>,
 #[serde(rename = "strs", default)]
-pub string_values: Vec<String>,
+pub string_values: Vec<KnownText>,
 #[serde(default)]
 pub content_span: Option<Span>,
 #[serde(rename = "shape", default)]
 pub value_shape: Option<ValueShape>,
 #[serde(default)]
 pub sub_params: Vec<EmittedParam>,
-#[serde(rename = "callable_edge", default)]
-pub callable_return_edge: Option<crate::model::witnesses::WitnessAttachment>,
 #[serde(default)]
-pub list: Vec<(String, Span)>,
+pub list: Vec<(KnownText, Span)>,
 #[serde(default)]
 pub is_package_receiver: Option<bool>,
 #[serde(default)]
@@ -295,10 +359,9 @@ pub call_args: Vec<ArgInfo>,
 pub ref_sub_name: Option<String>,
 #[serde(default)]
 pub call_name: Option<String>,
-#[serde(default)]
-pub isa: Option<InferredType>,
 }
 
+#[serde(untagged)]
 pub enum CaptureValue {
 Many(Vec<CaptureData>),
 One(Box<CaptureData>),
@@ -308,6 +371,7 @@ pub struct MatchContext {
 pub pattern: String,
 pub span: Span,
 pub package: Option<String>,
+pub package_span: Option<Span>,
 pub package_parents: Vec<String>,
 pub package_uses: Vec<String>,
 pub captures: std::collections::HashMap<String, CaptureValue>,
@@ -316,7 +380,14 @@ pub captures: std::collections::HashMap<String, CaptureValue>,
 pub enum Trigger {
 UsesModule(String),
 ClassIsa(String),
+ClassUnder(String),
+Flavor(Flavor),
 Always,
+}
+
+pub enum Flavor {
+Moo,
+Moose,
 }
 
 pub struct FrameworkModeMaker {
@@ -330,6 +401,22 @@ pub base: Option<String>,
 pub inputs: Vec<InputAlias>,
 #[serde(default)]
 pub ctor_key_option: Option<String>,
+#[serde(default)]
+pub fills: Option<FillOptions>,
+}
+
+pub struct FillOptions {
+pub default: String,
+pub builder: String,
+pub builder_prefix: String,
+#[serde(default)]
+pub built: Option<String>,
+#[serde(default)]
+pub built_by: Vec<String>,
+#[serde(default)]
+pub unkept: Vec<String>,
+#[serde(default)]
+pub set_by: Vec<String>,
 }
 
 pub struct InputAlias {
@@ -345,10 +432,10 @@ pub name: String,
 pub tag: crate::model::file_analysis::RefTagFn,
 }
 
-pub struct ModulePrototypes {
-pub module: String,
-pub prototype: String,
-pub names: Vec<String>,
+#[serde(try_from = "String", into = "String")]
+pub struct Stub {
+text: String,
+subs: Vec<StubSub>,
 }
 
 pub struct TypeCheckFunction {
@@ -366,39 +453,25 @@ pub asserts: bool,
 pub struct TypeOverride {
 pub target: OverrideTarget,
 #[serde(default)]
-pub return_type: Option<OverrideReturn>,
+pub returns: Option<Code>,
 pub reason: String,
 #[serde(default)]
 pub ends: Option<Vec<OverrideEnds>>,
 }
 
+#[serde(try_from = "String", into = "String")]
+pub struct Code(String);
+
+#[serde(rename_all = "snake_case")]
 pub enum OverrideEnds {
 Completes,
 Unwinds,
 Exits,
 }
 
-pub enum OverrideReturn {
-ByDemand(DemandArms),
-#[serde(untagged)]
-Type(InferredType),
-#[serde(untagged)]
-Expr(crate::model::witnesses::ReturnExpr),
-}
-
-pub struct DemandArms {
-#[serde(default)]
-pub list: Option<crate::model::witnesses::ReturnExpr>,
-#[serde(default)]
-pub scalar: Option<crate::model::witnesses::ReturnExpr>,
-}
-
 pub struct DispatchVerb {
-pub verb: String,
-pub target_class: String,
-pub owner_class: String,
-#[serde(default)]
-pub name_arg_index: usize,
+pub slot: Slot,
+pub owner: Home,
 }
 
 pub struct AttributeMacro {
@@ -407,38 +480,41 @@ pub signal: String,
 }
 
 pub struct LoadVerb {
-pub verb: String,
-pub receiver_class: String,
+pub slot: Slot,
 #[serde(default)]
-pub name_arg_index: usize,
+pub config_to: Option<Slot>,
 #[serde(default)]
 pub namespace: Option<String>,
 }
 
 pub struct ConstraintParam {
 #[serde(default)]
-pub string: Option<String>,
+pub string: Option<KnownText>,
 #[serde(default)]
-pub ty: Option<InferredType>,
+pub ty: Option<StatedType>,
 }
 
 pub struct ParamType {
 #[serde(default)]
 pub method: Option<String>,
 pub in_role: String,
-pub param: usize,
-pub type_class: String,
+pub param: SlotPlace,
+#[serde(rename = "type")]
+pub ty: Code,
 #[serde(default)]
 pub requires_action_attr: bool,
 #[serde(default)]
 pub implicit_action_names: Vec<String>,
-#[serde(default)]
-pub from_loader_config: bool,
+}
+
+pub struct PassedConfig {
+pub at: Span,
+pub to: Slot,
 }
 
 pub struct Slot {
 pub target: OverrideTarget,
-pub place: crate::model::file_analysis::SlotPlace,
+pub place: SlotPlace,
 }
 
 pub struct InputKeys {
@@ -448,13 +524,26 @@ pub keys: Vec<InputKey>,
 
 pub struct CallbackContract {
 pub slot: Slot,
-pub passes: Vec<Option<InferredType>>,
+pub passes: Vec<Option<Code>>,
 #[serde(default)]
 pub when: Option<SlotLiteral>,
+#[serde(default)]
+pub runs: Runs,
+#[serde(default)]
+pub catches: bool,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum Runs {
+#[default]
+Later,
+Once,
+Maybe,
+Many,
 }
 
 pub struct SlotLiteral {
-pub place: crate::model::file_analysis::SlotPlace,
+pub place: SlotPlace,
 pub is: String,
 }
 
@@ -485,7 +574,7 @@ pub struct CallFrame {
 pub is_method: bool,
 pub name: String,
 pub receiver_text: Option<String>,
-pub receiver_type: Option<InferredType>,
+pub receiver_isa: Vec<String>,
 pub args: Vec<ArgInfo>,
 pub cursor_arg_index: usize,
 }
@@ -511,7 +600,7 @@ pub enum PluginSigHelpAnswer {
 Show(PluginSignatureHelp),
 Silent,
 ShowHandler {
-owner_class: String,
+owner: Home,
 dispatcher: String,
 handler_name: String,
 active_param: usize,
@@ -528,7 +617,7 @@ pub dispatch_targets_for: Option<DispatchTargetRequest>,
 }
 
 pub struct DispatchTargetRequest {
-pub owner_class: String,
+pub owner: Home,
 pub dispatcher_names: Vec<String>,
 }
 
@@ -553,5 +642,324 @@ Keyword,
 Task,
 Helper,
 Route,
+}
+
+pub enum AccessKind {
+Read,
+Write,
+Declaration,
+WriteIfUnset,
+Test,
+}
+
+pub struct Answers {
+pub span: Span,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub undef: Option<UndefAnswer>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub isa: Option<std::collections::BTreeMap<String, IsaAnswer>>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub strs: Option<Vec<String>>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub runs: Option<bool>,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+Undef,
+Isa(Vec<String>),
+Strs,
+Runs,
+}
+
+#[serde(rename_all = "lowercase")]
+pub enum BridgedMatch {
+#[default]
+Exact,
+Tail,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum CleanReach {
+All,
+Above,
+}
+
+pub enum CleanedNames {
+AllBut(Vec<String>),
+Only(Vec<String>),
+}
+
+#[serde(deny_unknown_fields)]
+pub struct Container {
+pub class: String,
+pub holds: String,
+}
+
+pub enum DeclKind {
+My,
+Our,
+State,
+Field,
+Param,
+ForVar,
+Implicit,
+Mention,
+PackageWide,
+}
+
+pub struct FieldDetail {
+pub name: String,
+pub sigil: char,
+pub attributes: Vec<String>,
+}
+
+pub enum HandlerDisplay {
+Event,
+Method,
+Function,
+Field,
+Property,
+Constant,
+Helper,
+Route,
+Action,
+Task,
+}
+
+pub enum HandlerOwner {
+Class(String),
+Rail(String),
+Receiver(Box<ReceiverOwner>),
+}
+
+pub struct HandlerQualifier {
+pub plugin: String,
+pub at: Span,
+pub key: String,
+pub sep: String,
+}
+
+pub enum HashKeyOwner {
+Class(String),
+Bridged { class: String },
+Variable { name: String, def_scope: ScopeId },
+Sub { package: Option<String>, name: String },
+Input { package: Option<Box<str>>, name: Box<str>, slot: InputSlot },
+AnonInput { callable: SymbolId, slot: InputSlot },
+Handler {
+owner: Box<HandlerOwner>,
+name: Box<str>,
+#[serde(default)]
+slot: InputSlot,
+},
+Held { holder: Box<HashKeyOwner>, key: Box<str> },
+}
+
+#[serde(deny_unknown_fields)]
+pub enum Home {
+Class(String),
+Rail(String),
+}
+
+pub struct ImportedSymbol {
+pub local_name: String,
+#[serde(default)]
+pub remote_name: Option<String>,
+#[serde(default)]
+pub keyword: bool,
+#[serde(default)]
+pub names_at: Option<u32>,
+}
+
+pub enum Initializer {
+#[default]
+Opaque,
+Literal,
+NamedClassCall(String),
+}
+
+pub enum InputSlot {
+#[default]
+Named,
+At(u16),
+}
+
+pub enum Invocant {
+#[default]
+No,
+Stated,
+Guessed,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum IsaAnswer {
+Yes,
+No,
+Unknown,
+}
+
+pub struct KeysOf {
+pub input: Option<HashKeyOwner>,
+pub returned: Option<HashKeyOwner>,
+}
+
+pub enum LexicalHint {
+RequireDeclaration,
+NoVivify(VivifyAccess),
+VivifyStrict,
+SymbolicRefs,
+PatternsRunText,
+RedefinesSubs,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+Error,
+Warning,
+Info,
+Hint,
+}
+
+pub struct ParamInfo {
+pub name: String,
+pub default: Option<String>,
+pub pass: ParamPass,
+#[serde(default)]
+pub key: Option<String>,
+#[serde(default)]
+pub invocant: Invocant,
+#[serde(default, with = "point_opt_serde")]
+pub binding_site: Option<Point>,
+}
+
+pub enum ParamPass {
+#[default]
+Positional,
+Either,
+Named,
+RestPositional,
+RestNamed,
+Rest,
+}
+
+pub struct PluginDiagnostic {
+pub message: String,
+pub span: Span,
+pub severity: LintSeverity,
+pub code: String,
+pub plugin_id: String,
+}
+
+#[serde(deny_unknown_fields)]
+pub struct Rail {
+pub name: String,
+pub reached_from: Vec<String>,
+}
+
+pub struct ReceiverOwner {
+pub at: Span,
+#[serde(default)]
+pub class: Option<String>,
+}
+
+pub struct ScopeId(pub u32);
+
+#[serde(rename_all = "snake_case")]
+pub enum SlotPlace {
+FromStart(u32),
+FromEnd(u32),
+Any(bool),
+NamesAfter(u32),
+}
+
+pub struct Span {
+#[serde(with = "PointDef")]
+pub start: Point,
+#[serde(with = "PointDef")]
+pub end: Point,
+}
+
+pub enum SymKind {
+Variable,
+Sub,
+Method,
+Package,
+Class,
+Module,
+Field,
+Enumerator,
+HashKeyDef,
+Handler,
+Namespace,
+}
+
+pub enum SymbolDetail {
+Variable {
+sigil: char,
+decl_kind: DeclKind,
+#[serde(default)]
+initializer: Initializer,
+#[serde(default)]
+keys_of: Option<Box<KeysOf>>,
+},
+Sub {
+params: Vec<ParamInfo>,
+is_method: bool,
+doc: Option<String>,
+#[serde(default)]
+opaque_return: bool,
+#[serde(default)]
+is_constant: bool,
+#[serde(default)]
+lexical: bool,
+#[serde(default)]
+returns_own_keys: bool,
+#[serde(default)]
+installs: Option<SymbolId>,
+#[serde(default)]
+prototype: Option<Box<str>>,
+},
+Class {
+parent: Option<String>,
+roles: Vec<String>,
+fields: Vec<FieldDetail>,
+},
+Field {
+sigil: char,
+attributes: Vec<String>,
+},
+HashKeyDef {
+owner: HashKeyOwner,
+is_dynamic: bool,
+},
+Handler {
+owner: HandlerOwner,
+dispatchers: Box<[String]>,
+params: Vec<ParamInfo>,
+#[serde(default)]
+runs: Option<Box<HashKeyOwner>>,
+#[serde(default)]
+qualifier: Option<Box<HandlerQualifier>>,
+},
+None,
+}
+
+pub struct SymbolId(pub u32);
+
+#[serde(rename_all = "snake_case")]
+pub enum UndefAnswer {
+Yes,
+Maybe,
+Unproven,
+No,
+Unknown,
+}
+
+pub enum VivifyAccess {
+Fetch,
+Store,
+Exists,
+Delete,
 }
 

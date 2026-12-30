@@ -94,11 +94,6 @@ A few small parallel-store / dead-state items surfaced alongside the
 bag-canonical refactor and never earned a landing because nothing
 depends on them yet:
 
-- **`SubInfo` arity accessors** (`param_counts`, `return_type_for_arity`,
-  `primary_id`, `id_for_arity`) are `#[allow(dead_code)]` — a public API
-  surface with no current caller. Delete when a cross-file caller wants
-  them (route through `symbol_return_type_stated`) or when a dead-code
-  sweep reaches them.
 - **`fold_state_snapshot`'s hand-coded convergence tuple** could become
   a single monotonic `bag_generation` counter bumped on every bag
   `push` / `remove_by_source_tag`, so any future re-emittable pass
@@ -115,32 +110,6 @@ depends on them yet:
 These are recorded so the next refactor in the area picks them up; none
 justifies a standalone PR.
 
-## `main::` aggregation across `require` of package-less scripts
-
-Legacy CGI (AWStats) `require`s package-less `.pm`/plugin files into the
-running script; with no `package` statement every sub lands in `main::`. Host
-and plugins call each other's subs — all `main` at runtime — but each file is
-analyzed in isolation, so cross-file `main::` symbols never unify (~270 FPs
-both directions in `awstats.pl` and its `require "$pluginpath"` plugins).
-
-Cross-file resolution keys on a *named* package (`package_parents`, the
-module→file map, the reverse index). `main` is the implicit, unnamed package,
-and many unrelated scripts each define their own `main::` subs, so naïvely
-unifying all `main` symbols workspace-wide cross-links unrelated files (every
-`t/*.t` has its own `main`). The real edge is `require`-induced — file A
-`require`s file B, so B's `main` subs are visible in A: a file-level dependency
-edge the engine doesn't model, distinct from `@ISA` (not inheritance) and
-`use`-import (no export list; everything in `main` is just visible). Modeling
-it wrong (union all `main`) is worse than the FP.
-
-The principled fix models the `require`-dependency edge: on a static `require`
-(literal path, or a `$var` tracing to a constant path) add a directed edge
-A→B and resolve unqualified calls in A against B's `main::` subs along it
-(bounded, seen-set) — only require-reachable files unify. The dynamic
-`require "$pluginpath"` (path from config) degrades silently. Gated on
-legacy-CGI support being in scope; modern code uses packages, and the
-dynamic-path require defeats static analysis anyway.
-
 ## Duplicate-package resolution — two files `package Foo;`, which wins?
 
 Two files declare `package Bugzilla;` (`contrib/Bugzilla.pm` shadows the root
@@ -151,6 +120,12 @@ unavoidable but must be principled and stable (rule #10: not "is this path
 `contrib/`"). It interacts with the shadowed-`@EXPORT` bug and with the
 documents → workspace_index → module_index tier priority (duplicates *within* a
 tier are the gap).
+
+Between a project file and an installed one the question is settled, by path
+as `require` settles it: `lib/Class/DBI.pm` hides the installed `Class::DBI`,
+and a file elsewhere that says `package Class::DBI;` adds to it and hides
+nothing (`CachedModule::loads_as`, `docs/adr/file-store-and-resolve.md`). What
+is open is two project files.
 
 The principled shape ranks by a typed `FileRole` computed once at index time
 and carried on the entry: prefer the file whose path best matches the package

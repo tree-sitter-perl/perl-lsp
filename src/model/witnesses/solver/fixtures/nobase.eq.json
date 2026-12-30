@@ -1,0 +1,663 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/nobase.pm",
+ "note": "",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "Member A2::list Returns",
+   "attachment": "Member A2::list Returns",
+   "scc": 0,
+   "member": [
+    "A2",
+    "list"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member A2::list2 Returns",
+   "attachment": "Member A2::list2 Returns",
+   "scc": 0,
+   "member": [
+    "A2",
+    "list2"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "Member A2::selfread Returns",
+   "attachment": "Member A2::selfread Returns",
+   "scc": 0,
+   "member": [
+    "A2",
+    "selfread"
+   ]
+  },
+  {
+   "id": 4,
+   "label": "$self",
+   "attachment": "$self",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4
+   ],
+   "canonical_order": [
+    1,
+    2,
+    3,
+    4
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 4,
+   "term": {
+    "ty": {
+     "ClassName": "A2"
+    }
+   }
+  },
+  {
+   "x": 1,
+   "term": {
+    "hash": {
+     "keys": {
+      "tail": {
+       "send": [
+        {
+         "x": 4
+        },
+        "list",
+        [],
+        null
+       ]
+      }
+     },
+     "rest": null
+    }
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "tail": {
+         "send": [
+          {
+           "x": 4
+          },
+          "list2",
+          [],
+          null
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "below": {
+         "send": [
+          {
+           "x": 4
+          },
+          "selfread",
+          [],
+          null
+         ]
+        },
+        "copy": {
+         "read": [
+          {
+           "send": [
+            {
+             "x": 4
+            },
+            "selfread",
+            [],
+            null
+           ]
+          },
+          [
+           {
+            "key": "below"
+           }
+          ]
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "list",
+     "owner": "A2",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "list2",
+     "owner": "A2",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 3,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "selfread",
+     "owner": "A2",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "list",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    null
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "list2",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "tail",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "tail",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Returns": "list2"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "selfread",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "below",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "below",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "copy",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "copy",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "list",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "tail",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "tail",
+                   {
+                    "RecVar": 0
+                   }
+                  ]
+                 ]
+                },
+                "rest": null
+               }
+              }
+             ]
+            },
+            "names": {
+             "Def": [
+              {
+               "name": {
+                "Returns": "list"
+               },
+               "site": null
+              }
+             ]
+            },
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "list2",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "tail",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "tail",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": {
+              "Def": [
+               {
+                "name": {
+                 "Returns": "list2"
+                },
+                "site": null
+               }
+              ]
+             },
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "selfread",
+      "owner": "A2",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "below",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "below",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "copy",
+                     null
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "copy",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "list",
+     "owner": "A2",
+     "space": 0
+    }
+   },
+   null
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "list2",
+     "owner": "A2",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Optional": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "tail",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Optional": {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "tail",
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "selfread",
+     "owner": "A2",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Rec": {
+      "defs": {
+       "Def": [
+        {
+         "Optional": {
+          "HashWithKeys": {
+           "form": 0,
+           "keys": {
+            "Def": [
+             [
+              "below",
+              {
+               "RecVar": 0
+              }
+             ],
+             [
+              "copy",
+              {
+               "RecVar": 0
+              }
+             ]
+            ]
+           },
+           "rest": null
+          }
+         }
+        }
+       ]
+      },
+      "names": null,
+      "root": 0
+     }
+    }
+   }
+  ]
+ ],
+ "expect_note": "2026-12-13 strict existence (L1): a literal exists once its strict slots have values, a write once its value has one; least solution recomputed"
+}

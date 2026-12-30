@@ -377,28 +377,35 @@ neither started:
   `Absent` as settled instead of honest-silent. The CLI resolves eagerly,
   so every `--check` miss is already `Absent` by construction.
 
-## 9. One file of many packages — a cross product in the name feed, fixed
+## 9. Wrapping two ways, deep literals, thousands of classes — measured, not fixed
 
-A project file is registered under every package it declares, and
-`ModuleEdgeIndexes::feed` filed every name the file declares under each of
-those modules: packages × names bucket entries. A generated
-`_Deparsed_XSubs.pm` (1,060 packages, 16,088 subs, 343 KB, bodied `sub f {}`
-so `main` indexes them) took 19.4–20.7 s and 3.4 GB on its own; the same
-file as bodiless declarations indexes the same subs since `sub f;` mints a
-symbol (measured 2026-12-18, release `--features cpp`, fresh
-`XDG_CACHE_HOME`, three runs, loadavg 6–8). Even packages alone (no subs)
-cost 1.2 s and 361 MB over a 33 MB floor, because each package's NAME went
-under every sibling.
+Generated files, timed with `--type-at` (2026-12-29, 0.11.0, release
+build, 4-core cloud box, one run each). Real code has not been searched for
+them.
 
-Fixed in the feed: under `FeedScope::EachPackage` (a project file) a name
-that belongs to a package the file declares — a callable, the package's own
-name, a provided package — goes under that package's module alone; a name
-with no declared home (exports, qualified installs into other packages)
-still goes under all of them. A landed dependency is fed under one name
-(`FeedScope::Whole`) and is unchanged. The file's names are read once per
-content generation, not once per package. Same file, after: 0.32–0.36 s,
-84 MB; packages alone 0.13–0.14 s, 45 MB. In the gold substrate
-(2,515 `.pm`) next to it: 1.85–2.01 s, 325 MB with the file vs 1.76–1.98 s,
-386–390 MB without — lower with it because its packages (`List::Util`, …)
-are project-declared and shadow the installed copies `resolve_imports` would
-otherwise land.
+| Shape | Size | Wall | Peak memory |
+|---|---|---|---|
+| Functions that wrap their argument two ways and pass both on | 12 | 4.1 s | 295 MB |
+| | 14 | 19 s | 1 GB |
+| | 16 | killed at 60 s | 2.7 GB |
+| Lists nested in one literal (`[[[ … ]]]`) | 1,000 deep | 2.5 s | 386 MB |
+| | 5,000 deep | stopped at 16 s | 4.5 GB |
+| Classes in one file that use each other | 1,000 | 3.5 s | 243 MB |
+| | 2,000 | 7.7 s | 405 MB |
+| | 5,000 | 21 s | 1 GB |
+
+- **Wrapping two ways.** `sub e0 { my ($x) = @_; return e1(A->new($x)) if $c;
+  return e1(B->new($x)) }`, and so on down: the last function is asked with
+  2^N different argument types. With four wrappers per function, 7 functions
+  take 7.1 s; 8 were killed at 20 s (2026-12-28, not run again). Asking a function once per argument
+  value does not help, since the values really are that many. The cure is a
+  limit on how many different argument types one function is solved for,
+  joined past it; the open question is a limit whose answer does not turn on
+  the order the calls are read in.
+- **Nested lists.** Memory is what ends it. At 90 levels the innermost
+  element has no type either; at 50 it does.
+- **Many classes in a file.** This one grows with the file and no faster: what
+  is wrong is the price, about 4 ms and 200 KB a class.
+
+Each becomes a `stress/shapes/` family with an `xfail.tsv` row when its fix
+starts, so the fix is what removes the row.

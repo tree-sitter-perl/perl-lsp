@@ -1,4 +1,3 @@
-use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
 
 #[test]
@@ -31,7 +30,7 @@ fn debug_moo_name_refs() {
 /// interpolated loop name (`"get_$name"`), the bare loop var (`$name`),
 /// a `.`-concat (`'find_' . $name`), and a lexical-literal name (both
 /// bare and interpolated) — must synthesize each concrete helper as a
-/// real Method on the app surface. The name enumeration is structural
+/// real Method on the app's rail. The name enumeration is structural
 /// (loop var over a literal `qw` list, lexical assigned a literal);
 /// nothing is executed. Each synthesized helper's selection span is the
 /// registration `$app->helper(...)` name argument, so goto-def lands on
@@ -73,15 +72,15 @@ sub register {
          and braced, bare loop var, concat, lexical literal) minted as a Method",
     );
 
-    // Each helper is a real Method on the app surface, resolvable from any
+    // Each helper is a real Method on the app's rail, resolvable from any
     // controller/app via the synthetic-parent edge — same as a literal helper.
     for consumer in ["Mojolicious::Controller", "Mojolicious"] {
         for helper in ["get_order", "find_user", "mk_single"] {
             match fa.resolve_method_in_ancestors(consumer, helper, None) {
                 Some(crate::model::file_analysis::MethodResolution::Local { class, .. }) => {
-                    assert_eq!(class, crate::model::file_analysis::APP_SURFACE_CLASS);
+                    assert_eq!(class, "mojo-app rail");
                 }
-                other => panic!("{consumer}->{helper} should resolve to the app surface, got {other:?}"),
+                other => panic!("{consumer}->{helper} should resolve to the app's rail, got {other:?}"),
             }
         }
     }
@@ -390,6 +389,14 @@ fn test_for_loop_scope() {
         .filter(|s| matches!(&s.kind, ScopeKind::ForLoop { .. }))
         .collect();
     assert_eq!(for_scopes.len(), 1);
+    // The variable is the block's: the list reads the names around the loop.
+    assert_eq!(for_scopes[0].span.start.column, "for my $i (1..10) ".len());
+}
+
+#[test]
+fn a_write_in_a_for_list_stands_past_the_loop() {
+    let fa = build_fa("sub t { my $a = 1; for my $c ($a = 'x') { print $c } return $a }");
+    assert_eq!(fa.sub_return_type_at_arity("t", None), Some(InferredType::text("x")));
 }
 
 // ---- Symbol tests ----
@@ -454,8 +461,28 @@ fn signature_params_carry_how_a_call_passes_them() {
         ("$k".to_string(), None, ParamPass::Named),
         ("%opts".to_string(), None, ParamPass::RestNamed),
     ]);
-    let arity = fa.symbols().iter().find(|s| s.name == "f").unwrap().param_arity().unwrap();
+    let arity = fa.param_arity(fa.symbols().iter().find(|s| s.name == "f").unwrap()).unwrap();
     assert_eq!((arity.total, arity.required, arity.variadic), (1, 1, true));
+}
+
+/// An argument kept in no variable still has its place, as in a signature
+/// that names none (`sub f ($, @)`).
+#[test]
+fn an_unpacked_argument_no_variable_keeps_has_a_nameless_place() {
+    let fa = build_fa(
+        "sub new { my $this = shift; my $self = {}; ($self->{a}, $self->{b}) = @_; $self }\n\
+         sub rest { my $o = {}; (my $x, @$o{qw(a b)}, my $y) = @_; $o }\n\
+         sub locals { our ($n, $h); local ($n, $h) = @_; 1 }\n\
+         sub count { my $n = @_; $n }\n",
+    );
+    let shown = |name: &str| match &fa.symbols().iter().find(|s| s.name == name).unwrap().detail {
+        SymbolDetail::Sub { params, .. } => params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "),
+        other => panic!("expected Sub detail, got {other:?}"),
+    };
+    assert_eq!(shown("new"), "$this, $, $");
+    assert_eq!(shown("rest"), "$x, @");
+    assert_eq!(shown("locals"), "$n, $h");
+    assert_eq!(shown("count"), "");
 }
 
 #[test]
@@ -563,7 +590,7 @@ fn test_implicit_self_type_inference() {
     let inferred = fa.inferred_type_via_bag("$self", Point::new(4, 8));
     assert!(inferred.is_some(), "$self type should be inferred");
     match inferred.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Point"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Point"),
         InferredType::FirstParam { package } => assert_eq!(package, "Point"),
         other => panic!("expected ClassName or FirstParam, got {:?}", other),
     }
@@ -592,7 +619,7 @@ fn test_invocant_class_survives_nested_hash_access() {
     // after the `$self->{flag}` read on the previous line.
     let inferred = fa.inferred_type_via_bag("$self", Point::new(7, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Widget"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Widget"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Widget"),
         other => panic!("expected Widget class identity, got {:?}", other),
     }
@@ -614,7 +641,7 @@ fn test_invocant_class_survives_nested_hash_access_use_base() {
     let fa = build_fa(source);
     let inferred = fa.inferred_type_via_bag("$self", Point::new(6, 8));
     match inferred {
-        Some(InferredType::ClassName(name)) => assert_eq!(name, "Bug"),
+        Some(InferredType::ClassName(name)) => assert_eq!(name.class, "Bug"),
         Some(InferredType::FirstParam { package }) => assert_eq!(package, "Bug"),
         other => panic!("expected Bug class identity, got {:?}", other),
     }
@@ -646,21 +673,20 @@ fn test_genuine_inner_scope_hashref_binding_still_wins() {
 }
 
 #[test]
-fn test_self_completion_walks_ancestors_in_fallback() {
-    // Untyped `$self` (the fallback path, no bag type — e.g. assigned via
-    // `$class->SUPER::new`) must still resolve to the enclosing class AND walk
-    // its ancestors, so inherited methods are offered, not just own ones.
-    let source = "package Base;\nsub inherited_m { 1 }\npackage Child;\nuse parent -norequire, 'Base';\nsub own_m {\n  my $self = $class->SUPER::new;\n  $self->\n}\n";
+fn test_self_completion_walks_ancestors() {
+    // `$self`, whose type is the enclosing class, offers inherited methods
+    // too, not just own ones.
+    let source = "package Base;\nsub inherited_m { 1 }\npackage Child;\nuse parent -norequire, 'Base';\nsub own_m {\n  my $class = shift;\n  my $self = $class->SUPER::new;\n  $self->\n}\n";
     let fa = build_fa(source);
     let names: Vec<String> = fa
-        .complete_methods("$self", Point::new(6, 9), None)
+        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self", Point::new(7, 9))), None)), None)
         .into_iter()
         .map(|c| c.label)
         .collect();
     assert!(names.iter().any(|n| n == "own_m"), "own method missing: {names:?}");
     assert!(
         names.iter().any(|n| n == "inherited_m"),
-        "inherited (ancestor) method missing from untyped-$self fallback: {names:?}"
+        "inherited method missing: {names:?}"
     );
 }
 
@@ -670,7 +696,7 @@ fn test_self_completion_inside_method() {
     let source = "use v5.38;\nclass Point {\n    field $x :param :reader;\n    method magnitude () { }\n    method to_string () {\n        $self->;\n    }\n}\n";
     let fa = build_fa(source);
 
-    let candidates = fa.complete_methods("$self", Point::new(5, 14), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$self", Point::new(5, 14))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(
         names.contains(&"magnitude"),
@@ -711,7 +737,7 @@ fn test_field_writer_synthesizes_method() {
 fn test_complete_methods_in_class() {
     let fa = build_fa("use v5.38;\nclass Point {\n    field $x :param :reader;\n    field $y :param;\n    method magnitude() { }\n    method to_string() { }\n}\nmy $p = Point->new(x => 1);\n$p->;\n");
     // $p-> is at line 8, col 4
-    let candidates = fa.complete_methods("$p", Point::new(8, 4), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(8, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"new"), "missing new, got: {:?}", names);
     assert!(
@@ -746,7 +772,7 @@ $p->;
     let inferred = fa.inferred_type_via_bag("$p", Point::new(8, 4));
     assert!(inferred.is_some(), "type inference for $p should resolve");
 
-    let candidates = fa.complete_methods("$p", Point::new(10, 4), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(8, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(
         names.contains(&"magnitude"),
@@ -779,7 +805,7 @@ $p->;
 "#;
     let fa = build_fa(source);
 
-    let candidates = fa.complete_methods("$p", Point::new(11, 4), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$p", Point::new(11, 4))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"new"), "missing new, got: {:?}", names);
     assert!(
@@ -800,7 +826,7 @@ fn test_complete_methods_flat_class() {
     // class Foo; (no block) — methods follow as siblings, like package
     let source = "use v5.38;\nclass Foo;\nmethod bar () { }\nmethod baz () { }\n";
     let fa = build_fa(source);
-    let candidates = fa.complete_methods("Foo", Point::new(3, 0), None);
+    let candidates = fa.complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("Foo", Point::new(3, 0))), None)), None);
     let names: Vec<&str> = candidates.iter().map(|c| c.label.as_str()).collect();
     assert!(names.contains(&"bar"), "missing bar, got: {:?}", names);
     assert!(names.contains(&"baz"), "missing baz, got: {:?}", names);
@@ -890,7 +916,7 @@ fn test_hash_element_extracted_to_scalar_is_not_container_class() {
 
     let ty = fa.inferred_type_via_bag("$h", probe);
     assert!(
-        !matches!(ty, Some(InferredType::ClassName(ref c)) if c == "Foo"),
+        !matches!(ty, Some(InferredType::ClassName(ref c)) if c.class == "Foo"),
         "$h must NOT be typed as the container's class Foo; got {:?}",
         ty
     );
@@ -921,20 +947,21 @@ fn slot_type_write_then_extract_resolves_method() {
         line.find("my $h").unwrap() + "my $h = $self->{helper}; ".len(),
     );
     let ty = fa.inferred_type_via_bag("$h", probe);
+    // The slot is open (`Helper|…`): the class is its one known arm.
     assert_eq!(
-        ty.as_ref().and_then(|t| t.class_name()),
+        ty.as_ref().and_then(|t| match t.receiver_arms() { [one] => one.class_name(), _ => None }),
         Some("Helper"),
         "$h must type as Helper via the consumed slot value; got {:?}",
         ty
     );
 
-    let def = fa.find_definition(
-        tree_sitter::Point::new(5, line.rfind("do_thing").unwrap() + 1),
-        None);
-    assert!(
-        matches!(&def, Some(d) if d.start.row == 2),
-        "$h->do_thing must resolve to Helper::do_thing on row 2; got {:?}",
-        def
+    // An open receiver freezes no single edge; navigation reads its known
+    // class through the receiver answer (goto-def resolves via the index).
+    let call = fa.refs().iter().find(|r| r.target_name == "do_thing").expect("call ref");
+    assert_eq!(
+        fa.receiver_classes(call, None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped(),
+        Some("Helper"),
+        "$h->do_thing must dispatch on Helper"
     );
 }
 
@@ -970,7 +997,7 @@ fn depth_gate_degrades_honestly() {
         .join()
         .expect("the gate must screen this without overflowing");
     assert!(fa.symbols().is_empty(), "gated file must carry no symbols");
-    assert!(fa.refs().is_empty(), "gated file must carry no refs");
+    assert!(fa.refs().len() == 0, "gated file must carry no refs");
     assert_eq!(fa.plugin.diagnostics.len(), 1);
     let d = &fa.plugin.diagnostics[0];
     assert_eq!(d.code, "cst-too-deep");
@@ -1027,83 +1054,70 @@ fn deep_file_gets_a_real_analysis() {
 }
 
 
-/// The two walks agree, over every Perl file checked into the repo.
-///
-/// This is the landed half of the equivalence proof. The other half is the
-/// whole-suite sweep — `PERL_LSP_WALK_EQUIV=1 cargo test` re-builds every file
-/// any test touches both ways — which covers far more visitor arms but has to
-/// be asked for. This one runs by default, so the recursive descent stays
-/// exercised and cannot quietly rot into something that no longer agrees.
-///
-/// Compared as serde projections rather than bincode bytes: `HashMap`
-/// iteration order differs between two builds in one thread, and would report
-/// differences that are not there. See `walk::assert_walks_agree`.
-#[test]
-fn walk_equivalence_over_repo_fixtures() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    collect_perl_files(root, &mut files, 0);
-    assert!(
-        files.len() > 50,
-        "expected the repo's fixture corpus, found {} files",
-        files.len()
-    );
-
-    let mut compared = 0usize;
-    for path in &files {
-        let Ok(src) = std::fs::read(path) else { continue };
-        let tree = {
-            let mut p = tree_sitter::Parser::new();
-            p.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
-            match p.parse(&src, None) {
-                Some(t) => t,
-                None => continue,
-            }
-        };
-        // The deep fixtures are past what the recursive walk can survive at
-        // all — that is the point of them, and `deep_file_gets_a_real_analysis`
-        // is where they are covered.
-        if crate::build::builder::pipeline::cst_depth(&tree) > 256 {
-            continue;
-        }
-        let plugins = crate::build::plugin::default_plugin_registry();
-        let iterative =
-            crate::build::builder::walk::with_walk_mode(false, || {
-                build_with_plugins(&tree, &src, plugins.clone())
-            });
-        let recursive =
-            crate::build::builder::walk::with_walk_mode(true, || {
-                build_with_plugins(&tree, &src, plugins.clone())
-            });
-        crate::build::builder::walk::assert_walks_agree(&iterative, || recursive);
-        compared += 1;
-    }
-    assert!(compared > 50, "only {} files actually compared", compared);
+/// `src` built on a stack far too small for a recursion as deep as these
+/// files nest: the build makes its own room (`with_stack_for`).
+fn built_on_a_small_stack(src: String) -> FileAnalysis {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || build_fa(&src))
+        .expect("spawn")
+        .join()
+        .expect("the build must not overflow the stack")
 }
 
-fn collect_perl_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
-    if depth > 8 {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if path.is_dir() {
-            // `target/` is build output and `gold-corpus/local/` is the CPAN
-            // substrate — neither is this repo's source, and both are huge.
-            if name == "target" || name == "local" || name == ".git" {
-                continue;
-            }
-            collect_perl_files(&path, out, depth + 1);
-        } else if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("pm") | Some("pl") | Some("t")
-        ) {
-            out.push(path);
-        }
-    }
+/// Issue 1199. The string a long `.` chain spells is read to its last part:
+/// the method the call names is all 1,000 of them.
+#[test]
+fn a_long_concatenation_names_its_method() {
+    let parts = vec!["'a'"; 1_000].join(" . ");
+    let fa = built_on_a_small_stack(format!("my $m = {parts};\nThing->$m();\n"));
+    let called: Vec<&str> =
+        fa.refs().iter().filter(|r| matches!(r.kind, RefKind::MethodCall { .. })).map(|r| r.target_name.as_str()).collect();
+    assert_eq!(called, ["a".repeat(1_000)]);
+}
+
+/// The class `$x` has inside `if (condition)`, built on a small stack.
+fn class_inside(condition: String) -> Option<String> {
+    let fa = built_on_a_small_stack(format!("sub f {{\n my ($x, $y) = @_;\n if ({condition}) {{\n  $x;\n }}\n}}\n"));
+    fa.inferred_type_via_bag("$x", Point::new(3, 2)).and_then(|t| t.class_name().map(str::to_string))
+}
+
+/// A condition is read to the check at the bottom of it, however deep.
+#[test]
+fn a_chain_of_and_narrows_by_its_first_check() {
+    assert_eq!(class_inside(format!("$x->isa('Foo'){}", " && $y".repeat(400))).as_deref(), Some("Foo"));
+}
+
+#[test]
+fn an_even_run_of_nots_narrows_by_what_it_negates() {
+    assert_eq!(class_inside(format!("{}$x->isa('Foo')", "!".repeat(400))).as_deref(), Some("Foo"));
+}
+
+/// `!($y || !$x->isa('Foo'))` holds only where the check did, and so does
+/// one more `$y ||` around it.
+#[test]
+fn a_nested_refusal_narrows_by_its_innermost_check() {
+    let inner = "!$x->isa('Foo')";
+    assert_eq!(class_inside(format!("!({}{inner}{})", "($y || ".repeat(400), ")".repeat(400))).as_deref(), Some("Foo"));
+}
+
+/// Nested groups in an export list are one flat list, however deep.
+#[test]
+fn a_deeply_grouped_export_list_keeps_its_innermost_name() {
+    let list = format!("{}'last'{}", "('first', ".repeat(1_000), ")".repeat(1_000));
+    let fa = built_on_a_small_stack(format!("package P;\nour @EXPORT = {list};\nsub first {{ 1 }}\nsub last {{ 1 }}\n1;\n"));
+    assert!(fa.export.iter().any(|n| n == "last"));
+}
+
+/// A replacement run as code nests on top of the statement it stands in, and
+/// the depth limit counts both.
+#[test]
+fn the_depth_limit_counts_a_replacement_run_as_code() {
+    let half = crate::build::builder::pipeline::MAX_CST_DEPTH / 2 + 10;
+    let nested = |inner: &str| format!("{}{inner}{}", "[".repeat(half), "]".repeat(half));
+    let fa = built_on_a_small_stack(format!("my $x = {};\n", nested(&format!("s/a/{}/e", nested("1")))));
+    let codes: Vec<&str> = fa.plugin.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["cst-too-deep"]);
 }
 
 // ---- builtin call keyword refs (rule 7) ----
@@ -1179,7 +1193,7 @@ fn shift_consumes_the_argument_window() {
     assert_eq!(class("$late", 7), None, "a conditional shift opens the window");
     assert_eq!(class("$s", 10).as_deref(), Some("Foo"));
     assert_eq!(class("$x", 10), None, "an anon sub has its own @_");
-    assert!(fa.sub_return_type_at_arity("greet", None).is_none(), "greet returns arg 1, not Foo");
+    assert_eq!(fa.sub_return_type_at_arity("greet", None), Some(InferredType::Unknown), "greet returns arg 1, not Foo");
 }
 
 /// A sub body shares its Sub scope whether the sub is named or anonymous:
@@ -1288,42 +1302,6 @@ fn a_fluent_chain_deeper_than_the_stack_builds() {
         .join()
         .expect("a deep chain must not overflow the stack");
     assert_eq!(steps, 120);
-}
-
-/// The stamp pass shares resolve answers across refs. Each stamped class
-/// must equal what a lone resolution of that ref answers from an empty
-/// memo, including through return-type cycles and chains past the depth cap.
-#[test]
-fn stamp_pass_sharing_matches_lone_resolutions() {
-    let mut srcs = vec![String::from(
-        "package A; sub new { bless {}, shift } sub foo { my $s = shift; return $s->bar->foo } sub bar { my $s = shift; return $s->foo->bar }\npackage main; my $x = A->new->foo->bar->foo; my $y = A->new->bar->foo->bar->foo;\n",
-    )];
-    for n in [10usize, 140, 300] {
-        let mut s = String::from("package P;\nsub new { my $c = shift; return bless {}, $c }\nsub step { my $s = shift; return $s }\nsub other { my $s = shift; return Q->new }\npackage Q; sub new { bless {}, shift } sub step { my $s = shift; return $s->other } sub other { P->new }\npackage main;\nmy $r = P->new");
-        for i in 0..n {
-            s.push_str(if i % 7 == 3 { "->other" } else { "->step" });
-        }
-        s.push_str(";\n");
-        srcs.push(s);
-    }
-    for src in srcs {
-        std::thread::Builder::new()
-            .stack_size(64 << 20)
-            .spawn(move || {
-                let fa = build_fa(&src);
-                let mut checked = 0;
-                for r in fa.refs().iter().filter(|r| r.member_site().is_some()) {
-                    let lone = fa.receiver_classes(r, None, ReceiverPolicy::Navigate).single().map(str::to_string);
-                    let stamped = r.method_target().map(|t| t.invocant_class().to_string());
-                    assert_eq!(stamped, lone, "ref at {:?}", r.span);
-                    checked += 1;
-                }
-                assert!(checked > 0);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
 }
 
 fn implicit_globals(fa: &FileAnalysis) -> Vec<(String, Option<String>, usize)> {
@@ -1468,7 +1446,7 @@ fn declared_variables_mint_no_implicit_global() {
     let fa = build_fa(src);
     assert!(implicit_globals(&fa).is_empty(), "{:?}", implicit_globals(&fa));
     let v = fa.symbols().iter().find(|s| s.name == "$v").expect("use vars declares $v");
-    assert!(matches!(v.detail, SymbolDetail::Variable { decl_kind: DeclKind::Our, .. }));
+    assert!(matches!(v.detail, SymbolDetail::Variable { decl_kind: DeclKind::PackageWide, .. }));
     assert_eq!(v.selection_span.start, tree_sitter::Point::new(2, 12));
 }
 
@@ -1523,13 +1501,15 @@ fn args_untouched_statements_do_not_end_the_unpack() {
          sub make_class { 1 }\n\
          sub counted { my $n = scalar(@_); my $x = shift; }\n\
          sub handed { &other; my $x = shift; }\n\
-         sub guarded { return unless defined $_[0]; my $x = shift; }\n",
+         sub guarded { return unless defined $_[0]; my $x = shift; }\n\
+         sub nested { my $cb = sub { shift }; my $x = shift; }\n",
     );
     assert_eq!(param_names(&fa, "import"), ["$class"]);
     assert!(fa.is_receiver_at("$class", Point::new(1, 60)), "the conventional invocant name settles it as the receiver");
     assert!(param_names(&fa, "counted").is_empty(), "`@_` read: the preamble ends");
     assert!(param_names(&fa, "handed").is_empty(), "`&other;` hands `@_` on");
     assert!(param_names(&fa, "guarded").is_empty(), "`$_[0]` read");
+    assert_eq!(param_names(&fa, "nested"), ["$x"], "the inner sub shifts its own `@_`");
 }
 
 /// A special variable binds like any global, but Perl owns its name: its

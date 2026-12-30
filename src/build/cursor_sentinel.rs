@@ -15,7 +15,7 @@
 //! complete, reparse, locate the placeholder, and take its member node's
 //! receiver. This module does only step (a) — detect member access +
 //! identify the receiver; the backend feeds the receiver span to
-//! `expr_type_at_span` + `complete_members_for_class` for (b)/(c).
+//! `expr_type_whole` + `complete_members_for_class` for (b)/(c).
 //!
 //! Coordinate remap is trivial here, and that is the whole appeal: the
 //! splice lands AT the cursor, strictly AFTER the receiver, so every
@@ -24,10 +24,11 @@
 //! Which node is a member access, its receiver and its operator, is the
 //! pack document's answer (`CursorDocument`), read over the reparse.
 
+use crate::model::witnesses::ArgCount;
 use crate::build::query_extract::{CursorDocument, MemberSite};
 use crate::model::file_analysis::{
-    expected_member_op, CrossFileLookup, FileAnalysis, InferredType, MemberKind, MemberMode, MemberOp, MemberReach,
-    Span,
+    expected_member_op, object_of, CrossFileLookup, FileAnalysis, InferredType, MemberKind, MemberMode, MemberOp, MemberReach,
+    SignatureInfo, Span,
 };
 use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
@@ -177,24 +178,6 @@ fn receiver_of(tree: &Tree, cfg: &crate::build::query_extract::LangPack, patched
     })
 }
 
-/// Incremental variant: reuse a cached `old` tree of the unpatched
-/// buffer. The splice is a pure insertion at `cursor`, so the
-/// `InputEdit` is exact and tree-sitter re-parses only the damaged
-/// region around the cursor — the cost completion actually pays per
-/// keystroke once the document tree is already in hand (it always is:
-/// `document.rs` keeps it). Same recovery, a fraction of the work.
-#[cfg(test)]
-pub fn receiver_at_incremental(
-    parser: &mut Parser,
-    cfg: &crate::build::query_extract::LangPack,
-    src: &str,
-    old: &Tree,
-    cursor: usize,
-) -> Option<Receiver> {
-    let sp = sentinel_parse(parser, cfg, src, old, cursor)?;
-    receiver_of(&sp.tree, cfg, &sp.patched, cursor)
-}
-
 /// The buffer with the sentinel spliced in at `cursor`, re-parsed from the
 /// cached `written` tree. The splice is a pure insertion, so the edit is
 /// exact and only the region around the cursor re-parses. One per
@@ -223,6 +206,19 @@ impl SentinelParse<'_> {
             completed(&self.patched)
         })
     }
+
+    /// Whether the document's analysis cannot have stated the site at
+    /// `start..end`: the written buffer failed to parse it, or the analysis
+    /// is of the text before the last edit.
+    fn unread(&self, start: usize, end: usize, doc: Option<&DocCursor>) -> bool {
+        doc.is_some_and(|d| d.analysis_behind) || parsed_as_error(self.written, start, end)
+    }
+
+    /// The text up to byte `end` and the text from the cursor on: what an
+    /// answer about a site ending at `end` was read from.
+    fn around(&self, end: usize) -> (&str, &str) {
+        (&self.src[..end], &self.src[self.cursor.min(self.src.len())..])
+    }
 }
 
 /// The sentinel parse at `cursor`, or `None` where no arm may splice: the
@@ -235,9 +231,16 @@ impl SentinelParse<'_> {
 /// closes, and the retry is kept only when that bracket and the spliced
 /// closer are children of one node that parsed. The pairs are the
 /// document's (`query_extract::Recovery`), and the check never asks which
-/// arm will read the tree. At most two parses per request, at any depth:
-/// outer brackets belong to the constructs around the cursor, and the code
-/// after the cursor may close them.
+/// arm will read the tree. Outer brackets belong to the constructs around
+/// the cursor, and the code after the cursor may close them.
+///
+/// A statement still being typed has no end either, and a grammar may read
+/// the line below as the rest of it (php: `$this->|` above `$x = 1;` is
+/// `$this->$x`), which leaves the sentinel an ERROR. With no bracket to
+/// close, the retry ends the statement there, and is kept when the sentinel
+/// is no longer thrown out. Where closing the bracket leaves its list right
+/// in an ERROR, the statement is ended there too. Never more than three
+/// parses per request.
 pub fn sentinel_parse<'w>(
     parser: &mut Parser,
     cfg: &crate::build::query_extract::LangPack,
@@ -256,15 +259,39 @@ pub fn sentinel_parse<'w>(
     let Some(rec) = crate::build::query_extract::recovery(&written.language(), cfg).filter(|r| !r.is_empty()) else {
         return Some(plain);
     };
-    let Some(open) = unclosed_open(&plain.tree, cursor, rec) else { return Some(plain) };
+    let Some(open) = unclosed_open(&plain.tree, cursor, rec) else {
+        let Some(end) = rec.end().filter(|_| thrown_out(&plain.tree, cursor)) else { return Some(plain) };
+        crate::util::ghost_stats::count("cursor.recovery.retry");
+        return match reparse_with(parser, src, written, cursor, &format!("{SENTINEL}{end}")) {
+            Some((patched, tree)) if !thrown_out(&tree, cursor) => {
+                Some(SentinelParse { written, src, cursor, patched, tree, closed_open: false, finished: Default::default() })
+            }
+            _ => {
+                crate::util::ghost_stats::count("cursor.recovery.rejected");
+                Some(plain)
+            }
+        };
+    };
     let Some((close, close_text)) = rec.closer_of(open.kind) else { return Some(plain) };
     // The space keeps a closer from fusing with the sentinel into one word.
     let insert = format!("{SENTINEL} {close_text}");
     crate::util::ghost_stats::count("cursor.recovery.retry");
     let Some((patched, tree)) = reparse_with(parser, src, written, cursor, &insert) else { return Some(plain) };
     let at = cursor + SENTINEL.len() + 1;
-    if pair_holds(&tree, open.at, open.kind, at, close) {
-        return Some(SentinelParse { written, src, cursor, patched, tree, closed_open: true, finished: Default::default() });
+    let closed = |patched, tree| SentinelParse { written, src, cursor, patched, tree, closed_open: true, finished: Default::default() };
+    match pair_held(&tree, open.at, open.kind, at, close) {
+        Some(Held::Whole) => return Some(closed(patched, tree)),
+        Some(Held::Loose) => {
+            // The statement has no end either, and the line below broke it.
+            let ended = rec.end().and_then(|end| {
+                crate::util::ghost_stats::count("cursor.recovery.retry");
+                let (patched, tree) = reparse_with(parser, src, written, cursor, &format!("{insert}{end}"))?;
+                (pair_held(&tree, open.at, open.kind, at, close) == Some(Held::Whole)).then_some((patched, tree))
+            });
+            let (patched, tree) = ended.unwrap_or((patched, tree));
+            return Some(closed(patched, tree));
+        }
+        None => {}
     }
     crate::util::ghost_stats::count("cursor.recovery.rejected");
     Some(plain)
@@ -353,6 +380,12 @@ fn unclosed_open(tree: &Tree, cursor: usize, rec: &crate::build::query_extract::
     None
 }
 
+/// Whether the parser had no place for the sentinel: its token sits right
+/// in an ERROR.
+fn thrown_out(tree: &Tree, cursor: usize) -> bool {
+    path_to(tree.root_node(), cursor, cursor + SENTINEL.len()).iter().rev().nth(1).is_some_and(|n| n.is_error())
+}
+
 /// The nodes from `root` down to the smallest one covering `start..end`.
 fn path_to(root: Node<'_>, start: usize, end: usize) -> Vec<Node<'_>> {
     let mut path = vec![root];
@@ -381,13 +414,24 @@ fn holder_of<'t>(path: &[Node<'t>], at: usize) -> Option<Node<'t>> {
     }
 }
 
+/// How the brackets a retry paired are held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// By a list its own construct holds.
+    Whole,
+    /// By a list right in an ERROR: the construct it belongs to was lost
+    /// (php's `$x = new Cart(1, |` above another statement).
+    Loose,
+}
+
 /// The retry did what it meant to: the open bracket at `open_at` and the
 /// closer spliced at `close_at` are children of one node that parsed, the
 /// closer real, not one the grammar invented. Nodes above the holder may
 /// be ERRORs (`f(a, g(|` closes `g`'s call inside a statement that stays
 /// broken). A descent from the root toward the pair, so no step climbs.
-fn pair_holds(tree: &Tree, open_at: usize, open: u16, close_at: usize, close: u16) -> bool {
+fn pair_held(tree: &Tree, open_at: usize, open: u16, close_at: usize, close: u16) -> Option<Held> {
     let mut node = tree.root_node();
+    let mut loose = false;
     loop {
         let mut w = node.walk();
         let kids: Vec<Node> = node.children(&mut w).collect();
@@ -397,12 +441,10 @@ fn pair_holds(tree: &Tree, open_at: usize, open: u16, close_at: usize, close: u1
         if leaf(open_at, open) && leaf(close_at, close) {
             // An ERROR around the holder is the rest of the statement, still
             // half-typed; only the holder itself must have parsed.
-            return !node.is_error();
+            return (!node.is_error()).then_some(if loose { Held::Loose } else { Held::Whole });
         }
-        match kids.into_iter().find(|c| c.start_byte() <= open_at && c.end_byte() > close_at) {
-            Some(c) => node = c,
-            None => return false,
-        }
+        loose = node.is_error();
+        node = kids.into_iter().find(|c| c.start_byte() <= open_at && c.end_byte() > close_at)?;
     }
 }
 
@@ -447,7 +489,7 @@ pub fn call_labels(
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
     completed: &dyn Fn(&str) -> FileAnalysis,
-    held: Option<&HeldCallee>,
+    doc: Option<&DocCursor>,
 ) -> Option<Vec<crate::model::file_analysis::CompletionCandidate>> {
     let site = label_site(sp, cfg)?;
     let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
@@ -459,23 +501,7 @@ pub fn call_labels(
         let labels = callee.labels(fa, module_index);
         (callee.at.is_some() || !labels.is_empty()).then_some((callee, labels))
     };
-    let start = point_to_byte(sp.src, site.callee.start);
-    let written_failed = || sp.closed_open || parsed_as_error(sp.written, start, sp.cursor);
-    let answer = on(analysis).or_else(|| {
-        if !written_failed() {
-            return None;
-        }
-        let head = &sp.src[..point_to_byte(sp.src, site.callee.end)];
-        let tail = &sp.src[sp.cursor.min(sp.src.len())..];
-        if let Some(answer) = held.and_then(|h| h.get(head, tail)) {
-            return Some(answer);
-        }
-        let answer = on(sp.finished(completed))?;
-        if let Some(h) = held {
-            h.hold(head, tail, &answer);
-        }
-        Some(answer)
-    });
+    let answer = on_callee(sp, site.callee, analysis, completed, doc, |h| &h.callee, &on);
     Some(
         answer
             .map(|(callee, labels)| FileAnalysis::complete_call_labels(&callee, &labels, &site.used, &site.written))
@@ -483,39 +509,131 @@ pub fn call_labels(
     )
 }
 
-/// The callee an open document's unclosed call last resolved through the
-/// finished buffer, held across keystrokes as the document holds its stable
-/// outline: analyzing the finished buffer costs a whole-file analysis, and
-/// typing an argument changes neither what names the callee nor where it is
-/// declared.
-///
-/// The answer holds while the text up to the callee's end and the text from
-/// the cursor on are as they were when it was made: only the argument being
-/// typed between them moved, which `complete_call_labels` re-reads each time
-/// (the labels already used, the one being written). A written-buffer answer
-/// is never held; it is cheap and always tried first, so the index landing
-/// still answers through it. One entry per document.
-#[derive(Default)]
-pub struct HeldCallee(std::sync::Mutex<Option<Held>>);
-
-struct Held {
-    head: String,
-    tail: String,
-    callee: crate::model::file_analysis::Callee,
-    labels: Vec<String>,
+/// What `on` reads of the callee at `callee`: off the document's analysis,
+/// else, where the written buffer failed to state the call, off the finished
+/// buffer's, whose answer is held for the next keystroke.
+fn on_callee<T: Clone>(
+    sp: &SentinelParse<'_>,
+    callee: Span,
+    analysis: &FileAnalysis,
+    completed: &dyn Fn(&str) -> FileAnalysis,
+    doc: Option<&DocCursor>,
+    held: fn(&HeldAnswers) -> &HeldAnswer<Option<T>>,
+    on: &dyn Fn(&FileAnalysis) -> Option<T>,
+) -> Option<T> {
+    on(analysis).or_else(|| {
+        if !sp.closed_open && !sp.unread(point_to_byte(sp.src, callee.start), sp.cursor, doc) {
+            return None;
+        }
+        let (head, tail) = sp.around(point_to_byte(sp.src, callee.end));
+        let before = doc.and_then(|d| Some((held(&d.held).get(head, tail)?, d.analysis_behind)));
+        if let Some((answer, _)) = before.filter(|(answer, behind)| answer.is_some() || *behind) {
+            crate::util::ghost_stats::count("cursor.held_callee.hit");
+            return answer;
+        }
+        let answer = on(sp.finished(completed));
+        if let Some(d) = doc.filter(|d| answer.is_some() || d.analysis_behind) {
+            held(&d.held).hold(head, tail, &answer);
+        }
+        answer
+    })
 }
 
-impl HeldCallee {
-    fn get(&self, head: &str, tail: &str) -> Option<(crate::model::file_analysis::Callee, Vec<String>)> {
+/// The call a cursor writes an argument of, and what each callable it may
+/// run takes.
+pub struct CallAt {
+    pub callee: Span,
+    pub argument: crate::build::query_extract::ArgumentAt,
+    pub signatures: Vec<SignatureInfo>,
+}
+
+/// The call around the cursor. The finished buffer states it, as it closes
+/// what the user has not; where the sentinel broke the arguments (`f(1|)`)
+/// or may not be spliced (`f("a|")`), the written buffer does.
+pub fn call_at(
+    parser: &mut Parser,
+    cfg: &crate::build::query_extract::LangPack,
+    src: &str,
+    written: &Tree,
+    cursor: usize,
+    analysis: &FileAnalysis,
+    module_index: Option<&dyn CrossFileLookup>,
+    completed: &dyn Fn(&str) -> FileAnalysis,
+    doc: Option<&DocCursor>,
+) -> Option<CallAt> {
+    let sp = sentinel_parse(parser, cfg, src, written, cursor);
+    let finished = sp.as_ref().and_then(|sp| CursorDocument::new(&sp.tree, sp.patched.as_bytes(), cfg));
+    let as_written = CursorDocument::new(written, src.as_bytes(), cfg)?;
+    let read = |d: &CursorDocument, whole: bool| {
+        let site = d.call_around(cursor).filter(|s| s.parsed() || !whole)?;
+        Some((site.callee_span(), site.callee_bytes(), d.argument_at(&site, cursor)))
+    };
+    let (callee, name, argument) = finished
+        .as_ref()
+        .and_then(|d| read(d, true))
+        .or_else(|| read(&as_written, true))
+        .or_else(|| finished.as_ref().and_then(|d| read(d, false)))?;
+    let name = src.get(name)?;
+    let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
+    let on = |fa: &FileAnalysis| Some(fa.signatures_at(callee.start, name, module_index)).filter(|s| !s.is_empty());
+    let signatures = match &sp {
+        Some(sp) => on_callee(sp, callee, analysis, completed, doc, |h| &h.signatures, &on),
+        None => on(analysis),
+    };
+    Some(CallAt { callee, argument, signatures: signatures? })
+}
+
+/// What a cursor question asks an open document besides its text, tree and
+/// analysis.
+#[derive(Clone, Default)]
+pub struct DocCursor {
+    /// The analysis is of the text before the last edit: a language that
+    /// debounces its rebuild has the new text and tree first.
+    pub analysis_behind: bool,
+    held: std::sync::Arc<HeldAnswers>,
+}
+
+/// The answers an open document last took from a finished buffer, held
+/// across keystrokes as the document holds its stable outline: analyzing the
+/// finished buffer costs a whole-file analysis, and typing the member or the
+/// argument changes neither what the receiver is nor what the callee names.
+/// A question nothing answers (`None`) is held only while the analysis is
+/// behind, so it costs one analysis and not one per keystroke until the
+/// rebuild lands.
+#[derive(Default)]
+struct HeldAnswers {
+    /// The callee of an unclosed call, with its labels. Only the argument
+    /// being typed moves, which `complete_call_labels` re-reads each time
+    /// (the labels already used, the one being written).
+    callee: HeldAnswer<Option<(crate::model::file_analysis::Callee, Vec<String>)>>,
+    /// The callee of an unclosed call, with what it takes.
+    signatures: HeldAnswer<Option<Vec<SignatureInfo>>>,
+    /// The member access whose receiver the analysis was behind on. Only the
+    /// receiver's type is read back: the rest follows the member being typed.
+    member: HeldAnswer<MemberCompletionCtx>,
+}
+
+/// One answer and the text it was read from (`SentinelParse::around`): it
+/// holds while both are as they were. An answer of the document's own
+/// analysis is never held; it is cheap and always tried first, so the index
+/// landing still answers through it.
+struct HeldAnswer<T>(std::sync::Mutex<Option<(String, String, T)>>);
+
+impl<T> Default for HeldAnswer<T> {
+    fn default() -> Self {
+        HeldAnswer(Default::default())
+    }
+}
+
+impl<T: Clone> HeldAnswer<T> {
+    fn get(&self, head: &str, tail: &str) -> Option<T> {
         let held = self.0.lock().ok()?;
-        let h = held.as_ref().filter(|h| h.head == head && h.tail == tail)?;
-        crate::util::ghost_stats::count("cursor.held_callee.hit");
-        Some((h.callee.clone(), h.labels.clone()))
+        held.as_ref().filter(|(h, t, _)| h == head && t == tail).map(|(_, _, answer)| answer.clone())
     }
 
-    fn hold(&self, head: &str, tail: &str, (callee, labels): &(crate::model::file_analysis::Callee, Vec<String>)) {
+    fn hold(&self, head: &str, tail: &str, answer: &T) {
         if let Ok(mut held) = self.0.lock() {
-            *held = Some(Held { head: head.to_owned(), tail: tail.to_owned(), callee: callee.clone(), labels: labels.clone() });
+            *held = Some((head.to_owned(), tail.to_owned(), answer.clone()));
         }
     }
 }
@@ -529,6 +647,7 @@ impl HeldCallee {
 /// with `text`". `None` when the operator is already correct, the receiver
 /// isn't a simple variable, or the depth is DEEP (`Box**` → `(*pp)->`, an
 /// expression wrap we don't auto-apply — members still complete, show-only).
+#[derive(Clone)]
 pub struct MemberCompletionCtx {
     pub receiver_type: Option<InferredType>,
     pub op_fix: Option<(Span, String)>,
@@ -547,34 +666,41 @@ pub struct MemberCompletionCtx {
 }
 
 ///
-/// The receiver types on `analysis`, the buffer as written. Where that
-/// leaves it untyped and the written buffer failed to parse the access
-/// (`Foo::` at the end of a block is an ERROR, so no pattern stated what
-/// `Foo` is), it types on `completed`'s analysis of the buffer the sentinel
-/// finished: the same document over the same receiver bytes. A site the
-/// written buffer parsed was matched there already, so the finished buffer
-/// can say nothing more about it and is never analyzed.
+/// The receiver types on `analysis`, the document's own. Where that leaves
+/// it untyped and never read the access (`Foo::` at the end of a block is an
+/// ERROR, so no pattern stated what `Foo` is; `$this->` typed a moment ago
+/// is not in an analysis the edit left behind), it types on `completed`'s
+/// analysis of the buffer the sentinel finished: the same document over the
+/// same receiver bytes. A site the analysis did read was matched there
+/// already, so the finished buffer can say nothing more about it and is
+/// never analyzed.
 pub fn member_completion_ctx(
     sp: &SentinelParse<'_>,
     cfg: &crate::build::query_extract::LangPack,
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
     completed: &dyn Fn(&str) -> FileAnalysis,
+    open: Option<&DocCursor>,
 ) -> Option<MemberCompletionCtx> {
-    let SentinelParse { written: old, src, cursor, ref patched, ref tree, .. } = *sp;
+    let SentinelParse { src, cursor, ref patched, ref tree, .. } = *sp;
     let doc = CursorDocument::new(tree, patched.as_bytes(), cfg)?;
     let site = doc.member_named_at(cursor)?;
     // Downstream projects `class_name()` without an index, so the
     // exact-spelling-vs-primary dispatch call (a spec class exists for
     // `formatter<int>`) is made HERE, while the index is in hand.
     let site_end = site.op.map_or(site.recv.end_byte(), |op| op.end_byte());
-    let receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, analysis, module_index)
-        .or_else(|| {
-            parsed_as_error(old, site.recv.start_byte(), site_end)
-                .then(|| resolve_node_type(site.recv, &doc, cfg, &patched, sp.finished(completed), module_index))
-                .flatten()
-        })
-        .map(|t| analysis.refine_instance_dispatch(t, module_index));
+    let mut receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, analysis, module_index);
+    let finished = receiver_type.is_none() && sp.unread(site.recv.start_byte(), site_end, open);
+    let (head, tail) = sp.around(site_end);
+    let held = open.filter(|d| finished && d.analysis_behind).map(|d| &d.held.member);
+    let before = held.and_then(|h| h.get(head, tail));
+    let hold = held.filter(|_| before.is_none());
+    if let Some(before) = before {
+        receiver_type = before.receiver_type;
+    } else if finished {
+        receiver_type = resolve_node_type(site.recv, &doc, cfg, &patched, sp.finished(completed), module_index);
+    }
+    let receiver_type = receiver_type.map(|t| analysis.named_by_dispatch(t, module_index));
     let facts = doc.facts(&site);
     let op_fix = site.op.and_then(|op| operator_fix(op, site.recv, facts.op?, &patched, analysis, cfg));
     // The written member starts before the cursor, where the two buffers agree.
@@ -582,14 +708,18 @@ pub fn member_completion_ctx(
         start: facts.spelled.map_or(site.name.start_position(), |s| s.start),
         end: byte_to_point(src, cursor),
     };
-    Some(MemberCompletionCtx {
+    let ctx = MemberCompletionCtx {
         receiver_type,
         op_fix,
         op: facts.op.unwrap_or(MemberOp::Dot),
         offers: facts.offers,
         words: facts.words,
         replace,
-    })
+    };
+    if let Some(h) = hold {
+        h.hold(head, tail, &ctx);
+    }
+    Some(ctx)
 }
 
 /// Whether the bytes `start..end` of `written` sit in, or overlap, a span
@@ -648,10 +778,9 @@ pub fn domain_compare_ctx(
     // The field slot is `recv OP field` — recover the receiver's class and
     // the field name, then ask usage what enum this field is used AS.
     let base_ty = resolve_node_type(slot.recv, &doc, cfg, &patched, analysis, module_index)?;
-    let class = base_ty.class_name()?;
     let field_name = slot.name.utf8_text(patched.as_bytes()).ok()?;
-    let dom = analysis.field_domain(class, field_name, module_index)?;
-    Some(InferredType::ClassName(dom.domain))
+    let dom = base_ty.class_names().find_map(|class| analysis.field_domain(class, field_name, module_index))?;
+    Some(object_of(dom.domain))
 }
 
 /// Climb from the sentinel to the enclosing equality comparison — a
@@ -735,7 +864,7 @@ fn operator_fix(
 /// Type a receiver node. A member access the document states (a read or a
 /// call) is its member on its receiver — recurse the receiver, look the
 /// member up on its class; anything else (an identifier, a plain call)
-/// resolves by its exact span through the bag (`expr_type_at_span`).
+/// resolves by its exact span through the bag (`expr_type_whole`).
 fn resolve_node_type<'t>(
     node: Node<'t>,
     doc: &CursorDocument<'t, '_>,
@@ -760,7 +889,7 @@ fn resolve_node_type<'t>(
                 analysis.field_value_type(&base_ty, name, module_index, want)
             })
             .flatten();
-        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, None));
+        return read.or_else(|| analysis.member_value_type(&base_ty, name, module_index, ArgCount::NoCall));
     }
     // Transparent wrappers — `(expr)`, `*p`, `&obj` — denote the same class
     // as their operand (pointer-/reference-ness dropped). Peel and recurse so
@@ -787,10 +916,10 @@ fn resolve_node_type<'t>(
                 if let Some(t) =
                     analysis.implicit_receiver_class_at(node.start_position()).and_then(|class| {
                         analysis.member_value_type(
-                            &InferredType::ClassName(class),
+                            &object_of(class),
                             name,
                             module_index,
-                            None)
+                            ArgCount::NoCall)
                     })
                 {
                     return Some(t);
@@ -799,7 +928,7 @@ fn resolve_node_type<'t>(
         }
     }
     let span = Span { start: node.start_position(), end: node.end_position() };
-    analysis.expr_type_at_span(span, module_index)
+    analysis.expr_type_whole(span, module_index)
 }
 
 fn byte_to_point(src: &str, byte: usize) -> Point {

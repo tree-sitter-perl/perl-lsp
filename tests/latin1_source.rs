@@ -1,6 +1,9 @@
 //! A source file that isn't UTF-8 (FHEM ships Latin-1 modules) is read as
 //! Latin-1: indexed, answerable, and never the end of a `--batch` run.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
 

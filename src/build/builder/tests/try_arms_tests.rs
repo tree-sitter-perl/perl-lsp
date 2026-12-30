@@ -3,12 +3,8 @@
 
 use super::*;
 
-fn class(n: &str) -> InferredType {
-    InferredType::ClassName(n.into())
-}
-
 fn either(a: &str, b: &str) -> Option<InferredType> {
-    crate::model::file_analysis::join_all(&[class(a), class(b)], &crate::model::file_analysis::Unordered)
+    Some(InferredType::Union(crate::model::file_analysis::UnionArms::unjoined([a, b].map(|c| InferredType::ClassName(ObjectOf::exactly(c))).to_vec())))
 }
 
 fn completes(fa: &FileAnalysis, name: &str) -> bool {
@@ -42,7 +38,7 @@ fn a_finally_write_is_what_comes_past() {
     let fa = build_fa(
         "use feature 'try';\nsub f {\nmy $x = Foo->new;\ntry { $x = Bar->new } catch ($e) { } finally { $x = Baz->new }\nreturn $x;\n}\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 0)), Some(class("Baz")));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Baz"))));
 }
 
 /// An `eval` swallows a throw, so past it comes the body's end or any point
@@ -82,10 +78,10 @@ fn a_handler_starts_only_from_writes_a_raise_follows() {
         ));
         fa.inferred_type_via_bag("$x", Point::new(4, 0))
     };
-    assert_eq!(at_handler("$x = Bar->new;"), Some(class("Foo")), "the call is the write's own right side");
+    assert_eq!(at_handler("$x = Bar->new;"), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))), "the call is the write's own right side");
     assert_eq!(at_handler("$x = Bar->new; my $n = 1 / $_[0];"), either("Foo", "Bar"), "a division may die");
-    assert_eq!(at_handler("g(); $x = Bar->new;"), Some(class("Foo")));
-    assert_eq!(at_handler("my $b = Bar->new; for (1..2) { $x = $b; } my $n = 1;"), Some(class("Foo")));
+    assert_eq!(at_handler("g(); $x = Bar->new;"), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
+    assert_eq!(at_handler("my $b = Bar->new; for (1..2) { $x = $b; } my $n = 1;"), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
     assert_eq!(at_handler("for (1..2) { $x = Bar->new; }"), either("Foo", "Bar"), "the next pass constructs again");
     assert_eq!(at_handler("for (1..2) { g(); $x = Bar->new; }"), either("Foo", "Bar"), "the next pass calls again");
     assert_eq!(at_handler("$x = Bar->new; if ($_[0]) { die 'x' }"), either("Foo", "Bar"));
@@ -108,6 +104,6 @@ fn only_completing_paths_go_on_past_a_finally() {
     let body = "$x = Bar->new; g();";
     assert_eq!(past(body, "if ($_[0]) { $x = Baz->new }"), either("Bar", "Baz"), "the entry value unwinds");
     assert_eq!(past(body, "if ($_[0]) { $x = Baz->new } log_it();"), either("Bar", "Baz"));
-    assert_eq!(past(body, "log_it();"), Some(class("Bar")));
-    assert_eq!(past(body, "$x = Baz->new;"), Some(class("Baz")));
+    assert_eq!(past(body, "log_it();"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
+    assert_eq!(past(body, "$x = Baz->new;"), Some(InferredType::ClassName(ObjectOf::exactly("Baz"))));
 }

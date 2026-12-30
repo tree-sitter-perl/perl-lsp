@@ -7,6 +7,7 @@
 fn id() { "autovivification" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "autovivification" } ] }
 
@@ -17,7 +18,7 @@ fn hint(h, on, span) { #{ Hint: #{ hint: h, on: on, span: span } } }
 fn on_use(ctx) {
     if ctx.module_name != "autovivification" { return []; }
     let cats = categories();
-    let named = ctx.imports;
+    let named = words(ctx.args);
     if named.len() == 0 {
         named = if ctx.negated { ["fetch", "exists", "delete"] }
                 else { ["fetch", "store", "exists", "delete", "strict"] };

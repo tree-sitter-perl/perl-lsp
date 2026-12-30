@@ -4,13 +4,15 @@
 //
 //   predicate => 1   -> has_<attr>     (private attr `_x` -> `_has_x`)
 //   clearer   => 1   -> clear_<attr>   (private attr `_x` -> `_clear_x`)
-//   builder   => 1   -> _build_<attr>
 //   writer    => 'set_x'   -- explicit name, takes one value arg
 //   reader    => 'get_x'   -- explicit name
 //   handles => { local => 'remote', ... } / [qw/m.../]
 //                    -> one method per local name; when the attribute's isa is
 //                       a class, the delegated method's return edges to the
 //                       remote method on that class
+//
+// `builder` names a method the class writes, so it makes none: core reads it
+// by `has_fills`.
 //
 // Core peels the `has` arg list flat (rule #1 — only the builder touches
 // tree-sitter) and per-arg classifies its `value_shape`; this plugin pairs
@@ -25,6 +27,7 @@
 fn id() { "moo" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // The base role engines this family ships: `use`-ing one makes the
 // consuming package a ROLE (is_role_package; the composer-mismatch
@@ -68,10 +71,10 @@ fn patterns() {
 ]
 (#any-of? @verb "has" "option"))
 `,
-            bind_args: #{ of: "args", names: ["attrs"] },
+            bind_args: #{ of: "args", names: #{ attrs: #{ from_start: 0 } } },
             projections: #{
                 attrs: ["list"],
-                args: ["args", "isa"],
+                args: ["args"],
             },
             expect: [
                 #{ src: "has token => (is => 'ro', predicate => 1);", matches: 1,
@@ -81,6 +84,32 @@ fn patterns() {
                 // A `has` with no options matches; it has no option to read.
                 #{ src: "has 'plain';", matches: 1 },
                 #{ src: "$obj->has('x', 1);", matches: 0 },
+            ],
+        },
+        // `around NAMES => CALLABLE` and its siblings: names first, one or
+        // more or a list of them, and the callable last.
+        #{
+            name: "method_modifier",
+            triggers: modifier_triggers(),
+            query: `
+([
+  (ambiguous_function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+  (function_call_expression
+    function: (_) @verb
+    arguments: (_) @args) @call
+]
+(#any-of? @verb "around" "before" "after"))
+`,
+            projections: #{ args: ["args"] },
+            expect: [
+                #{ src: "around save => sub { my ($orig, $self) = @_; $self->$orig };", matches: 1,
+                   captures: #{ verb: "around" } },
+                #{ src: "before(['load', 'save'] => sub { 1 });", matches: 1 },
+                #{ src: "after 'load', 'save', \\&log_it;", matches: 1 },
+                #{ src: "around;", matches: 0 },
+                #{ src: "$obj->around('x', sub { 1 });", matches: 0 },
             ],
         },
     ]
@@ -111,15 +140,22 @@ fn constructor_inputs() {
     ]
 }
 
+// What `new` leaves in an attribute's slot when a call does not give it, and
+// the options under which the slot may not hold what the call gave.
+fn has_fills() {
+    #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy", built_by: ["lazy_build"],
+       unkept: ["coerce"], set_by: ["writer", "accessor", "clearer", "lazy_build"] }
+}
+
 fn framework_mode_makers() {
     [
-        #{ "module": "Moo", flavor: "Moo", imports: moo_keywords(), base: "Moo::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
+        #{ "module": "Moo", flavor: "Moo", imports: moo_keywords(), base: "Moo::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
         // `requires` is role-only sugar; a plain class never calls it.
-        #{ "module": "Moo::Role", flavor: "Moo", imports: moo_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "Moo::Role", flavor: "Moo", imports: moo_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
         // Dancer2::Plugin re-exports Moo's `has`/`with`/... into the consuming
         // plugin package, so `has my_setting => (...)` there wants the same
         // accessor synthesis.
-        #{ "module": "Dancer2::Plugin", flavor: "Moo", imports: moo_keywords(), ctor_key_option: "init_arg" },
+        #{ "module": "Dancer2::Plugin", flavor: "Moo", imports: moo_keywords(), ctor_key_option: "init_arg", fills: has_fills() },
         // Role::Tiny / Role::Tiny::With behave like Moo::Role for our
         // purposes: they export `with` (and `requires`, via the role sugar)
         // into the consuming package.
@@ -128,12 +164,12 @@ fn framework_mode_makers() {
         // MooX::Options' `option` is a `has` with extra option-parsing keys;
         // it routes through the shared `has` path at the call site, gated on
         // the `option` keyword being in this import surface.
-        #{ "module": "MooX::Options", flavor: "Moo", imports: moo_keywords() + ["option"], ctor_key_option: "init_arg" },
-        #{ "module": "Moose", flavor: "Moose", imports: moose_keywords(), base: "Moose::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
-        #{ "module": "Moose::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "MooX::Options", flavor: "Moo", imports: moo_keywords() + ["option"], ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Moose", flavor: "Moose", imports: moose_keywords(), base: "Moose::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Moose::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
         // Mouse mimics Moose's keyword and `has` surface.
-        #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg" },
-        #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg" },
+        #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
+        #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
     ]
 }
 
@@ -213,14 +249,41 @@ fn moose_has_options() {
 // body says so only on paths it can type: its `->BUILDALL` arm calls a
 // method Moo generates at runtime, so without this every Moo-built value is
 // open (`Shop::Item|…`), and an open value never warns that it may be undef.
+// Moose::Object's hands the work to `new_object`, one of whose two ways out
+// is a metaclass and the other untyped. Mouse's body types on its own.
 fn overrides() {
     [
         #{
             target: #{ Method: #{ class: "Moo::Object", name: "new" } },
-            return_type: #{ ReceiverOr: #{ ClassName: "Moo::Object" } },
+            returns: "$_[0]",
             reason: "Moo's constructor returns the object it builds; its BUILDALL path calls a method generated at runtime",
         },
+        #{
+            target: #{ Method: #{ class: "Moose::Object", name: "new" } },
+            returns: "$_[0]",
+            reason: "Moose's constructor returns the object its class's metaclass builds",
+        },
     ]
+}
+
+// The blocks a type declaration is written with (`where { @$_ }`), for the
+// modules whose source names no export list that holds them: Mouse's is an
+// argument to `Mouse::Exporter`, and MooseX::Types' `import` calls
+// Moose::Util::TypeConstraints'.
+fn stubs() {
+    [`
+        package Mouse::Util::TypeConstraints;
+        sub where(&);
+        sub message(&);
+        sub via(&);
+        sub optimize_as(&);
+
+        package MooseX::Types;
+        sub where(&);
+        sub message(&);
+        sub via(&);
+        sub inline_as(&);
+    `]
 }
 
 // Derived from the maker manifest, so the plugin's accessor-option
@@ -234,7 +297,14 @@ fn triggers() {
     out
 }
 
-// Keywords whose value names a method to synthesize. Any OTHER option keyword
+// Every module a plugin says gives a package Moo's or Moose's words, and the
+// one that is nothing but the modifiers.
+fn modifier_triggers() {
+    [ #{ Flavor: "Moo" }, #{ Flavor: "Moose" }, #{ UsesModule: "Class::Method::Modifiers" } ]
+}
+
+// Keywords whose value names a method to synthesize. `builder` names one the
+// class writes (`has_fills`): declaring it here would hide that one. Any OTHER option keyword
 // (`is`/`isa`/`default`/`lazy`/`coerce`/`required`/`trigger`/…) carries data,
 // not a method name — its value (`'ro'`, `'Str'`, …) must NOT mint a symbol.
 // This gate is the whole fix for the phantom-`ro`/`rw`/`lazy` regression: core
@@ -242,7 +312,7 @@ fn triggers() {
 // vocabulary of "which keyword produces a name" lives here (rule #8/#10).
 fn names_a_method(kw) {
     kw == "reader" || kw == "writer" || kw == "accessor"
-        || kw == "predicate" || kw == "clearer" || kw == "builder" || kw == "handles"
+        || kw == "predicate" || kw == "clearer" || kw == "handles"
 }
 
 // Derive a `=> 1` shorthand name: `prefix + attr`, with the Moo/Moose private
@@ -257,7 +327,7 @@ fn derive_name(prefix, attr) {
 }
 
 // A plain method symbol with no return type — predicate (returns bool),
-// clearer (returns undef), builder (return is whatever the user's sub yields).
+// clearer (returns undef).
 // `attr` enrolls the method in the attribute's projection group: rename
 // of the attr re-derives this method's name (when it embeds the attr) and
 // references from any group spelling include its call sites. Pass () for
@@ -272,23 +342,29 @@ fn plain_method(name, span, params, attr) {
             is_method: true,
             return_type: (),
             doc: (),
-            on_class: (),
+            owner: (),
             display: (),
             hide_in_outline: false,
             opaque_return: false,
             outline_label: (),
-            return_via_edge: (),
             attr: attr,
         }
     }
 }
 
-// Pull the class name out of an `isa_type` map, or () if the isa isn't a
-// plain class (Str/Int/HashRef/etc. can't back a delegation return edge).
-fn isa_class(isa_type) {
-    if isa_type == () { return (); }
-    if isa_type.contains("ClassName") { return isa_type.ClassName; }
-    ()
+// The object `handles` calls on, as Perl: what the attribute's reader
+// returns. () where nothing reads it by a name, or where `traits` lets a
+// plain value answer method names of its own (`elements`, `push`).
+fn delegate(pairs, attr) {
+    let reader = ();
+    for opt in pairs {
+        let word = opt.value.Str;
+        if opt.key == "traits" { return (); }
+        if opt.key == "is" && reader == () && word != () && word != "bare" { reader = attr; }
+        if opt.key == "reader" && word != () { reader = word; }
+    }
+    if reader == () { return (); }
+    "$_[0]->" + reader
 }
 
 // The `=> 1` shorthand: the generic value-shape is `Num("1")`.
@@ -308,7 +384,34 @@ fn handles_pairs(val) {
     out
 }
 
+// What a call of each modifier wraps. `around` runs in the method's place;
+// the other two run beside it, and what they return is dropped.
+fn modifier_emissions(m) {
+    let out = [];
+    let args = m.captures.args.args;
+    if args == () || args.len() < 2 { return out; }
+    let callable = args[args.len() - 1];
+    for i in 0..(args.len() - 1) {
+        let arg = args[i];
+        let names = arg.value_shape.ArrayItems;
+        if names == () { names = arg.string_values; }
+        for name in names {
+            if !is_callable_sub_name(name) { continue; }
+            out += #{
+                WrapMethod: #{
+                    name: name,
+                    span: if arg.content_span != () { arg.content_span } else { arg.span },
+                    callable: callable.span,
+                    around: m.captures.verb.text == "around",
+                }
+            };
+        }
+    }
+    out
+}
+
 fn on_match(pattern, m) {
+    if pattern == "method_modifier" { return modifier_emissions(m); }
     let out = [];
     let attrs_cap = m.captures.attrs;
     let args_cap = m.captures.args;
@@ -317,7 +420,6 @@ fn on_match(pattern, m) {
     let attr_names = attrs_cap.list;
     if attr_names == () || attr_names.len() < 1 { return out; }
 
-    let cls = isa_class(args_cap.isa);
     // The accessor options are the keyval tail after the attr-name head
     // (always one arg — a name or `[qw/…/]`), paired by the shared host fn
     // over the flattened arg list. Each `opt.value` is a `value_shape`.
@@ -334,10 +436,9 @@ fn on_match(pattern, m) {
             let kw = opt.key;
             let val = opt.value;
 
-            // `lazy_build => 1` (Moose) implies a builder/clearer/predicate
-            // trio at runtime; expand it to the three companion methods.
+            // `lazy_build => 1` (Moose) makes a clearer and a predicate, and
+            // calls a builder the class writes (`has_fills`).
             if kw == "lazy_build" && is_shorthand(val) {
-                out += plain_method("_build_" + attr, span, [], attr);
                 out += plain_method(derive_name("clear_", attr), span, [], attr);
                 out += plain_method(derive_name("has_", attr), span, [], attr);
                 continue;
@@ -348,16 +449,11 @@ fn on_match(pattern, m) {
             if !names_a_method(kw) { continue; }
 
             if kw == "handles" {
-                // One method per delegated name. With a class-typed isa, edge
-                // the method's return through Member{owner, remote} so
-                // `$self->log(...)` chains to the remote method's return.
+                let object = delegate(pairs, attr);
+                // One method per delegated name, calling the remote one.
                 for pair in handles_pairs(val) {
                     let local = pair[0];
                     let remote = pair[1];
-                    let edge = ();
-                    if cls != () {
-                        edge = #{ Member: #{ owner: cls, name: remote } };
-                    }
                     out += #{
                         Method: #{
                             name: local,
@@ -365,14 +461,13 @@ fn on_match(pattern, m) {
                             selection_span: span,
                             params: [],
                             is_method: true,
-                            return_type: (),
+                            return_type: if object == () { () } else { object + "->" + remote },
                             doc: (),
-                            on_class: (),
+                            owner: (),
                             display: (),
                             hide_in_outline: false,
                             opaque_return: false,
                             outline_label: (),
-                            return_via_edge: edge,
                             attr: (),
                         }
                     };
@@ -393,7 +488,6 @@ fn on_match(pattern, m) {
             if is_shorthand(val) {
                 if kw == "predicate" { name = derive_name("has_", attr); }
                 else if kw == "clearer" { name = derive_name("clear_", attr); }
-                else if kw == "builder" { name = "_build_" + attr; }
                 // writer/reader have no `=> 1` shorthand in Moo.
             } else if val.Str != () {
                 name = val.Str;

@@ -17,8 +17,7 @@ reads it, through `join_all` / `join_return_arms`. It is total:
   (`join(Never, T) = T`)
 - an `Undef` or `Optional` arm makes the result `Optional<the rest>`
 - otherwise each arm folds into an arm it joins precisely with
-  (`join_precise`: a class into its ancestor, an object over a hash
-  shape, keyed hashes merged, hash/array shapes coarsened,
+  (`Core::precise`: an object over a hash shape, keyed hashes merged, hash/array shapes coarsened,
   `Bool` into `Numeric`), and the rest stand side by side as a union
 
 `None` is bottom (no evidence) and is never produced by a join of
@@ -44,13 +43,14 @@ with no left in sight stays closed: writing the fallback says the author
 expects it to run. An `Undef` stated on the attachment itself (a guard)
 still stands, and a declared bound still caps what is left
 (`docs/adr/declared-bounds.md`). A member's class-wide writes are arms of
-one value and join, as do any regions that tie on extent.
+one value and join. Regions guards prove hold together instead
+(`docs/adr/both-classes.md`).
 
-`TypeOrder` is the only inheritance the join sees: `isa` for
-subsumption, `common_class` for widening. In-file folds without a bag
-context use `Unordered` (a class is an instance only of itself); a
-`BagContext` answers through the local + cross-file isa seam
-(`class_isa`, `least_common_class`).
+The join sees no inheritance: `Kid|Lib` keeps both classes
+(`docs/adr/exact-classes.md`). What covers what is asked where a value
+leaves the registry, through `TypeOrder::ancestry`, which answers about one
+class at a time: a class with everything above it. A `BagContext` answers
+through the local + cross-file isa seam (`ancestry.rs::ancestry`).
 
 ## Open unions
 
@@ -63,8 +63,15 @@ slot writes) answers the same shape:
 - `join(X, Unknown) = Open(X)`; `join(Open(X), Y) = Open(join(X, Y))`
 - nothing known is not open: with no value arm the join is `Unknown`, and an
   `Undef` arm beside one nothing names says nothing of what the value is
+- an open value a join makes carries no `Optional` or `Hopefully`: the `…`
+  may be undef or missing as much as anything, so `join(Open(X), Undef) =
+  Open(X)`. Kept, the mark would be there or not by whether the unnamed arm
+  met the undef one before any known arm did. A read of a place not proven
+  present marks what it reads all the same (`InferredType::hoped`, the mark
+  on the known part): `[-1]` on a stored `[Item->new, 3]` reads
+  `Hopefully<Numeric|…>`, and the next join drops the mark again
 - past the width cap the known arms widen as a closed union's do, to
-  `Unknown` when no common class holds them
+  `Unknown`
 
 A known arm is a real possibility, so what reads ONE possibility reads it:
 completion, navigation, the per-arm unresolved-method hint ("which `$x` may
@@ -110,30 +117,96 @@ where it is decided.
 `UnionArms`' field is private; `join` is the only constructor. Its arms:
 
 - are two or more, sorted by the derived `Ord`, deduped;
-- hold no union, `Optional`, `Undef` or `Unknown` (`A|B|undef` is spelled
-  `Optional(Union[A, B])`, so `optional-types.md` holds unchanged);
-- never hold a class beside one of its ancestors;
-- are at most `UNION_WIDTH_CAP` (4).
+- hold no union, `Optional`, `Hopefully`, `Undef` or `Unknown`
+  (`A|B|undef` is spelled `Optional(Union[A, B])`, so `optional-types.md`
+  holds unchanged; a union of slots not proven present is
+  `Hopefully(Union[A, B])`);
+- hold every class met, one beside its ancestor too;
+- are at most `UNION_WIDTH_CAP` (4) kinds, all the classes together being
+  one and all the strings one, and `OBJECT_CAP` (16) classes and as many
+  strings, once the join that made them returns.
 
-The answer depends only on the SET of arms, not the order they were
-joined in, so a fold over callers in path order and one over arms in
-source order agree, and two spellings of one union serialize to the same
-bytes (the engine hashes bincode bytes; there is no `HashSet` in the
-type). Keyed-hash merges sort their keys for the same reason.
+## The join is a lattice join
+
+The join is idempotent, commutative and associative, and what it answers
+absorbs what went in (`join(join(a, b), a) = join(a, b)`): the answer is a
+function of the SET of values, so a fold over callers in path order, one
+over arms in source order and one over a store's cells agree, and two
+spellings of one type serialize to the same bytes (the engine hashes
+bincode bytes; there is no `HashSet` in the type).
+`file_analysis/join_law_tests.rs` holds it to the laws over generated
+values. Each value has one spelling for that: a shape's keys stand in
+`key_order` (`SharedKeys::in_order`, whoever makes the shape), a union's arms
+in `arm_order` (`UnionArms::of`), a proven key nothing types is `None`, an
+array nothing is known of is `ArrayRef`. A container that needs a part with
+no value is `Never`, joined alone or beside another, and handed to the solver
+it goes through the literal's own constructor (`Core::built`).
+
+One gap is named there: a recursion can come back opened one level
+(`TODO(recursion-normal-form)`).
+
+Where a list is a map (`ListIntoMap`), a map's rest that takes numbers
+takes in every numbered key that may be missing, and any past the ones a
+computed list keeps (`Core::keys_beside_rest`). Two lists that merge forget their positions past
+the shorter one, so a map that kept such a position would answer by whether
+the lists met each other before they met it. A key the rest does not take
+says nothing of the rest's values: `['k' => 1]` beside a built list of
+strings says `k` is a number. A rest that takes numbers and other keys too
+has one value for both, so every key that may be missing beside it holds
+that value as well (`TODO(one-rest-per-map)`: two rests, one for numbers,
+would keep them apart).
 
 ## Widening
 
-Past the cap, the class arms collapse to their one least common class
-(`TypeOrder::common_class`); if there is none, or several (multiple
-inheritance — the answer must not depend on which parent a walk reached
-first), or the union is still too wide, the join is `Unknown`. Because
-the class order is fixed while the arms grow, widening early and adding
-arms later lands where adding first and widening later does, save for
-the ambiguous-common-class case.
+The cap is no part of the join. A union cut to `Unknown` half way through a
+fold has forgotten arms a later value would have absorbed (`A1|A2|Int|Str|
+Regexp` is over the cap; with their parent `Base` it is `Base|Int|Str|
+Regexp`), so no capped join is associative. The join is exact at every depth
+and its answer is widened once, when the whole is joined: every union wider
+than the cap, wherever it lies in the value. A caller that joins a part of
+what it will answer asks for it with no cap (`join_step`, `join_part`) and
+caps the whole (`joined_whole`). Whatever
+joins more than two values to one answer (`join_all`, a list's slots merged, a
+cell's members) is one join, so the same values widen to the same answer
+in any order. A widened answer joined again is a new join: `join(join(a, b),
+c)` and `join(a, join(b, c))` may differ where one of them crossed the cap.
 
-Two related classes stay `A|B` below the cap rather than collapsing to
-their parent: goto-def reaches both overrides, and the collapse would
-cost a cross-file ancestry read on every join.
+Two strings `ref`/`blessed` gave (`RefTagOf`) name different subjects, so
+they stay two arms, as two lists of different lengths do; merging them to
+`String` as they meet would forget the class one of them names, which a
+later member may be (`ref $x` with `Foo`, then a `Foo`). They count as one
+kind at the cap and merge to `String` past `OBJECT_CAP` of them, and they
+print as one `String`. A string that names a class is taken in by that class and by its
+ancestors.
+
+A string literal, a `qw` word or a quoted key is the text it spells
+(`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
+is that class to a call or a `bless`. `String` takes in every text. Texts
+merge to `String` past the same count as `RefTagOf`: sixteen, what classes
+have, so a table of class names gives a call the classes a table of their
+objects gives, and a text of more than 64 bytes (`LONGEST_TEXT`) is `String` from the
+start: a long text names nothing and would ride in every value. An object does
+not take in the text of its own class, since a string and an object answer
+`ref` differently. An operator on a text (`.`, `lc`, `x`) gives `String`.
+Whether a value is a string is `is_string`, never a match on `String`.
+
+A class takes in another only where the order goes one way
+(`Ancestry::is_under`): two classes that inherit from each other stay two
+arms, or the join would keep whichever it met last.
+
+Two parts that meet again take the first answer: a join of two cells is
+itself a cell, named by the pair. A recursion's values share their parts,
+so without that a join walks every path through them, and a path count
+grows with each level the values hold.
+
+Past the cap, the sequence arms of one list form merge structurally into
+one (`sequence-types.md`); a union still too wide is `Unknown`.
+
+No union, wide or narrow, becomes a class none of its members is: two
+classes under one parent stay `A|B`, so goto-def reaches both overrides.
+A class is weighed against others by the names it answers with
+(`TypeOrder::ancestry`), looked up among the members, so a join of many
+classes asks about each once and never about a pair.
 
 ## Consumers
 
@@ -152,7 +225,11 @@ dispatches on every arm with that arm as the receiver its method sees
 every arm, and so do the query-time member reads (`member_value_type`,
 `field_value_type`). An arm that answers nothing adds no evidence, the
 same as any other `None`: `$pet->purr` on `Cat|Bird` is Cat's `purr`, the
-Bird there a runtime error rather than a type.
+Bird there a runtime error rather than a type. An arm that holds the
+part read with nothing typing it (a key the shape names, a position the
+list has) is a value the read may give, so the answer is open beside it
+(`ProjectionStep::lands_untyped`): `[] | [$x]` read at `[0]` is no proven
+`undef`.
 
 Every per-arm query runs in an opaque frame, so a conclusion bake that
 crosses files under a union poisons to a decode instead of minting a

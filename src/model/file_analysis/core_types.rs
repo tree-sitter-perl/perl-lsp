@@ -76,7 +76,6 @@ pub struct FoldRange {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum FoldKind {
     Region,
     Comment,
@@ -159,6 +158,12 @@ pub struct Scope {
     /// closures). Read through `variable_lookup_chain`.
     #[serde(default)]
     pub closed: bool,
+    /// A callable body its caller runs where it is written, before the
+    /// call returns (a plugin's callback contract, `runs: once`): control
+    /// flows through it as through a block, so what it writes reaches past
+    /// the call by the joins around it.
+    #[serde(default)]
+    pub in_place: bool,
     /// The names this body takes from outside it, each saying from where
     /// and how (`@closure.capture[.ref|.global]`): php's `use ($x)` /
     /// `use (&$x)` / `global $x`, python's `nonlocal x` / `global x`.
@@ -200,6 +205,16 @@ pub enum LexicalHint {
     /// A vivification an on `NoVivify` category avoids dies instead
     /// (`no autovivification 'strict'`).
     VivifyStrict,
+    /// A string used as a reference names a package variable (`no strict
+    /// 'refs'`). Off everywhere else, even where no `use strict` is in
+    /// force: code that wants symbolic references says so.
+    SymbolicRefs,
+    /// A pattern runs the code blocks held in the variables it interpolates
+    /// (`use re 'eval'`).
+    PatternsRunText,
+    /// A sub declared here may take over a name on purpose (`no warnings
+    /// 'redefine'`).
+    RedefinesSubs,
 }
 
 /// An autovivification category: how an element access reaches through
@@ -227,7 +242,6 @@ pub enum VivifyContext {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum ScopeKind {
     File,
     /// `class Foo { ... }` block.
@@ -239,7 +253,7 @@ pub enum ScopeKind {
     /// Bare `{ ... }`, if/while/for bodies, etc.
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
-    ForLoop { var: String },
+    ForLoop { vars: Vec<String> },
 }
 
 impl ScopeKind {
@@ -251,16 +265,23 @@ impl ScopeKind {
 
 // ---- Package context ----
 
+/// How loud a plugin's diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LintSeverity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+
 /// One plugin-emitted diagnostic — the payload of
 /// `EmitAction::Diagnostic`, stamped with the emitting plugin's id.
-/// `severity` is an open string (`"error"` / `"warning"` / `"info"` /
-/// anything else renders as hint) — the vocabulary is the plugin's,
-/// core only maps it to the LSP enum at render time.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginDiagnostic {
     pub message: String,
     pub span: Span,
-    pub severity: String,
+    pub severity: LintSeverity,
     /// Diagnostic code shown in the editor (e.g. `"ddp-debug-left"`).
     pub code: String,
     /// Emitting plugin id — surfaced as the diagnostic source.
@@ -275,7 +296,7 @@ pub struct PluginDiagnostic {
 /// the two would force shims (lift `my` past the package "scope", merge
 /// buckets in the outline).
 ///
-/// Written through `OpenSections`, read through `namespace_range_at`.
+/// Written through `OpenSections`, read through `Nested::at`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamespaceRange {
     pub namespace: String,
@@ -292,43 +313,25 @@ pub enum SectionKind {
     Block,
 }
 
-/// The section in force at `point`: the innermost containing one — the
-/// latest-starting, and on a tie the narrower. `None` outside every
-/// section. The one lookup over a namespace lane, for the model and both
-/// builders alike.
-pub fn namespace_range_at(ranges: &[NamespaceRange], point: Point) -> Option<&NamespaceRange> {
-    ranges
-        .iter()
-        .filter(|r| contains_point(&r.span, point))
-        .max_by_key(|r| (r.span.start, std::cmp::Reverse(r.span.end)))
-}
-
-/// The innermost scope containing `point`, over a bare slice — the one
-/// answer for the model (`FileAnalysis::scope_at`), the use-map and the
-/// builder alike. Containment, not size: the latest-starting scope, then
-/// the earliest-ending, then the deeper one for an identical span — the
-/// same rule `namespace_range_at` reads its lane by.
-pub fn innermost_scope_at(scopes: &[Scope], point: Point) -> Option<ScopeId> {
-    scopes
-        .iter()
-        .filter(|s| contains_point(&s.span, point))
-        .max_by(|a, b| {
-            a.span
-                .start
-                .cmp(&b.span.start)
-                .then(b.span.end.cmp(&a.span.end))
-                .then_with(|| scope_depth(scopes, a.id).cmp(&scope_depth(scopes, b.id)))
-        })
-        .map(|s| s.id)
+/// Orders spans that hold one point innermost first: the latest start, then
+/// the earliest end. Nested spans order by containment whatever their size
+/// in rows, so two spans ending on one row never tie.
+pub fn inner_first(span: &Span) -> (std::cmp::Reverse<Point>, Point) {
+    (std::cmp::Reverse(span.start), span.end)
 }
 
 /// The callable whose body is `from` or encloses it: the first scope up the
 /// chain that names its owner.
 pub fn owning_callable(scopes: &[Scope], from: Option<ScopeId>) -> Option<SymbolId> {
+    owning_callable_where(scopes, from, |_| true)
+}
+
+/// The nearest callable around `from` that `is` holds of.
+pub fn owning_callable_where(scopes: &[Scope], from: Option<ScopeId>, is: impl Fn(SymbolId) -> bool) -> Option<SymbolId> {
     let mut cur = from;
     while let Some(id) = cur {
         let sc = scopes.get(id.0 as usize)?;
-        if let Some(owner) = sc.owner {
+        if let Some(owner) = sc.owner.filter(|&s| is(s)) {
             return Some(owner);
         }
         cur = sc.parent;
@@ -371,22 +374,21 @@ impl OpenSections {
     /// behind keeps that region's end.
     pub fn open_statement(
         &mut self,
-        lane: &mut Vec<NamespaceRange>,
+        lane: &mut Nested<NamespaceRange>,
         namespace: String,
         start: Point,
         region_end: Point,
         depth: usize,
     ) {
         while let Some(running) = self.0.pop_if(|r| r.depth >= depth) {
-            let end = &mut lane[running.lane_index].span.end;
-            *end = (*end).min(start);
+            lane.edit(running.lane_index, |section| section.span.end = section.span.end.min(start));
         }
         self.0.push(RunningSection { depth, lane_index: lane.len() });
         lane.push(NamespaceRange { namespace, span: Span { start, end: region_end }, kind: SectionKind::Statement });
     }
 
     /// A braced form: its block is its section, and it ends nothing.
-    pub fn push_block(lane: &mut Vec<NamespaceRange>, namespace: String, span: Span) {
+    pub fn push_block(lane: &mut Nested<NamespaceRange>, namespace: String, span: Span) {
         lane.push(NamespaceRange { namespace, span, kind: SectionKind::Block });
     }
 }
@@ -428,14 +430,6 @@ impl Span {
         (self.start.row, self.start.column) <= (other.start.row, other.start.column)
             && (other.end.row, other.end.column) <= (self.end.row, self.end.column)
     }
-
-    /// Sort key that puts a span before any span enclosing it. Passes that
-    /// visit nested calls inner-first sort on it, so each outer call finds
-    /// its receiver already answered.
-    pub fn nesting_key(&self) -> (usize, usize) {
-        let rows = self.end.row - self.start.row;
-        (rows, if rows == 0 { self.end.column - self.start.column } else { self.end.column })
-    }
 }
 
 /// How a language spells names: the separator its qualified names split on
@@ -447,7 +441,7 @@ impl Span {
 /// exactly as a pack declares its (`LangPack::names`); an analysis carries
 /// the ones it was built under (`PackFacts::names`). Borrowed for the
 /// languages the binary declares, owned when read back from a blob.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct NameSpellings {
     /// The namespace separator (`::`, `\`); `None` for a language whose
     /// names are never qualified (a flat linkage).
@@ -485,7 +479,7 @@ pub struct NameSpellings {
 /// Which parameter a member call's receiver fills. The written arguments
 /// fill the rest in order, so a call's place names a parameter only once
 /// the receiver's is set aside.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ReceiverParam {
     /// The one the signature declares as the receiver (python's `self`),
     /// or none (php's `$this` is no parameter).
@@ -500,7 +494,7 @@ pub enum ReceiverParam {
 /// instance holds (a class-owned `HashKeyDef`) as well as its class's
 /// members. A language declares it on its spellings; the member walk reads
 /// the value and never asks which language it serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum InstanceSlots {
     /// Member access reaches only the class's members. Perl's slots are
     /// reached by `$obj->{key}`, a syntax of their own.
@@ -515,7 +509,7 @@ pub enum InstanceSlots {
 /// Where a language's code finds the class it belongs to — the class
 /// `$self` / `$this` names, the outline container, the package a trigger
 /// view gates on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum EnclosingClass {
     /// The innermost scope a class body names. A namespace only qualifies
     /// names: PHP's `namespace App;` and a Python module hold classes, and
@@ -544,7 +538,7 @@ pub enum ConstructionKey {
 }
 
 /// What a call whose callee names a class means in a language.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassCall {
     /// It is a function call like any other: construction has a syntax of
     /// its own (PHP's `new Foo`, Perl's `Foo->new`), so `Foo()` never
@@ -558,7 +552,7 @@ pub enum ClassCall {
 
 /// A use-map language's import semantics, as data the extractor mints a
 /// row by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ImportRule {
     pub reach: ImportReach,
     pub prefix: ImportPrefix,
@@ -566,7 +560,7 @@ pub struct ImportRule {
 }
 
 /// What an import at a module's top level makes of the imported name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportBinding {
     /// A spelling local to the importing file (PHP's `use`): no other
     /// file can name the class through it.
@@ -579,7 +573,7 @@ pub enum ImportBinding {
 }
 
 /// Where in its scope a row binds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportReach {
     /// Its whole scope and namespace section, wherever it is written
     /// (PHP's `use`, resolved at compile time).
@@ -592,7 +586,7 @@ pub enum ImportReach {
 
 /// What a relative import's level (the separators an `@import.relative`
 /// capture holds) climbs from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ImportPrefix {
     /// Nothing: every module path is absolute (PHP's `use \A\B` is `A\B`).
     #[default]
@@ -607,7 +601,7 @@ pub enum ImportPrefix {
 /// gate on. A separator alone does not decide it: Perl qualifies with
 /// `::` and every spelling is its own identity, while a use-map language
 /// resolves a bare leaf through the file's imports and namespace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum ClassSpelling {
     /// The spelling IS the identity (Perl's `Foo::Bar`, C's flat linkage).
     #[default]
@@ -676,6 +670,11 @@ impl NameSpellings {
         self.sigils.contains(&c)
     }
 
+    /// `name` as written, and led by each of the language's sigils.
+    pub fn spellings_of(&self, name: &str) -> Vec<String> {
+        std::iter::once(name.to_string()).chain(self.sigils.iter().map(|c| format!("{c}{name}"))).collect()
+    }
+
     /// A typed name without its leading sigils: the bare identity token a
     /// rename writes (`$total` → `total`). A language with no sigils keeps
     /// every character — a `$` in its identifiers is identifier text.
@@ -705,7 +704,7 @@ bitflags::bitflags! {
     /// purpose: every flag so far has a language-generic meaning, and the
     /// set rides the cache blob (`docs/adr/symbol-flags.md`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-    pub struct SymbolFlags: u32 {
+    pub struct SymbolFlags: u64 {
         /// A class-level member (`static`), reached through the class, not an instance.
         const STATIC = 1 << 0;
         /// A `Class` symbol that is an interface: its members are contracts, and a
@@ -743,7 +742,8 @@ bitflags::bitflags! {
         const WRITER = 1 << 14;
         /// A method's receiver parameter (python `self`/`cls`): the object,
         /// not a member, though it sits inside the class body. Minted from
-        /// a capture, never spelled as an attribute.
+        /// a capture, never spelled as an attribute. A guessed Perl head
+        /// carries no flag: readers ask `FileAnalysis::is_receiver`.
         const RECEIVER = 1 << 15;
         /// A `Class` symbol that is a trait (php): its members are composed
         /// into the class that uses it, which never makes the trait an
@@ -804,11 +804,33 @@ bitflags::bitflags! {
         /// `DESTROY`, `BUILDARGS`, `import`; python's `__eq__`; php's
         /// `__get`): code rarely writes the call itself.
         const HOOK = 1 << 30;
+        /// A callable that may assign the arguments it is handed (Perl's
+        /// `$_[0] = …`, `for (@_)`; a by-reference parameter): a caller's
+        /// scalar passed to it may hold anything after the call. Minted from
+        /// the body that makes the write, never spelled as an attribute.
+        const WRITES_ARGS = 1 << 31;
+        /// Its name is given to it as the file runs (Perl's `*x = sub {…}`,
+        /// a `has`, a plugin's generated method), after every sub the
+        /// compiler installed. What `SymbolTable::settle_declarations` orders
+        /// a name's declarations by, with the two below.
+        const INSTALLED_AT_RUN_TIME = 1 << 32;
+        /// Some paths through the code around it never declare it (an arm of
+        /// an `if`, a loop's body).
+        const ON_SOME_PATHS = 1 << 33;
+        /// It stands only where nothing else declares the name (a sub
+        /// AutoLoader reads from the file's data section).
+        const FALLBACK = 1 << 34;
+        /// A later declaration of this file always holds the name instead,
+        /// so no use of the name reaches this one.
+        const REPLACED = 1 << 35;
+        /// It may hold the name in place of the one that answers for it (a
+        /// redefinition some call makes).
+        const ALTERNATE = 1 << 36;
         /// A callable declared without a body (Perl's `sub f;`, an XS sub's
-        /// declaration): a bodied definition of the same name, in any file,
-        /// is where it lands; the declaration answers only when none exists.
+        /// declaration): a definition of the same name, in any file, is
+        /// where it lands; the declaration answers only when none exists.
         /// Minted by the walker, never spelled as an attribute.
-        const BODILESS = 1 << 31;
+        const BODILESS = 1 << 37;
     }
 }
 
@@ -837,10 +859,17 @@ pub enum FamilyReach {
     /// of a class either one descends from (`is_protected_compatible_scope`,
     /// `zend_check_protected`), so a parent's method sets a `protected(set)`
     /// member its child declares.
+    // The PHP pack is feature-gated.
+    #[cfg_attr(not(feature = "php"), allow(dead_code))]
     Lineage,
 }
 
 impl SymbolFlags {
+    /// Whether another declaration of the name answers for it.
+    pub fn stands_behind(self) -> bool {
+        self.intersects(SymbolFlags::REPLACED | SymbolFlags::ALTERNATE)
+    }
+
     /// Where the member these flags describe may be named from: its
     /// declaring class alone when private, its class family when
     /// protected, else anywhere.
@@ -871,8 +900,7 @@ impl SymbolFlags {
     }
 }
 
-/// The wire form is the bare bit set — the same `u32` the cache blob has
-/// always carried, so a flag added at the tail reads old blobs unchanged.
+/// The wire form is the bare bit set, so a flag added at the tail reads old blobs unchanged.
 impl Serialize for SymbolFlags {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.bits().serialize(s)
@@ -881,7 +909,7 @@ impl Serialize for SymbolFlags {
 
 impl<'de> Deserialize<'de> for SymbolFlags {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        u32::deserialize(d).map(SymbolFlags::from_bits_retain)
+        u64::deserialize(d).map(SymbolFlags::from_bits_retain)
     }
 }
 
@@ -1311,14 +1339,12 @@ pub struct FlowEdge {
     /// ordering).
     #[serde(with = "PointDef")]
     pub target_at: Point,
-    /// The token the write names its target by, where its producer states
-    /// it (the pack extractor; the Perl builder states none,
-    /// `TODO(perl-write-token)`): what the token denotes is the value the
-    /// write leaves at `target_at` (`FileAnalysis::write_lands_at`).
+    /// The token the write names its target by: what it denotes is the value
+    /// the write leaves at `target_at` (`FileAnalysis::write_lands_at`).
     #[serde(default)]
     pub target_token: Option<Span>,
     /// The source expression's span — resolved to a type at query time via
-    /// `expr_type_at_span`, and the value-provenance anchor.
+    /// `expr_type_whole`, and the value-provenance anchor.
     pub source: Span,
     pub extraction: Extraction,
     /// A plain assignment to a name the scope ALREADY binds (`$x = …`, never
@@ -1343,7 +1369,7 @@ impl FlowEdge {
     /// the FlowEdge itself still records the provenance).
     pub fn lower_to_witness(&self) -> Option<crate::model::witnesses::Witness> {
         use crate::model::witnesses::{
-            ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
+            Composite, HashPart, ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource,
         };
         let payload = match &self.extraction {
             // The whole source value flows in.
@@ -1352,14 +1378,21 @@ impl FlowEdge {
             // query time (`None` for a scalar source, which has no element n).
             Extraction::Positional(n) => WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(self.source),
-                step: ProjectionStep::ArrayIndex(*n as i32),
+                step: ProjectionStep::Slot(*n as u32),
             },
-            // `my (@all) = …` IS the source; a hash is not the list, and a tail
-            // from a later position has no projection step yet.
+            // `my (@all) = …` IS the source, and a later slurpy array is
+            // its tail; a hash is what is left read as pairs.
             Extraction::Slurpy(0) if self.target_name.starts_with('@') => {
                 WitnessPayload::Edge(WitnessAttachment::Expr(self.source))
             }
-            Extraction::Slurpy(_) => return None,
+            Extraction::Slurpy(n) if self.target_name.starts_with('@') => WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(self.source),
+                step: ProjectionStep::Tail(*n as u32),
+            },
+            Extraction::Slurpy(n) => WitnessPayload::Composite(Box::new(Composite::Hash {
+                parts: vec![HashPart::Spread { of: WitnessAttachment::Expr(self.source), past: *n as u32 }],
+                form: super::ListForm::Values,
+            })),
             // The value at a literal key of the source — a keyed
             // destructure (`['k' => $v] = f()`) projecting through the
             // source's keyed shape (`HashWithKeys`) at query time.
@@ -1368,8 +1401,8 @@ impl FlowEdge {
                 step: ProjectionStep::HashKey(k.clone()),
             },
             // A bare bind clears to undef — a value the bind uniquely knows
-            // (like a literal), so a direct `InferredType`, not an edge.
-            Extraction::Cleared => WitnessPayload::InferredType(InferredType::Undef),
+            // (like a literal), so a stated type, not an edge.
+            Extraction::Cleared => crate::model::witnesses::StatedType::null().into(),
             // Rebind-only: recorded in `flow_edges` for the cutoff, no type.
             Extraction::Rebind => return None,
         };
@@ -1390,20 +1423,63 @@ impl FlowEdge {
 /// rebind, a disturbance, a reset — or to its end. `None` when a cut lands
 /// at or before the start, so nothing holds. Every cutoff site in Perl and
 /// the packs goes through here; only where its cuts come from differs.
+///
+/// A region's end is inclusive, but a cut is not: a read at the cut's own
+/// point already sees what cut it (a write lands at its point), so the fact
+/// ends just short of it — also when the cut falls on the region's last
+/// point, as a write ending a modified statement does.
 pub fn cut_region(region: Span, cuts: impl IntoIterator<Item = Option<Point>>) -> Option<Span> {
     let key = |p: &Point| (p.row, p.column);
-    let end = cuts
-        .into_iter()
-        .flatten()
-        .filter(|p| key(p) < key(&region.end))
-        .min_by_key(key)
-        .unwrap_or(region.end);
+    let end = match cuts.into_iter().flatten().filter(|p| key(p) <= key(&region.end)).min_by_key(key) {
+        Some(cut) if cut.column > 0 => Point { row: cut.row, column: cut.column - 1 },
+        Some(cut) if cut.row > 0 => Point { row: cut.row - 1, column: usize::MAX },
+        Some(_) => return None,
+        None => region.end,
+    };
     (key(&region.start) < key(&end)).then_some(Span { start: region.start, end })
+}
+
+/// A fact about a variable that holds over a region, before the variable is
+/// bound.
+#[derive(Debug, Clone)]
+pub struct VariableRegion {
+    pub fact: crate::model::witnesses::Witness,
+    /// For what a test proves: what of its condition runs after it.
+    pub since: Option<Span>,
+}
+
+/// Where what a test proves of a place holds over `region`. The proof is of
+/// the value the test read, so a write in what ran between that read and the
+/// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
+/// write inside the region ends it there; but one in an arm of a branch
+/// inside the region never runs before that branch's other arms, so there it
+/// still holds (`paths`). `disturbed` answers the earliest write of the
+/// place in a span.
+pub fn proved_region(region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
+    let mut held = Vec::new();
+    let mut left = Vec::from_iter(still_proved(since, &disturbed).then_some(region));
+    while let Some(over) = left.pop() {
+        let cut = disturbed(over);
+        held.extend(cut_region(over, [cut]));
+        if let Some(at) = cut.filter(|at| *at <= over.end) {
+            left.extend(paths.around_write(at, over));
+        }
+    }
+    held
+}
+
+/// Whether nothing that ran `since` a test read a place wrote it.
+pub fn still_proved(since: &[Span], disturbed: impl Fn(Span) -> Option<Point>) -> bool {
+    since.iter().all(|ran| {
+        // A write that ends where the read does is the one the test read.
+        let start = Point { row: ran.start.row, column: ran.start.column + 1 };
+        start > ran.end || disturbed(Span { start, end: ran.end }).is_none()
+    })
 }
 
 /// The other symbols `sym`'s declaration token minted: the ring
 /// `Symbol::declared_with` links, `sym` left out.
-pub fn declared_together<'s>(symbols: &'s [Symbol], sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
+pub fn declared_together<'s>(symbols: &'s SymbolTable, sym: &'s Symbol) -> impl Iterator<Item = &'s Symbol> + 's {
     let mut at = sym.declared_with;
     let mut left = symbols.len();
     std::iter::from_fn(move || {
@@ -1455,18 +1531,6 @@ impl Symbol {
         match &self.detail {
             SymbolDetail::Sub { prototype, .. } => prototype.as_deref(),
             _ => None,
-        }
-    }
-
-    /// The parameters a call of this sub fills, as signature help shows
-    /// them: those the declaration binds, else its prototype's slots.
-    pub fn signature_params(&self) -> std::borrow::Cow<'_, [ParamInfo]> {
-        match &self.detail {
-            SymbolDetail::Sub { params, prototype: Some(proto), .. } if params.is_empty() => {
-                std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto))
-            }
-            SymbolDetail::Sub { params, .. } => std::borrow::Cow::Borrowed(params),
-            _ => std::borrow::Cow::Borrowed(&[]),
         }
     }
 
@@ -1529,10 +1593,10 @@ impl Symbol {
     }
 
     /// Whether this variable's sigil already says it holds `ty`.
-    pub fn sigil_states(&self, ty: &InferredType) -> bool {
+    pub fn sigil_states(&self, ty: &super::Shown) -> bool {
         match &self.detail {
             SymbolDetail::Variable { sigil, .. } | SymbolDetail::Field { sigil, .. } => {
-                crate::model::conventions::sigil_states(*sigil, ty)
+                ty.bare_container().is_some_and(|c| crate::model::conventions::sigil_states(*sigil, c))
             }
             _ => false,
         }
@@ -1543,36 +1607,25 @@ impl Symbol {
     /// (`Box**`, `const Box*`). THE single "name: type" projection — hover,
     /// member hover, inlay hints, and signature help all render through it, so
     /// the pointer stars can't vanish on some surfaces and not others.
-    pub fn display_type(&self, ty: &InferredType) -> String {
-        self.display_type_with(ty, &super::completion::EngineWords)
+    pub fn display_type(&self, ty: impl Into<super::Shown>) -> String {
+        self.display_type_with(ty, &super::shown::EngineWords)
     }
 
     /// `display_type` through a language's type vocabulary
     /// (`FileAnalysis::display_type_of` supplies the file's).
-    pub fn display_type_with(&self, ty: &InferredType, vocab: super::completion::TypeVocab) -> String {
-        self.display_type_in(ty, vocab, super::completion::TypeDetail::Label).to_string()
+    pub fn display_type_with(&self, ty: impl Into<super::Shown>, vocab: super::shown::TypeVocab) -> String {
+        self.display_type_in(ty, vocab, super::shown::TypeDetail::Label).to_string()
     }
 
     /// `display_type_with` writing a shape at `detail`, as its parts.
     pub fn display_type_in(
         &self,
-        ty: &InferredType,
-        vocab: super::completion::TypeVocab,
-        detail: super::completion::TypeDetail,
-    ) -> super::completion::TypeLabel {
-        use super::completion::{LabelTarget, TypeLabel};
-        // A template instance displays its full spelling (`Box<Widget>`)
-        // — presentation keeps the args even though dispatch keys the
-        // base. Other flavors keep the dispatch-class display.
-        let base = match ty.as_parametric() {
-            Some(p @ ParametricType::Instance { .. }) => super::completion::parametric_label(p, vocab),
-            _ => match ty.class_name() {
-                Some(class) => TypeLabel::named(class, LabelTarget::Class(InferredType::ClassName(class.to_string()))),
-                None => super::completion::type_label_in(ty, vocab, detail),
-            },
-        };
+        ty: impl Into<super::Shown>,
+        vocab: super::shown::TypeVocab,
+        detail: super::shown::TypeDetail,
+    ) -> super::shown::TypeLabel {
         let stars: String = self.deref_stack.iter().map(|s| s.render()).collect();
-        base.then_str(&stars)
+        ty.into().declared_label(vocab, detail).then_str(&stars)
     }
 
     /// This callable's declared parameter arity, from whichever source carries
@@ -1581,20 +1634,32 @@ impl Symbol {
     /// optional; only a parameter a position reaches counts). One
     /// question, both answers — overload ranking asks the symbol, never the
     /// shape (rule #10). `None` for non-callables.
-    pub fn param_arity(&self) -> Option<ParamArity> {
+    ///
+    /// `params` is the symbol's parameter list as its file settles it
+    /// (`FileAnalysis::param_arity` passes it).
+    pub(crate) fn param_arity_with(&self, params: Option<&[ParamInfo]>) -> Option<ParamArity> {
         if let Some(a) = self.arity {
             return Some(a);
         }
-        if let SymbolDetail::Sub { params, .. } = &self.detail {
+        if let Some(params) = params {
             // A by-name parameter is not a place in the argument list: its
             // key and value ride in whatever count the call passes.
-            let placed = |p: &&ParamInfo| p.pass.takes_position() && !p.pass.is_rest() && !p.is_invocant;
+            let placed = |p: &&ParamInfo| p.pass.takes_position() && !p.pass.is_rest() && !p.is_invocant();
             let total = params.iter().filter(placed).count();
             let required = params.iter().filter(placed).filter(|p| p.default.is_none()).count();
             let variadic = params.iter().any(|p| p.pass.is_rest() || p.pass == ParamPass::Named);
             return Some(ParamArity { total, required, variadic });
         }
         None
+    }
+
+    /// The arity the source states: a guessed head is a place, as a call
+    /// that says nothing of it fills it. What the Surface projects.
+    pub fn stated_param_arity(&self) -> Option<ParamArity> {
+        match &self.detail {
+            SymbolDetail::Sub { params, .. } => self.param_arity_with(Some(params)),
+            _ => self.param_arity_with(None),
+        }
     }
 
     /// True when this symbol is a presentation duplicate that symbol-listing
@@ -1605,6 +1670,12 @@ impl Symbol {
     /// this; the verdict is stamped on `presentation` at synthesis.
     pub fn hidden_in_outline(&self) -> bool {
         self.presentation.hide_in_outline
+    }
+
+    /// A local bound once for every run of the code around it, so a run finds
+    /// what the last one left (Perl's `state`, a function's `static`).
+    pub fn keeps_its_value(&self) -> bool {
+        self.kind == SymKind::Variable && self.flags.contains(SymbolFlags::STATIC)
     }
 
     /// A global this file only mentions (`DeclKind::Mention`): its uses
@@ -1677,6 +1748,10 @@ pub struct MemberSpaces {
     pub names: std::borrow::Cow<'static, [std::borrow::Cow<'static, str>]>,
     /// Where a value read, and a stored declaration, lives untagged.
     pub values: NamespaceId,
+    /// The namespaces whose members the language lets no code write: each
+    /// holds what its declaration states, for good (php's `const X`).
+    #[serde(default)]
+    pub fixed: SpaceSet,
 }
 
 impl Default for MemberSpaces {
@@ -1691,6 +1766,7 @@ impl MemberSpaces {
     pub const PER_FAMILY: MemberSpaces = MemberSpaces {
         names: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("callable"), std::borrow::Cow::Borrowed("value")]),
         values: NamespaceId(1),
+        fixed: SpaceSet(0),
     };
     /// One namespace: a name is one member whatever its kind, so every ask
     /// reaches the nearest declaration of it. C++'s `d.hook()` reads member
@@ -1699,6 +1775,7 @@ impl MemberSpaces {
     pub const SHARED: MemberSpaces = MemberSpaces {
         names: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("member")]),
         values: NamespaceId(0),
+        fixed: SpaceSet(0),
     };
 
     /// The id a query document's `@space.<name>` names.
@@ -1950,7 +2027,6 @@ impl KeysOf {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum SymbolDetail {
     Variable {
         sigil: char,
@@ -1995,13 +2071,18 @@ pub enum SymbolDetail {
         /// only hash literals write: the keys of what it returns are its
         /// own (`[Sub S]`), stated so a caller in another file answers
         /// without the sub's bag. A cache of the walk's answer, never a
-        /// different one (`FileAnalysis::returned_keys_owner`).
+        /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
+        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
+        /// `*f = sub {…}`), where this file declares it: the one whose body a
+        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        #[serde(default)]
+        installs: Option<SymbolId>,
         /// The prototype the declaration states (`&@` for `sub first(&@)`,
         /// `$$` for `:prototype($$)`), without its parentheses.
         #[serde(default)]
-        prototype: Option<String>,
+        prototype: Option<Box<str>>,
     },
     Class {
         parent: Option<String>,
@@ -2081,6 +2162,9 @@ pub enum DeclKind {
     /// the identity its uses bind to, but neither a declaration nor this
     /// file's own global, so it is no definition and no outline entry.
     Mention,
+    /// `use vars`: `strict` takes the name wherever its package is written,
+    /// in every file of it, unlike `our`, whose alias ends with its block.
+    PackageWide,
 }
 
 impl DeclKind {
@@ -2088,7 +2172,7 @@ impl DeclKind {
     /// (`Implicit`): reachable as `$Pkg::name`, and a bare use reaches it
     /// only from its own package.
     pub fn is_package_global(self) -> bool {
-        matches!(self, DeclKind::Our | DeclKind::Implicit)
+        matches!(self, DeclKind::Our | DeclKind::PackageWide | DeclKind::Implicit)
     }
 
     /// A variable in a package's symbol table, however this file names it
@@ -2104,6 +2188,7 @@ impl DeclKind {
         match self {
             DeclKind::My => "my",
             DeclKind::Our => "our",
+            DeclKind::PackageWide => "use vars",
             DeclKind::State => "state",
             DeclKind::Field => "field",
             DeclKind::Param => "param",
@@ -2126,14 +2211,12 @@ pub struct ParamInfo {
     /// only a place reaches.
     #[serde(default)]
     pub key: Option<String>,
-    /// True when this param is the implicit receiver of the call,
-    /// supplied by the caller via `$obj->method(...)` rather than
-    /// written in the argument list. Sig help, hover, and outline
-    /// drop invocant params so users see what they actually type.
-    /// Whoever constructs the ParamInfo is responsible for setting
-    /// this — the core never infers it from the name.
+    /// Whether this param is the implicit receiver of the call, supplied
+    /// by the caller via `$obj->method(...)` rather than written in the
+    /// argument list. Whoever constructs the ParamInfo states it; the
+    /// core never infers it from the name.
     #[serde(default)]
-    pub is_invocant: bool,
+    pub invocant: Invocant,
     /// Where the parameter is BOUND: its signature token, or the `my (…) =
     /// @_` / `my $x = shift` declaration that unpacks it. Minted where the
     /// extractor reads that token (rule #11), so every parameter-anchored
@@ -2144,18 +2227,55 @@ pub struct ParamInfo {
     pub binding_site: Option<Point>,
 }
 
+/// Whether a parameter is its callable's receiver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Invocant {
+    #[default]
+    No,
+    /// The callable says so: a `method`, a pack's receiver, a plugin's
+    /// signature, a name that says invocant.
+    Stated,
+    /// A named sub's first parameter that only the package says is its
+    /// invocant: a call says what it passes, and every other reader takes
+    /// it as one (`FileAnalysis::params_of`, `Question::ReadsAsMethod`).
+    Guessed,
+}
+
 impl ParamInfo {
+    /// Whether the name as written already says it holds a `container`.
+    pub fn name_states(&self, container: super::BareContainer) -> bool {
+        crate::model::conventions::name_states(&self.name, container)
+    }
+
+    /// Whether the callable states this param is its receiver. A guessed
+    /// head is not: a call binds it by what it passes, and a reader with
+    /// no call settles it first (`FileAnalysis::params_of`).
+    pub fn is_invocant(&self) -> bool {
+        self.invocant == Invocant::Stated
+    }
+
     /// The name a call may write this parameter's argument under
     /// (`f(name: …)`): its key, where it takes one argument by name. A
     /// collecting parameter (`**kw`) takes the names no parameter does,
     /// so it has no label of its own, and the invocant is never written.
     pub fn label(&self) -> Option<&str> {
-        if self.pass.takes_name() && !self.pass.is_rest() && !self.is_invocant {
+        if self.pass.takes_name() && !self.pass.is_rest() && !self.is_invocant() {
             self.key.as_deref()
         } else {
             None
         }
     }
+}
+
+/// The parameters a call's arguments go to, in order, each with the place it
+/// fills or starts at where it takes any: the receiver is no argument.
+pub fn arguments_of<'p>(params: impl IntoIterator<Item = &'p ParamInfo>) -> impl Iterator<Item = (&'p ParamInfo, Option<u32>)> {
+    let mut next = 0;
+    params.into_iter().filter(|p| !p.is_invocant()).map(move |p| {
+        let place = p.pass.takes_position().then_some(next);
+        next += (place.is_some() && !p.pass.is_rest()) as u32;
+        (p, place)
+    })
 }
 
 /// Where a dispatch call writes the arguments its handler receives.
@@ -2215,6 +2335,12 @@ pub enum SlotPlace {
 }
 
 impl SlotPlace {
+    /// Whether the place is one argument, rather than any or every one of
+    /// several.
+    pub fn names_one(&self) -> bool {
+        matches!(self, SlotPlace::FromStart(_) | SlotPlace::FromEnd(_))
+    }
+
     /// Whether the argument at `arg` is the one this place names.
     pub fn admits(&self, arg: &ArgPlace) -> bool {
         match *self {
@@ -2234,6 +2360,26 @@ impl SlotPlace {
             SlotPlace::Any(_) => false,
         }
     }
+}
+
+/// The methods of `class` whose argument at `place` is a hash keyed by the
+/// receiver's columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnKeyedVerbs {
+    pub class: String,
+    pub place: SlotPlace,
+    pub verbs: Vec<String>,
+}
+
+/// A class whose objects are there for what they keep in one slot: a
+/// resultset for its rows. Its columns are that thing's, and it is shown
+/// with it (`ResultSet<Artist>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    pub class: String,
+    /// The slot.
+    pub holds: String,
 }
 
 /// An argument call an [`ArgPlace`] counted as one value.
@@ -2291,15 +2437,49 @@ pub fn names_start(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> Opt
     Some(written.iter().position(|p| p.pass != ParamPass::Positional))
 }
 
+/// How a call passes one argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Passed<'a> {
+    /// By place, with this many passed by place before it.
+    Place(usize),
+    /// By name.
+    Name(&'a str),
+    /// By a name still to be written, beside the ones the call has used.
+    NewName { used: Vec<&'a str> },
+}
+
+/// Which of `params` an argument fills, a rest parameter taking what no
+/// other does; `None` for one argument too many, or a name nothing takes.
+/// `params` are the ones the call writes arguments for: a receiver the call
+/// supplies is not among them.
+pub fn parameter_filled(params: &[ParamInfo], passed: &Passed<'_>) -> Option<usize> {
+    let rest = |takes: fn(ParamPass) -> bool| params.iter().position(|p| p.pass.is_rest() && takes(p.pass));
+    match passed {
+        Passed::Place(n) => {
+            let placed = |p: &ParamInfo| p.pass.takes_position() && !p.pass.is_rest();
+            let own = params.iter().enumerate().filter(|(_, p)| placed(p)).nth(*n).map(|(i, _)| i);
+            own.or_else(|| rest(ParamPass::takes_position))
+        }
+        Passed::Name(name) => {
+            let own = params.iter().position(|p| p.label() == Some(*name));
+            own.or_else(|| rest(ParamPass::takes_name))
+        }
+        Passed::NewName { used } => {
+            let open = |p: &ParamInfo| p.pass == ParamPass::Named && p.label().is_none_or(|l| !used.contains(&l));
+            rest(ParamPass::takes_name).or_else(|| params.iter().position(open))
+        }
+    }
+}
+
 /// The parameters a call's written arguments fill, with their index in
 /// the whole list: every one but the receiver's. `receiver` is the
 /// language's rule when the call has a receiver (a member call), `None`
 /// when it has none — a declared receiver is set aside either way, since
 /// whoever calls it supplies it.
-fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
+pub(super) fn written_params(params: &[ParamInfo], receiver: Option<ReceiverParam>) -> impl Iterator<Item = (usize, &ParamInfo)> {
     let first_is_receiver =
-        receiver == Some(ReceiverParam::First) && !params.iter().any(|p| p.is_invocant);
-    params.iter().enumerate().filter(move |(j, p)| !p.is_invocant && !(first_is_receiver && *j == 0))
+        receiver == Some(ReceiverParam::First) && !params.iter().any(ParamInfo::is_invocant);
+    params.iter().enumerate().filter(move |(j, p)| !p.is_invocant() && !(first_is_receiver && *j == 0))
 }
 
 /// How a call's arguments bind to a parameter: by place, by name, or as
@@ -2341,7 +2521,6 @@ impl ParamPass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub struct FieldDetail {
     pub name: String,
     pub sigil: char,
@@ -2458,6 +2637,7 @@ impl Ref {
     /// Whether this ref's token can be a macro use: a call left unexpanded,
     /// a bare read (an erased expansion re-mints as one), or a type-position
     /// name. The macro delegation lane applies only to these.
+    #[cfg(feature = "pack-langs")]
     pub fn can_spell_macro_use(&self) -> bool {
         matches!(self.kind, RefKind::FunctionCall { .. } | RefKind::Variable | RefKind::PackageRef)
     }
@@ -2500,9 +2680,18 @@ impl Ref {
             | RefBinding::Method(_)
             | RefBinding::Receiver(_)
             | RefBinding::CallArgKey { .. }
-            | RefBinding::CallValueKey { .. }
-            | RefBinding::ElementValueKey { .. }
+            | RefBinding::ValueKey { .. }
+            | RefBinding::HeldFunction { .. }
             | RefBinding::CurrentPackage => None,
+        }
+    }
+
+    /// The sub a free call runs, where that is not the one its name is left
+    /// with.
+    pub fn held_sub(&self) -> Option<SymbolId> {
+        match self.binding.as_ref()? {
+            RefBinding::HeldFunction { sub, .. } => Some(*sub),
+            _ => None,
         }
     }
 
@@ -2528,18 +2717,11 @@ impl Ref {
         }
     }
 
-    /// The call whose returned value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_call(&self) -> Option<crate::model::witnesses::RefIdx> {
+    /// The expression a deferred-owner `HashKeyAccess` reads its key off,
+    /// and the key that holds its value, where one does.
+    pub fn value_key_of(&self) -> Option<(Span, Option<crate::model::witnesses::RefIdx>)> {
         match self.binding.as_ref()? {
-            RefBinding::CallValueKey { call } => Some(*call),
-            _ => None,
-        }
-    }
-
-    /// The key whose stored value a deferred-owner `HashKeyAccess` reads.
-    pub fn value_key_element(&self) -> Option<crate::model::witnesses::RefIdx> {
-        match self.binding.as_ref()? {
-            RefBinding::ElementValueKey { element } => Some(*element),
+            RefBinding::ValueKey { of, held_by } => Some((*of, *held_by)),
             _ => None,
         }
     }
@@ -2589,9 +2771,15 @@ impl Ref {
         }
     }
 
+    /// Whether the call runs one of Perl's own functions, which no sub of the
+    /// name declares and nothing renames.
+    pub fn runs_builtin(&self) -> bool {
+        self.resolved_package() == Some(crate::model::conventions::PERL_CORE)
+    }
+
     pub fn resolved_package(&self) -> Option<&str> {
         match self.binding.as_ref()? {
-            RefBinding::Function { package } => Some(package),
+            RefBinding::Function { package } | RefBinding::HeldFunction { package, .. } => Some(package),
             _ => None,
         }
     }
@@ -2672,12 +2860,12 @@ impl Ref {
         self.binding = Some(RefBinding::Symbol(sym));
     }
 
-    pub fn bind_receiver(&mut self, receiver: FrozenReceiver) {
-        self.binding = Some(RefBinding::Method(receiver));
-    }
-
     pub fn bind_function_package(&mut self, package: String) {
         self.binding = Some(RefBinding::Function { package });
+    }
+
+    pub fn bind_held_sub(&mut self, package: String, sub: SymbolId) {
+        self.binding = Some(RefBinding::HeldFunction { package, sub });
     }
 
     /// Stamp (or re-stamp) a `HashKeyAccess` owner. Drops any previously
@@ -2709,12 +2897,8 @@ pub struct RefRowSeed {
     /// Retrieval key — `Ref::match_key()`.
     pub key: String,
     pub kind: u8,
-    pub span: Span,
-    pub access: u8,
-    pub flags: u8,
     pub qual_kind: u8,
     pub qual: Option<String>,
-    pub arg_count: Option<i64>,
 }
 
 impl Ref {
@@ -2749,21 +2933,11 @@ impl Ref {
             },
             _ => (0, None),
         };
-        let flags = u8::from(self.folded_from.is_some())
-            | (u8::from(self.resolved_symbol().is_some()) << 1);
         RefRowSeed {
             key: self.match_key(names),
             kind,
-            span: self.span,
-            access: match self.access {
-                AccessKind::Read => 0,
-                AccessKind::Write | AccessKind::WriteIfUnset => 1,
-                AccessKind::Declaration => 2,
-            },
-            flags,
             qual_kind,
             qual,
-            arg_count: self.arg_count.map(|c| c as i64),
         }
     }
 }
@@ -2853,70 +3027,6 @@ pub fn sym_kind_code(k: &SymKind) -> u8 {
     }
 }
 
-/// The classes a member access may dispatch on — one per value its
-/// receiver may be, deduplicated in arm order. A union receiver has
-/// several; nothing pins an empty one.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReceiverClasses(Vec<String>, bool);
-
-impl ReceiverClasses {
-    /// Some path holds a value nothing names (an `X | …` receiver): the
-    /// classes are possibilities, so none of them is THE class.
-    pub fn is_open(&self) -> bool {
-        self.1
-    }
-
-    pub fn mark_open(&mut self) {
-        self.1 = true;
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = &str> {
-        self.0.iter().map(String::as_str)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn contains(&self, class: &str) -> bool {
-        self.0.iter().any(|c| c == class)
-    }
-
-    /// The class, when the receiver can only be one. For a consumer whose
-    /// answer IS one class (a frozen edge, an owner key); each caller says
-    /// why at its call. A union has none.
-    pub fn single(&self) -> Option<&str> {
-        match self.0.as_slice() {
-            [one] if !self.1 => Some(one),
-            _ => None,
-        }
-    }
-
-    pub fn push(&mut self, class: String) {
-        if !self.contains(&class) {
-            self.0.push(class);
-        }
-    }
-}
-
-impl FromIterator<String> for ReceiverClasses {
-    fn from_iter<I: IntoIterator<Item = String>>(it: I) -> Self {
-        let mut out = ReceiverClasses::default();
-        for c in it {
-            out.push(c);
-        }
-        out
-    }
-}
-
-impl IntoIterator for ReceiverClasses {
-    type Item = String;
-    type IntoIter = std::vec::IntoIter<String>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.0.into_iter()
-    }
-}
-
 /// What a reader takes as a receiver's classes: which freezes answer it,
 /// and whether the enclosing-class guess counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2927,8 +3037,8 @@ pub enum ReceiverPolicy {
     Edge,
     /// Navigation wanting the answer its own view resolves: only a freeze
     /// stamped under that view answers. A conventional invocant
-    /// (`$self`) whose value names no class dispatches on the enclosing
-    /// class.
+    /// (`$self`) whose value says nothing of its class dispatches on the
+    /// enclosing class.
     Navigate,
     /// `Navigate` without the enclosing-class guess: a diagnostic must not
     /// warn about a class the code never named.
@@ -2941,8 +3051,9 @@ pub enum ReceiverPolicy {
 pub enum ReceiverSource {
     /// The receiver's value (or a qualified method token) names them.
     Stated,
-    /// A conventional invocant whose value names no class, dispatched on
-    /// the enclosing class. `ReceiverPolicy::Stated` reads this as empty.
+    /// A sub's receiver whose value says nothing of its class
+    /// (`Value::leaves_class_unsaid`), dispatched on the enclosing class.
+    /// `ReceiverPolicy::Stated` reads this as empty.
     EnclosingClass,
 }
 
@@ -2984,14 +3095,11 @@ pub enum ReceiverArms {
     Open(Vec<MethodTarget>),
 }
 
-/// A member access's receiver as the stamp (`stamp_method_call_targets`)
-/// froze it on the ref. The build-time (`Local`) stamp freezes the whole
-/// answer — every arm, an empty one, its source — because it is a function
-/// of the file alone. A stamp holding an index freezes only the
-/// single-class dispatch edge: a cross-file answer stored on the ref goes
-/// stale with nothing tracking its providers, so the rest of that answer
-/// lives in the resolution session's receiver memo instead
-/// (`FileAnalysis::resolve_receiver_shared`).
+/// A member access's receiver frozen on the ref by the extractor, which
+/// minted the ref and knows its class (a synthesized member access, such as
+/// a macro body's `->field` frozen from the field declaration). Every other
+/// receiver is resolved where it is read, through the resolution session's
+/// receiver memo (`FileAnalysis::resolve_receiver_shared`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrozenReceiver {
     pub arms: ReceiverArms,
@@ -3160,22 +3268,23 @@ pub enum RefBinding {
         #[serde(default)]
         arg: Option<ArgPlace>,
     },
-    /// `HashKeyAccess` on the value the `MethodCall` at `call` returns
-    /// (`$obj->conf->{host}`). The owner is the keys that call returns,
-    /// decided at query time (`FileAnalysis::deferred_hash_key_owner`).
-    /// Kept at the END for bincode variant-index stability.
-    CallValueKey { call: crate::model::witnesses::RefIdx },
-    /// `HashKeyAccess` on the value another key holds (`$n->{next}{job}`:
-    /// `job` is read off what `next` holds). `element` is that key's ref;
-    /// the owner is the keys of the value stored under it, decided at
-    /// query time (`FileAnalysis::deferred_hash_key_owner`). Kept at the
-    /// END for bincode variant-index stability.
-    ElementValueKey { element: crate::model::witnesses::RefIdx },
+    /// `HashKeyAccess` on the value of an expression that is no variable
+    /// (`$obj->conf->{host}`, `($c ? $a : $b)->{host}`,
+    /// `$n->{next}{job}`): `of` is that expression, and the owner is whose
+    /// keys its value carries, decided at query time
+    /// (`FileAnalysis::deferred_hash_key_owner`). `held_by` is the ref of
+    /// the key that holds the value, where one does. Kept at the END for
+    /// bincode variant-index stability.
+    ValueKey { of: Span, held_by: Option<crate::model::witnesses::RefIdx> },
     /// `PackageRef` written as `__PACKAGE__`: it names the package it is
     /// written in without spelling it. Goto-def and references reach the
     /// package; rename leaves the token (`SiteRewrite::Skip`). Kept at the
     /// END for bincode variant-index stability.
     CurrentPackage,
+    /// `Function`, where the name holds `sub` at this use and another sub
+    /// once the file has run (`x(); *x = sub {…}`). Kept at the END for
+    /// bincode variant-index stability.
+    HeldFunction { package: String, sub: SymbolId },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
@@ -3204,7 +3313,6 @@ pub enum RenameKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[allow(dead_code)]
 pub enum RefKind {
     Variable,
     /// Bare `foo()` or `Pkg::foo()` call. The build-time package pin
@@ -3227,9 +3335,8 @@ pub enum RefKind {
     /// edge witnesses; the helper reads those at query time.
     MethodCall {
         invocant: crate::model::conventions::Invocant,
-        /// Span of the invocant node. `resolve_receiver` reads the
-        /// receiver's value at it, and the call spanning it exactly
-        /// (`RefTable::call_spanning`, chain dispatch).
+        /// Span of the invocant node: `resolve_receiver` reads the
+        /// receiver's value at it.
         invocant_span: Option<Span>,
         /// Span of just the method name (for rename — r.span covers the whole expression).
         method_name_span: Span,
@@ -3264,6 +3371,11 @@ pub enum RefKind {
         /// under the `autovivification` hints in force here.
         #[serde(default)]
         dies_on_undef: bool,
+        /// A key a literal assigned to the variable spells (`$h = { k => 1 }`):
+        /// it becomes the new value's key where the write lands, and nothing
+        /// is reached through the variable, so it is no dereference.
+        #[serde(default)]
+        literal: bool,
     },
     /// The container variable in `$hash{key}`, `@arr[0]`, etc.
     ContainerAccess,
@@ -3313,7 +3425,8 @@ pub enum RefKind {
         spaces: Option<SpaceAsk>,
     },
     /// A name an import binds from another module (python's `from m import
-    /// Foo`): a reference to the def the name resolves to, pinned through
+    /// Foo`), or an export list hands on from one: a reference to the def the
+    /// name resolves to, pinned through
     /// `Ref::binding` as a call to it is, so goto-def, references and
     /// rename reach the import line. It calls nothing: no call hierarchy,
     /// fan-out, arity or unresolved-call lane reads it, and it never runs a
@@ -3353,6 +3466,39 @@ pub struct MemberSite<'a> {
     pub member_op: Option<&'a (MemberOp, Span)>,
 }
 
+/// A receiver at the cursor, where the member access may have no `Ref` yet
+/// (a half-typed call): how it is written, and where. Asked through
+/// `FileAnalysis::written_receiver_type`, the ladder a `Ref`'s receiver
+/// takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenReceiver {
+    /// `Name` for a variable or a bareword, `Expr` for any other expression:
+    /// the text of an expression names nothing.
+    pub invocant: crate::model::conventions::Invocant,
+    /// Where it is written, and so where it is read: the cursor past it may
+    /// read another value (`shift->`).
+    pub span: Span,
+}
+
+impl WrittenReceiver {
+    /// The variable or bareword `text`, read from the text alone, at `start`.
+    pub fn name(text: &str, start: Point) -> Self {
+        let end = Point::new(start.row, start.column + text.len());
+        WrittenReceiver { invocant: crate::model::conventions::Invocant::assume_canonical(text), span: Span { start, end } }
+    }
+}
+
+/// Where a receiver is read from: what its member access states of it.
+pub(super) struct ReceiverSite<'a> {
+    pub invocant: &'a crate::model::conventions::Invocant,
+    pub span: Option<Span>,
+    pub scope: ScopeId,
+    pub read_point: crate::model::witnesses::ReadPoint,
+    /// The member asked for, unqualified: what a plugin's token matches its
+    /// class by.
+    pub member: &'a str,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccessKind {
     Read,
@@ -3362,6 +3508,10 @@ pub enum AccessKind {
     /// it initialises the place, never overwrites it. Kept at the END for
     /// bincode variant-index stability.
     WriteIfUnset,
+    /// A class named to ask whether a value is of it (`$x->isa('Foo')`,
+    /// `ref $x eq 'Foo'`): perl never loads the class, and a name nothing
+    /// declares fails the test without a word.
+    Test,
 }
 
 impl AccessKind {

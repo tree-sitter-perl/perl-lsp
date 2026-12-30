@@ -11,7 +11,7 @@
       "status": "gold",
       "expect": {
         "all": [
-          "String"
+          "'A'"
         ]
       }
     },
@@ -39,7 +39,7 @@
       "status": "gold",
       "expect": {
         "all": [
-          "String"
+          "'api_root'"
         ]
       },
       "note": "$branded->{name} read after the unconditional write -- the mutation-extension pass typed the added key from its RHS."

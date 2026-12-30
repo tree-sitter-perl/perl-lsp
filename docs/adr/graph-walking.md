@@ -39,15 +39,15 @@ that machinery until a profiler asks.
 
 ## `EdgeKind` is a closed enum; `edges_from` is exhaustive
 
-The edge kinds are a closed `enum EdgeKind { Inherits, AppSurface,
+The edge kinds are a closed `enum EdgeKind { Inherits, Rail,
 InheritsInv, Bridges, Specializes }`, and `edges_from` matches it
 **exhaustively** — adding a kind is a compile error until its
 derivation is written. This is the "one match site, never a parallel
-walker" rule with compiler teeth. The synthetic app-surface parent is
-its OWN kind: walks that must not treat a manifest-declared consumer as
-a descendant of the surface (trigger views, the isa gates) pass bare
-`INHERITS`; full-MRO consumers pass `INHERITS | APP_SURFACE`. The two
-component spellers (`real_parents_of`, `app_surface_parent`) also
+walker" rule with compiler teeth. A rail a class looks in is
+its OWN kind: walks that must not treat the class as
+a descendant of the rail (trigger views, the isa gates) pass bare
+`INHERITS`; full-MRO consumers pass `INHERITS | RAIL`. The two
+component spellers (`real_parents_of`, `rails_reached_from`) also
 compose `parents_of` for the direct (non-graph) enumeration sites, so
 the edge condition is spelled once either way.
 The `EdgeKindMask` bitflags exists only for set membership + ergonomic
@@ -72,7 +72,7 @@ caching lives at the Index layer behind the trait.
 ## The inheritance axis is one walk
 
 Every inheritance consumer funnels through `for_each_ancestor_class`,
-which is now `visit(self)` then `walk(class, INHERITS | APP_SURFACE)`.
+which is now `visit(self)` then `walk(class, INHERITS | RAIL)`.
 Self-handling
 lives in that one wrapper — it runs the consumer's own closure on the
 origin, which is consumer-specific (`class_isa` checks equality,

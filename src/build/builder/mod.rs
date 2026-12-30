@@ -8,9 +8,9 @@ use std::sync::Arc;
 use tree_sitter::{Node, Point, Tree};
 
 pub(super) use crate::cst::{Field, Kind, NodeExt};
-use crate::cst::{fq_tail_span, node_to_span};
+use crate::cst::{fq_tail_span, node_to_span, Choices, KnownText};
 use crate::model::file_analysis::*;
-use crate::model::witnesses::{RefIdx, TypeObservation};
+use crate::model::witnesses::{RefIdx, ScalarUse, StatedType};
 
 /// A ready-to-parse tree-sitter Parser for the Perl grammar — the one
 /// constructor every parse site (resolver, document, CLI, the s///e
@@ -44,14 +44,17 @@ pub(crate) fn with_fragment_parser<R>(f: impl FnOnce(&mut tree_sitter::Parser) -
 }
 use crate::build::plugin::{self, PluginRegistry};
 
-pub use crate::build::plugin::default_plugin_registry;
+pub use crate::build::plugin::plugin_registry;
 
 /// Flow-sensitive narrowing: guard recognition + span-scoped emission.
 /// A child module so its `impl Builder` methods keep private-field access
 /// while the code lives in its own file (rule #1: still driven by `build()`).
 mod narrowing;
+mod sub_needs;
 pub(crate) mod control;
 mod joins;
+mod aliases;
+mod eval_text;
 
 /// Query-declared plugin capture (`docs/adr/plugin-system.md`):
 /// runs plugin-declared tree-sitter patterns post-walk and dispatches
@@ -82,10 +85,17 @@ macro_rules! bphase {
 pub(crate) mod pipeline;
 pub use pipeline::*;
 mod arity;
+mod demand;
+mod value_tests;
 use arity::*;
 mod infra;
+use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
+mod plugin_code;
+pub(crate) use plugin_code::reads_as_sub_body;
+#[cfg(test)]
+mod plugin_code_tests;
 pub(crate) mod walk;
 use walk::WalkTask;
 mod visit_decl;
@@ -95,10 +105,14 @@ mod visit_calls;
 mod frameworks;
 mod visit_method;
 mod visit_bless;
+mod constructors;
 mod extract;
 mod fold;
 mod consts;
+mod name_lists;
+mod string_eval;
 mod prototypes;
+pub(crate) use prototypes::stub_subs;
 mod docs;
 
 /// A `MethodCall` ref's call site, minted where the walk emits the ref: the
@@ -131,6 +145,7 @@ struct CallSite<'a> {
     /// expects a flat positional list; nested wrappers want unwrapping
     /// at the call site, not in the arg-walker.
     args: Option<Node<'a>>,
+    receiver: Option<Node<'a>>,
 }
 
 /// Every call site the walk minted, as facts on the main tree.
@@ -139,75 +154,33 @@ type CallSites<'a> = crate::cst::NodeFacts<CallSite<'a>>;
 
 
 
-/// Which arity branch a `return_expression` represents. Computed
-/// from the shape of the return's parent in the CST.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArityBranch {
-    /// `return X unless @_;` / `return X if !@_;` — fires when the
-    /// caller passed zero additional args.
-    Zero,
-    /// `return X if @_ == N;` / `if scalar(@_) == N;` / explicit
-    /// `if (@_ == N) { return X }`. Exact-N match.
-    Exact(u32),
-    /// `return X unless @_ > N;` — fires only at arity ≤ N. Arrives from a
-    /// relational arity guard (`@_ > N` / `@_ < N` / …), and — the load-
-    /// bearing case — from a COMPOUND guard `unless @_ > N || <non-arity>`
-    /// where `@_ ≤ N` is the sound NECESSARY condition (the non-arity
-    /// disjunct only narrows it further). An over-approximation of the arm's
-    /// true firing domain, but tighter than the fluent `Default`/`Any` arm,
-    /// so an honest low-arity type beats the wrong fluent one.
-    AtMost(u32),
-    /// `return X if @_ > N;` — fires only at arity ≥ N+1. The relational
-    /// mirror of `AtMost`; a fluent writer guarded by a magnitude test.
-    AtLeast(u32),
-    /// Fall-through `return X;` with no condition wrapper — fires
-    /// when no earlier arity-gated branch matched.
-    Default,
+/// The key a hash literal is stored under: a key ref already minted, or a
+/// hash element (`$h->{opts} = {…}`) whose key ref the element mints.
+#[derive(Clone, Copy)]
+enum HoldingKey {
+    Ref(usize),
+    Element(usize),
 }
 
-
-/// Structural index of one return-expression in a sub body. Type
-/// information lives in the bag: the body expression carries its own
-/// `Expr(body_span)` witnesses (literal types, Edges to Variable /
-/// Symbol / Expression / nested Expr), and `Symbol(sub_id)` collects
-/// per-arm `branch_arm`-source `Edge(Expr(...))` witnesses. What's
-/// left in this struct is what consumers still need at a glance:
-/// which sub the return belongs to, where it is, the arity bucket it
-/// gates on (for `emit_arity_return_witnesses`), and the body span
-/// (the `Expr(span)` its arms edge to).
-struct ReturnInfo {
-    /// The scope (Sub/Method) this return belongs to.
-    scope: ScopeId,
-    /// Arity-dispatch classification (`unless @_`, `if @_ == N`, …) —
-    /// `emit_arity_return_witnesses` reads this to build the
-    /// per-scope `ReturnExpr::UnionOnArgs` arm guards. `None` for
-    /// returns that aren't arity-gated.
-    arity_branch: Option<ArityBranch>,
-    /// Span of the inner body expression (the `EXPR` in `return EXPR`).
-    /// Doubles as the `WitnessAttachment::Expr(span)` key the per-arm
-    /// fold reads. `None` for bare `return;` — those have no value.
-    body_span: Option<Span>,
+/// The receiver of a plugin's `MethodCallRef`, as its ref holds it.
+struct PluginReceiver {
+    invocant: crate::model::conventions::Invocant,
+    /// The receiver's expression, when its value is what the class is read
+    /// off.
+    span: Option<Span>,
+    /// The class the plugin named.
+    class: Option<String>,
 }
 
-
-/// A plugin's `VarHolds`: `variable`, in the innermost scope holding `at`,
-/// holds the value of the expression at `value`. Resolved once every scope
-/// exists (plugin dispatch runs before a call's arguments are walked).
-struct DeferredVarHolds {
-    variable: String,
-    at: Span,
-    value: Span,
-    plugin_id: String,
-}
-
-/// A named sub of a package that may be a class, whose first parameter is
-/// its invocant if it is a method rather than a plain helper; decided by
-/// `mark_method_invocants`.
+/// A named sub of a package, whose first argument is its invocant if it is
+/// called as a method; guessed by `guess_invocants`.
 struct MethodOrHelperSub {
     sub_id: SymbolId,
     scope: ScopeId,
     span: Span,
     package: String,
+    /// Its first parameter's name says invocant (`$self`, `$class`).
+    named_invocant: bool,
 }
 
 /// What `use MODULE` grants a package under a `framework_mode_makers()`
@@ -219,6 +192,7 @@ struct FrameworkModeGrant {
     base: Option<String>,
     inputs: Vec<crate::build::plugin::InputAlias>,
     ctor_key_option: Option<String>,
+    fills: Option<crate::build::plugin::FillOptions>,
 }
 
 /// One way a sub leaves by falling off its end.
@@ -230,12 +204,39 @@ struct FrameworkModeGrant {
 /// as a `return`. Undef-ness uses the return side's classification, so "is
 /// this way out undef" has one answer and not two.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TailArm {
+pub(super) enum TailArm<'t> {
     /// The arm yields the value at this span, whether or not it types.
-    Value(Span),
+    Value(Span, ArmRuns<'t>),
     /// The arm yields undef. Carries WHICH spelling, because `undef` and
     /// `()` diverge in list context (`crate::model::witnesses::tags::UndefArm`).
-    Undef(Span, crate::model::witnesses::tags::UndefArm),
+    Undef(Span, crate::model::witnesses::tags::UndefArm, ArmRuns<'t>),
+}
+
+/// When a return arm runs, and what it gives where one value is asked
+/// (`docs/adr/return-expr.md` §Tests, §Demand).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ArmRuns<'t> {
+    /// The innermost test of a value it runs under.
+    pub(self) tested: Option<demand::TestedOutcome<'t>>,
+    /// The caller demands it runs under.
+    pub runs: crate::model::witnesses::DemandSet,
+    pub reads: crate::model::witnesses::ScalarReads,
+}
+
+impl ArmRuns<'_> {
+    /// Whenever the sub does.
+    pub fn always() -> Self {
+        ArmRuns { tested: None, runs: crate::model::witnesses::DemandSet::ALL, reads: crate::model::witnesses::ScalarReads::Value }
+    }
+
+    /// The arm's payload, guarded where its demand matters.
+    pub fn guard(self, arm: crate::model::witnesses::WitnessPayload) -> crate::model::witnesses::WitnessPayload {
+        use crate::model::witnesses::{DemandSet, DemandedArm, ScalarReads, WitnessPayload};
+        if self.runs == DemandSet::ALL && self.reads == ScalarReads::Value {
+            return arm;
+        }
+        WitnessPayload::Demanded(Box::new(DemandedArm { runs: self.runs, reads: self.reads, arm }))
+    }
 }
 
 /// A value a plugin made the topic DSL's route base: the verb calls after
@@ -246,6 +247,48 @@ struct RouteBase {
     on_class: String,
 }
 
+/// An expression that writes parts of a variable.
+struct PartSite<'a> {
+    node: Node<'a>,
+    var_text: String,
+    /// The key writes it makes, by index into `key_writes`.
+    writes: std::ops::Range<usize>,
+}
+
+/// A part write or an edit through the variable `name`, evaluated around a
+/// node, and the ones of other variables further out.
+struct PartWrite {
+    name: String,
+    span: Span,
+    outer: Option<std::rc::Rc<PartWrite>>,
+}
+
+/// The sub a name holds at one use of it (`Builder::held_by`).
+enum HeldBy {
+    Sub(SymbolId),
+    /// One of several.
+    Unknown,
+    /// None this file declares: another file's, or none.
+    Elsewhere,
+}
+
+/// A callable, by where it is written, that wraps a method of `package`: the
+/// method's name and which of its wrappers this is, for one that runs in its
+/// place.
+struct WrappingBody {
+    callable: Span,
+    package: String,
+    around: Option<(String, u32)>,
+}
+
+/// The sub a glob assignment installs under another name.
+enum GlobSource<'a> {
+    /// `*a = \&Pkg::b`, as `(package, name)`, and the assignment.
+    Named(String, String, Node<'a>),
+    /// `*a = sub {…}`.
+    Written(SymbolId),
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -253,25 +296,28 @@ struct Builder<'a> {
     /// through `Node::parent`, which rescans from the root.
     syntax: &'a crate::cst::SyntaxForest<'a>,
 
-    scopes: Vec<Scope>,
-    symbols: Vec<Symbol>,
+    scopes: crate::model::file_analysis::Nested<Scope>,
+    symbols: SymbolTable,
     /// Callable symbol → the scope that is its body (`Scope::owner`'s
-    /// inverse), recorded where the Sub/Method scope is pushed.
-    owner_scope: std::collections::HashMap<SymbolId, ScopeId>,
-    refs: Vec<Ref>,
-    deferred_var_holds: Vec<DeferredVarHolds>,
+    /// inverse) and the node declaring it, recorded where the Sub/Method
+    /// scope is pushed. The node, not the scope's span: a declaration and
+    /// its body can share a span (`try_ok { … }`, whose `sub` the prototype
+    /// reparse adds at zero width).
+    owner_scope: std::collections::HashMap<SymbolId, (ScopeId, Node<'a>)>,
+    refs: Table<Ref>,
+    /// What the plugins say of the file as code (`WitnessPayload::Code`).
+    plugin_code: plugin_code::CodeTexts,
     /// Plugin `callback_contracts()`, by the name of the callable each
     /// addresses, with the plugin stating it.
     callback_contracts: std::collections::HashMap<String, Vec<(String, plugin::CallbackContract)>>,
+    /// Each `sub {…}` a call runs before it returns, as its contract says
+    /// (`callback_contracts::RunsNow`).
+    runs_now: Vec<callback_contracts::RunsNow<'a>>,
     method_or_helper_subs: Vec<MethodOrHelperSub>,
-    /// Each straight-line or conditional `shift` of `@_` the walk saw, in
-    /// source order: `(sub scope, point after it, conditional)`, replayed
-    /// by `seed_arg_window`.
-    arg_head_consumes: Vec<(ScopeId, Point, bool)>,
     /// The argument windows the walk saw a head for (a declared invocant):
     /// `(sub scope, where the window opens, its values)`, laid with the
     /// rest by `seed_arg_windows`.
-    arg_window_seeds: Vec<(ScopeId, Span, Vec<InferredType>)>,
+    arg_window_seeds: Vec<(ScopeId, Span, Vec<StatedType>, Option<InvocantSaid>)>,
     /// `(package, name)` of each sub the file calls as a plain function
     /// (`name(...)`; a `\&name` reference is not a call).
     plain_called_subs: std::collections::HashSet<(String, String)>,
@@ -279,15 +325,6 @@ struct Builder<'a> {
     unreadable: Vec<Span>,
     imports: crate::model::file_analysis::ImportTable,
     /// Return values collected during the walk (explicit `return` + implicit last expr).
-    return_infos: Vec<ReturnInfo>,
-    /// Pending `push @arr, X, Y` contributions queued at walk time
-    /// and emitted after the fold's passes. Stored as
-    /// `(scope, arr_name, contribution_spans)` triples — re-emitted
-    /// each iteration as `Variable{arr_name, scope} +
-    /// InferredType(Sequence(...))` with the latest known per-arg
-    /// types. Clear-and-emit on `source_tag = "array_push"`. Tuple
-    /// shape only; cross-scope and conditional branches not handled.
-    pending_array_pushes: Vec<(ScopeId, String, Vec<Span>)>,
     /// A plain call's argument list, its call ref, the callee name and the
     /// package the call is written in (where an unpinned name resolves): its
     /// keys are emitted once every call is pinned to its package and the
@@ -318,7 +355,7 @@ struct Builder<'a> {
     /// For each Sub/Method scope, its fallthrough arms (see [`TailArm`]).
     /// The tail-arm pass mints them on the sub's return arms; types ride the
     /// bag, this only points at source spans.
-    sub_tail: std::collections::HashMap<ScopeId, Vec<TailArm>>,
+    sub_tail: std::collections::HashMap<ScopeId, Vec<TailArm<'a>>>,
     /// For each `$obj->{k} = <rhs>` hash-key WRITE, maps the key node's
     /// span (the span the matching `HashKeyAccess` Write ref carries) to
     /// the RHS expression's span and the span of the reference it writes
@@ -336,8 +373,9 @@ struct Builder<'a> {
     /// `(key, key span, value span, the object written)`, filed like an
     /// `$obj->{k} = v` write whose object is not typed yet.
     literal_slot_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
-    /// Values that are what a call returns (assignments, `return other()`).
-    call_bindings: Vec<CallBinding>,
+    /// One-argument member calls (`$o->m($x)`): a write of `$x` to the slot
+    /// `m` keeps, if `m` is a slot's accessor.
+    setter_writes: Vec<(String, Span, Span, crate::model::witnesses::WitnessAttachment)>,
     /// Raw POD text blocks collected during the walk (for tail-POD post-pass).
     pod_texts: Vec<String>,
     /// Parent classes for each package (from use parent/base, @ISA, class :isa).
@@ -362,13 +400,6 @@ struct Builder<'a> {
     /// into the constant table when `imports` is extracted, so it's empty
     /// for every such line. Without the span the second statement would
     /// short-circuit and its symbol never register.
-    ///
-    /// `imports` lives in the key because the synthetic shape carries
-    /// `args` and `imports` as separate fields, and real `use Foo qw(a)`
-    /// vs `use Foo qw(b)` is two distinct pieces of work. Without
-    /// `imports` here, `SyntheticUse { args: [], imports: ["a"] }` and
-    /// `SyntheticUse { args: [], imports: ["b"] }` would collide on the
-    /// args-only key and silently drop the second emission.
     use_dedup: std::collections::HashSet<(Span, Option<String>, String, Vec<String>, Vec<String>)>,
     /// (span_start, span_end, dispatcher, target_name) of DispatchCall refs
     /// already emitted. Two plugins can legitimately both claim a dispatch
@@ -381,15 +412,24 @@ struct Builder<'a> {
     /// Known compile-time string values, accumulated during the walk and
     /// keyed by what each name resolves to (`consts.rs`).
     consts: consts::ConstTable<'a>,
-    /// Subs a glob installs from a named sub (`*a = \&b`): the installed
-    /// symbol and the `(package, name)` it reads, joined post-walk because
-    /// the sub it names may be declared later in the file.
-    glob_aliases: Vec<(SymbolId, String, String)>,
-    /// Variable/field declarations by sigiled name, then scope, in walk
-    /// order — the walk-time half of variable visibility, for
-    /// `binding_key_in`. Name first so a lookup borrows the name it is
-    /// given instead of building a key per scope on the chain.
-    var_decls: std::collections::HashMap<String, std::collections::HashMap<ScopeId, Vec<SymbolId>>>,
+    /// The subs a glob installs, each with the one it hands on, joined
+    /// post-walk because a sub it names may be declared later in the file.
+    glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
+    /// Every sub a glob installs (`join_alternates`).
+    glob_installs: std::collections::HashSet<SymbolId>,
+    /// The subs a glob installs or the file declares again, by package and
+    /// name: what one holds turns on where it is used (`held_by`).
+    name_histories: std::collections::HashMap<(String, String), crate::model::file_analysis::NameHistory>,
+    /// What each `\&name` takes, by node, as `(package, name)`.
+    taken_subs: std::collections::HashMap<usize, (String, String)>,
+    /// Whether `settle_declarations` ran: which sub a name runs is known.
+    declarations_settled: bool,
+    /// The bodiless declarations (`sub NAME;`) the walk passed, for
+    /// `mint_forward_declarations`.
+    forward_declarations: Vec<ForwardDeclaration>,
+    /// What each `has` accessor pair says of its class's member, by the
+    /// getter: published once its declaration is known to hold the name.
+    accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
     /// Names declared via `use constant` (NAME and block forms), per the
     /// enclosing package. A standalone bareword whose text is in this set is
     /// a usage of the constant sub, so it earns a `FunctionCall` ref back to
@@ -402,6 +442,9 @@ struct Builder<'a> {
     /// so the local-sub filter can't run live). Tag-name keys never enter this
     /// list, so they get no ref (rule #7 narrow scope).
     export_member_sites: Vec<(String, Span, Option<String>)>,
+    /// (package, sub name) for every export-list member: a sub its package
+    /// exports is a plain function (`is_plain_helper`).
+    exported_subs: std::collections::HashSet<(Option<String>, String)>,
     /// Exported function names from @EXPORT assignments.
     export: Vec<String>,
     /// Exported function names from @EXPORT_OK assignments.
@@ -411,6 +454,11 @@ struct Builder<'a> {
     /// expansion in `ExportSurface`; `:DEFAULT` is synthesized there from
     /// `export`, so it is not stored here.
     export_tags: std::collections::HashMap<String, Vec<String>>,
+    /// Tags that take one of the package's own lists, whatever it ends up
+    /// holding (`all => \@EXPORT_OK`).
+    export_tag_lists: Vec<(String, name_lists::ExportList)>,
+    /// Every write to an export variable, with the package it is made in.
+    export_writes: Vec<(Option<String>, name_lists::ExportWrite<'a>)>,
     /// Re-export edges minted during the walk: module names whose export
     /// surface this module folds into its own (static `@Other::EXPORT` splice,
     /// loop-push over a resolvable module list, declarative `also => [...]`).
@@ -419,7 +467,15 @@ struct Builder<'a> {
     reexport_modules: Vec<String>,
     /// `use lib` arguments, as written. Flushed into
     /// `FileAnalysis.lib_roots` — the per-asker half of module visibility.
-    lib_roots: Vec<String>,
+    lib_roots: Vec<crate::model::file_analysis::StringPattern>,
+    /// Flushed into `FileAnalysis.file_loads`.
+    file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Flushed into `FileAnalysis.computed_subs`.
+    computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
+    /// Flushed into `FileAnalysis.unread_exports`.
+    unread_exports: crate::model::file_analysis::UnreadExports,
+    /// Settled into `FileAnalysis.name_guards` (`settle_name_guards`).
+    name_guards: Vec<narrowing::PendingNameGuard>,
     /// Plugin-declared namespaces collected during the walk via
     /// `EmitAction::PluginNamespace`. Flushed into the final
     /// `FileAnalysis.plugin.namespaces`.
@@ -459,8 +515,9 @@ struct Builder<'a> {
     /// paths produce byte-identical witnesses (same span, same
     /// `expression` source tag).
     unresolved_expr_nodes: Vec<Node<'a>>,
-    /// The calls the joins' gates name. Each needs its `Expr` witness, which
-    /// the walk gives only a call something reads; they are emitted with
+    /// The calls the joins' gates name, a bareword (`throw_io;`) and a
+    /// builtin among them, which `state_every_call` passes over. Each needs
+    /// its `Expr` witness; they are emitted with
     /// the forward references, so no pass before the fold types a stored
     /// call's value through a callee the walk had not reached.
     gate_calls: Vec<Node<'a>>,
@@ -476,13 +533,26 @@ struct Builder<'a> {
 
     // Walk state
     scope_stack: Vec<ScopeId>,
+    /// The scope each node opens, by forest id (`u32::MAX`: none): a node's
+    /// scope is the nearest one up its arena chain, so no lookup scans
+    /// every scope's span.
+    scope_opened: Vec<u32>,
+    /// The part writes around each node asked about (`part_writes_around`).
+    written_around: crate::cst::Climbed<Option<std::rc::Rc<PartWrite>>>,
+    /// The scope around each node asked about.
+    scopes_around: crate::cst::Climbed<ScopeId>,
+    /// The loops and bodies around each node asked about (`reruns_of`).
+    reruns: crate::cst::Climbed<Option<std::rc::Rc<narrowing::Rerun<'a>>>>,
     current_package: Option<String>,
+    /// The source is code plugins wrote about a file (`plugin_code`), where
+    /// `Mojolicious->new` says what a call returns and not what it runs.
+    written_by_plugins: bool,
     next_scope_id: u32,
     next_symbol_id: u32,
 
     /// The namespace lane (`FileAnalysis::namespace_ranges`) as the walk
     /// writes it.
-    namespace_ranges: Vec<crate::model::file_analysis::NamespaceRange>,
+    namespace_ranges: crate::model::file_analysis::Nested<crate::model::file_analysis::NamespaceRange>,
     /// The statement-form `package X;` / `class X;` sections still running.
     open_sections: crate::model::file_analysis::OpenSections,
     /// The end of each `{ … }` block enclosing the walk: the regions a
@@ -493,11 +563,11 @@ struct Builder<'a> {
     /// process avoid re-compiling the same Rhai scripts.
     plugins: Arc<PluginRegistry>,
 
-    /// Plugin `dispatch_verbs()` manifest, flattened to verb → spec once at
+    /// Plugin `dispatch_verbs()` manifest by method name, read once at
     /// construction (trigger-independent, like overrides). Drives provisional
     /// dispatch collection in the method-call walk.
-    dispatch_manifest: std::collections::HashMap<String, plugin::DispatchVerb>,
-    load_manifest: std::collections::HashMap<String, plugin::LoadVerb>,
+    dispatch_manifest: std::collections::HashMap<String, Vec<plugin::DispatchVerb>>,
+    load_manifest: std::collections::HashMap<String, Vec<plugin::LoadVerb>>,
     /// Constraint-constructor name gate from plugin `type_constraint_names()`
     /// (`InstanceOf`, …), flattened once. A call to one of these is typed as
     /// `TypeConstraintOf` via the plugin's fold rather than its callee return.
@@ -507,14 +577,13 @@ struct Builder<'a> {
     /// Plugin `meta_methods()` manifest union, flattened once at build.
     meta_methods: Vec<String>,
 
-    /// Plugin `app_surface_consumers()` manifest union, flattened once.
-    /// Threaded into `BagContext` so the build-time `Member`
-    /// inheritance walk injects the synthetic app-surface parent the same
-    /// way the query-time walks do (`file_analysis::parents_of`).
-    app_surface_consumers: Vec<String>,
+    /// Plugin `rails()` manifest union, flattened once.
+    rails: Vec<crate::model::file_analysis::Rail>,
     /// Plugin `param_types()` manifest, grouped by method name. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
     param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    /// The parameters loaders hand a config to, by method name.
+    config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
     /// Caller-side loader facts (`plugin 'X', {...}`) — flushed into
     /// `FileAnalysis.plugin.loads`.
@@ -542,7 +611,7 @@ struct Builder<'a> {
     /// enrichment once the receiver's cross-file class is known. See
     /// `file_analysis::ProvisionalDispatch`.
     provisional_dispatches: Vec<crate::model::file_analysis::ProvisionalDispatch>,
-    /// Plugin pattern emissions deferred because a `ClassIsa` trigger
+    /// Plugin pattern emissions deferred because a class trigger
     /// couldn't be confirmed against LOCAL ancestry at build (rule #1). Each
     /// is re-fired at enrichment when the package's ancestry resolves the
     /// gate prefix cross-file. See `file_analysis::GatedEmission`.
@@ -556,14 +625,69 @@ struct Builder<'a> {
     /// Plugin-declared projection-group members: accessor methods whose
     /// names derive from an attr (`predicate => has_x`). Flushed into
     /// `FileAnalysis.attr_accessors`.
-    attr_projections: Vec<crate::model::file_analysis::AttrProjection>,
+    attr_projections: crate::model::file_analysis::AttrProjections,
 
-    /// Variables whose first escape site is already recorded as an
-    /// open-switching `KeyWrite` (walk-local dedup — one escape write
-    /// per variable is enough: it widens the shape from that point on, and
-    /// the mutation-extension pass charges one bag query per record).
-    /// Keyed by binding: two subs' `my $p` are two variables.
-    escape_recorded: std::collections::HashSet<crate::model::file_analysis::Binding>,
+    /// Places whose escape is already recorded as an open-switching
+    /// `KeyWrite`, with the scopes it is recorded in (walk-local dedup: one
+    /// escape write opens the place from that point on through its scope,
+    /// and the mutation-extension pass charges one bag query per record).
+    /// Keyed by binding, then the hops of the escape's write: two subs'
+    /// `my $p` are two variables, and a new value at a place forgets the
+    /// escapes at and below it (`place_rewritten`).
+    escape_recorded:
+        std::collections::HashMap<crate::model::file_analysis::Binding, std::collections::HashMap<Vec<crate::model::file_analysis::WriteKey>, Vec<crate::model::file_analysis::ScopeId>>>,
+    /// The answer of `statement_run_before` past each node a read climbed,
+    /// so a read under a deep `elsif` ladder climbs only what none before it
+    /// did. **Build-only**.
+    run_before: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, Option<Span>>>,
+    /// The control document's roles per construct node, read on first use
+    /// (`control::ControlRoles`).
+    control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// The ways a condition comes out so (`Builder::ways`), by its node.
+    cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
+    /// The one string a condition coming out so tests, and the texts it
+    /// leaves (`Builder::one_text`), by the condition's node.
+    one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
+    /// What each block's early exits leave holding below them, at each of its
+    /// statements.
+    past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
+    /// The node each of `flow_edges` writes through, in step with it
+    /// (`push_flow_edge` is the one writer): where a rebind cuts is where
+    /// control goes on past that node.
+    flow_edge_sites: Vec<Node<'a>>,
+
+    /// Variables whose value is handed to something other than a lexical
+    /// copy (`f($h)`, `$o->{k} = $h`, `\$h`, a string eval naming it):
+    /// their alias group (`aliases.rs`) stays open.
+    whole_escapes: std::collections::HashSet<crate::model::file_analysis::Binding>,
+    /// Each plain copy of a lexical into a lexical (`my $r = $h`).
+    lexical_copies: Vec<aliases::LexicalCopy<'a>>,
+    /// Each plain copy of a value under a lexical into a lexical
+    /// (`my $o = $args{options}`).
+    place_copies: Vec<aliases::PlaceCopy<'a>>,
+    /// The escapes each copy recorded (`key_writes` indices), by the node of
+    /// the name written: of what it copies, where they were the first, and
+    /// of the name itself where the copy is an assignment's value.
+    copy_escapes: std::collections::HashMap<usize, Vec<usize>>,
+    /// Places under a lexical whose value is copied out to anything but a
+    /// lexical (`f($args{options})`), by the place copied.
+    other_copy_outs: std::collections::HashSet<EscapedPlace>,
+    /// Each closed alias group's members by member (`aliases.rs`).
+    alias_groups: std::collections::HashMap<SymbolId, std::rc::Rc<Vec<SymbolId>>>,
+    /// The part writes of a closed alias group laid on its other members,
+    /// weakly, with the member each lands on.
+    alias_writes: Vec<(crate::model::file_analysis::KeyWrite, crate::model::file_analysis::Binding)>,
+    /// The same writes as the joins see them (`part_writes` with the member).
+    alias_part_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding)>,
+
+    /// Scalars declared holding a value read out of an object's storage
+    /// (`my $h = $self->{s}`, `my $l = $self->items`): a write through one
+    /// is a write on the slot, unless the scalar is reassigned.
+    stored_aliases: std::collections::HashMap<SymbolId, StoredRoot>,
+
+    /// Writes through a value read out of storage with no variable between
+    /// (`push @{ $self->items }, $x`), filed on the slot.
+    stored_writes: Vec<StoredWrite>,
 
     /// The `Variable` refs that reassign their variable (`$v = …` targeting
     /// the variable itself; element writes go to `key_writes` instead).
@@ -575,6 +699,53 @@ struct Builder<'a> {
     /// mutation-extension pass (shape extension / open-widening).
     /// Flushed into `FileAnalysis.key_writes`.
     key_writes: Vec<crate::model::file_analysis::KeyWrite>,
+
+    /// The expression making each part write and what it writes:
+    /// `assemble_joins` plans a join past every construct holding one, as
+    /// for a rebind.
+    part_writes: Vec<PartSite<'a>>,
+    /// Each array or hash a reference is taken to, where no join carries the
+    /// escape (`record_escape_write`).
+    handed_on: Vec<(Node<'a>, String)>,
+    /// What each `local` of an element gives back where its block is left:
+    /// the code in the block that leaves it, the variable written and where
+    /// that lands (`Builder::lay_restored_elements`).
+    given_back: Vec<(Node<'a>, String, Point)>,
+    /// The vivifies laid so far, by place (`lay_vivify`).
+    vivified: std::collections::HashMap<(String, crate::model::file_analysis::WriteKey, Vec<crate::model::file_analysis::WriteKey>), extract::VivifyMark>,
+    /// The part writes that are escapes: they open what the variable holds
+    /// and never what it is, so no test of the variable sees them.
+    escape_writes: std::collections::HashSet<usize>,
+
+    /// Each `bless` of a variable, with the variable: it holds a new object
+    /// past the call.
+    blesses_of_variables: Vec<(Node<'a>, String)>,
+
+    /// Each call that may write a scalar it is handed, with the variable
+    /// and what it binds to: `assemble_joins` joins it as it joins a rebind.
+    call_writes: Vec<(Node<'a>, String, crate::model::file_analysis::Binding, crate::model::witnesses::WitnessPayload)>,
+
+    /// Each write a second name makes of a scalar (a reference taken to it,
+    /// a loop or `map`/`grep` alias of it written, a ternary target arm),
+    /// with the variable and what it binds to: joined as a call's write.
+    name_writes: Vec<aliases::NameWrite<'a>>,
+    /// Each node that runs text as code (`eval_text::runs_text`).
+    text_runs: Vec<Node<'a>>,
+    /// Each loop and `map`/`grep` pass whose alias is each element of its
+    /// list (`aliases.rs`).
+    element_aliases: Vec<aliases::ElementAlias<'a>>,
+    /// Each `\EXPR` met, laid once the walk has declared every name it
+    /// can reach (`\my $v` declares the name it refers to).
+    references: Vec<Node<'a>>,
+    /// Second names the file stops following: every later write the file
+    /// cannot trace may land through one (`lay_untraced_writes`).
+    escapes: Vec<aliases::Escape<'a>>,
+
+    /// Each construct that binds a topic (`$_` in a `map`/`grep` pass or a
+    /// loop with no variable, `$a`/`$b` in a `sort` block), with where its
+    /// pass starts: the topic is rebound there and restored where the
+    /// construct ends, so nothing known of one binding holds in another.
+    topic_rebinds: Vec<(Node<'a>, Point, &'static [&'static str])>,
 
     /// Per-role `requires` lists. Flushed into
     /// `FileAnalysis.role_requires`.
@@ -612,6 +783,19 @@ struct Builder<'a> {
     /// Package → the `has` option spelling its constructor keys
     /// (`FrameworkModeMaker::ctor_key_option`).
     ctor_key_options: std::collections::HashMap<String, String>,
+    /// Package → the `has` options that say what fills its slots
+    /// (`FrameworkModeMaker::fills`).
+    fill_options: std::collections::HashMap<String, crate::build::plugin::FillOptions>,
+    /// Package → the class whose `new` runs its constructor
+    /// (`FrameworkModeMaker::base`).
+    constructor_runners: std::collections::HashMap<String, String>,
+    /// The methods each package has something run around, before or after
+    /// (`EmitAction::WrapMethod`; `around BUILDARGS`).
+    modified_methods: std::collections::HashSet<(String, String)>,
+    /// The slots its classes' constructors fill (`state_constructors`).
+    declared_fills: Vec<constructors::DeclaredFill>,
+    /// By node, the declaration of a `:param` field: its place there.
+    param_fields: std::collections::HashMap<usize, usize>,
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
@@ -620,10 +804,6 @@ struct Builder<'a> {
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked
     /// set, never re-derives from use lists.
     role_packages: std::collections::HashSet<String>,
-
-    /// DBIC `__PACKAGE__->source_name('X')` override captured during the
-    /// walk (see `FileAnalysis::dbic_source_name`).
-    dbic_source_name: Option<String>,
 
     /// Spans of topic-DSL group-scope calls (`group { … }` in lite): a
     /// route base set inside one is restored when it closes.
@@ -636,6 +816,9 @@ struct Builder<'a> {
     /// Plugin-emitted diagnostics (`EmitAction::Diagnostic`), flushed
     /// onto `FileAnalysis.plugin.diagnostics`.
     plugin_diagnostics: Vec<crate::model::file_analysis::PluginDiagnostic>,
+    /// Matches of the patterns plugins' checks are on, flushed onto
+    /// `FileAnalysis.plugin.check_sites`.
+    check_sites: Vec<crate::model::file_analysis::CheckSite>,
 
     /// Topic-route DSL manifests collected from the plugin registry —
     /// see `plugin::TopicRouteDsl`.
@@ -647,31 +830,38 @@ struct Builder<'a> {
     /// `method_call_invocant`.
     method_call_args: std::collections::HashMap<usize, Vec<crate::model::witnesses::CallArg>>,
 
+    /// Per-MethodCall-ref demand its call site states, keyed like
+    /// `method_call_args`: the `demand` of the call's `Invoke`.
+    /// **Build-only**.
+    method_call_demand: std::collections::HashMap<usize, crate::model::witnesses::SiteDemand>,
+
     /// Call node id → the call refs it minted (one per folded name of a
     /// dynamic `$o->$m`), so an assignment or a `return` binds to its
     /// call's refs. **Build-only**.
     call_refs: std::collections::HashMap<usize, Vec<usize>>,
+    /// The bare words a method is called on (`Foo->new`, a half-typed
+    /// `Foo->`), by node.
+    receiver_words: std::collections::HashSet<usize>,
 
     /// Hash-element node id → the ref its static key minted, and each key
     /// ref read off another element's value with that element's node id:
     /// the walk reaches the outer element first, so the pair is bound once
     /// both refs exist (`bind_element_value_keys`). **Build-only**.
     element_key_refs: std::collections::HashMap<usize, usize>,
+    /// Where each variable read for one named slot of its hash stands, and
+    /// the slot (`Mentions`).
+    keyed_reads: Vec<(tree_sitter::Point, String)>,
     element_value_keys: Vec<(usize, usize)>,
+
+    /// Each hash literal stored as the value of a key, with the key that
+    /// holds it: its keys are that key's level (`HashKeyOwner::Held`),
+    /// emitted once the holding key's ref exists (`emit_held_literal_keys`).
+    /// **Build-only**.
+    held_literals: Vec<(Node<'a>, HoldingKey)>,
 
     /// Each `MethodCall` ref's call site on the main tree, in mint order;
     /// they become `NodeFacts` when the walk ends. **Build-only**.
     call_sites: Vec<(crate::cst::NodeId, CallSite<'a>)>,
-
-    /// MethodCall ref indices for which we've published an
-    /// `InferredType::Parametric` witness on `Expression(refidx)`
-    /// — `recv->resultset('Foo')` and search-family threading
-    /// targets. `emit_method_call_return_edges` consults this set
-    /// and skips publishing its standard `Edge(Member)` for
-    /// these refs, so the Parametric isn't masked by the receiver
-    /// class's plain return-type entry. **Build-only**, like
-    /// `method_call_invocant`.
-    parametric_emitted_refs: std::collections::HashSet<usize>,
 
     /// Dedup for plugin-emitted `MethodCallRef`s, keyed by
     /// `(span, method_name)`. The fold-phase pattern dispatch re-runs
@@ -685,28 +875,47 @@ struct Builder<'a> {
     tag_narrowings: Vec<narrowing::TagNarrowing>,
     /// Every tag computed of a variable (`ref $x`): its site, the variable
     /// and the builtin. A guard may compare any of them.
-    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn)>,
+    ref_tag_sites: Vec<(Span, String, crate::model::file_analysis::RefTagFn, Span)>,
     /// Recognized narrowings whose region cutoff resolves post-walk against the
     /// minted FlowEdges (`apply_narrowing_cutoffs`) — the edge-driven rebind
     /// truncation that replaced the `cst::rebinds_scalar` grammar scan.
-    pending_narrowings: Vec<narrowing::PendingNarrow>,
+    pending_narrowings: Vec<narrowing::PendingNarrow<'a>>,
+    /// Counts the constructs that state narrowing facts, in walk order.
+    walk_clock: u32,
+    /// The walk-order stamp of the construct whose guard is being read.
+    narrowing_at: Option<u32>,
+    /// Regions where a guard proves a variable defined (`defined $g`, a
+    /// truth test), with the variable's place: the loop heads read there
+    /// are partitioned on it (`assemble_joins`).
+    partition_guards: Vec<(crate::model::file_analysis::Place, crate::model::file_analysis::Span)>,
     /// Every rebind, as a write of the whole variable it binds; built with
     /// the narrowing cutoffs, once the FlowEdges are minted.
     rebinds: crate::model::file_analysis::PlaceDisturbanceIndex,
+    /// Each variable's part writes, where a held test of a list asks
+    /// (`Builder::held_stands`).
+    value_writes: crate::model::file_analysis::PlaceDisturbanceIndex,
+    /// Every use that makes a container of an undef, where a held test an
+    /// undef gives the outcome of asks (`Builder::held_stands`).
+    filled_undefs: crate::model::file_analysis::PlaceDisturbanceIndex,
     /// Every disturbance of a narrowed place's root, from the same survey:
     /// where a join for a place with steps stops holding.
     place_disturbances: Option<crate::model::file_analysis::PlaceDisturbanceIndex>,
     /// What each test proves on its construct's untaken path, and the
     /// constructs whose tests prove something: read by `assemble_joins`.
-    untaken_proofs: Vec<narrowing::UntakenProof>,
+    untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
     /// Each arm a test narrows, by the place it narrows there.
-    narrowed_arms: std::collections::HashSet<(Place, Span)>,
+    narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 
     /// Recognized guard conditions, for the redundant/contradictory-guard
     /// diagnostics (D3/D4). Recorded alongside narrowing emission; moved into
     /// `FileAnalysis.guard_sites`.
     guard_sites: Vec<crate::model::file_analysis::GuardSite>,
+
+    /// Every use of a value as a reference, for `mint_sub_needs` to keep the
+    /// ones that are of an argument.
+    reference_uses: Vec<sub_needs::ReferenceUse<'a>>,
+    sub_needs: Vec<crate::model::file_analysis::SubNeeds>,
 
     /// `$x->[i]` / `$x->()` arrow-deref receivers — the forms with no typed
     /// ref. Moved into `FileAnalysis.arrow_deref_sites` for the deref
@@ -723,14 +932,12 @@ struct Builder<'a> {
     /// placeholders without any per-shape dispatch in the chase
     /// site.
     anon_sub_symbols: std::collections::HashMap<crate::cst::NodeId, SymbolId>,
-
-    /// Invocant parameter index for the next anonymous sub to be visited.
-    /// Set by `visit_function_call` when it detects a Moose/Moo method
-    /// modifier (`around`/`before`/`after`): 1 for `around` (first param
-    /// is `$orig`), 0 for `before`/`after`. Consumed and cleared by
-    /// `visit_anonymous_sub` so it applies only to the immediately
-    /// following anon sub, not to nested lambdas.
-    modifier_invocant_pos: Option<usize>,
+    /// How many callables run in the place of each method of a package so
+    /// far (`EmitAction::WrapMethod`).
+    wrappers: std::collections::HashMap<(String, String), u32>,
+    /// The bodies written here that wrap a method, whose parameters
+    /// `state_wrapping_bodies` states after the walk.
+    wrapping_bodies: Vec<WrappingBody>,
 
     /// Current nesting of expression-shape typing — see
     /// `MAX_EXPR_TYPE_DEPTH`. Post-order type construction cannot be
@@ -740,11 +947,6 @@ struct Builder<'a> {
     /// Pending walk work. The CST descent lives here rather than on the
     /// native stack — see `walk.rs`.
     walk_stack: Vec<WalkTask<'a>>,
-    /// Restore the pre-worklist recursive descent (`PERL_LSP_RECURSIVE_WALK=1`).
-    /// Read once per build so the walk primitives branch on a bool, not on env.
-    /// Test-only: the descent exists for the walk-equivalence net.
-    #[cfg(test)]
-    recursive_walk: bool,
 }
 
 /// How `emit_call_arg_key_accesses` owns a call's argument keys: a free
@@ -788,6 +990,16 @@ impl FrameworkMode {
         }
     }
 
+    /// The mode as the finished analysis carries it.
+    fn fact(self) -> crate::model::witnesses::FrameworkFact {
+        use crate::model::witnesses::FrameworkFact;
+        match self {
+            Self::Moo => FrameworkFact::Moo,
+            Self::Moose => FrameworkFact::Moose,
+            Self::MojoBase => FrameworkFact::MojoBase,
+        }
+    }
+
     /// Does an unrecognised `isa` STRING name a class in this flavor?
     ///
     /// Moose's type registry accepts a class name where a type is expected,
@@ -812,6 +1024,26 @@ mod tests;
 #[path = "type_inference_invariants_tests.rs"]
 mod invariants_tests;
 
+/// A place an escape opens: a variable and the hops below it.
+pub(super) type EscapedPlace = (crate::model::file_analysis::Binding, Vec<crate::model::file_analysis::WriteKey>);
+
+/// Where a value read out of an object's storage lives: the object (as the
+/// edge a read of it takes), the slot, and the hops below the slot.
+#[derive(Clone)]
+pub(crate) struct StoredRoot {
+    pub(crate) receiver: crate::model::witnesses::WitnessAttachment,
+    pub(crate) slot: String,
+    pub(crate) hops: Vec<crate::model::file_analysis::WriteKey>,
+}
+
+/// A write landing inside a slot's value: the slot's root and the write's
+/// delta below it.
+pub(crate) struct StoredWrite {
+    pub(crate) root: StoredRoot,
+    pub(crate) ext: crate::model::witnesses::KeyExtension,
+    pub(crate) span: Span,
+}
+
 /// Where a `$obj->{k} = <rhs>` write's stored value and object come from.
 #[derive(Clone)]
 pub(crate) struct SlotWriteSite {
@@ -819,28 +1051,20 @@ pub(crate) struct SlotWriteSite {
     pub(crate) receiver: Option<crate::model::witnesses::WitnessAttachment>,
 }
 
-/// The callables this file declares and the keys it declares per input
-/// owner, read off the symbol table as it grows. A scan of every symbol per
-/// call made a file's build quadratic in its calls.
+/// The keys this file declares per input owner, read off the symbol table
+/// as it grows.
 #[derive(Default)]
 pub(crate) struct InputIndex {
-    /// How many symbols each half has read. The callables are read as the
-    /// walk asks; the keys under the registration and alias counts their
-    /// owners were read with, and a later count re-reads every owner.
-    callables_seen: usize,
+    /// How many symbols it has read, under the registration and alias
+    /// counts their owners were read with: a later count re-reads every
+    /// owner.
     keys_seen: usize,
     adoptions: (usize, usize),
-    /// Each sub and method name's declarations, in symbol order.
-    callables: std::collections::HashMap<String, Vec<SymbolId>>,
     /// Each owner's declared key names, the owner as `as_registered` reads it.
     keys: std::collections::HashMap<HashKeyOwner, std::collections::HashSet<String>>,
 }
 
 impl InputIndex {
-    /// The subs and methods named `name`, in symbol order.
-    pub(crate) fn callables_named(&self, name: &str) -> &[SymbolId] {
-        self.callables.get(name).map_or(&[], Vec::as_slice)
-    }
     pub(crate) fn declares_keys_of(&self, owner: &HashKeyOwner) -> bool {
         self.keys.contains_key(owner)
     }

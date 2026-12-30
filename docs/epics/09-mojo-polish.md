@@ -1,6 +1,7 @@
 # Epic 9 — Mojo polish: route names, stash intelligence, hooks, transitive plugins
 
-> **Status:** Phase A mostly landed (audited 2026-11-19); B–E open.
+> **Status:** Phase A landed except Lite auto-names, and half of Phase C;
+> B, D and E open (audited 2026-12-27).
 > The user-facing feature epic.
 > **Design owner-doc:** `docs/prompt-mojo-todo.md` — read WHOLE; its
 > stash section contains a fully-made design decision (per-action
@@ -91,6 +92,10 @@ doc explains why it over-broadens.
    file + controller file) versions of the same.
 
 ### Phase C — hook completion + signatures
+
+**Step 2 landed:** `frameworks/mojo-hooks.rhai` types each hook handler's
+parameters (`callback_contracts()`, one row per hook). Open: completing the
+hook name inside `->hook('|')`, and its signature help.
 
 1. A new small `mojo-hooks.rhai` (hooks are their own concept):
    `on_completion` inside `->hook('|')` returns the hook-name table;
@@ -196,7 +201,7 @@ Obligations:
 
 ## Verification gate
 
-`cargo test` · gold, with each phase authoring its rows (`exact_labels`
+`cargo nextest run` · gold, with each phase authoring its rows (`exact_labels`
 for every completion addition) · **e2e additions in `e2e/mojo_*.lua`
 where cursor-position behavior is the deliverable** — completion inside
 a string literal is exactly what e2e catches and unit tests fake ·

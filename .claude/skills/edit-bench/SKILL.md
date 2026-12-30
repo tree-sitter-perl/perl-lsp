@@ -18,7 +18,7 @@ append results + findings to the ledger.
 ## Protocol
 
 1. **Build the binary first**: `cargo build --release --features cpp`.
-   (`cargo test --release` without the flag silently rebuilds perl-only —
+   (`cargo nextest run --release` without the flag silently rebuilds perl-only —
    verify with `perl-lsp --languages`.)
 2. **Clone projects** (shallow) into scratchpad, one dir per project.
    Existing corpus: bugzilla (Perl), abseil (C++), redis (C — root at
@@ -89,4 +89,4 @@ Findings accumulate in the ledger's per-round "Findings" list with
 status tags (NEW / KNOWN / FIXED-BY). When a fixing round lands, re-run
 the affected scenarios and tag the finding FIXED-BY <commit> with the
 before/after numbers — the ledger doubles as the regression net for
-editor-feel, the tier `cargo test` and gold can't see.
+editor-feel, the tier the test suite and gold can't see.

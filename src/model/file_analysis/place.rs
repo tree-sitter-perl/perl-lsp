@@ -29,6 +29,16 @@ pub enum Binding {
     Arguments(super::ScopeId),
 }
 
+impl Binding {
+    /// The declaring symbol of a lexical.
+    pub fn lexical(&self) -> Option<SymbolId> {
+        match self {
+            Binding::Lexical(sid) => Some(*sid),
+            _ => None,
+        }
+    }
+}
+
 /// A root binding plus the steps from it. An empty path is the variable
 /// itself.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -195,6 +205,50 @@ impl Place {
     }
 }
 
+/// The regions a fact is stated over, per fact: one inside a region that
+/// already states it adds nothing.
+#[derive(Debug)]
+pub struct HeldRegions<K> {
+    /// Each fact's regions by where they start, none inside another, so
+    /// their ends rise with their starts.
+    held: HashMap<K, std::collections::BTreeMap<Point, Point>>,
+}
+
+impl<K> Default for HeldRegions<K> {
+    fn default() -> Self {
+        HeldRegions { held: HashMap::new() }
+    }
+}
+
+impl<K: std::hash::Hash + Eq> HeldRegions<K> {
+    /// Whether a region `fact` is stated over covers `region`.
+    pub fn holds(&self, fact: &K, region: Span) -> bool {
+        let before = self.held.get(fact).and_then(|regions| regions.range(..=region.start).next_back());
+        before.is_some_and(|(_, end)| region.end <= *end)
+    }
+
+    /// Where each region `fact` is stated over starts.
+    pub fn starts(&self, fact: &K) -> impl Iterator<Item = Point> + '_ {
+        self.held.get(fact).into_iter().flat_map(|regions| regions.keys().copied())
+    }
+
+    /// States `fact` over `region`. `false` where a region already stated
+    /// for it covers this one.
+    pub fn hold(&mut self, fact: K, region: Span) -> bool {
+        let regions = self.held.entry(fact).or_default();
+        if regions.range(..=region.start).next_back().is_some_and(|(_, end)| region.end <= *end) {
+            return false;
+        }
+        let covered: Vec<Point> =
+            regions.range(region.start..).take_while(|(_, end)| **end <= region.end).map(|(start, _)| *start).collect();
+        for start in covered {
+            regions.remove(&start);
+        }
+        regions.insert(region.start, region.end);
+        true
+    }
+}
+
 /// Every site that could disturb a place, per root binding in source
 /// order, built in one pass over a file; a variable's rebinds are writes
 /// of its whole place (`FileAnalysis::rebind_index`). Each site is an access of a place (`Place::disturbed_by`
@@ -225,7 +279,7 @@ struct PathNode {
 /// The first of `points` (sorted) inside `region`.
 fn first_in(points: &[Point], region: Span) -> Option<Point> {
     let i = points.partition_point(|p| *p < region.start);
-    points.get(i).copied().filter(|p| *p < region.end)
+    points.get(i).copied().filter(|p| *p <= region.end)
 }
 
 impl PlaceDisturbanceIndex {
@@ -263,15 +317,16 @@ impl PlaceDisturbanceIndex {
         self.paths.values_mut().for_each(seal_node);
     }
 
-    /// The earliest disturbance of `place` within `region` (start
-    /// inclusive, end exclusive).
+    /// The earliest disturbance of `place` within `region`, both ends
+    /// inclusive like every region span: a write on a region's last point
+    /// still disturbs a read there.
     pub fn earliest_in(&self, place: &Place, region: Span) -> Option<Point> {
         if !place.path.iter().all(PathStep::is_exact) {
             let sites = self.sites.get(&place.root)?;
             let i = sites.partition_point(|(p, ..)| *p < region.start);
             return sites[i..]
                 .iter()
-                .take_while(|(p, ..)| *p < region.end)
+                .take_while(|(p, ..)| *p <= region.end)
                 .find(|(_, access, other)| place.disturbed_by(*access, other))
                 .map(|(p, ..)| *p);
         }
@@ -285,7 +340,7 @@ impl PlaceDisturbanceIndex {
             let i = node.inexact.partition_point(|(p, ..)| *p < region.start);
             let inexact = node.inexact[i..]
                 .iter()
-                .take_while(|(p, ..)| *p < region.end)
+                .take_while(|(p, ..)| *p <= region.end)
                 .find(|(_, access, other)| place.disturbed_by(*access, other))
                 .map(|(p, ..)| *p);
             best = earliest_point(best, inexact);

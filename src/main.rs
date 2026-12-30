@@ -3,6 +3,7 @@ mod cst;
 mod index;
 mod lsp;
 mod model;
+mod solver;
 mod util;
 
 #[cfg(test)]
@@ -38,6 +39,8 @@ async fn main() {
     // server and every CLI mode alike. Stripped here so the positional
     // dispatch below never sees it.
     let args = take_lang_flag(args);
+    // The query budgets, likewise before anything queries.
+    let args = lsp::cli::take_budget_flags(args);
 
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print_usage();
@@ -78,16 +81,8 @@ async fn main() {
             cli_document_link(&args[2], &args[3]);
             return;
         }
-        // `--rename <root> <file> <line> <col> <new>` or
-        // `--rename <root> --at <file>:<line>:<col> <new>`.
-        Some("--rename")
-            if args.len() == 6 && args.get(3).map(|s| s == "--at").unwrap_or(false) =>
-        {
-            cli_rename(&args[2], &args[3..5], &args[5]);
-            return;
-        }
-        Some("--rename") if args.len() == 7 => {
-            cli_rename(&args[2], &args[3..6], &args[6]);
+        Some("--rename") if args.len() >= 3 => {
+            cli_rename(&args[2..]);
             return;
         }
         Some("--workspace-symbol") if args.len() >= 4 => {
@@ -96,12 +91,6 @@ async fn main() {
         }
         Some("--heatmap") if args.len() >= 3 => {
             cli_heatmap(&args[2], &args[3..]);
-            return;
-        }
-        Some("--refs-parity") if args.len() >= 3 => {
-            let sample = args.get(3).and_then(|a| a.strip_prefix("--sample="))
-                .and_then(|n| n.parse::<usize>().ok());
-            cli_refs_parity(&args[2], sample);
             return;
         }
         Some("--batch") if args.len() >= 3 => {
@@ -190,7 +179,9 @@ async fn main() {
     // (any workspace without a repo-local `.perl-lsp/`), this warm is the
     // registry the first build uses; when it does, `initialize`'s own warm
     // rebuilds with the right set and this one cost only background CPU.
-    std::thread::spawn(build::plugin::default_plugin_registry);
+    std::thread::spawn(|| {
+        build::plugin::plugin_registry(build::language_driver::LanguageRegistry::served().id())
+    });
 
     let (service, socket) = LspService::new(Backend::new);
 

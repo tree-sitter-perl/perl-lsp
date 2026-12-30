@@ -1,46 +1,51 @@
-//! The single shared query entrypoints: scope-chain walk + framework
-//! lookup + reducer dispatch live here and nowhere else.
+//! The single shared query entrypoints: scope-chain walk + reducer
+//! dispatch live here and nowhere else.
 
 use super::*;
 
 // ---- Single shared query entrypoints ----
 //
 // Both the in-builder return fold and `FileAnalysis`'s public queries go
-// through these helpers, so the scope-chain walk + framework lookup +
-// reducer dispatch lives in exactly one place.
+// through these helpers, so the scope-chain walk + reducer dispatch
+// lives in exactly one place.
+
+/// What `package::name` returns called with `arity` arguments, as
+/// `Callee::Package` answers it. `None` too where the package has no such
+/// sub.
+pub(crate) fn query_package_sub(bag: &WitnessBag, package: &str, name: &str, arity: ArgCount, ctx: &BagContext) -> Option<InferredType> {
+    let (owner, remote) = registry::package_sub(bag, ctx, package, name)?;
+    let sub = Called::looked_up(bag, Some(ctx), WitnessAttachment::returns_of(owner, remote));
+    let q = ReducerQuery::of_call(&sub, Some(ctx), PassedArgs::default(), arity);
+    match ReducerRegistry::with_defaults().query(bag, &q) {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
+    }
+}
 
 /// Canonical query for "what does this sub return?". Handles local subs
 /// (resolved via the `symbols` table to a `Symbol` attachment) and
 /// imported / cross-file subs (resolved through
 /// `BagContext.module_index`'s exporter index → recurse into the cached
-/// module's bag). Callers don't branch on "is this local".
+/// module's bag). Callers don't branch on "is this local". For a name alone:
+/// a call says the package it is written in (`query_package_sub`).
 pub fn query_sub_return_type(
     bag: &WitnessBag,
-    symbols: &[crate::model::file_analysis::Symbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
     sub_name: &str,
-    arity_hint: Option<u32>,
+    arity_hint: ArgCount,
     receiver: Option<InferredType>,
     context: Option<&BagContext>,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
-    // Local-symbol query first — `ReturnExprReducer` picks up any
-    // arity-discriminated `UnionOnArgs` on the matching sym.
-    let local_sym = symbols.iter().find(|s| {
-        s.name == sub_name
-            && matches!(
-                s.kind,
-                crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method
-            )
-    });
+    let local_sym = symbols.callables_named(sub_name).next();
+    // `ReturnExprReducer` picks up any arity-discriminated `UnionOnArgs` on
+    // the matching sym.
     if let Some(sym) = local_sym {
-        let att = WitnessAttachment::Symbol(sym.id);
-        let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
-            .with_arity(arity_hint)
-            .with_receiver(receiver.clone())
-            .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
+        let sub = Called::looked_up(bag, context, WitnessAttachment::Symbol(sym.id));
+        let q = ReducerQuery::of_call(&sub, context, PassedArgs::default(), arity_hint).with_receiver(receiver.clone());
         match reg.query(bag, &q) {
             ReducedValue::Type(t) => return Some(t),
-            ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+            ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         // Cross-symbol dispatch within the sym's class (Mojo::Base
         // getter+writer share a name; at arity=1 the writer's answer is
@@ -52,33 +57,32 @@ pub fn query_sub_return_type(
             // writer's `Receiver` then evaluates to the fluent return,
             // matching what `$obj->writer()` would produce. A supplied
             // receiver passes through.
-            let att = WitnessAttachment::returns_of(class.clone(), sub_name.to_string());
-            //
+            let method = Called::looked_up(bag, context, WitnessAttachment::returns_of(class.clone(), sub_name.to_string()));
             // The default stands in for a receiver; no call passed it, so it
             // binds no argument window (`$obj` of a plain `sub` is no
-            // `ClassName(class)` for being asked about by name).
-            let args = match receiver {
-                Some(_) => crate::model::witnesses::CallArgs::passed(Vec::new()),
-                None => crate::model::witnesses::CallArgs::default(),
+            // `ClassName(class)` for being asked about by name), and what it
+            // stands for is the first value the call counted.
+            let q = match receiver {
+                Some(_) => ReducerQuery::of_call(&method, context, PassedArgs::default(), arity_hint),
+                None => ReducerQuery::of_call(&method, context, PassedArgs::default(), arity_hint.after_first()).with_args(CallArgs::default()),
             };
             let effective_receiver = receiver
                 .clone()
-                .or_else(|| Some(InferredType::ClassName(class.clone())));
-            let q = ReducerQuery::new(&att, FrameworkFact::Plain, context)
-                .with_arity(arity_hint)
-                .with_receiver(effective_receiver)
-                .with_args(args);
+                .or_else(|| Some(InferredType::ClassName(class.as_str().into())));
+            let q = q.with_receiver(effective_receiver);
             match reg.query(bag, &q) {
                 ReducedValue::Type(t) => return Some(t),
-                ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => {}
+                ReducedValue::Effects(_) | ReducedValue::None => {}
             }
         }
     }
     // Cross-file: the exporters, then a pack's include closure — the same
-    // ladder an unresolved `Callee::Function` walks.
+    // ladder an unresolved call walks.
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
-    reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, receiver, &[], &mut QueryState::new())
+    let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
+    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);
+    state.answer_type(t, &crate::model::file_analysis::Unordered, "FreeName")
 }
 
 /// How the thing `attachment` names ends — a callable's `SymbolEffects` or
@@ -86,10 +90,10 @@ pub fn query_sub_return_type(
 /// nothing answers is no evidence, the top (`Ends::all()`).
 pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
     debug_assert!(attachment.asks_effects(), "an effect query asks an effect attachment");
-    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
+    let q = ReducerQuery::new(attachment, context);
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Effects(e) => e,
-        ReducedValue::Type(_) | ReducedValue::FactMap(_) | ReducedValue::None => Ends::all(),
+        ReducedValue::Type(_) | ReducedValue::None => Ends::all(),
     }
 }
 
@@ -97,10 +101,16 @@ pub fn query_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Opt
 /// `Expression(ref)`) ends: what it states of itself, and for a call, how
 /// the definitions it runs end. No evidence is the top.
 pub fn query_expr_ends(bag: &WitnessBag, attachment: &WitnessAttachment, context: Option<&BagContext>) -> Ends {
-    let q = ReducerQuery::new(attachment, FrameworkFact::Plain, context);
-    ReducerRegistry::with_defaults()
-        .expr_ends(bag, &q, &mut QueryState::new(), attachment)
-        .unwrap_or(Ends::all())
+    let q = ReducerQuery::new(attachment, context);
+    let mut state = QueryState::new(context.and_then(|ctx| ctx.index.lookup()).map(super::session::AsOf::now));
+    let ends = ReducerRegistry::with_defaults().expr_ends(bag, &q, &mut state, attachment, super::registry::EndsAsk::Ends);
+    match state.cut_short() {
+        true => {
+            super::registry::note_cut(attachment);
+            Ends::all()
+        }
+        false => ends.unwrap_or(Ends::all()),
+    }
 }
 
 /// The type the declaration bounding `att` states, its alias edge chased:
@@ -112,73 +122,92 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         _ => None,
     })?;
     let edge = match ty {
-        BoundType::Type(t) => return Some(t.clone()),
+        BoundType::Type(t) => return Some(t.handed_on().clone()),
         BoundType::Edge(edge) => edge,
     };
-    let q = ReducerQuery::new(edge, FrameworkFact::Plain, Some(ctx));
+    let q = ReducerQuery::new(edge, Some(ctx));
     match ReducerRegistry::with_defaults().query(bag, &q) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
 /// What `place` holds at `point`. The place names its storage, so there
-/// is no chain to walk; `scope` (where the question is asked) supplies only
-/// the framework the fold reads under.
+/// is no chain to walk.
 pub fn query_place_type(
     bag: &WitnessBag,
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
-    scope: ScopeId,
+    point: ReadPoint,
+    reads: Reads,
+) -> Option<InferredType> {
+    query_place_value(bag, ctx, place, point, reads)
+        .map(|t| t.for_reader(ctx))
+        // No value where emptiness is no proof is no answer, unless the
+        // name is bound to nothing there: reading that dies.
+        .filter(|t| !t.is_never() || ctx.iteration.empty_is_proof || bag.unbound_at(&WitnessAttachment::Place(Box::new(place.clone())), point))
+}
+
+/// What the argument array `args` holds first at `point` when its sub is
+/// called on `object`: the object while nothing has moved the front, and
+/// whatever each `shift`, `splice`, `unshift` or write before `point` leaves
+/// there.
+pub fn query_front_argument(
+    bag: &WitnessBag,
+    ctx: &BagContext,
+    args: &crate::model::file_analysis::Binding,
+    object: InferredType,
     point: ReadPoint,
 ) -> Option<InferredType> {
-    if place.path.is_empty() {
-        return query_variable_place(bag, ctx, place, point);
-    }
-    let framework = crate::model::file_analysis::lookup_chain(ctx.scopes, scope)
-        .scopes()
-        .find_map(|sid| ctx.scopes[sid.0 as usize].package.as_ref())
-        .and_then(|pkg| ctx.package_framework.framework_of(pkg))
-        .unwrap_or(FrameworkFact::Plain);
-    let att = WitnessAttachment::Place(Box::new(place.clone()));
-    let q = ReducerQuery::new(&att, framework, Some(ctx))
-        .at(Some(point));
+    let crate::model::file_analysis::Binding::Arguments(callable) = args else { return None };
+    let owner = ctx.scopes.get(callable.0 as usize)?.owner?;
+    let att = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(args.clone())));
+    let q = ReducerQuery::new(&att, Some(ctx))
+        .at(Some(point))
+        .with_receiver(Some(object))
+        .in_a_call();
+    let q = q.entering(bag, owner)?;
     match ReducerRegistry::with_defaults().query(bag, &q) {
-        ReducedValue::Type(t) => Some(t),
-        ReducedValue::FactMap(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
+        ReducedValue::Type(t) => t.element(0, ctx),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
     }
 }
 
-/// What the variable `place` holds at `point`.
-pub fn query_variable_place(
+/// `query_place_type` with each method invocant it holds left as the
+/// invocant (`FirstParam`): the object some caller will pass, which only a
+/// caller can name. For a reader judging the value as a proof, to which the
+/// class the package guesses is no proof.
+pub fn query_place_value(
     bag: &WitnessBag,
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    reads: Reads,
 ) -> Option<InferredType> {
-    let reg = ReducerRegistry::with_defaults();
-    let mut state = QueryState::new();
-    reg.query_variable_place(bag, ctx, place, Some(point), None, &mut state)
-        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
+    if place.path.is_empty() {
+        return query_variable_place_value(bag, ctx, place, point, reads);
+    }
+    let att = WitnessAttachment::Place(Box::new(place.clone()));
+    let q = ReducerQuery::new(&att, Some(ctx))
+        .at(Some(point));
+    match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
+        ReducedValue::Type(t) => Some(t),
+        ReducedValue::Effects(_) | ReducedValue::None => None,
+    }
 }
 
-/// Walk the scope chain from `scope` upward, folding every Variable
-/// witness for `var`; returns the first scope that produces a typed
-/// answer, else `None`.
-///
-/// Public entry: starts a fresh cycle-guard set. Recursive callers
-/// already inside `query_rec` must use `query_variable_with_visited`
-/// instead so the shared visited set catches mutual `Edge(Variable)`
-/// loops.
-pub fn query_variable_type(
+fn query_variable_place_value(
     bag: &WitnessBag,
     ctx: &BagContext,
-    var: &str,
-    scope: ScopeId,
+    place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    reads: Reads,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
-    let mut state = QueryState::new();
-    reg.query_variable_with_visited(bag, ctx, var, scope, point, None, &mut state)
-        .map(|t| super::registry::settle_invocant(state.leaving(t), &None, Some(ctx)))
+    let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
+    let t = reg.query_variable_part(bag, ctx, place, Some(point), None, reads, &mut state);
+    state
+        .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
+        .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))
+        .map(|t| state.leaving(t))
 }

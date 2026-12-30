@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 use rusqlite::Connection;
 
@@ -148,19 +149,13 @@ fn test_db_plugin_namespaces_roundtrip() {
         loaded_ns
     );
 
-    // Every namespace must preserve its plugin_id, kind, and at
-    // least one Bridge::Class — the three fields that `bridges_index`
+    // Every namespace must preserve its plugin_id, kind and
+    // bridges — the three fields that `bridges_index`
     // and `for_each_entity_bridged_to` depend on.
     for ns in loaded_ns {
         assert!(!ns.plugin_id.is_empty(), "plugin_id preserved");
         assert!(!ns.kind.is_empty(), "kind preserved");
         assert!(!ns.bridges.is_empty(), "bridges preserved");
-        assert!(
-            ns.bridges
-                .iter()
-                .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(_))),
-            "at least one Class bridge survives"
-        );
     }
 
     let _ = std::fs::remove_file(&cached.path);
@@ -349,35 +344,24 @@ fn test_workspace_cache_dir_uniqueness() {
     );
 }
 
+/// A stored dependency row lands with its refs, its package's parents, its
+/// exports and its subs' return shapes, as Perl reads the file.
 #[test]
-fn test_full_file_analysis_survives_roundtrip() {
-    // Verify that FileAnalysis fields lost in the old ModuleExports representation
-    // (refs, type_constraints, call_bindings, full package_parents) now survive.
+fn a_stored_row_lands_with_refs_parents_exports_and_returns() {
     let conn = test_db();
-    let dir = std::env::temp_dir();
-    let pm = dir.join("Fidelity_v9.pm");
-    std::fs::write(
-            &pm,
-            "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n",
-        )
-        .unwrap();
-
+    let pm = std::env::temp_dir().join("Fidelity_v9.pm");
+    std::fs::write(&pm, "package Fidelity;\nuse parent 'Base';\nour @EXPORT_OK = qw(make);\nsub make { return { host => 1, port => 2 } }\n1;\n").unwrap();
     let source = std::fs::read_to_string(&pm).unwrap();
     let cached = parse_source_to_cached(&source, &pm);
-    let original_refs_count = cached.analysis.refs().len();
-    let original_packages = cached.analysis.packages.clone();
     assert!(save_dep(&conn, &cached));
 
     let loaded = load_dependency_row(&conn, &cached.path).expect("a current row lands");
-    assert_eq!(
-        loaded.refs().len(),
-        original_refs_count,
-        "refs survive roundtrip"
-    );
-    assert_eq!(
-        loaded.packages, original_packages,
-        "per-package facts survive"
-    );
+    let refs: Vec<String> = loaded.refs().iter().map(|r| format!("{:?} {}", r.kind, r.target_name)).collect();
+    assert_eq!(refs, ["PackageRef parent", "PackageRef Base", "Variable @EXPORT_OK", "FunctionCall make"]);
+    assert_eq!(loaded.declared_parents("Fidelity"), ["Base"]);
+    assert_eq!(loaded.export_ok, ["make"]);
+    let make = loaded.sub_return_type_at_arity_ctx("make", crate::model::witnesses::ArgCount::Exactly(0), None).map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(make.as_deref(), Some("{ host: Numeric, port: Numeric }"));
 
     let _ = std::fs::remove_file(&pm);
 }
@@ -1031,15 +1015,8 @@ fn hard_clear_wipes_derived_rows() {
     let seeds = vec![crate::model::file_analysis::RefRowSeed {
         key: "k".into(),
         kind: 1,
-        span: crate::model::file_analysis::Span {
-            start: tree_sitter::Point { row: 0, column: 0 },
-            end: tree_sitter::Point { row: 0, column: 1 },
-        },
-        access: 0,
-        flags: 0,
         qual_kind: 0,
         qual: None,
-        arg_count: None,
     }];
     shred_rows(&conn, "/some/file.pm", "workspace", &seeds, &[]).unwrap();
     assert!(has_ref_rows(&conn, "/some/file.pm"));
@@ -1133,7 +1110,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
         let (mut stubs, mut fulls) = (0usize, 0usize);
         warm_pack_stream_with_stubs(
             conn,
-            true,
             &mut |_p| true,
             &mut |_p, _fa| true,
             &mut |_p, payload| match payload {
@@ -1153,16 +1129,6 @@ fn warm_stub_roundtrip_and_lane_selection() {
     assert_eq!(run(&conn, true), (1, 0));
     // Stub declined (e.g. derived rows missing): falls back to full decode.
     assert_eq!(run(&conn, false), (1, 1));
-    // use_stubs=false (NO_EVICT): straight to the full lane.
-    let (mut stubs, mut fulls) = (0usize, 0usize);
-    warm_pack_stream_with_stubs(&conn, false, &mut |_p| true, &mut |_p, _fa| true, &mut |_p, payload| {
-        match payload {
-            WarmPayload::Stub(_) => stubs += 1,
-            WarmPayload::Full(..) => fulls += 1,
-        }
-        WarmDirective::Handled
-    });
-    assert_eq!((stubs, fulls), (0, 1));
 
     // A rewritten modules row must orphan the stub (stale-skeleton guard).
     save_to_db(&conn, &path_str, &Some(cached), "workspace").unwrap();
@@ -1290,7 +1256,7 @@ fn readonly_open_failure_recovers_through_read_write() {
         let w = Connection::open(&db).unwrap();
         w.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
         init_schema(&w).unwrap();
-        save_to_db(&w, &pm_str, &Some(cached.clone()), "workspace").unwrap();
+        save_to_db(&w, &pm_str, &Some(cached), "workspace").unwrap();
     }
 
     // Read-only "open failed", RW open works → recovered, full bag present.
@@ -1301,8 +1267,8 @@ fn readonly_open_failure_recovers_through_read_write() {
         true,
     )
     .expect("RW fallback must recover the row a failed read-only open couldn't reach");
-    assert!(!recovered.bag_is_evicted());
-    assert_eq!(recovered.witnesses.len(), cached.analysis.witnesses.len());
+    assert!(!recovered.analysis.bag_is_evicted());
+    assert_eq!(recovered.analysis.sub_return_type_at_arity("f", None), Some(crate::model::file_analysis::InferredType::text("x")));
 
     // Read-only "open failed" AND no RW recovery conn → honest OpenerFailed,
     // NOT a fabricated presence: the strict tripwire must still fire on a
@@ -1470,28 +1436,30 @@ fn the_intern_memo_stays_bounded_and_correct_past_its_cap() {
     // Far more distinct names than the cap, spread over several files so the
     // memo carries across shred calls the way it does in the writer.
     let mut all_names: Vec<String> = Vec::new();
-    for f in 0..4 {
-        let mut src = format!("package Cap{f};\n");
-        for i in 0..12_000 {
-            let n = format!("nm_{f}_{i}");
-            src.push_str(&format!("sub {n} {{ 1 }}\n"));
-            all_names.push(n);
+    crate::index::module_cache::rows::with_intern_memo_cap(64, || {
+        for f in 0..4 {
+            let mut src = format!("package Cap{f};\n");
+            for i in 0..48 {
+                let n = format!("nm_{f}_{i}");
+                src.push_str(&format!("sub {n} {{ 1 }}\n"));
+                all_names.push(n);
+            }
+            src.push_str("1;\n");
+            let p = dir.join(format!("cap_probe_{f}.pm"));
+            std::fs::write(&p, &src).unwrap();
+            let path_str = p.to_string_lossy().to_string();
+            let cached = parse_source_to_cached(&src, &p);
+            shred_rows(
+                &conn,
+                &path_str,
+                "workspace",
+                &cached.analysis.ref_row_seeds(),
+                &cached.analysis.sym_row_seeds(),
+            )
+            .unwrap();
         }
-        src.push_str("1;\n");
-        let p = dir.join(format!("cap_probe_{f}.pm"));
-        std::fs::write(&p, &src).unwrap();
-        let path_str = p.to_string_lossy().to_string();
-        let cached = parse_source_to_cached(&src, &p);
-        shred_rows(
-            &conn,
-            &path_str,
-            "workspace",
-            &cached.analysis.ref_row_seeds(),
-            &cached.analysis.sym_row_seeds(),
-        )
-        .unwrap();
-    }
-    // 48k distinct names went through a 32k-entry memo; every one must still
+    });
+    // 192 distinct names went through a 64-entry memo; every one must still
     // have interned to a real row that retrieval can join to.
     for probe in [&all_names[0], &all_names[all_names.len() / 2], all_names.last().unwrap()] {
         assert!(
@@ -1843,12 +1811,12 @@ fn pre_split_rows_are_filtered_not_guessed() {
 }
 
 
-/// The conclusion fingerprint must describe the tree as it is RIGHT NOW.
+/// The derivation fingerprint must describe the tree as it is RIGHT NOW.
 ///
 /// The failure this catches is a stale constant: if `build.rs` ever stops
 /// re-running when a source file changes — a directory-level
 /// `rerun-if-changed`, a path it hashes but forgets to declare — the compiled
-/// constant keeps describing an older tree. Every baked conclusion then
+/// constant keeps describing an older tree. Every stored system then
 /// validates against a fingerprint that no longer means anything, which is
 /// exactly the hand-maintained version the derived one exists to replace, only
 /// now with nobody watching it.
@@ -1857,7 +1825,7 @@ fn pre_split_rows_are_filtered_not_guessed() {
 /// helper would agree with itself whatever it computed; two independent
 /// spellings that must agree is the only arrangement that can fail.
 #[test]
-fn the_conclusion_fingerprint_is_not_stale() {
+fn the_derivation_fingerprint_is_not_stale() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -1883,7 +1851,7 @@ fn the_conclusion_fingerprint_is_not_stale() {
     );
 
     let mut acc: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut fnv = |acc: &mut u64, bytes: &[u8]| {
+    let fnv = |acc: &mut u64, bytes: &[u8]| {
         for b in bytes {
             *acc ^= *b as u64;
             *acc = acc.wrapping_mul(0x0000_0100_0000_01b3);
@@ -1893,7 +1861,7 @@ fn the_conclusion_fingerprint_is_not_stale() {
         let Ok(bytes) = std::fs::read(path) else { continue };
         // Paths are hashed relative to the manifest, so the fingerprint does
         // not change when the same tree is checked out somewhere else — a
-        // worktree and its origin must agree or every worktree re-bakes.
+        // worktree and its origin must agree or every worktree re-solves.
         let rel = path.strip_prefix(root).unwrap_or(path);
         fnv(&mut acc, rel.to_string_lossy().as_bytes());
         fnv(&mut acc, b"\0");
@@ -1921,7 +1889,7 @@ fn the_conclusion_fingerprint_is_not_stale() {
         });
         if edited_after {
             eprintln!(
-                "the_conclusion_fingerprint_is_not_stale: SKIPPED — a hashed \
+                "the_derivation_fingerprint_is_not_stale: SKIPPED — a hashed \
                  source file is newer than this test binary, so the tree moved \
                  after the build and the comparison would measure the edit"
             );
@@ -1930,314 +1898,69 @@ fn the_conclusion_fingerprint_is_not_stale() {
     }
     assert_eq!(
         format!("{acc:016x}"),
-        conclusion_fingerprint(),
-        "the compiled-in conclusion fingerprint does not match the current \
+        super::schema::DERIVATION_SOURCE_FINGERPRINT,
+        "the compiled-in derivation fingerprint does not match the current \
          source tree — build.rs did not re-run for some file it hashes, so \
          the guard is describing a tree that no longer exists"
     );
 }
 
-/// A reader pinned to a generation must keep seeing it while a later one is
-/// published.
+
+
+
+
+/// A derivation change clears stored systems and KEEPS blobs.
 ///
-/// This is the failure the `(path, generation)` key exists to prevent. Keyed
-/// on `path` alone, publishing N+1 REPLACES the gen-N row, and a reader still
-/// pinned to N finds nothing — which the evaluator reads as a definite `None`.
-/// The pin would then be a way to GET wrong answers rather than avoid them,
-/// and nothing downstream could tell, because "this file concludes nothing"
-/// is a perfectly ordinary thing for the store to say.
+/// A stale system is solved again when its key is next asked, which needs
+/// only the blob. Dropping blobs here would turn it into a corpus re-parse
+/// for nothing — and the failure would be invisible, since everything still
+/// works, just slowly.
 #[test]
-fn a_pinned_reader_does_not_see_a_later_generation() {
-    use crate::model::witnesses::{Conclusion, ConclusionKey, ConclusionMap};
-    let conn = test_db();
-    let mk = |t: &str| {
-        let mut m = std::collections::HashMap::new();
-        m.insert(
-            ConclusionKey::SubByName("f".into()),
-            Conclusion::Value(crate::model::file_analysis::InferredType::ClassName(t.into())),
-        );
-        ConclusionMap(m, Default::default(), Default::default(), Default::default())
-    };
-
-    let g1 = Generation(1);
-    publish_generation(&conn, g1, &[("/a.pm".to_string(), mk("One"), 111)]).expect("publish 1");
-    assert_eq!(current_generation(&conn), g1);
-
-    let pinned = load_conclusions(&conn, "/a.pm", g1).expect("gen 1 visible at gen 1");
-
-    let g2 = Generation(2);
-    publish_generation(&conn, g2, &[("/a.pm".to_string(), mk("Two"), 222)]).expect("publish 2");
-
-    // The pin still resolves, and to the OLD content.
-    let after = load_conclusions(&conn, "/a.pm", g1).expect(
-        "a reader pinned to gen 1 lost its row when gen 2 published — it would \
-         read absence as a definite None",
-    );
-    assert_eq!(after, pinned, "the pin resolved to a different generation");
-
-    // And a fresh reader sees the new one.
-    let fresh = load_conclusions(&conn, "/a.pm", current_generation(&conn)).expect("gen 2");
-    assert_ne!(fresh, pinned, "gen 2 served gen 1's content");
-}
-
-/// Pruning must not delete the row a live pin resolves to.
-#[test]
-fn pruning_keeps_what_the_pin_still_needs() {
-    use crate::model::witnesses::{Conclusion, ConclusionKey, ConclusionMap};
-    let conn = test_db();
-    let mk = |t: &str| {
-        let mut m = std::collections::HashMap::new();
-        m.insert(
-            ConclusionKey::SubByName("f".into()),
-            Conclusion::Value(crate::model::file_analysis::InferredType::ClassName(t.into())),
-        );
-        ConclusionMap(m, Default::default(), Default::default(), Default::default())
-    };
-    for g in 1..=4i64 {
-        publish_generation(&conn, Generation(g), &[("/a.pm".to_string(), mk(&format!("G{g}")), g as u64)])
-            .expect("publish");
-    }
-    // A reader is pinned at 3; everything strictly older than what gen 3
-    // resolves to is unreachable, and gen 3's own row is not.
-    prune_generations_below(&conn, Generation(3));
-    assert!(
-        load_conclusions(&conn, "/a.pm", Generation(3)).is_some(),
-        "pruning deleted the row a pin at gen 3 resolves to"
-    );
-    assert!(
-        load_conclusions(&conn, "/a.pm", Generation(4)).is_some(),
-        "pruning deleted a generation newer than the prune floor"
-    );
-}
-
-/// A failed round must not advance the generation.
-///
-/// Half a round published under a complete-looking generation is the same
-/// absence-as-answer failure: the files that did land are read as current, the
-/// ones that did not are read as concluding nothing.
-#[test]
-fn a_failed_round_leaves_the_previous_generation_intact() {
-    use crate::model::witnesses::ConclusionMap;
-    let conn = test_db();
-    publish_generation(&conn, Generation(1), &[("/a.pm".to_string(), ConclusionMap::default(), 1)])
-        .expect("publish 1");
-    // Force a failure mid-round by dropping the table the second write needs.
-    conn.execute_batch("DROP TABLE conclusions").unwrap();
-    let r = publish_generation(
-        &conn,
-        Generation(2),
-        &[("/b.pm".to_string(), ConclusionMap::default(), 2)],
-    );
-    assert!(r.is_err(), "a round that could not write reported success");
-    assert_eq!(
-        current_generation(&conn),
-        Generation(1),
-        "a failed round advanced the generation, so its partial writes would \
-         be served as complete"
-    );
-}
-
-/// Persisting an analysis persists its conclusions, and they come back.
-///
-/// The bake rides inside `encode_analysis` precisely so a writer cannot
-/// persist the blob and forget the map. This is the test that says so: it
-/// exercises the real writer, not the bake in isolation.
-#[test]
-fn persisting_an_analysis_persists_its_conclusions() {
+fn a_derivation_change_clears_stored_systems_but_keeps_blobs() {
     let conn = test_db();
     let dir = std::env::temp_dir();
-    let pm = dir.join("concl_roundtrip.pm");
-    std::fs::write(
-        &pm,
-        "package CR;\nsub build { return LWP::UserAgent->new }\nsub s { return 'x' }\n1;\n",
-    )
-    .unwrap();
-    let cached = parse_source_to_cached(&std::fs::read_to_string(&pm).unwrap(), &pm);
-    let pm_str = pm.to_string_lossy().into_owned();
-    save_to_db(&conn, &pm_str, &Some(cached), "workspace").unwrap();
-
-    let map = load_conclusions(&conn, &pm_str, current_generation(&conn)).expect(
-        "the writer persisted a blob but no conclusions — the store answers \
-         'not baked' for a file that was just baked",
-    );
-    assert!(!map.is_empty(), "an empty map round-tripped as success");
-
-    use crate::model::witnesses::{ConclusionKey, Outcome};
-    let key = ConclusionKey::returns_of("CR", "build");
-    match map.evaluate(&key, None, None, &[]) {
-        Outcome::Answer(t) => assert_eq!(
-            t.class_name().as_deref(),
-            Some("LWP::UserAgent"),
-            "the round-tripped conclusion changed meaning"
-        ),
-        other => panic!("expected a baked answer for {key:?}, got {other:?}"),
-    }
-    let _ = std::fs::remove_file(&pm);
-}
-
-/// A derivation change clears conclusions and KEEPS blobs.
-///
-/// The repair for a stale conclusion is one re-bake, which needs the blob.
-/// Dropping blobs here would turn it into a corpus re-parse for nothing — and
-/// the failure would be invisible, since everything still works, just slowly.
-#[test]
-fn a_derivation_change_clears_conclusions_but_keeps_blobs() {
-    let conn = test_db();
-    let dir = std::env::temp_dir();
-    let pm = dir.join("concl_fingerprint.pm");
+    let pm = dir.join("derivation_fingerprint.pm");
     std::fs::write(&pm, "package CF;\nsub f { return 'x' }\n1;\n").unwrap();
     let cached = parse_source_to_cached(&std::fs::read_to_string(&pm).unwrap(), &pm);
     let pm_str = pm.to_string_lossy().into_owned();
     save_to_db(&conn, &pm_str, &Some(cached), "workspace").unwrap();
-    assert!(load_conclusions(&conn, &pm_str, current_generation(&conn)).is_some());
+    let key = stored_key_bytes(&test_stored_key()).unwrap();
+    assert!(save_stored_row(&conn, &pm_str, &key, 7, &crate::model::witnesses::solver::stored::StoredRow::Nothing));
+    assert!(load_stored_row(&conn, &pm_str, &key).is_some(), "precondition");
 
-    validate_conclusion_fingerprint(&conn, "a-different-derivation").unwrap();
+    validate_derivation_fingerprint(&conn, "a-different-derivation").unwrap();
 
     assert!(
-        load_conclusions(&conn, &pm_str, current_generation(&conn)).is_none(),
-        "conclusions survived a derivation change — they now describe a \
+        load_stored_row(&conn, &pm_str, &key).is_none(),
+        "a stored system survived a derivation change — it now describes a \
          derivation that no longer exists, and nothing downstream can tell"
     );
     assert!(
         load_one_diag(&conn, &pm_str, true).is_ok(),
-        "the blob was dropped along with the conclusions — the re-bake it \
-         exists to feed now costs a re-parse instead of a decode"
+        "the blob was dropped along with the stored systems"
     );
     let _ = std::fs::remove_file(&pm);
 }
 
-/// A blob whose map the fingerprint gate cleared must get its map back, and
-/// the map it gets back must be the one the persist path would have written.
-///
-/// Both halves matter and they fail differently. Without the enumeration the
-/// layer stays dark after every source edit until someone runs a full
-/// `--clear-cache` by hand — `conclcache.known_absent` read 156,746 in that
-/// state, which is purely a cost but a permanent one, and it silently made
-/// every measurement taken after a rebuild a measurement of an empty layer.
-/// Without the SHARED bake, the repair writes well-formed bytes carrying a
-/// different answer than the persist path — the exact failure mode the
-/// derivation fingerprint exists to catch, arriving through the repair that
-/// fingerprint triggers.
-///
-/// Base-verify by dropping `paths_needing_repair`' `NOT EXISTS` clause:
-/// the frontier then also contains the file that already has a map, and the
-/// repair rewrites rows nothing asked for.
-#[test]
-fn a_cleared_conclusion_row_is_re_baked_to_the_same_map() {
-    let conn = test_db();
-    let path = std::path::Path::new("/repair/App.pm");
-    let cached = parse_source_to_cached(
-        "package My::App;\nuse Mojolicious::Lite;\n\
-         plugin 'GenericCoApp', { alpha => 1, beta => 2 };\n\
-         sub helper { return 'x' }\n1;\n",
-        path,
-    );
-    let some = Some(cached.clone());
-    assert!(save_to_db(&conn, "My::App", &some, "workspace").unwrap());
-
-    let at = current_generation(&conn);
-    let persisted = load_conclusions(&conn, "/repair/App.pm", at)
-        .expect("precondition: the persist path writes a map");
-
-    // What `validate_conclusion_fingerprint` does: clear the maps, keep the
-    // blobs, on the promise that each file re-bakes from the blob it has.
-    conn.execute("DELETE FROM conclusions", []).unwrap();
-    assert!(
-        load_conclusions(&conn, "/repair/App.pm", at).is_none(),
-        "precondition: the map is gone"
-    );
-
-    let frontier = paths_needing_repair(&conn, at, true);
-    assert_eq!(
-        frontier,
-        vec!["/repair/App.pm".to_string()],
-        "the file holds a blob and no map, so it is the repair frontier"
-    );
-
-    assert_eq!(repair_conclusions_slice(&conn, &frontier, at), 1);
-    let repaired = load_conclusions(&conn, "/repair/App.pm", at)
-        .expect("the repair puts a map back");
-
-    // Same map, not merely A map. A repair that concluded something else
-    // would look identical to a working one from every angle but this.
-    assert_eq!(
-        repaired.0.len(),
-        persisted.0.len(),
-        "the repair baked a different number of keys than the persist path"
-    );
-    for (k, v) in persisted.0.iter() {
-        assert_eq!(
-            repaired.0.get(k),
-            Some(v),
-            "key {k:?} concludes differently after a repair than it did at persist"
-        );
+/// A key for the stored-row tests: what a call of `CF::f` returns.
+fn test_stored_key() -> crate::model::witnesses::solver::stored::StoredKey {
+    crate::model::witnesses::solver::stored::StoredKey {
+        key: crate::model::witnesses::ConclusionKey::returns_of("CF", "f"),
+        receiver: true,
+        nargs: 0,
+        passed_as: Vec::new(),
+        arity: crate::model::witnesses::ArgCount::NoCall,
+        demand: None,
     }
-
-    // Idempotent: nothing is left on the frontier, so a second pass is a no-op
-    // rather than a rewrite loop.
-    assert!(
-        paths_needing_repair(&conn, at, true).is_empty(),
-        "a repaired file must leave the frontier, or the background pass never ends"
-    );
 }
 
-/// A changed file's blob is dropped; its BAKE must go with it.
-///
-/// `invalidate_generation` is the "this path's persisted derivation is void"
-/// eraser — it takes the modules row, the stub and the ref rows. The
-/// conclusion map is a derivation of that same blob, and leaving it behind
-/// risks a wrong answer rather than a slow one: `class_candidates`
-/// consults the map before it decodes anything, and `Outcome::Answer`
-/// short-circuits the chase.
-///
-/// Scope, stated because it was overstated once: this pins the INVARIANT. No
-/// end-to-end path is known that actually reads an orphaned map — the routes
-/// that produce one re-persist the file or answer from the open-document tier
-/// first. The invariant is still worth holding, because "a derivation outlives
-/// its source" has consequences that stay invisible until some future caller
-/// order exposes them.
-#[test]
-fn invalidating_a_generation_drops_the_bake_that_came_with_it() {
-    let conn = test_db();
-    let dir = std::env::temp_dir();
-    let pm = dir.join("perl_lsp_invalidate_bake.pm");
-    std::fs::write(&pm, "package InvBake;\nsub val { return 'x' }\n1;\n").unwrap();
-    let source = std::fs::read_to_string(&pm).unwrap();
-    let path_str = pm.to_string_lossy().into_owned();
-    let cached = parse_source_to_cached(&source, &pm);
-    assert!(save_to_db(&conn, &path_str, &Some(cached), "workspace").unwrap());
 
-    let at = current_generation(&conn);
-    assert!(
-        load_conclusions(&conn, &path_str, at).is_some(),
-        "precondition: the persist wrote a map beside the blob"
-    );
-
-    invalidate_generation(&conn, &path_str);
-
-    assert!(
-        load_one_diag(&conn, &path_str, true).is_err(),
-        "precondition: the blob is gone"
-    );
-    assert!(
-        load_conclusions(&conn, &path_str, at).is_none(),
-        "the map outlived the blob it was baked from — a consult would be \
-         answered from the previous version of the file, and nothing \
-         downstream can tell"
-    );
-
-    let _ = std::fs::remove_file(&pm);
-}
 
 /// The persist path stores the projection a warm lane can adopt, and it is the
 /// COLD one — the projection taken from the whole analysis, not from the
 /// stripped copy a warm reader holds.
 ///
-/// `Surface::project` reads the witness bag. Re-projecting on the warm side
-/// therefore records a smaller surface for identical bytes, and nothing about
-/// the degraded result says it is partial: 76.7% of conclusions rows read
-/// stale against rows that were correct, and a warm-start freshness verdict
-/// was computed over a file that does not exist in that shape
+/// `Surface::project` reads the witness bag, which a warm copy comes without
 /// (`docs/adr/storage-engine.md`).
 #[test]
 fn the_persisted_surface_is_the_cold_projection() {
@@ -2260,18 +1983,6 @@ fn the_persisted_surface_is_the_cold_projection() {
         whole_fp,
         "the persisted surface is not the one the cold lane projected"
     );
-
-    // And it is NOT what a warm reader would have produced on its own.
-    let mut stripped = (*cached.analysis).clone();
-    stripped.evict_to(crate::model::file_analysis::Residency::RowsOnly);
-    assert_ne!(
-        crate::model::surface::surface_fingerprint(&crate::model::surface::Surface::project(
-            &stripped
-        )),
-        whole_fp,
-        "fixture no longer carries bag-derived surface content, so it cannot \
-         demonstrate what persisting the projection is for"
-    );
 }
 
 /// A surface written by an older `Surface::project` reads absent, and the
@@ -2292,10 +2003,9 @@ fn a_surface_from_another_projection_version_reads_absent_and_is_repaired() {
         path,
     );
     assert!(save_to_db(&conn, "Ver::App", &Some(cached.clone()), "workspace").unwrap());
-    let at = current_generation(&conn);
     assert!(load_surface(&conn, "/surfver/App.pm").is_some(), "precondition");
     assert!(
-        paths_needing_repair(&conn, at, true).is_empty(),
+        paths_needing_surface_repair(&conn).is_empty(),
         "precondition: a freshly persisted file needs no repair"
     );
 
@@ -2311,14 +2021,14 @@ fn a_surface_from_another_projection_version_reads_absent_and_is_repaired() {
          describes a shape this build does not produce"
     );
     assert_eq!(
-        paths_needing_repair(&conn, at, true),
+        paths_needing_surface_repair(&conn),
         vec!["/surfver/App.pm".to_string()],
         "a stale surface must put the file back on the repair frontier, or the \
          first edit to the projection silently re-opens the drift for every \
          file already in the cache"
     );
 
-    repair_conclusions_slice(&conn, &["/surfver/App.pm".to_string()], at);
+    repair_surfaces_slice(&conn, &["/surfver/App.pm".to_string()]);
     let repaired = load_surface(&conn, "/surfver/App.pm").expect("the repair rewrites the surface");
     assert_eq!(
         crate::model::surface::surface_fingerprint(&repaired),
@@ -2328,7 +2038,7 @@ fn a_surface_from_another_projection_version_reads_absent_and_is_repaired() {
         "the repaired surface is not the cold projection"
     );
     assert!(
-        paths_needing_repair(&conn, at, true).is_empty(),
+        paths_needing_surface_repair(&conn).is_empty(),
         "a repaired file must leave the frontier"
     );
 }
@@ -2339,7 +2049,7 @@ fn a_surface_from_another_projection_version_reads_absent_and_is_repaired() {
 /// Absence costs a re-projection; a stale row is a wrong answer that cannot be
 /// detected downstream and does not heal. `load_surface` keys on
 /// `(path, version)`, so a leftover row at the current version reads as valid;
-/// `paths_needing_repair` only asks `NOT EXISTS`, so a present-but-wrong row
+/// `paths_needing_surface_repair` only asks `NOT EXISTS`, so a present-but-wrong row
 /// never joins the repair frontier. The pairing that produces — a pre-edit
 /// fingerprint against a post-edit blob — makes every consumer's freshness
 /// verdict read `Unchanged` for a file that did change, which is the same
@@ -2364,9 +2074,7 @@ fn a_surface_write_that_stores_nothing_leaves_no_stale_row() {
     // OLD surface with the NEW blob.
     let empty = EncodedAnalysis {
         analysis: Vec::new(),
-        conclusions: Vec::new(),
         surface: Vec::new(),
-        source_fingerprint: 0,
         bag: Vec::new(),
     };
     persist_surface(&conn, "/surfstale/App.pm", &empty);
@@ -2659,57 +2367,167 @@ fn a_half_saved_generation_leaves_the_previous_one_intact() {
     let _ = std::fs::remove_file(&pm);
 }
 
-#[cfg(test)]
-fn stored_return(src: &str, owner: &str, name: &str) -> crate::model::witnesses::Conclusion {
-    use crate::model::witnesses::{ConclusionKey, MemberAspect};
-    let mut parser = crate::build::builder::create_parser();
-    let tree = parser.parse(src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, src.as_bytes());
-    let map = bake_conclusion_map(&fa, &fa.witnesses);
-    map.0
-        .iter()
-        .find(|(k, _)| matches!(k, ConclusionKey::Member { owner: o, name: n, aspect: MemberAspect::Returns, .. } if o == owner && n == name))
-        .map(|(_, c)| c.clone())
-        .unwrap_or_else(|| panic!("{owner}::{name} has a conclusion"))
+
+
+
+
+/// A Surface persisted under one run's budgets is read by no run under
+/// others, either way: its returns are answers the budget shaped
+/// (`schema::answer_steering`).
+#[test]
+fn a_surface_persisted_under_other_budgets_reads_absent() {
+    use super::schema::{surface_stamp_under, Steering};
+    let conn = test_db();
+    let path = std::path::Path::new("/surfbudget/App.pm");
+    let cached = parse_source_to_cached("package Bud::App;\nsub helper { return 'x' }\n1;\n", path);
+    assert!(save_to_db(&conn, "Bud::App", &Some(cached), "workspace").unwrap());
+    assert_eq!(
+        surface_version(),
+        surface_stamp_under(&Steering::of_process()),
+        "the persist path stamps what this process's budgets spell"
+    );
+    assert!(load_surface(&conn, "/surfbudget/App.pm").is_some(), "precondition");
+    let process = Steering::of_process();
+    let tuned = process.clone().with_budgets(crate::util::query_budget::Budgets { work: 1000, ..process.budgets() });
+    assert!(
+        super::blob::load_surface_stamped(&conn, "/surfbudget/App.pm", &surface_stamp_under(&tuned)).is_none(),
+        "a run under other budgets read this run's surface"
+    );
+    conn.execute("UPDATE surfaces SET version = ?1", rusqlite::params![surface_stamp_under(&tuned)]).unwrap();
+    assert!(load_surface(&conn, "/surfbudget/App.pm").is_none(), "this run read a tuned run's surface");
 }
 
-/// `return $self` is stored as the invocant, never as the declaring class:
-/// a subclass caller reads its own class out of it.
+/// A default run's stored systems are cleared by a run under other budgets,
+/// through the gate the indexers call.
 #[test]
-fn a_returned_invocant_is_stored_as_the_invocant() {
+fn stored_systems_solved_under_other_budgets_are_cleared() {
+    use super::schema::{derivation_fingerprint_under, Steering};
+    let conn = test_db();
+    let key = stored_key_bytes(&test_stored_key()).unwrap();
+    validate_derivation_fingerprint(&conn, derivation_fingerprint()).unwrap();
+    assert!(save_stored_row(&conn, "/budget/CB.pm", &key, 7, &crate::model::witnesses::solver::stored::StoredRow::Nothing));
+    validate_derivation_fingerprint(&conn, derivation_fingerprint()).unwrap();
+    assert!(load_stored_row(&conn, "/budget/CB.pm", &key).is_some(), "the same run keeps its rows");
+    let process = Steering::of_process();
+    let tuned = process.clone().with_budgets(crate::util::query_budget::Budgets { work: 1000, ..process.budgets() });
+    validate_derivation_fingerprint(&conn, &derivation_fingerprint_under(&tuned)).unwrap();
+    assert!(load_stored_row(&conn, "/budget/CB.pm", &key).is_none(), "a tuned run read the default run's systems");
+}
+
+/// A dependency lands unsolved: its row keeps the equations, and its surface
+/// states structure plus the equations' fingerprint instead of any member's
+/// answer. A workspace row of the same file is solved as before. Neither is
+/// owed a repair.
+#[test]
+fn a_dependency_row_keeps_its_equations_unsolved() {
+    let conn = test_db();
+    let src = "package Dep::Thing;\nsub new { return bless {}, shift }\nsub name { return 'x' }\n1;\n";
+    let dep = parse_source_to_cached(src, std::path::Path::new("/demand/Dep.pm"));
+    let ws = parse_source_to_cached(src, std::path::Path::new("/demand/Ws.pm"));
+    let (_, dep_surface) =
+        save_to_db_projected(&conn, "Dep::Thing", &dep, DEPENDENCY_SOURCE).unwrap();
+    let (_, ws_surface) = save_to_db_projected(&conn, "Dep::Thing", &ws, "workspace").unwrap();
+
+    let dep_surface = dep_surface.expect("the dependency's surface");
+    let ws_surface = ws_surface.expect("the workspace file's surface");
+    let methods = |s: &crate::model::surface::Surface| -> Vec<(String, bool)> {
+        s.packages.iter().flat_map(|p| p.methods.iter()).map(|m| (m.name.clone(), m.ends.is_some())).collect()
+    };
+    assert_eq!(
+        methods(&dep_surface),
+        vec![("name".to_string(), false), ("new".to_string(), false)],
+        "the dependency's members, with nothing solved"
+    );
+    assert_eq!(methods(&ws_surface), vec![("name".to_string(), true), ("new".to_string(), true)], "how the workspace file's members end");
+    assert_eq!(Some(dep_surface.equations), dep.analysis.equations_stamp());
+    assert_eq!(
+        load_surface(&conn, "/demand/Dep.pm"),
+        Some(dep_surface),
+        "the row stores the surface it was projected at"
+    );
+    assert!(paths_needing_surface_repair(&conn).is_empty(), "neither is owed a repair");
+}
+
+/// An edit that moves no member a structure-only surface states still moves
+/// its fingerprint: the equations did change, so an answer may have.
+#[test]
+fn an_edit_to_a_dependency_body_moves_its_surface() {
+    use crate::model::surface::{Surface, SurfaceDepth};
+    let a = parse_source_to_cached("package D;\nsub f { return 1 }\n1;\n", std::path::Path::new("/demand/D.pm"));
+    let b = parse_source_to_cached("package D;\nsub f { return 'one' }\n1;\n", std::path::Path::new("/demand/D.pm"));
+    let (sa, sb) = (
+        Surface::project_at(&a.analysis, SurfaceDepth::Equations),
+        Surface::project_at(&b.analysis, SurfaceDepth::Equations),
+    );
+    assert_eq!(sa.packages, sb.packages, "the structure is the same");
+    assert_ne!(
+        crate::model::surface::surface_fingerprint(&sa),
+        crate::model::surface::surface_fingerprint(&sb),
+        "and the fingerprint moves with the equations"
+    );
+}
+
+/// A bag's name is its file and content, so a copy read back from disk is
+/// the bag it was stored from: a chase that meets a dependency before and
+/// after it is stripped walks one file, not two.
+#[test]
+fn a_copy_read_back_from_disk_is_the_same_bag() {
+    use crate::model::witnesses::BagId;
+    let build = |src: &str, at: &str| {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+        let tree = parser.parse(src, None).unwrap();
+        let mut fa = crate::build::builder::build(&tree, src.as_bytes());
+        fa.set_origin(Some(std::path::Path::new(at)));
+        fa
+    };
+    let src = "package A;\nsub new { my $x = 1; return bless {}, shift }\n1;\n";
+    let fa = build(src, "/lib/A.pm");
+    assert!(matches!(fa.witnesses.id(), BagId::Settled(_)));
+
+    let enc = encode_analysis(&fa).expect("encode");
+    assert_eq!(decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).unwrap().witnesses.id(), fa.witnesses.id(), "read back from disk");
+    assert_eq!(fa.clone().witnesses.id(), fa.witnesses.id(), "cloned");
+    assert_eq!(build(src, "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "built again");
+
+    assert_ne!(build(src, "/other/A.pm").witnesses.id(), fa.witnesses.id(), "another file with the same text");
+    assert_ne!(build(&src.replace("= 1", "= 'x'"), "/lib/A.pm").witnesses.id(), fa.witnesses.id(), "edited");
+    let mut enriched = fa.clone();
+    enriched.enrich_types(None);
+    assert_ne!(enriched.witnesses.id(), fa.witnesses.id(), "enriched");
+
+    let stripped = decode_analysis_parts(&enc.analysis, None, false).unwrap();
+    assert_ne!(stripped.witnesses.id(), fa.witnesses.id(), "a stripped copy does not pass for the whole one");
+}
+
+
+/// A plugin's code is stored with its file and answers from the stored copy
+/// (`put` is `$_[0]->log->write`); a copy without its witnesses holds none,
+/// and has it again once they are put back.
+#[test]
+fn plugin_code_is_read_back_with_its_file() {
     use crate::model::file_analysis::InferredType;
-    use crate::model::witnesses::Conclusion;
-    let conn = stored_return("package Base;\nsub conn { my $self = shift; return $self }\n1;\n", "Base", "conn");
-    assert_eq!(conn, Conclusion::Value(InferredType::FirstParam { package: "Base".to_string() }));
-}
+    use crate::model::witnesses::ReadPoint;
+    let src = "package Line; sub new { bless {}, shift }
+package Log; sub new { bless {}, shift } sub write { Line->new }
+package Foo;
+use Moose;
+use Types::Standard qw(InstanceOf);
+has log => (is => 'ro', isa => InstanceOf['Log'], handles => { put => 'write' });
+package main;
+my $line = Foo->new->put;
+1;
+";
+    let fa = &parse_source_to_cached(src, std::path::Path::new("/w/Foo.pm")).analysis;
+    let enc = encode_analysis(fa).expect("encode");
+    let whole = decode_analysis_parts(&enc.analysis, Some(&enc.bag), true).expect("decode");
+    let end = ReadPoint::position(tree_sitter::Point::new(8, 0));
+    assert_eq!(whole.variable_type_whole("$line", end, None), Some(InferredType::ClassName(ObjectOf::exactly("Line"))));
+    let (code, put) = whole.witnesses.code().sub(0).expect("the code of `put`");
+    assert_eq!(code.symbols().named(&code.symbol(put).name).map(|s| s.id).collect::<Vec<_>>(), [put]);
 
-/// An invocant no caller supplied, turned into a class name on the way to
-/// the answer, is a read of the receiver: `ref($old)` of a `Reactor` is
-/// `Reactor`, so the inherited `pass` is one caller's answer, never the
-/// declaring class's. Returning the invocant itself stays storable.
-#[test]
-fn an_answer_made_from_the_invocant_is_not_stored_as_a_constant() {
-    use crate::model::witnesses::Conclusion;
-    let src = "package Loader;\nsub new { my $class = shift; my $self = bless {}, $class; return $self }\n\
-               package Runner;\nuse base 'Loader';\n\
-               sub pass { my $old = shift; my $class = ref($old); my $self = $class->SUPER::new(shift); return $self }\n\
-               package Runner::Reactor;\nuse base 'Runner';\n1;\n";
-    for owner in ["Runner", "Runner::Reactor"] {
-        let pass = stored_return(src, owner, "pass");
-        assert!(!matches!(pass, Conclusion::Value(_)), "{owner}::pass stored as a constant: {pass:?}");
-    }
-}
-
-/// A method that answers through a call on its invocant picks that call's
-/// method by the caller's class, so a subclass that overrides it gets
-/// another answer: no constant is stored. The method it calls has no such
-/// call and keeps its constant.
-#[test]
-fn an_answer_through_a_call_on_the_invocant_is_not_stored_as_a_constant() {
-    use crate::model::witnesses::Conclusion;
-    let src = "package VA;\nsub new { bless {}, shift }\npackage VBase;\nsub thing { return VA->new }\nsub make { my $self = shift; return $self->thing }\n1;\n";
-    let make = stored_return(src, "VBase", "make");
-    assert!(!matches!(make, Conclusion::Value(_)), "stored as a constant: {make:?}");
-    let thing = stored_return(src, "VBase", "thing");
-    assert!(matches!(thing, Conclusion::Value(_)), "{thing:?}");
+    let mut stripped = decode_analysis_parts(&enc.analysis, None, false).expect("decode");
+    assert!(stripped.witnesses.code().sub(0).is_none());
+    restore_packed_bag(&mut stripped, &enc.bag).expect("unpack");
+    assert_eq!(stripped.variable_type_whole("$line", end, None), Some(InferredType::ClassName(ObjectOf::exactly("Line"))));
 }

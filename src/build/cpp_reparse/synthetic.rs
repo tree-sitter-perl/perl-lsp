@@ -407,10 +407,8 @@ fn field_block_variant_sites(
     let src = source.as_bytes();
     let query = cached_query(&MACRO_DEF_Q, &tree.language(), MACRO_DEF_QUERY);
     let names: Vec<&str> = query.capture_names().to_vec();
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(query, tree.root_node(), src);
     let mut out = Vec::new();
-    while let Some(m) = it.next() {
+    each_match(query, tree.root_node(), src, From::Tree, |m| {
         let mut name_node: Option<tree_sitter::Node> = None;
         let mut body_node: Option<tree_sitter::Node> = None;
         let mut params: Vec<String> = Vec::new();
@@ -430,15 +428,15 @@ fn field_block_variant_sites(
                 _ => {}
             }
         }
-        let (Some(nn), Some(bn)) = (name_node, body_node) else { continue };
+        let (Some(nn), Some(bn)) = (name_node, body_node) else { return };
         if nn.utf8_text(src).unwrap_or("") != macro_name {
-            continue;
+            return;
         }
         // Raw logical body, not the comment-truncated `preproc_arg` span, so
         // every field is present and byte offsets still map 1:1 to source.
         let body_text = raw_macro_body(source, bn.start_byte());
         if !body_text.contains(';') || !body_is_field_block(parser, body_text) {
-            continue;
+            return;
         }
         out.push(VariantSite {
             guards: guard_trail(nn, src),
@@ -446,7 +444,7 @@ fn field_block_variant_sites(
             start_point: bn.start_position(),
             params,
         });
-    }
+    });
     out
 }
 

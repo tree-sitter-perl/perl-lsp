@@ -1,0 +1,70 @@
+# Methods that call each other in a ring, each writing one key of the class
+# from the next: the member a key is, asked from every method.
+package Ring;
+use strict; use warnings;
+sub new { my $class = shift; my $self = bless {}, $class; return $self }
+sub m0 { my $self = shift; my $n = @_ ? $self->m1 : Ring->new; $n->{s0} = $self->{s1}; return $n }
+sub m1 { my $self = shift; my $n = @_ ? $self->m2 : Ring->new; $n->{s1} = $self->{s2}; return $n }
+sub m2 { my $self = shift; my $n = @_ ? $self->m3 : Ring->new; $n->{s2} = $self->{s3}; return $n }
+sub m3 { my $self = shift; my $n = @_ ? $self->m4 : Ring->new; $n->{s3} = $self->{s4}; return $n }
+sub m4 { my $self = shift; my $n = @_ ? $self->m5 : Ring->new; $n->{s4} = $self->{s5}; return $n }
+sub m5 { my $self = shift; my $n = @_ ? $self->m6 : Ring->new; $n->{s5} = $self->{s6}; return $n }
+sub m6 { my $self = shift; my $n = @_ ? $self->m7 : Ring->new; $n->{s6} = $self->{s7}; return $n }
+sub m7 { my $self = shift; my $n = @_ ? $self->m8 : Ring->new; $n->{s7} = $self->{s8}; return $n }
+sub m8 { my $self = shift; my $n = @_ ? $self->m9 : Ring->new; $n->{s8} = $self->{s9}; return $n }
+sub m9 { my $self = shift; my $n = @_ ? $self->m10 : Ring->new; $n->{s9} = $self->{s10}; return $n }
+sub m10 { my $self = shift; my $n = @_ ? $self->m11 : Ring->new; $n->{s10} = $self->{s11}; return $n }
+sub m11 { my $self = shift; my $n = @_ ? $self->m12 : Ring->new; $n->{s11} = $self->{s12}; return $n }
+sub m12 { my $self = shift; my $n = @_ ? $self->m13 : Ring->new; $n->{s12} = $self->{s13}; return $n }
+sub m13 { my $self = shift; my $n = @_ ? $self->m14 : Ring->new; $n->{s13} = $self->{s14}; return $n }
+sub m14 { my $self = shift; my $n = @_ ? $self->m15 : Ring->new; $n->{s14} = $self->{s15}; return $n }
+sub m15 { my $self = shift; my $n = @_ ? $self->m16 : Ring->new; $n->{s15} = $self->{s16}; return $n }
+sub m16 { my $self = shift; my $n = @_ ? $self->m17 : Ring->new; $n->{s16} = $self->{s17}; return $n }
+sub m17 { my $self = shift; my $n = @_ ? $self->m18 : Ring->new; $n->{s17} = $self->{s18}; return $n }
+sub m18 { my $self = shift; my $n = @_ ? $self->m19 : Ring->new; $n->{s18} = $self->{s19}; return $n }
+sub m19 { my $self = shift; my $n = @_ ? $self->m20 : Ring->new; $n->{s19} = $self->{s20}; return $n }
+sub m20 { my $self = shift; my $n = @_ ? $self->m21 : Ring->new; $n->{s20} = $self->{s21}; return $n }
+sub m21 { my $self = shift; my $n = @_ ? $self->m22 : Ring->new; $n->{s21} = $self->{s22}; return $n }
+sub m22 { my $self = shift; my $n = @_ ? $self->m23 : Ring->new; $n->{s22} = $self->{s23}; return $n }
+sub m23 { my $self = shift; my $n = @_ ? $self->m24 : Ring->new; $n->{s23} = $self->{s24}; return $n }
+sub m24 { my $self = shift; my $n = @_ ? $self->m25 : Ring->new; $n->{s24} = $self->{s25}; return $n }
+sub m25 { my $self = shift; my $n = @_ ? $self->m26 : Ring->new; $n->{s25} = $self->{s26}; return $n }
+sub m26 { my $self = shift; my $n = @_ ? $self->m27 : Ring->new; $n->{s26} = $self->{s27}; return $n }
+sub m27 { my $self = shift; my $n = @_ ? $self->m28 : Ring->new; $n->{s27} = $self->{s28}; return $n }
+sub m28 { my $self = shift; my $n = @_ ? $self->m29 : Ring->new; $n->{s28} = $self->{s29}; return $n }
+sub m29 { my $self = shift; my $n = @_ ? $self->m30 : Ring->new; $n->{s29} = $self->{s30}; return $n }
+sub m30 { my $self = shift; my $n = @_ ? $self->m31 : Ring->new; $n->{s30} = $self->{s31}; return $n }
+sub m31 { my $self = shift; my $n = @_ ? $self->m32 : Ring->new; $n->{s31} = $self->{s32}; return $n }
+sub m32 { my $self = shift; my $n = @_ ? $self->m33 : Ring->new; $n->{s32} = $self->{s33}; return $n }
+sub m33 { my $self = shift; my $n = @_ ? $self->m34 : Ring->new; $n->{s33} = $self->{s34}; return $n }
+sub m34 { my $self = shift; my $n = @_ ? $self->m35 : Ring->new; $n->{s34} = $self->{s35}; return $n }
+sub m35 { my $self = shift; my $n = @_ ? $self->m36 : Ring->new; $n->{s35} = $self->{s36}; return $n }
+sub m36 { my $self = shift; my $n = @_ ? $self->m37 : Ring->new; $n->{s36} = $self->{s37}; return $n }
+sub m37 { my $self = shift; my $n = @_ ? $self->m38 : Ring->new; $n->{s37} = $self->{s38}; return $n }
+sub m38 { my $self = shift; my $n = @_ ? $self->m39 : Ring->new; $n->{s38} = $self->{s39}; return $n }
+sub m39 { my $self = shift; my $n = @_ ? $self->m40 : Ring->new; $n->{s39} = $self->{s40}; return $n }
+sub m40 { my $self = shift; my $n = @_ ? $self->m41 : Ring->new; $n->{s40} = $self->{s41}; return $n }
+sub m41 { my $self = shift; my $n = @_ ? $self->m42 : Ring->new; $n->{s41} = $self->{s42}; return $n }
+sub m42 { my $self = shift; my $n = @_ ? $self->m43 : Ring->new; $n->{s42} = $self->{s43}; return $n }
+sub m43 { my $self = shift; my $n = @_ ? $self->m44 : Ring->new; $n->{s43} = $self->{s44}; return $n }
+sub m44 { my $self = shift; my $n = @_ ? $self->m45 : Ring->new; $n->{s44} = $self->{s45}; return $n }
+sub m45 { my $self = shift; my $n = @_ ? $self->m46 : Ring->new; $n->{s45} = $self->{s46}; return $n }
+sub m46 { my $self = shift; my $n = @_ ? $self->m47 : Ring->new; $n->{s46} = $self->{s47}; return $n }
+sub m47 { my $self = shift; my $n = @_ ? $self->m48 : Ring->new; $n->{s47} = $self->{s48}; return $n }
+sub m48 { my $self = shift; my $n = @_ ? $self->m49 : Ring->new; $n->{s48} = $self->{s49}; return $n }
+sub m49 { my $self = shift; my $n = @_ ? $self->m50 : Ring->new; $n->{s49} = $self->{s50}; return $n }
+sub m50 { my $self = shift; my $n = @_ ? $self->m51 : Ring->new; $n->{s50} = $self->{s51}; return $n }
+sub m51 { my $self = shift; my $n = @_ ? $self->m52 : Ring->new; $n->{s51} = $self->{s52}; return $n }
+sub m52 { my $self = shift; my $n = @_ ? $self->m53 : Ring->new; $n->{s52} = $self->{s53}; return $n }
+sub m53 { my $self = shift; my $n = @_ ? $self->m54 : Ring->new; $n->{s53} = $self->{s54}; return $n }
+sub m54 { my $self = shift; my $n = @_ ? $self->m55 : Ring->new; $n->{s54} = $self->{s55}; return $n }
+sub m55 { my $self = shift; my $n = @_ ? $self->m56 : Ring->new; $n->{s55} = $self->{s56}; return $n }
+sub m56 { my $self = shift; my $n = @_ ? $self->m57 : Ring->new; $n->{s56} = $self->{s57}; return $n }
+sub m57 { my $self = shift; my $n = @_ ? $self->m58 : Ring->new; $n->{s57} = $self->{s58}; return $n }
+sub m58 { my $self = shift; my $n = @_ ? $self->m59 : Ring->new; $n->{s58} = $self->{s59}; return $n }
+sub m59 { my $self = shift; my $n = @_ ? $self->m60 : Ring->new; $n->{s59} = $self->{s60}; return $n }
+sub m60 { my $self = shift; my $n = @_ ? $self->m61 : Ring->new; $n->{s60} = $self->{s61}; return $n }
+sub m61 { my $self = shift; my $n = @_ ? $self->m62 : Ring->new; $n->{s61} = $self->{s62}; return $n }
+sub m62 { my $self = shift; my $n = @_ ? $self->m63 : Ring->new; $n->{s62} = $self->{s63}; return $n }
+sub m63 { my $self = shift; my $n = @_ ? $self->m0 : Ring->new; $n->{s63} = $self->{s0}; return $n }
+1;

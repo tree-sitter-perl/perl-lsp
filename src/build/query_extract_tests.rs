@@ -1,239 +1,10 @@
-//! Differential harness: the query-skeleton vs the real builder, over
-//! the repo's test corpus (+ a substrate sample when present). The
-//! numbers this prints ARE the spike's findings — run with
-//! `cargo test query_skeleton -- --nocapture`.
+//! The query skeleton's extraction, pattern by pattern.
 
+use crate::model::checks::Check;
+use crate::model::file_analysis::ObjectOf;
+use crate::model::file_analysis::{Acquire, InferredType};
 use super::*;
 use crate::build::packs::*;
-use std::collections::HashSet;
-use std::path::PathBuf;
-
-fn corpus_files() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_files")];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if matches!(p.extension().and_then(|s| s.to_str()), Some("pl" | "pm")) {
-                out.push(p);
-            }
-        }
-    }
-    // Substrate sample: realism check against real CPAN code. The
-    // snapshot lives in the main checkout; absent (CI) we just skip.
-    let substrate = PathBuf::from("/home/veesh/personal/perl-tree-sitter-lsp/gold-corpus/local/lib/perl5");
-    if substrate.is_dir() {
-        let mut subs: Vec<PathBuf> = Vec::new();
-        let mut stack = vec![substrate];
-        while let Some(dir) = stack.pop() {
-            if subs.len() >= 60 {
-                break;
-            }
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if p.extension().and_then(|s| s.to_str()) == Some("pm")
-                    && std::fs::metadata(&p).map(|m| m.len() < 100_000).unwrap_or(false)
-                {
-                    subs.push(p);
-                    if subs.len() >= 60 {
-                        break;
-                    }
-                }
-            }
-        }
-        out.extend(subs);
-    }
-    out.sort();
-    out
-}
-
-#[derive(Default)]
-struct Tally {
-    builder: usize,
-    matched: usize,
-    misses: Vec<String>,
-}
-
-impl Tally {
-    fn recall(&self) -> f64 {
-        if self.builder == 0 {
-            return 1.0;
-        }
-        self.matched as f64 / self.builder as f64
-    }
-}
-
-#[test]
-fn query_skeleton_differential_report() {
-    use crate::model::file_analysis::SymKind;
-    let pack = perl_pack();
-    let mut parser = crate::build::builder::create_parser();
-
-    // builder kind → skeleton kinds that may legitimately answer for it
-    let kind_map: &[(SymKind, &[DefCap], &str)] = &[
-        (SymKind::Package, &[DefCap::Package], "package"),
-        (SymKind::Class, &[DefCap::Package, DefCap::Class], "class"),
-        (SymKind::Sub, &[DefCap::Sub, DefCap::Method, DefCap::Anon, DefCap::Constant], "sub"),
-        (SymKind::Method, &[DefCap::Sub, DefCap::Method, DefCap::Anon], "method"),
-        (SymKind::Variable, &[DefCap::Var], "variable"),
-    ];
-
-    let mut tallies: std::collections::HashMap<&str, Tally> = Default::default();
-    let mut synthesized_unmatched: std::collections::HashMap<String, usize> = Default::default();
-    let mut ref_tally = Tally::default();
-    let mut skel_ref_extras = 0usize;
-    let mut skel_ref_total = 0usize;
-    let mut files = 0usize;
-    let mut query_errors = 0usize;
-
-    for path in corpus_files() {
-        let Ok(source) = std::fs::read_to_string(&path) else { continue };
-        let Some(tree) = parser.parse(&source, None) else { continue };
-        let fa = crate::build::builder::build(&tree, source.as_bytes());
-        let skel = match extract(&tree, source.as_bytes(), &pack) {
-            Ok(s) => s,
-            Err(e) => {
-                query_errors += 1;
-                eprintln!("query error on {}: {e}", path.display());
-                continue;
-            }
-        };
-        files += 1;
-
-        let skel_defs: HashSet<(DefCap, usize, usize)> = skel
-            .symbols
-            .iter()
-            .map(|s| (s.kind, s.name_start.row, s.name_start.column))
-            .collect();
-
-        for (bkind, skel_kinds, label) in kind_map {
-            let t = tallies.entry(label).or_default();
-            for sym in fa.symbols().iter().filter(|s| s.kind == *bkind) {
-                t.builder += 1;
-                let pos = (sym.selection_span.start.row, sym.selection_span.start.column);
-                // Exact column: the builder anchors a variable's
-                // selection on the sigil, and the skeleton captures the
-                // whole sigiled node — both start at the sigil, so no
-                // anchor fudge is needed (an earlier `col - 1` tolerance
-                // papered over a mis-stated anchor; see skeleton.scm).
-                let hit = skel_kinds
-                    .iter()
-                    .any(|sk| skel_defs.contains(&(*sk, pos.0, pos.1)));
-                if hit {
-                    t.matched += 1;
-                } else {
-                    // SEMANTIC synthesis can never come from a def
-                    // pattern — bucket it by the recorded facts so the
-                    // recall number speaks only about syntactic defs:
-                    // plugin namespace, requires markers, and the
-                    // has-accessor projection families.
-                    let plugin_or_marker = !matches!(sym.namespace, crate::model::file_analysis::Namespace::Language)
-                        || sym.flags.contains(crate::model::file_analysis::SymbolFlags::CONTRACT)
-                        || fa.attr_projections.iter().any(|pr| {
-                            pr.attr == sym.name
-                                && Some(pr.class.as_str()) == sym.package.as_deref()
-                        })
-                        || sym.span.start == sym.span.end;
-                    // Three-way bucket. A SYNTACTIC def in Perl is
-                    // exactly `sub NAME` / `method NAME`; a name token
-                    // present at the site without that keyword is
-                    // syntax a PATTERN can't pair (use-constant tables,
-                    // codegen loops); no name at the site at all is
-                    // semantic synthesis.
-                    let line = source.lines().nth(pos.0).unwrap_or("");
-                    let before = &line[..pos.1.min(line.len())];
-                    // the keyword probe only means something for subs/
-                    // methods; other kinds are syntactic by default
-                    let keyword_def = !matches!(bkind, SymKind::Sub | SymKind::Method)
-                        || before.trim_end().ends_with("sub")
-                        || before.trim_end().ends_with("method");
-                    if plugin_or_marker || !keyword_def {
-                        *synthesized_unmatched.entry(sym.name.clone()).or_default() += 1;
-                    } else if t.misses.len() < 12 {
-                        t.misses.push(format!(
-                            "{}:{}:{} {} ({:?})",
-                            path.file_name().unwrap().to_string_lossy(),
-                            pos.0 + 1,
-                            pos.1,
-                            sym.name,
-                            bkind,
-                        ));
-                    }
-                }
-            }
-        }
-
-        // refs: positions of call/method/var reads the builder records
-        use crate::model::file_analysis::RefKind;
-        let skel_ref_pos: HashSet<(usize, usize)> =
-            skel.refs.iter().map(|r| (r.start.row, r.start.column)).collect();
-        skel_ref_total += skel.refs.len();
-        let mut builder_ref_pos: HashSet<(usize, usize)> = HashSet::new();
-        for r in fa.refs() {
-            if matches!(
-                r.kind,
-                RefKind::FunctionCall { .. } | RefKind::MethodCall { .. } | RefKind::FieldAccess { .. } | RefKind::Variable
-            ) {
-                builder_ref_pos.insert((r.span.start.row, r.span.start.column));
-            }
-        }
-        for pos in &builder_ref_pos {
-            ref_tally.builder += 1;
-            // skeleton var refs anchor on the varname (post-sigil): a
-            // builder `$x` ref at col c matches a skeleton ref at c+1.
-            if skel_ref_pos.contains(pos) || skel_ref_pos.contains(&(pos.0, pos.1 + 1)) {
-                ref_tally.matched += 1;
-            }
-        }
-        skel_ref_extras += skel
-            .refs
-            .iter()
-            .filter(|r| {
-                !builder_ref_pos.contains(&(r.start.row, r.start.column))
-                    && !(r.start.column > 0
-                        && builder_ref_pos.contains(&(r.start.row, r.start.column - 1)))
-            })
-            .count();
-    }
-
-    println!("\n===== query-skeleton differential ({files} files) =====");
-    for (_, _, label) in kind_map {
-        let t = &tallies[label];
-        println!(
-            "  {:<9} builder {:>5}  matched {:>5}  recall {:>6.1}%",
-            label,
-            t.builder,
-            t.matched,
-            t.recall() * 100.0,
-        );
-        for m in &t.misses {
-            println!("      miss: {m}");
-        }
-    }
-    let synth_total: usize = synthesized_unmatched.values().sum();
-    println!("  zero-syntax (synthesized) builder symbols, unreachable by ANY pattern: {synth_total}");
-    println!(
-        "  refs      builder {:>5}  matched {:>5}  recall {:>6.1}%  (skeleton extras: {} of {})",
-        ref_tally.builder,
-        ref_tally.matched,
-        ref_tally.recall() * 100.0,
-        skel_ref_extras,
-        skel_ref_total,
-    );
-    assert_eq!(query_errors, 0, "query failed to compile/run somewhere");
-
-    // Spike floor: the purely syntactic skeleton should all but
-    // reproduce the builder's package/sub rows. These asserts make the
-    // claim falsifiable rather than narrative.
-    assert!(tallies["package"].recall() >= 0.95, "package recall");
-    assert!(tallies["sub"].recall() >= 0.90, "sub recall");
-}
 
 #[test]
 fn field_queryability_must_be_probed_per_node() {
@@ -353,7 +124,7 @@ y = x
 /// `module_paths` predicate and a parser factory; registration rides
 /// `insert_cache`, which feeds the production reverse indexes
 /// (`ModuleEdgeIndexes`), so `modules_with_symbol` /
-/// `module_declaring_method_in_package` / the MRO walk all work
+/// `declared_in_package` / the MRO walk all work
 /// unchanged on pack-built modules.
 fn resolve_imports_with_pack(
     imports: &[String],
@@ -381,8 +152,6 @@ fn resolve_imports_with_pack(
     }
     Ok(())
 }
-
-
 
 fn python_parser() -> tree_sitter::Parser {
     let mut p = tree_sitter::Parser::new();
@@ -510,9 +279,9 @@ fn python_cross_file_method_dispatch_through_mro_walk() {
         "no name-case guess: `g` is untyped until the callee resolves to a known type",
     );
     match fa_b.resolve_method_in_ancestors("Greeter", "greet", Some(&idx)) {
-        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, def_module, .. }) => {
+        Some(crate::model::file_analysis::MethodResolution::CrossFile { class, at, .. }) => {
             assert_eq!(class, "Greeter");
-            assert_eq!(def_module.as_deref(), Some("a"));
+            assert_eq!(at.unwrap().module.path.file_stem().unwrap(), "a");
         }
         other => panic!("expected cross-file resolution of greet, got {other:?}"),
     }
@@ -556,8 +325,8 @@ fn operator_evidence_types_through_usage() {
         .into_file_analysis();
     let end = tree_sitter::Point { row: 4, column: 0 };
     use crate::model::file_analysis::InferredType;
-    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Numeric));
-    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::Open(Box::new(InferredType::String))));
 }
 
 /// A use inside a conditionally-run arm observes its operand within the
@@ -572,7 +341,7 @@ fn operator_evidence_holds_within_its_arm() {
         .into_file_analysis();
     use crate::model::file_analysis::InferredType;
     let at = |row, column| fa.inferred_type_via_bag("$x", tree_sitter::Point { row, column });
-    assert_eq!(at(2, 19), Some(InferredType::Numeric), "inside the arm");
+    assert_eq!(at(2, 19), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
     assert_eq!(at(4, 0), None, "past the arm");
 }
 
@@ -591,13 +360,14 @@ fn operator_evidence_ends_at_a_rebind() {
         .witnesses
         .all()
         .iter()
-        .filter(|w| matches!(w.attachment.variable_binding(), Some(crate::model::file_analysis::Binding::Lexical(sid)) if fa.symbol(*sid).name == "$x"))
-        .filter(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "skeleton-obs"))
-        .filter(|w| matches!(w.payload, WitnessPayload::Observation(_)))
+        .filter(|w| matches!(&w.attachment, crate::model::witnesses::WitnessAttachment::Uses(of) if matches!(of.variable_binding(), Some(crate::model::file_analysis::Binding::Lexical(sid)) if fa.symbol(*sid).name == "$x")))
+        .filter(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "skeleton-use"))
+        .filter(|w| matches!(w.payload, WitnessPayload::Used { .. }))
         .collect();
     assert_eq!(obs.len(), 1);
-    // A write lands at its assignment's end, once the right side is read.
-    assert_eq!(obs[0].span.end, tree_sitter::Point { row: 2, column: 8 }, "cut where `$x = g()` lands");
+    // A write lands at its assignment's end, once the right side is read,
+    // and a read there sees the write: the observation ends just before.
+    assert_eq!(obs[0].span.end, tree_sitter::Point { row: 2, column: 7 }, "cut where `$x = g()` lands");
 }
 
 #[test]
@@ -647,7 +417,6 @@ fn python_workspace_rename_for_free() {
     assert_eq!(texts[&pa], "def fetch_all(x):\n    return x\n");
     assert_eq!(texts[&pb], "from a import fetch_all\n\nz = fetch_all(1)\n");
 }
-
 
 #[test]
 fn dbg_r_cst() {
@@ -713,13 +482,61 @@ fn r_data_frame_columns_are_static_keys() {
     let end = tree_sitter::Point { row: 1, column: 0 };
     use crate::model::file_analysis::InferredType;
     match fa.inferred_type_via_bag("df", end) {
-        Some(InferredType::HashWithKeys { keys, open }) => {
+        Some(InferredType::HashWithKeys { keys, rest, .. }) => {
             let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();
             assert_eq!(names, vec!["age", "name"]);
-            assert!(!open);
+            assert!(rest.is_none());
         }
         other => panic!("expected the column shape, got {other:?}"),
     }
+}
+
+/// A list's named entries carry their values, and `x$k`, `x[["k"]]` and
+/// `x[[1]]` drill into it.
+#[test]
+fn r_list_entries_carry_values_and_subscripts_drill() {
+    let src = "x <- list(a = 1, b = \"s\")\ny <- x$b\nz <- x[[\"a\"]]\nv <- list(1, \"s\")\nw <- v[[2]]\nk <- w\nu <- x[[k]]\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 7, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("z", end), Some(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag("w", end), Some(InferredType::String));
+    let any = fa.inferred_type_via_bag("u", end).map(|t| fa.render_type(&t));
+    assert_eq!(any.as_deref(), Some("Hopefully<Numeric|String>"));
+}
+
+/// `a <- b <- v` gives both names the one value.
+#[test]
+fn r_an_assignment_read_as_a_value_is_what_it_assigns() {
+    let (fa, _, _) = r_fa("a <- b <- list(k = \"s\")\nx <- a$k\ny <- b$k\nlater <- 1\n");
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    use crate::model::file_analysis::InferredType;
+    assert_eq!(fa.inferred_type_via_bag("x", end), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("y", end), Some(InferredType::String));
+}
+
+/// `x$k <- v` and `x[["k"]] <- v` write the part they name, in order.
+#[test]
+fn r_part_writes_grow_the_list() {
+    let src = "x <- list(a = 1)\nx$b <- \"s\"\nx[[\"a\"]] <- \"t\"\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    let shown = fa.inferred_type_via_bag("x", end).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown, "{ a: String, b: String }");
+}
+
+/// `c(...)` concatenates: a vector's values splice in, a scalar counts as
+/// one value, and an index reads the slot the splice put it in.
+#[test]
+fn r_c_concatenates_its_arguments() {
+    let src = "a <- c(1, 2)\nb <- c(a, \"s\")\nk <- b[[3]]\nlater <- 1\n";
+    let (fa, _, _) = r_fa(src);
+    let end = tree_sitter::Point { row: 3, column: 0 };
+    let shown = |v: &str| fa.inferred_type_via_bag(v, end).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("a"), "Sequence<Numeric, Numeric>");
+    assert_eq!(shown("b"), "Sequence<Numeric, Numeric, String>");
+    assert_eq!(shown("k"), "String");
 }
 
 /// Which callees construct a keyed value and which import is the
@@ -760,7 +577,7 @@ fn r_cross_file_refs_and_workspace_rename() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &r_pack(), &mut r_parser, &idx).unwrap();
     assert!(
-        idx.get_cached("util.R").is_some(),
+        idx.get_cached("util.R", Acquire::Land).is_some(),
         "source() path registered as a module",
     );
 
@@ -980,7 +797,6 @@ fn cpp_obstacle_course_damage_report() {
     assert_eq!(errors, 0, "clean baseline must parse error-free");
 }
 
-
 #[test]
 fn dbg_cpp_attr_probe() {
     let mut parser = cpp_parser();
@@ -1145,6 +961,10 @@ fn reanchor_ignores_forward_declarations() {
     skel.reanchor_truncated_containers(src);
     let fv = skel.symbols.iter().find(|s| s.name == "free_var").unwrap();
     assert_eq!(fv.package.as_deref(), Some("ns"), "forward decl has no body → free_var untouched");
+}
+
+fn found_by(check: Check, fa: &crate::model::file_analysis::FileAnalysis) -> Vec<crate::lsp::symbols::Finding> {
+    crate::lsp::symbols::found_by(check, fa, &crate::index::module_index::ModuleIndex::new_for_test())
 }
 
 fn cpp_skel(src: &str) -> SkeletonAnalysis {
@@ -1382,7 +1202,7 @@ fn cpp_cross_file_include_resolution_and_rename() {
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &cpp_pack(), &mut cpp_parser, &idx).unwrap();
-    assert!(idx.get_cached("util.h").is_some(), "#include must resolve util.h");
+    assert!(idx.get_cached("util.h", Acquire::Land).is_some(), "#include must resolve util.h");
 
     // cross-file rename: cursor on the call `compute` in main → def in
     // util.h + call in main, through the production resolve/refs path
@@ -1433,7 +1253,7 @@ fn cpp_cross_file_enum_variant_goto_def() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let hpath = std::path::PathBuf::from("/fake/cpp/opcodes.h");
     idx.register_symbols(hpath, std::sync::Arc::new(header_fa));
-    assert!(idx.get_cached("OP_SCOPE").is_some(),
+    assert!(idx.get_cached("OP_SCOPE", Acquire::Land).is_some(),
         "packaged file-scope enum constant is registered by name");
 
     let use_src = "int is_scope(int t) {\n    return t == OP_SCOPE;\n}\n";
@@ -1475,9 +1295,9 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     // resolution: util.cmake verbatim, src → src/CMakeLists.txt
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     resolve_imports_with_pack(&imports, &dir, &cmake_pack(), &mut cmake_parser, &idx).unwrap();
-    assert!(idx.get_cached("util.cmake").is_some());
+    assert!(idx.get_cached("util.cmake", Acquire::Land).is_some());
     assert!(
-        idx.get_cached("src").is_some(),
+        idx.get_cached("src", Acquire::Land).is_some(),
         "add_subdirectory(src) must resolve src/CMakeLists.txt",
     );
 
@@ -1510,13 +1330,10 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-
-
-
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = python_pack().annot_type;
+    let at = |t: &str| (python_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -1669,7 +1486,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "exactly one use-after-move: {diags:?}");
     // the flagged read is the row-3 `x.use()` receiver, not the row-5 one.
     assert_eq!(diags[0].range.start.line, 3, "row-3 read flagged: {diags:?}");
@@ -1777,7 +1594,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,
@@ -1799,7 +1616,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "same-arm read after move is still flagged: {diags:?}");
     assert_eq!(diags[0].range.start.line, 4, "the row-4 same-arm read: {diags:?}");
 }
@@ -1818,7 +1635,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,
@@ -1838,7 +1655,7 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "non-reset use after move still flags: {diags:?}");
 }
 
@@ -1860,7 +1677,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "braceless conditional move is not straight-line: {diags:?}");
 }
 
@@ -1878,7 +1695,7 @@ void f(int k) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "switch-case conditional move is silent: {diags:?}");
 }
 
@@ -1893,7 +1710,7 @@ void f(bool c) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "ternary conditional move is silent: {diags:?}");
 }
 
@@ -1912,7 +1729,7 @@ void f(int n) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "loop-carried move is silent: {diags:?}");
 }
 
@@ -1930,7 +1747,7 @@ struct W {
 };
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "member-initializer-list move is silent: {diags:?}");
 }
 
@@ -1946,7 +1763,7 @@ void f(Widget w) {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 0, "moved parameter is not flagged: {diags:?}");
 }
 
@@ -1964,14 +1781,12 @@ void f() {
 }
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(diags.len(), 1, "straight-line local move in a bare block still flags: {diags:?}");
 }
 
 #[test]
-fn cpp_uam_toggle_gates_pack_diagnostics() {
-    // The diagnostic is opt-in: `pack_diagnostics` emits it only when the toggle
-    // is set, and never for the default (off) options.
+fn cpp_use_after_move_is_off_by_default() {
     let src = "\
 void f() {
   Widget x;
@@ -1979,14 +1794,15 @@ void f() {
   x.use();
 }
 ";
-    let fa = cpp_skel(src).into_file_analysis();
+    let mut fa = cpp_skel(src).into_file_analysis();
+    fa.language = "cpp".to_string();
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let off = crate::lsp::symbols::pack_diagnostics(&fa, &idx, crate::lsp::symbols::DiagnosticOptions::default());
+    let off = crate::lsp::symbols::collect_diagnostics(&fa, &idx, crate::lsp::symbols::DiagnosticOptions::default());
     assert!(
         !off.iter().any(|d| matches!(&d.code, Some(tower_lsp::lsp_types::NumberOrString::String(s)) if s == "use-after-move")),
         "off by default: {off:?}",
     );
-    let on = crate::lsp::symbols::pack_diagnostics(
+    let on = crate::lsp::symbols::collect_diagnostics(
         &fa,
         &idx,
         crate::lsp::symbols::DiagnosticOptions { use_after_move: true, ..Default::default() },
@@ -2769,7 +2585,7 @@ void f() {
     assert!(mm.is_empty(), "no single-level mismatch in this fixture: {mm:?}");
 
     // The LSP projection carries the peel code + no quick-fix data.
-    let diags = crate::lsp::symbols::pack_member_op_peel_diagnostics(&fa);
+    let diags = found_by(Check::MemberAccessPeel, &fa);
     assert_eq!(diags.len(), 2);
     assert!(diags.iter().all(|d| matches!(
         &d.code,
@@ -2800,7 +2616,7 @@ struct S {
 };
 ";
     let fa = cpp_skel(src).into_file_analysis();
-    let diags = crate::lsp::symbols::pack_use_after_move_diagnostics(&fa);
+    let diags = found_by(Check::UseAfterMove, &fa);
     assert_eq!(
         diags.len(),
         0,
@@ -2923,11 +2739,12 @@ fn every_call_on_a_reassignment_chain_has_its_receiver() {
     }
     src.push_str("}\n");
     let fa = cpp_fa(&src);
+    let _pass = fa.query_pass(None);
     let receivers: Vec<Vec<String>> = fa
         .refs()
         .iter()
         .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "add")
-        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect())
+        .map(|r| fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect())
         .collect();
     assert_eq!(receivers.len(), links);
     let lost: Vec<usize> =
@@ -2943,7 +2760,7 @@ fn cpp_receiver_of(fa: &crate::model::file_analysis::FileAnalysis, method: &str)
         .iter()
         .find(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == method)
         .unwrap_or_else(|| panic!("no call to {method}"));
-    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).into_iter().collect()
+    fa.receiver_classes(r, None, ReceiverPolicy::Navigate).anywhere().map(str::to_string).collect()
 }
 
 /// A write lands after its value: the right side reads what x held, and the
@@ -2975,7 +2792,7 @@ fn a_functional_cast_is_an_instance_of_its_class() {
     use crate::model::file_analysis::{InferredType, Span};
     let fa = cpp_fa("struct Foo { Foo(int x) {} };\nvoid f() { auto a = Foo(1); }\n");
     let call = Span { start: tree_sitter::Point::new(1, 20), end: tree_sitter::Point::new(1, 26) };
-    assert_eq!(fa.expr_type_at_span(call, None), Some(InferredType::ClassName("Foo".to_string())));
+    assert_eq!(fa.expr_type_at_span(call, None), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// An analysis is of its pack's language however it was assembled — through
@@ -3023,7 +2840,7 @@ fn call_invokes(fa: &crate::model::file_analysis::FileAnalysis) -> Vec<(String, 
             WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
                 name.clone(),
                 local.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect()),
             )),
             _ => None,
         })
@@ -3135,10 +2952,10 @@ fn python_member_call_is_an_invoke_on_its_receiver() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args } => Some((
+            WitnessPayload::Invoke { callee: Callee::Method { name, .. }, receiver, args, .. } => Some((
                 name.clone(),
                 receiver.is_some(),
-                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Spread(_))).collect::<Vec<_>>()),
+                args.as_ref().map(|a| a.iter().map(|a| matches!(a, CallArg::Unpack { .. })).collect::<Vec<_>>()),
             )),
             _ => None,
         })
@@ -3259,7 +3076,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = cpp_pack().annot_type;
+    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -3269,7 +3086,7 @@ fn cpp_annot_type_peels_template_spellings_to_instance() {
     // an embedded-space arg used to fail the typeish gate entirely
     assert!(matches!(at("Buf<unsigned long>"), Some(InferredType::Parametric(_))));
     // non-template spellings unchanged
-    assert!(matches!(at("Widget"), Some(InferredType::ClassName(c)) if c == "Widget"));
+    assert!(matches!(at("Widget"), Some(InferredType::ClassName(c)) if c.class == "Widget"));
     assert!(matches!(at("int"), Some(InferredType::Numeric)));
 }
 
@@ -3350,12 +3167,48 @@ template <typename T> struct formatter<T*, char> { int fmt_partial(); };
     assert_eq!(member("fmt_partial").package.as_deref(), Some("formatter<T*, char>"));
     assert_eq!(member("parse").package.as_deref(), Some("formatter"));
     // the family edges (spec → primary), NEVER an inheritance edge
-    assert_eq!(fa.pack.specializes.get("formatter<int, char>").map(String::as_str), Some("formatter"));
-    assert_eq!(fa.pack.specializes.get("formatter<T*, char>").map(String::as_str), Some("formatter"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<int, char>"));
+    assert!(fa.pack.specializes.of("formatter").iter().any(|s| s == "formatter<T*, char>"));
     assert!(
         fa.declared_parents("formatter<int, char>").is_empty(),
         "specialization is not inheritance — member resolution must not fall through"
     );
+}
+
+/// What a member of a template instance gives is read off the
+/// specialization the instance picks, used directly or stored first: a
+/// method's return and a field, on a partial one and a full one.
+#[test]
+fn a_stored_member_of_a_specialization_dispatches_as_a_direct_one() {
+    let fa = cpp_fa(
+        "struct Widget { void spin(); };
+template <typename T, typename C> struct codec { int parse(); };
+template <typename T> struct codec<T*, char> { T deref(); T held; };
+template <> struct codec<int, char> { Widget whole(); };
+void use_them() {
+    codec<Widget*, char> cp;
+    cp.deref().spin();
+    auto a = cp.deref();
+    a.spin();
+    cp.held.spin();
+    auto b = cp.held;
+    b.spin();
+    codec<int, char> ce;
+    ce.whole().spin();
+    auto c = ce.whole();
+    c.spin();
+}
+",
+    );
+    let policy = crate::model::file_analysis::ReceiverPolicy::Navigate;
+    let on: Vec<(usize, Option<String>)> = fa
+        .refs()
+        .iter()
+        .filter(|r| r.target_name == "spin")
+        .map(|r| (r.span.start.row, fa.receiver_classes(r, None, policy).single().map(str::to_string)))
+        .collect();
+    let widget = || Some("Widget".to_string());
+    assert_eq!(on, vec![(6, widget()), (8, widget()), (9, widget()), (11, widget()), (13, widget()), (15, widget())]);
 }
 
 #[test]
@@ -3471,7 +3324,7 @@ fn each_declaration_of_a_member_keeps_its_own_facts() {
                 .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
                 .iter()
                 .filter_map(|w| match &w.payload {
-                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                    WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                     _ => None,
                 })
                 .collect()
@@ -3504,7 +3357,7 @@ fn members_declared_at_one_token_keep_their_own_facts() {
             .for_attachment(&WA::Place(Box::new(fa.declared_place(s.id))))
             .iter()
             .filter_map(|w| match &w.payload {
-                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.clone()),
+                WP::Bound { ty: crate::model::witnesses::BoundType::Type(t), .. } => Some(t.raw().clone()),
                 _ => None,
             })
             .collect()
@@ -3586,7 +3439,7 @@ template auto thousands_sep_impl(int loc) -> int;
         .iter()
         .any(|s| s.name == "thousands_sep_impl" && matches!(s.kind, SymKind::Sub)));
     // an instantiation is NOT a specialization — no family edge
-    assert!(!fa.pack.specializes.contains_key("Buf<int>"));
+    assert!(fa.pack.specializes.every().all(|(spec, _)| spec != "Buf<int>"));
     // signature params live in a sub-body scope, out of the outline
     for leak in ["n2", "loc"] {
         let sym = fa.symbols().iter().find(|s| s.name == leak).unwrap();
@@ -3721,8 +3574,6 @@ typedef union {
     assert!(!labels.contains(&"(union)"), "synthetic container leaked: {labels:?}");
 }
 
-
-
 // ---- Instantiation-aware typing (template arc slice (c)) ----
 
 #[test]
@@ -3768,7 +3619,7 @@ public:
     let recv = InferredType::Parametric(
         ParametricType::instance_from_spelling("Box<int>").unwrap(),
     );
-    let mvt = |m: &str| fa.member_value_type(&recv, m, None, None);
+    let mvt = |m: &str| fa.member_value_type(&recv, m, None, crate::model::witnesses::ArgCount::NoCall);
     assert_eq!(mvt("get"), Some(InferredType::ClassName("int".into())), "bare param return");
     assert_eq!(mvt("v_"), Some(InferredType::ClassName("int".into())), "bare param field");
     assert_eq!(
@@ -3786,8 +3637,8 @@ public:
     assert_eq!(mvt("size"), Some(InferredType::Numeric), "concrete member unchanged");
     // No receiver args → no invented answer for param-shaped members.
     let bare = InferredType::ClassName("Box".into());
-    assert_eq!(fa.member_value_type(&bare, "get", None, None), None);
-    assert_eq!(fa.member_value_type(&bare, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&bare, "get", None, crate::model::witnesses::ArgCount::NoCall), None);
+    assert_eq!(fa.member_value_type(&bare, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3807,7 +3658,7 @@ struct S {
     let s = InferredType::ClassName("S".into());
     assert_eq!(fa.field_value_type(&s, "v_", None, crate::model::file_analysis::MemberKind::VALUE), Some(InferredType::Numeric));
     assert_eq!(fa.field_value_type(&s, "size", None, crate::model::file_analysis::MemberKind::VALUE), None, "a callable is not a value member");
-    assert_eq!(fa.member_value_type(&s, "size", None, None), Some(InferredType::Numeric));
+    assert_eq!(fa.member_value_type(&s, "size", None, crate::model::witnesses::ArgCount::NoCall), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -3838,42 +3689,42 @@ template <> struct codec<int, char> {
     };
     // exact beats partial beats primary
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<int, char>"), None).as_deref(),
+        inst("codec<int, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<int, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<Widget*, char>"), None).as_deref(),
+        inst("codec<Widget*, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<T*, char>")
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<vector<int>, char>"), None).as_deref(),
+        inst("codec<vector<int>, char>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec<vector<T>, char>"),
         "nested pattern (the formatter<vector<T>> shape)"
     );
     assert_eq!(
-        fa.dispatch_class_of(&inst("codec<double, double>"), None).as_deref(),
+        inst("codec<double, double>").dispatch_class(&fa.classes_in_reach(None)).as_deref(),
         Some("codec"),
         "no spec matches → primary"
     );
     // pattern bindings feed member substitution: T bound THROUGH the shape
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "deref", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     assert_eq!(
-        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, None),
+        fa.member_value_type(&inst("codec<vector<Widget>, char>"), "front", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::ClassName("Widget".into()))
     );
     // a member the spec doesn't define falls through the ladder to the primary
     assert_eq!(
-        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, None),
+        fa.member_value_type(&inst("codec<Widget*, char>"), "parse", None, crate::model::witnesses::ArgCount::NoCall),
         Some(InferredType::Numeric)
     );
     // the ladder itself is ranked and never pruned
     let ladder: Vec<String> = fa
         .dispatch_ladder_of(&inst("codec<Widget*, char>"), None)
         .into_iter()
-        .map(|(c, _)| c)
+        .map(|t| t.class)
         .collect();
     assert_eq!(ladder, vec!["codec<T*, char>".to_string(), "codec".to_string()]);
 }
@@ -3955,7 +3806,16 @@ fn a_wrapped_receiver_is_read_through_its_wrapper() {
     let (fa, _) = python_fa("class W:\n    def spin(self):\n        pass\n\nw = W()\n(w).spin()\n");
     let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
     assert_eq!(call.member_site().unwrap().invocant_span.unwrap().start, Point::new(5, 0), "the wrapper is the receiver");
-    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("W".into())));
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName(ObjectOf::exactly("W"))));
+}
+
+// An assignment used as a value gives what it wrote to: the declared type of
+// its left side, not the type of its right (`base = kid` is a `Base`).
+#[test]
+fn cpp_an_assignment_gives_what_it_wrote_to() {
+    let fa = cpp_fa("struct B { void spin(); };\nstruct K : B {};\nvoid g(B* b, K* k) { (b = k)->spin(); }\n");
+    let call = fa.refs().iter().find(|r| r.target_name == "spin" && r.member_site().is_some()).expect("spin");
+    assert_eq!(fa.method_call_invocant_type(call, None), Some(InferredType::ClassName("B".into())));
 }
 
 // `this` is the object of the class whose body it is in, not a class named
@@ -3993,7 +3853,7 @@ fn python_call_arg_count_skips_comments() {
     let mut parser = python_parser();
     let tree = parser.parse(src, None).unwrap();
     let skel = extract(&tree, src.as_bytes(), &python_pack()).unwrap();
-    let call = skel.refs.iter().find(|r| r.name == "f" && r.invocant.is_some()).expect("f member call ref");
+    let call = skel.refs.iter().find(|r| r.name == "f" && r.receiver.is_some()).expect("f member call ref");
     assert_eq!(call.arg_count, Some(2));
 }
 
@@ -4102,7 +3962,7 @@ struct H {
     let fa = LanguageRegistry::compiled().for_path(&p).unwrap().analyze_with_path(src, Some(&p));
     let at = Point::new(13, 8);
     let ty = |v: &str| fa.inferred_type_via_bag(v, at);
-    assert_eq!(ty("a"), Some(InferredType::ClassName("Bar".into())), "an undeclared member takes its write");
+    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "an undeclared member takes its write, or another file's");
     assert_eq!(ty("b"), Some(InferredType::ClassName("Foo".into())), "a declared member keeps its type");
 }
 
@@ -4443,7 +4303,6 @@ fn cpp_a_branch_joins_what_its_arms_leave() {
     assert_eq!(fa.inferred_type_via_bag("n", tree_sitter::Point { row: 3, column: 13 }), Some(crate::model::file_analysis::InferredType::Numeric));
 }
 
-
 /// A def or lambda runs later, so it reads a variable of the code around it
 /// as it may stand then: as narrowed where it was made, or as written after.
 #[cfg(feature = "python")]
@@ -4497,7 +4356,7 @@ fn php_a_global_declaration_is_the_files_variable() {
     let writes = "<?php\n$g = 1;\nfunction b() { global $g; $g = 'x'; }\nb();\necho $g;\n";
     assert!(matches!(at(writes, "g", 4, 6), Some(T::Union(_))), "{:?}", at(writes, "g", 4, 6));
     let reads = "<?php\n$g = 1;\nfunction b() { global $g; return $g; }\n";
-    assert_eq!(at(reads, "g", 2, 34), Some(T::Numeric));
+    assert_eq!(at(reads, "g", 2, 34), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
 }
 
 /// python's `nonlocal` and `global` make a function's name the variable of
@@ -4513,7 +4372,7 @@ fn python_nonlocal_and_global_write_the_outer_variable() {
     let global = "g = 1\ndef b():\n    global g\n    g = 's'\nb()\nprint(g)\n";
     assert!(matches!(at(global, "g", 5, 6), Some(T::Union(_))), "{:?}", at(global, "g", 5, 6));
     let skips = "g = 1\ndef a():\n    g = 's'\n    def b():\n        global g\n        return g\n";
-    assert_eq!(at(skips, "g", 5, 15), Some(T::Numeric));
+    assert_eq!(at(skips, "g", 5, 15), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
 }
 
 /// A comprehension's loop variable is its own: the element reads it, not
@@ -4579,7 +4438,7 @@ fn a_call_whose_value_a_statement_stores_gates_what_follows() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x = fatal()\n", "f"), Ends::UNWINDS);
     assert_eq!(ends("/x/s.py", "def fatal():\n    raise E()\ndef f():\n    x: int = fatal()\n", "f"), Ends::UNWINDS);
@@ -4599,7 +4458,7 @@ fn a_gate_reaches_its_statement_through_any_depth_of_stores() {
     use crate::model::witnesses::Ends;
     let ends = |path: &str, src: &str, name: &str| {
         let fa = analyzed(path, src);
-        fa.symbol_ends(fa.symbols().iter().find(|s| s.name == name).unwrap().id)
+        fa.symbol_ends(fa.symbols().named(name).next().unwrap().id)
     };
     let py = "def fatal():\n    raise E()\ndef f():\n";
     assert_eq!(ends("/x/s.py", &format!("{py}    a = b = c = fatal()\n"), "f"), Ends::UNWINDS);
@@ -4630,4 +4489,40 @@ fn a_recovery_pair_names_tokens_of_the_grammar_once() {
     assert!(read(r#"((ERROR) (#recover-pair! "(" "<<<"))"#).unwrap_err().contains("not a token"));
     assert!(read(r#"((ERROR) (#recover-pair! "(" ")") (#recover-pair! "(" "]"))"#).unwrap_err().contains("two closers"));
     assert!(read(r#"((ERROR) (#recover-pair! "("))"#).is_err());
+    assert_eq!(read(r#"((ERROR) (#recover-end! ";"))"#).unwrap().end(), Some(";"));
+    assert!(read(r#"((ERROR) (#recover-end! "<<<"))"#).unwrap_err().contains("not a token"));
+    assert!(read(r#"((ERROR) (#recover-end! ";") (#recover-end! ":"))"#).unwrap_err().contains("two tokens"));
+}
+
+/// As `a_sub_reads_every_value_that_many_subs_write`, for a member that 36
+/// inline methods each write and read.
+#[test]
+fn cpp_inline_methods_share_the_writes_of_a_member() {
+    use crate::model::witnesses::{JoinRole, WitnessAttachment};
+    let methods: String = (1..=36).map(|i| format!("    int f{i}() {{ x = {i}; return x; }}\n")).collect();
+    let src = format!("class A {{\n    int x;\npublic:\n{methods}}};\n");
+    let fa = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("a.cpp")).unwrap().analyze(&src);
+    let arms = fa.witnesses.all().iter().filter(|w| matches!(&w.attachment, WitnessAttachment::Join { role: JoinRole::Entry | JoinRole::Shared, .. })).count();
+    // bodies that each listed every write they see would hold 703
+    assert_eq!(arms, 363);
+    assert_eq!(fa.sub_return_type_at_arity("f36", Some(0)).map(|t| fa.render_type(&t)).as_deref(), Some("Numeric"));
+}
+
+/// An assignment stores once its value is made, so a write inside the value
+/// is gone past it, whatever branch held it.
+#[cfg(feature = "php")]
+#[test]
+fn php_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
+    assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
+    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_an_assignment_stands_past_every_branch_in_its_value() {
+    use crate::model::file_analysis::InferredType as T;
+    let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
+    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
 }

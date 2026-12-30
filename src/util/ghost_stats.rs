@@ -18,6 +18,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use super::settings::Instrument;
+
 /// Ghost-key capacity per cache. Fixed rather than 2x-live because live
 /// entry counts are byte-derived and vary 100x by language (cpp bags ~700 KB
 /// ⇒ ~180 entries under 128 MiB; Perl analyses tens of KB ⇒ thousands).
@@ -55,9 +57,8 @@ const ATTRIBUTION_REEMIT_MILLISECONDS: u64 = 60_000;
 fn attribution_reemit_interval() -> u64 {
     static I: OnceLock<u64> = OnceLock::new();
     *I.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_REEMIT_MILLISECONDS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
+        Instrument::GhostReemitMilliseconds
+            .number()
             .filter(|v| *v > 0)
             .unwrap_or(ATTRIBUTION_REEMIT_MILLISECONDS)
     })
@@ -78,11 +79,11 @@ enum Sink {
 
 fn sink() -> &'static Sink {
     static S: OnceLock<Sink> = OnceLock::new();
-    S.get_or_init(|| match std::env::var("PERL_LSP_GHOST_STATS") {
-        Err(_) => Sink::Off,
-        Ok(v) if v.is_empty() || v == "0" => Sink::Off,
-        Ok(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
-        Ok(path) => Sink::File(path),
+    S.get_or_init(|| match Instrument::GhostStats.spelled() {
+        None => Sink::Off,
+        Some(v) if v.is_empty() || v == "0" => Sink::Off,
+        Some(v) if v == "1" || v.eq_ignore_ascii_case("true") => Sink::Stderr,
+        Some(path) => Sink::File(path),
     })
 }
 
@@ -101,7 +102,8 @@ pub fn enabled() -> bool {
 pub fn probe(name: &str) -> bool {
     static P: OnceLock<Vec<String>> = OnceLock::new();
     let list = P.get_or_init(|| {
-        std::env::var("PERL_LSP_PROBES")
+        Instrument::Probes
+            .spelled()
             .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
             .unwrap_or_default()
     });
@@ -231,6 +233,55 @@ pub fn count(tag: &str) {
     // AFTER the guard drops: the re-emit locks the same map, and this mutex
     // is not reentrant.
     maybe_reemit_attribution();
+    note_limit(tag, 1);
+}
+
+/// Ceilings on the counters under each of a few prefixes
+/// (`PERL_LSP_GHOST_LIMIT=hop.=900,work.steps=4000`), so a harness that knows
+/// how much work a run may do stops it the moment any count is past that,
+/// instead of waiting for it to finish or hit a wall. Each sum is one atomic
+/// beside the sharded maps: the maps are summed only at write.
+struct Limit {
+    prefix: String,
+    max: u64,
+    sum: AtomicU64,
+}
+
+fn limits() -> &'static [Limit] {
+    static L: OnceLock<Vec<Limit>> = OnceLock::new();
+    L.get_or_init(|| {
+        let Some(spelled) = Instrument::GhostLimit.spelled() else { return Vec::new() };
+        spelled
+            .split(',')
+            .filter_map(|one| {
+                let (prefix, max) = one.rsplit_once('=')?;
+                Some(Limit { prefix: prefix.to_string(), max: max.trim().parse().ok()?, sum: AtomicU64::new(0) })
+            })
+            .collect()
+    })
+}
+
+fn note_limit(tag: &str, n: u64) {
+    for l in limits() {
+        if tag.starts_with(&l.prefix) && l.sum.fetch_add(n, Ordering::Relaxed) + n > l.max {
+            eprintln!("ghost limit: the counters under `{}` passed {}", l.prefix, l.max);
+            // 3: neither a clean run (0), nor diagnostics (1), nor an error (2).
+            exit_flushed(3, "ghost-limit");
+        }
+    }
+}
+
+/// What `body` returns, and how often it bumped `tag`. Turns the counters on,
+/// so nothing in the test may have asked for them before: nextest gives each
+/// test a process of its own.
+#[cfg(test)]
+pub fn counted<T>(tag: &str, body: impl FnOnce() -> T) -> (T, u64) {
+    Instrument::GhostStats.turn_on();
+    assert!(enabled(), "the counters were read before they were turned on");
+    let read = || merged().counters.get(tag).copied().unwrap_or(0);
+    let before = read();
+    let out = body();
+    (out, read() - before)
 }
 
 /// Process-start reference for the re-emit clock. An `Instant` cannot live in
@@ -280,6 +331,32 @@ pub fn count_by(tag: &str, n: u64) {
     scope_count(tag, n);
     with_shard(|s| bump(&mut s.counters, tag, n));
     maybe_reemit_attribution();
+    note_limit(tag, n);
+    if tag == "work.steps" || tag.starts_with("rows.") {
+        if let Some(part) = WORK_FOR.with(|w| w.get()) {
+            count_by(&format!("{part}.work"), n);
+        }
+    }
+}
+
+thread_local! {
+    static WORK_FOR: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Until drop, the steps and rows this thread is charged are counted under
+/// `<part>.work` too, so a part's growth can be held to its source's
+/// (`stress/shapes/growth.tsv`). A part inside another counts for itself.
+#[must_use]
+pub struct WorkFor(Option<&'static str>);
+
+pub fn work_for(part: &'static str) -> WorkFor {
+    WorkFor(WORK_FOR.with(|w| w.replace(Some(part))))
+}
+
+impl Drop for WorkFor {
+    fn drop(&mut self) {
+        WORK_FOR.with(|w| w.set(self.0));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -429,10 +506,8 @@ thread_local! {
 }
 
 /// Move this thread's staged file-lane rows into the global map. Called by
-/// `timings::set_current_file` on every transition (including ->None, which
-/// both per-file sites already do), and defensively on a mid-drop file
-/// mismatch — so a site that forgets to clear loses nothing, its rows flush
-/// on the NEXT file. A thread that dies mid-file loses that one file's
+/// `timings::current_file_scope` as it opens and closes, and defensively on a
+/// mid-drop file mismatch. A thread that dies mid-file loses that one file's
 /// partial rows, which is the right trade for a lock-free hot path.
 pub fn flush_file_stage() {
     FILE_STAGE.with(|st| {
@@ -648,46 +723,10 @@ pub fn count_distinct(tag: &str, key: &str) {
     }
 }
 
-thread_local! {
-    /// Set while a region wants its downstream cache traffic attributed to it.
-    /// A hit rate is only actionable per CALLER: a 99% global rate hides a
-    /// caller that misses a third of the time, and that caller is the one to fix.
-    static ATTRIB: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Attribute downstream `count_attributed` events to `tag` for this scope.
-pub struct Attribute(Option<&'static str>);
-
-impl Attribute {
-    pub fn start(tag: &'static str) -> Self {
-        Attribute(ATTRIB.with(|a| a.replace(Some(tag))))
-    }
-}
-
-impl Drop for Attribute {
-    fn drop(&mut self) {
-        ATTRIB.with(|a| a.set(self.0));
-    }
-}
-
-/// Bump `<caller>.<event>` when inside an `Attribute` scope, else `<event>`.
-pub fn count_attributed(event: &str) {
-    if !enabled() {
-        return;
-    }
-    match ATTRIB.with(|a| a.get()) {
-        Some(t) => count(&format!("{t}.{event}")),
-        None => count(&format!("unattributed.{event}")),
-    }
-}
-
 fn trace_every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("PERL_LSP_GHOST_TRACE")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(0)
+        Instrument::GhostTrace.number().unwrap_or(0)
     })
 }
 
@@ -875,7 +914,10 @@ fn registry() -> &'static Mutex<Vec<Weak<GhostStats>>> {
 pub fn write_json() -> bool {
     use std::fmt::Write as _;
     let mut out = String::from("{\n");
-    let totals = merged();
+    let mut totals = merged();
+    if let Some(kb) = super::watchdog::peak_rss_kb() {
+        totals.counters.insert("memory.peak_kb".to_string(), kb);
+    }
 
     let c = &totals.counters;
     let _ = write!(out, "  \"counters\": {{");
@@ -982,18 +1024,14 @@ pub fn write_json() -> bool {
     let _ = write!(out, "{}}}\n}}\n", if cby.is_empty() { "" } else { "\n  " });
     drop(fc);
 
-    super::json_sink::write_if_requested_any(
-        "PERL_LSP_GHOST_JSON",
-        "PERL_LSP_GHOST_JSON_DIR",
-        "ghost",
-        &out,
-    )
+    super::json_sink::write_if_requested(super::json_sink::Sink::Ghost, &out)
 }
 
 /// Emit every live cache's report now. Wired to LSP shutdown (explicitly,
 /// before the hard exit) and to CLI end-of-run (via `EmitOnDrop` in `main`).
-/// No-op when the gate is off.
+/// The slow files print whatever the gate; the rest is a no-op when it is off.
 pub fn emit_all(moment: &str) {
+    super::slow_files::report();
     // The machine-readable sinks hang off the ONE exit hook every caller
     // already uses, so a new exit point inherits them instead of forgetting
     // them. They sit BEFORE the gate deliberately: `PERL_LSP_GHOST_STATS`
@@ -1001,6 +1039,7 @@ pub fn emit_all(moment: &str) {
     // request. Both no-op when their variable is unset.
     write_json();
     super::timings::write_json();
+    super::query_budget::flush_trace();
     if !enabled() {
         return;
     }
@@ -1303,6 +1342,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn work_is_counted_for_the_innermost_part() {
+        let work = || {
+            let _outer = work_for("outer");
+            count_by("rows.refs", 3);
+            {
+                let _inner = work_for("inner");
+                count_by("work.steps", 40);
+            }
+            count_by("work.steps", 5);
+            count_by("work.bytes", 1000);
+        };
+        let ((_, inner), outer) = counted("outer.work", || counted("inner.work", work));
+        assert_eq!((outer, inner), (8, 40));
+    }
+
     /// End-to-end through the env gate: MUST run in isolation
     /// (`cargo test ghost_emit_writes_file`) — any earlier sink() call in the
     /// same process wins the OnceLock and this test's set_var is ignored.
@@ -1396,47 +1451,17 @@ thread_local! {
     /// miss count have different denominators: most fetches are absorbed by
     /// the sweep memo and never pay a rehydrate. Only the miss site can say
     /// which misses the loop owns.
-    static ANCESTOR_WALK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ANCESTOR_WALK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `f` marked as the ancestor walk's candidate fetch.
 pub fn in_ancestor_walk<R>(f: impl FnOnce() -> R) -> R {
-    ANCESTOR_WALK.with(|c| c.set(c.get() + 1));
-    let out = f();
-    ANCESTOR_WALK.with(|c| c.set(c.get() - 1));
-    out
+    let _walking = super::hold::hold(&ANCESTOR_WALK, true);
+    f()
 }
 
 pub fn inside_ancestor_walk() -> bool {
-    ANCESTOR_WALK.with(|c| c.get()) > 0
-}
-
-thread_local! {
-    /// Paths the ancestor walk's candidate loop fetched for the CURRENT
-    /// (class, method) resolution. Lives here for the same layering reason as
-    /// `ANCESTOR_WALK`: the loop is Model, the second enumeration is Index.
-    ///
-    /// It exists to test one claim empirically — that the typeglob fallback
-    /// re-fetches the very files the loop just rejected. Two totals being
-    /// exactly equal is suggestive; per-path overlap is decisive.
-    static MROC_PATHS: std::cell::RefCell<Vec<std::path::PathBuf>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub fn mroc_begin() {
-    if enabled() {
-        MROC_PATHS.with(|c| c.borrow_mut().clear());
-    }
-}
-
-pub fn mroc_note(path: &std::path::Path) {
-    if enabled() {
-        MROC_PATHS.with(|c| c.borrow_mut().push(path.to_path_buf()));
-    }
-}
-
-pub fn mroc_saw(path: &std::path::Path) -> bool {
-    enabled() && MROC_PATHS.with(|c| c.borrow().iter().any(|p| p == path))
+    ANCESTOR_WALK.get()
 }
 
 #[cfg(test)]
@@ -1451,7 +1476,7 @@ mod excl_time_tests {
     #[test]
     fn exclusive_subtracts_children_and_never_exceeds_inclusive() {
         let file = format!("excl-test-{:?}", std::thread::current().id());
-        super::super::timings::set_current_file(Some(std::path::Path::new(&file)));
+        let named = super::super::timings::current_file_scope(super::super::slow_files::Work::Reading, Some(std::path::Path::new(&file)));
         {
             let _parent = ScopedNs::start_ungated("excl_test.parent");
             std::thread::sleep(std::time::Duration::from_millis(15));
@@ -1460,7 +1485,7 @@ mod excl_time_tests {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         }
-        super::super::timings::set_current_file(None);
+        drop(named);
 
         let m = file_ns().lock().unwrap_or_else(|e| e.into_inner());
         let (p_incl, p_excl, p_n) =

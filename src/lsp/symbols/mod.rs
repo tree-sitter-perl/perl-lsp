@@ -8,12 +8,12 @@ use tree_sitter::{Point, Tree};
 use crate::lsp::cursor_context;
 use crate::lsp::cursor_slot::Slot;
 use crate::model::file_analysis::{
-    CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
-    GuardVerdict, HandlerOwner, InferredType, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
+    CandidateDetail, CompletionCandidate, CrossFileLookup, FileAnalysis, FoldKind,
+    GuardVerdict, InferredType, LintSeverity, MethodRow, OutlineSymbol, ParamInfo, ReceiverPolicy, RefKind, Span,
     SymKind as FaSymKind, SymbolDetail,
 };
 use crate::index::module_index::{ModuleIndex, SubInfo};
-use crate::index::resolve::ImportResolution;
+use crate::model::file_analysis::ImportResolution;
 #[cfg(test)]
 use crate::index::resolve::resolve_imported_function;
 
@@ -135,6 +135,15 @@ mod signature;
 pub use signature::*;
 mod tokens;
 pub use tokens::*;
+mod finding;
+pub use finding::Finding;
+use finding::{check_of, finding_name, reported};
+mod checks;
+pub use checks::report_check_timings;
+#[cfg(test)]
+pub use checks::{found_by, found_by_plugins};
+mod ignore_actions;
+pub use ignore_actions::{ignore_actions, OpenText};
 mod diagnostics;
 pub use diagnostics::*;
 pub use diagnostics::DiagnosticOptions;

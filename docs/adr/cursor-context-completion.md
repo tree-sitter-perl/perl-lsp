@@ -75,15 +75,34 @@ sentinel, reading each node's children before the cursor right to left and
 descending only into subtrees that hold an error) and reparses once with
 `__CURSOR__ <closer>`. The retry is kept only when that open and the spliced
 closer are children of one non-ERROR node and the closer is not MISSING;
-anything else keeps the plain parse. No terminator vocabulary, no arm-specific
-accept, and at most two parses per request at any depth: the outer brackets
-belong to the code after the cursor. Which tokens pair is the document's
-`#recover-pair!` declaration (`pack-vocabulary.md`). Counters:
+anything else keeps the plain parse. No arm-specific accept: the outer brackets
+belong to the code after the cursor. Which tokens pair is the document's `#recover-pair!` declaration
+(`pack-vocabulary.md`).
+
+**A statement with no end.** PHP reads `$this->|` above `$x = 1;` as
+`$this->$x`, and above `foo();` as `$this->foo()`, so the sentinel is thrown
+into an ERROR and no member is being named. When the sentinel sits right in
+an ERROR and no bracket is open, the one retry splices the token the document
+declares with `#recover-end!`, and is kept when the sentinel is no longer in
+an ERROR. C++ and Python declare none: their grammars keep the sentinel as
+the member in this shape. A closed bracket whose list still sits right in an
+ERROR (`$x = new Cart(1, |` above another statement) gets the end token too,
+the one case of a third parse. Counters:
 `cursor.recovery.retry`, `cursor.recovery.rejected`. Known hole: cpp
 `g(a, |` with no `;` before the `}` retries into a tree whose call is right
 but whose enclosing `void f() {…}` reads as a declaration with an initializer
 list. No cpp arm reads that tree today; pack signature help must, with it as
 its first test.
+
+**The call around the cursor.** Signature help reads it off the same finished
+buffer (`cursor_sentinel::call_at`, on `CursorDocument::call_around`): the
+innermost `@arity.args` past its callee token, how many arguments before the
+cursor's are passed by place, and the cursor's own `@arity.label`. Where the
+sentinel broke the arguments (`f(1|)`) or may not be spliced (`f("a|")`), the
+written buffer states the call instead. The callee resolves as it does for
+named-argument completion, held answer included (`on_callee`). A pack serves
+the verb when its document mints `@arity.label` (PHP, Python): a language that
+passes arguments by name and does not say so would light the wrong one.
 
 Two properties make it cheap and exact:
 
@@ -170,7 +189,7 @@ analysis that named the callee, since the callee's symbol lives there, and
 That finished analysis is a whole-file analysis (230 ms on laravel's
 152 KB `Builder.php`), and before the index lands it is the only thing that
 can name an unclosed call's callee. So an open document holds the callee it
-resolved there, as it holds its stable outline (`HeldCallee`, on
+resolved there, as it holds its stable outline (`DocCursor`, on
 `Document`, counter `cursor.held_callee.hit`): the answer is reused while
 the text up to the callee's end and the text from the cursor on are
 unchanged, which is exactly typing the call's arguments. Only the callee
@@ -181,6 +200,22 @@ one. The index landing adds files and takes no declaration away, so a held
 answer stays right until the call head or the text after the cursor changes,
 though not always the richest the index could now give.
 
+### The analysis an edit left behind
+
+A pack language swaps an edit's text and tree in at once and rebuilds the
+analysis after the typing settles (150 ms, `spawn_debounced_rebuild`).
+Editors ask for members on the trigger character itself, so the document's
+analysis is regularly the one from before the receiver was typed: nothing at
+its span, and the list would fall to loose names, which a client keeps. So
+`DocCursor::analysis_behind` rides the document's snapshot (`Document` sets
+it by comparing the text the analysis was built from), and a site the
+analysis cannot have read, for either reason, asks the finished buffer
+(`SentinelParse::unread`): receivers and callees alike. That costs one
+whole-file analysis, held like the callee above while the receiver and the
+text after the cursor stay as they are; an untypable receiver is held too,
+until the rebuild lands. The members then come from the document's analysis,
+which knows every class but the one being changed right now.
+
 ### Receiver → members: tree-free, reusing the bag
 
 The backend owns the tree work (it has the parser + cached tree); once it
@@ -188,7 +223,7 @@ has the receiver span it hands off to the language-agnostic half:
 
 ```
 sentinel receiver span
-  → expr_type_at_span(span)            // the bag, via the @expr.read.var witness
+  → expr_type_whole(span)            // the bag, via the @expr.read.var witness
   → InferredType::class_name()
   → complete_members_for_class(class)  // ancestor-walk methods + data fields
 ```
@@ -199,6 +234,28 @@ sentinel receiver span
 symbols, and no `new` is synthesized — member access lists real members.
 Members resolve to a class because the cpp pack's `@context.class` tags
 class-body symbols with the class name (`symbol_in_class` reads `package`).
+
+## Method rows
+
+Listing a class's methods is a walk of names; saying what each one returns is
+a solve per method, and on a large class that is all of the time the list
+takes. So the model never types a list: a method's candidate carries its
+`MethodRow` (the class asked, the method, the class declaring it) as
+`CandidateDetail::Method`, for Perl and the packs alike. The last step of
+every list, `finish_method_rows`, does one of two things with the rows it
+kept (`MethodTypes`):
+
+- `PerRow`: the row goes out as `Shop::Cart (from Shop::Base)` with the
+  `MethodRow` in `data`, and `completionItem/resolve` types that one row. For
+  a client whose `completionItem.resolveSupport` names `detail`.
+- `InList`: every row is typed in one pass. For every other client, which
+  shows a row only as it was listed, and for the CLI.
+
+Both read `FileAnalysis::typed_rows`, so a row says the same either way. The
+order of a list never reads a type: `sortText` is the tier, the member's rank
+and its label. A row is typed from the document as it is when the client
+asks, which may be some edits past the list; a closed document leaves the
+row as it was listed.
 
 ## The protocol gate
 

@@ -16,6 +16,8 @@
 
 use std::fmt::Write as _;
 
+use super::settings::Instrument;
+
 /// Escape a string for a JSON scalar. Keys here are counter tags and file
 /// paths — both can carry anything a filesystem allows.
 pub fn esc(s: &str) -> String {
@@ -36,41 +38,73 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// Write `body` to the path in `var`, if that variable is set.
+/// The machine-readable sinks. Each names its file setting, its directory
+/// setting and its file prefix.
+#[derive(Clone, Copy)]
+pub enum Sink {
+    Ghost,
+    Timings,
+    Heap,
+}
+
+impl Sink {
+    fn file(self) -> Instrument {
+        match self {
+            Sink::Ghost => Instrument::GhostJson,
+            Sink::Timings => Instrument::TimingsJson,
+            Sink::Heap => Instrument::HeapJson,
+        }
+    }
+
+    fn dir(self) -> Instrument {
+        match self {
+            Sink::Ghost => Instrument::GhostJsonDir,
+            Sink::Timings => Instrument::TimingsJsonDir,
+            Sink::Heap => Instrument::HeapJsonDir,
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Sink::Ghost => "ghost",
+            Sink::Timings => "timings",
+            Sink::Heap => "heap",
+        }
+    }
+
+    /// Whether either variable is set, so a caller can skip building a body
+    /// nobody will read.
+    pub fn requested(self) -> bool {
+        self.file().on() || self.dir().on()
+    }
+}
+
+/// Write `body` to the sink's file variable, if set; otherwise, for
+/// MULTI-PROCESS harnesses, to `<dir>/<prefix>-<pid>-<nanos>.json` under its
+/// directory variable. A single-path sink under N processes is
+/// last-write-wins — gold runs one `--batch` per workspace root and e2e runs
+/// one server per suite, so every process needs its own file. The file
+/// variable wins when both are set, preserving the single-process contract
+/// measure.sh already relies on.
 ///
 /// Returns whether it wrote. A failure is reported to stderr and swallowed:
 /// an instrument that aborts the run it is measuring is worse than a missing
 /// file, and the harness treats an absent sink as a failed run anyway.
-pub fn write_if_requested(var: &str, body: &str) -> bool {
-    let Some(path) = std::env::var_os(var) else {
-        return false;
-    };
-    match std::fs::write(&path, body) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!(
-                "[{}] could not write {}: {e}",
-                var,
-                std::path::Path::new(&path).display()
-            );
-            false
-        }
+pub fn write_if_requested(sink: Sink, body: &str) -> bool {
+    if let Some(path) = sink.file().path() {
+        return match std::fs::write(&path, body) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!(
+                    "[{}] could not write {}: {e}",
+                    sink.file().name(),
+                    path.display()
+                );
+                false
+            }
+        };
     }
-}
-
-/// Like [`write_if_requested`], but for MULTI-PROCESS harnesses: when
-/// `dir_var` names a directory, write to `<dir>/<prefix>-<pid>-<nanos>.json`
-/// instead of one fixed path. A single-path sink under N processes is
-/// last-write-wins — gold runs one `--batch` per workspace root and e2e runs
-/// one server per suite, so every process needs its own file.
-///
-/// The file var wins when both are set, preserving the single-process
-/// contract measure.sh already relies on.
-pub fn write_if_requested_any(file_var: &str, dir_var: &str, prefix: &str, body: &str) -> bool {
-    if write_if_requested(file_var, body) {
-        return true;
-    }
-    let Some(dir) = std::env::var_os(dir_var) else {
+    let Some(dir) = sink.dir().path() else {
         return false;
     };
     // ONE file per process, stable across flushes: the server flushes at LSP
@@ -87,11 +121,11 @@ pub fn write_if_requested_any(file_var: &str, dir_var: &str, prefix: &str, body:
             .unwrap_or(0)
     });
     let path = std::path::Path::new(&dir)
-        .join(format!("{prefix}-{}-{stamp}.json", std::process::id()));
+        .join(format!("{}-{}-{stamp}.json", sink.prefix(), std::process::id()));
     match std::fs::write(&path, body) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("[{dir_var}] could not write {}: {e}", path.display());
+            eprintln!("[{}] could not write {}: {e}", sink.dir().name(), path.display());
             false
         }
     }

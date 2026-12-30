@@ -20,7 +20,7 @@ use super::*;
 //   * BYTE-ACCOUNTED LRU cap. Retention is bounded by `cap_bytes`; the LRU tail
 //     is evicted on insert, never the just-inserted key (a single oversized
 //     entry over the whole cap still resolves the query it was loaded for — the
-//     `PackBagCache` rule). A cap of 0 means never retain (compute-and-drop).
+//     `PackBagCache` rule).
 //
 // The two are coupled: a cap makes eviction real, which makes recompute storms
 // possible on an evicted shared cone — single-flight collapses each storm to one
@@ -239,7 +239,7 @@ where
         guard.armed = false;
         let out = match outcome {
             Some(Fill::Store(v, bytes)) => {
-                if !cancelled && self.cap_bytes > 0 {
+                if !cancelled {
                     if let Some(old) = st.entries.remove(&key) {
                         st.total_bytes -= old.bytes;
                     }
@@ -317,14 +317,9 @@ where
 
 /// Per-cache byte cap. Each of the four gather caches gets its own default
 /// (justified at its constructor); `PERL_LSP_GATHER_CACHE_MB` overrides ALL of
-/// them to one value (0 ⇒ never retain — the most aggressive footprint, for
-/// A/B'ing the cap's cost). Mirrors the `maxCacheMb` / `PERL_LSP_*` precedents.
+/// them to one value.
 pub(super) fn gather_cap_bytes(default_mb: usize) -> usize {
-    let mb = std::env::var("PERL_LSP_GATHER_CACHE_MB")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(default_mb);
-    mb.saturating_mul(1024 * 1024)
+    crate::util::settings::Cap::GatherCache.bytes_or_stock(default_mb)
 }
 
 fn macro_heap_bytes(m: &Macro) -> usize {
@@ -478,13 +473,14 @@ thread_local! {
     static GATHER_CACHED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// When set on the current thread, `included_macros*` return whatever's cached
-/// (in-mem or on-disk) but SKIP the cold gather — yielding an empty external
-/// set (degraded) instead of blocking. `did_open` sets this so the first
-/// analyze of a macro-heavy file is instant; a background task then runs the
-/// real gather and re-analyzes (the async-refresh path).
-pub fn set_gather_cached_only(v: bool) {
-    GATHER_CACHED_ONLY.with(|c| c.set(v));
+/// Run `f` on this thread with `included_macros*` returning whatever's cached
+/// (in-mem or on-disk) but SKIPPING the cold gather — yielding an empty
+/// external set (degraded) instead of blocking. `did_open` builds this way so
+/// the first analyze of a macro-heavy file is instant; a background task then
+/// runs the real gather and re-analyzes (the async-refresh path).
+pub fn gathering_cached_only<R>(f: impl FnOnce() -> R) -> R {
+    let _cached_only = crate::util::hold::hold(&GATHER_CACHED_ONLY, true);
+    f()
 }
 pub(super) fn gather_cached_only() -> bool {
     GATHER_CACHED_ONLY.with(|c| c.get())

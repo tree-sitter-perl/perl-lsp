@@ -1,7 +1,8 @@
 //! C/C++'s pack.
 
 use crate::build::query_extract::*;
-use crate::model::file_analysis::{ClassCall, InferredType, MemberSpaces, NameSpellings};
+use crate::model::file_analysis::{ClassCall, MemberSpaces, NameSpellings};
+use crate::model::witnesses::StatedType;
 
 /// C++'s scope-resolution separator, as the pack declares it.
 const CPP_SEP: &str = "::";
@@ -29,9 +30,12 @@ pub fn cpp_pack() -> LangPack {
         // A translation unit is reached by `#include`, never by a module
         // path; its classes are what a name finds.
         file_identity: FileIdentity::Classes,
+        iteration_source: include_str!("../../../queries/cpp/iteration"),
+        comments_source: include_str!("../../../queries/cpp/comments.scm"),
         // `bool` promotes to `int`.
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("std::nullptr_t"),
+        carrier_display: crate::model::conventions::engine_carriers,
         // Template spellings get ONE canonical whitespace form so a
         // specialization's identity (`formatter<int, char>`) matches
         // however the source wrapped it. Identity for every non-template
@@ -51,12 +55,11 @@ pub fn cpp_pack() -> LangPack {
         // `char *s` is bounded by `Numeric` and a string written to it reads
         // as a number (docs/adr/declared-bounds.md).
         annot_type: |text| {
-            use InferredType::*;
             match text.trim() {
                 "int" | "long" | "short" | "unsigned" | "size_t" | "int32_t" | "int64_t"
-                | "uint32_t" | "uint64_t" | "double" | "float" | "char" => Some(Numeric),
-                "bool" => Some(Bool),
-                "std::string" | "string" | "std::string_view" => Some(String),
+                | "uint32_t" | "uint64_t" | "double" | "float" | "char" => Some(StatedType::number()),
+                "bool" => Some(StatedType::boolean()),
+                "std::string" | "string" | "std::string_view" => Some(StatedType::string()),
                 "auto" | "void" => None,
                 t => {
                     // Elaborated type specifier `struct op` / `union u` /
@@ -73,10 +76,8 @@ pub fn cpp_pack() -> LangPack {
                     // peels into the Instance flavor: dispatch keys the
                     // BASE so members resolve through the plain-class
                     // machinery; the args ride along for substitution.
-                    if let Some(p) =
-                        crate::model::file_analysis::ParametricType::instance_from_spelling(tag)
-                    {
-                        return Some(Parametric(p));
+                    if let Some(instance) = StatedType::template_spelling(tag) {
+                        return Some(instance);
                     }
                     let typeish = !tag.is_empty()
                         && !tag.contains(' ')
@@ -84,7 +85,7 @@ pub fn cpp_pack() -> LangPack {
                     // Strip the namespace qualifier — classes/members are
                     // keyed by the unqualified name (@context.class), so
                     // `geo::Circle` must type as `Circle` to resolve.
-                    typeish.then(|| ClassName(tag.rsplit(CPP_SEP).next().unwrap_or(tag).to_string()))
+                    typeish.then(|| StatedType::class(tag.rsplit(CPP_SEP).next().unwrap_or(tag)))
                 }
             }
         },
@@ -100,7 +101,7 @@ pub fn cpp_pack() -> LangPack {
         // An engaged `std::optional<T>` holds a T. A stand-in: the optional is a
         // class whose `->`/`*` reach the T and `.` its own members.
         // TODO(cpp-wrapper-deref): /mnt/project-files/design/php-rollout/cpp-wrapper-deref-brief.md
-        narrow_guard: |declared| optional_inner(declared).map(InferredType::ClassName),
+        narrow_guard: |declared| optional_inner(declared).map(StatedType::class),
         entrypoint_symbols: &["main"],
         brace_scoped_members: true,
         trigger_chars: &[".", ">", ":"],

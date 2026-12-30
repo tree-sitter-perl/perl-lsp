@@ -1,6 +1,8 @@
 //! data-printer plugin intelligence, witness-bag chain typing, chain completion,
 //! and cross-file helper/goto resolution.
 
+use crate::model::file_analysis::ObjectOf;
+use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::ReceiverPolicy;
 use super::*;
 
@@ -18,7 +20,7 @@ fn skip_without_mojo() {
 /// arbitrary source. `fake_cached` always synthesizes a `package
 /// Fake;` source — useless when the caller needs the cached
 /// module to expose subs under a specific name like `Data::Printer`.
-fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
+pub(super) fn cached_under(name: &str, source: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
     let analysis = parse_analysis(source);
     std::sync::Arc::new(crate::index::module_index::CachedModule::new(
         crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{}.pm", name.replace("::", "/")))),
@@ -178,12 +180,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Index the project's test_files/ as the workspace.
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
-    let _indexed = crate::index::module_resolver::index_workspace_with_index(
-        &root.join("test_files"),
-        &idx,
-        None,
-        None,
-    );
+    
 
     // Use the ACTUAL Mojolicious library from @INC — the same
     // code nvim analyzes.
@@ -242,26 +239,17 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // Diagnostics — what does the analysis actually see?
     let r_ty_bag = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_ty_legacy = analysis.inferred_type("$r", pt(r_col)).cloned();
-    let cb_for_r: Vec<_> = analysis
-        .call_bindings
-        .iter()
-        .filter(|b| b.holder == crate::model::file_analysis::CallHolder::Variable("$r".into()))
-        .collect();
     // Is `app` even known as a symbol/import?
     let app_known = analysis.symbols().iter().any(|s| s.name == "app");
     // Is Mojolicious in the module index?
-    let mojo_cached = idx.get_cached("Mojolicious").is_some();
-    let routes_cached = idx.get_cached("Mojolicious::Routes").is_some();
-    let route_cached = idx.get_cached("Mojolicious::Routes::Route").is_some();
+    let mojo_cached = idx.get_cached("Mojolicious", Acquire::Land).is_some();
+    let routes_cached = idx.get_cached("Mojolicious::Routes", Acquire::Land).is_some();
+    let route_cached = idx.get_cached("Mojolicious::Routes::Route", Acquire::Land).is_some();
     eprintln!(
-        "DIAG: $r bag={:?}  legacy={:?}  calls={:?}  app_sym={}  \
+        "DIAG: $r bag={:?}  legacy={:?}  app_sym={}  \
              mojo_cached={}  routes_cached={}  route_cached={}",
         r_ty_bag,
         r_ty_legacy,
-        cb_for_r
-            .iter()
-            .map(|b| analysis.refs()[b.call.0 as usize].target_name.clone())
-            .collect::<Vec<_>>(),
         app_known,
         mojo_cached,
         routes_cached,
@@ -272,7 +260,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     // uses to type an invocant, with the asker's index: `app`'s
     // `Mojolicious` answers `->routes` only through the index.
     let r_ty = r_ty_bag;
-    let r_class = r_ty.as_ref().and_then(|t| t.class_name());
+    let r_class = r_ty.as_ref().and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string));
     assert!(
         r_class.is_some(),
         "$r should be typed (any class) at {}:{}; got {:?}",
@@ -287,7 +275,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     assert_eq!(get_ref.target_name, "get");
     if matches!(get_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
         let _ = (&tree, demo_source.as_bytes(), &idx, get_col);
-        let klass = analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string);
+        let klass = analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string);
         assert!(
             klass.is_some(),
             "`->get`'s invocant (= $r) should resolve to SOME class; got {:?}",
@@ -317,7 +305,7 @@ fn test_demo_file_chain_to_resolves_on_line_71() {
     );
     if matches!(to_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
         let _ = (&tree, demo_source.as_bytes(), &idx, to_col);
-        let klass = analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string);
+        let klass = analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string);
         eprintln!(
             "DIAG: ->to invocant class (real Mojo): {:?} \
                  (None expected until deep chain through \
@@ -579,12 +567,7 @@ fn test_demo_chain_empirical_truth_table() {
 
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
-    let _ = crate::index::module_resolver::index_workspace_with_index(
-        &root.join("test_files"),
-        &idx,
-        None,
-        None,
-    );
+    
 
     let inc = crate::build::inc::read_map(None);
     let install = |name: &str| -> bool {
@@ -632,13 +615,13 @@ fn test_demo_chain_empirical_truth_table() {
     let r_ty = analysis.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(pt(r_col)), Some(&idx));
     let r_class = r_ty
         .as_ref()
-        .and_then(|t| t.class_name())
-        .map(|s| s.to_string());
+        .and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string));
+
 
     // --- Link 2: ->get's invocant class (= $r's class) ---
     let get_ref = analysis.ref_at(pt(get_col)).expect("ref at ->get");
     let get_invocant_class = if matches!(get_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
-        analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string)
+        analysis.receiver_classes(get_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string)
     } else {
         None
     };
@@ -671,7 +654,7 @@ fn test_demo_chain_empirical_truth_table() {
     // --- Link 4: ->to's invocant class (= ->get's return class) ---
     let to_ref = analysis.ref_at(pt(to_col)).expect("ref at ->to");
     let to_invocant_class = if matches!(to_ref.kind, crate::model::file_analysis::RefKind::MethodCall { .. }) {
-        analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).single().map(str::to_string)
+        analysis.receiver_classes(to_ref, Some(&idx), ReceiverPolicy::Navigate).hoped().map(str::to_string)
     } else {
         None
     };
@@ -679,7 +662,7 @@ fn test_demo_chain_empirical_truth_table() {
     // Also directly inspect the cached Route module's stored
     // return types + self-method tails for each method on the
     // chain's path.
-    let route_cached = idx.get_cached("Mojolicious::Routes::Route").unwrap();
+    let route_cached = idx.get_cached("Mojolicious::Routes::Route", Acquire::Land).unwrap();
     let inspect = |name: &str| -> Option<InferredType> {
         for sym in route_cached.analysis.symbols() {
             if sym.name != name {
@@ -737,7 +720,7 @@ fn test_demo_chain_empirical_truth_table() {
              _generate_route → _route's plugin override"
     );
     assert_eq!(
-        get_return_ty.as_ref().and_then(|t| t.class_name()),
+        get_return_ty.as_ref().and_then(|t| analysis.dispatch_classes_of(t, Some(&idx)).hoped().map(str::to_string)).as_deref(),
         Some("Mojolicious::Routes::Route"),
         "->get returns the Route class so ->to can chain off it"
     );
@@ -810,7 +793,7 @@ my $r = MyApp::Route->new;
 $r->get('/users')->
 "#;
     let analysis = parse_analysis(src);
-    let tree = crate::index::document::Document::new(src.to_string())
+    let tree = crate::index::document::Document::new(src.to_string(), None)
         .unwrap()
         .tree;
     let idx = ModuleIndex::new_for_test();
@@ -861,14 +844,14 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the provider really did synthesize a `widget` Method bridged to
-    // the app surface (otherwise the test would pass vacuously once the bug is
+    // the app's rail (otherwise the test would pass vacuously once the bug is
     // "fixed" by an unrelated path).
     assert!(
         provider.plugin.namespaces.iter().any(|ns| ns
             .bridges
             .iter()
-            .any(|b| matches!(b, crate::model::file_analysis::Bridge::Class(c) if c == crate::model::file_analysis::APP_SURFACE_CLASS))),
-        "provider must bridge a namespace to the app surface",
+            .any(|b| *b == crate::model::file_analysis::Home::Rail("mojo-app".into()))),
+        "provider must bridge a namespace to the app's rail",
     );
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -914,7 +897,7 @@ sub action ($c) {\n\
 /// a literal `qw` list and registers `$app->helper("get_$name" => sub)`
 /// per element; `$c->get_order` in another file must goto-def to that
 /// registration call site. Mirrors `cross_file_plugin_helper_goto_def_resolves`
-/// (static widget), proving the dynamic names ride the identical app-surface
+/// (static widget), proving the dynamic names ride the same rail
 /// bridge — no parallel lookup path.
 #[test]
 fn cross_file_dynamic_helper_goto_def_resolves() {
@@ -928,7 +911,7 @@ sub register ($self, $app, $conf) {\n\
 1;\n";
     let provider = parse_analysis(provider_src);
     // Sanity: the dynamic loop really minted the concrete `get_order` helper,
-    // bridged to the app surface (so the test can't pass vacuously).
+    // bridged to the app's rail (so the test can't pass vacuously).
     assert!(
         provider.symbols().iter().any(|s| s.name == "get_order"
             && matches!(&s.namespace, crate::model::file_analysis::Namespace::Framework { id } if id == "mojo-helpers")),
@@ -1116,7 +1099,7 @@ fn fq_variable_read_unknown_package_is_honest_miss() {
 /// consumer arm, which shared the same lossy `get_cached(class).sub_info`
 /// bug (looking the bridged helper up in the class's own module). Hover
 /// needs the symbol's signature, not just a location, so this guards the
-/// unified `def_module` path end-to-end.
+/// unified declaration path end-to-end.
 #[test]
 fn cross_file_plugin_helper_hover_resolves() {
     let provider_src = "package My::Plugin;\n\
@@ -1154,12 +1137,12 @@ sub action ($c) {\n\
         .hover_info(point, consumer_src, Some(&idx))
         .expect("cross-file hover should resolve the bridged helper");
     assert!(hover.contains("widget"), "hover should mention the helper, got: {hover}");
-    // The helper now lives on the fictional app surface; the controller
+    // The helper now lives on the app's rail; the controller
     // subclass reaches it through the synthetic-parent edge. Hover shows
     // where the symbol is bridged from.
     assert!(
-        hover.contains(crate::model::file_analysis::APP_SURFACE_CLASS),
-        "hover should show the app surface as the bridging class, got: {hover}",
+        hover.contains("mojo-app rail"),
+        "hover should show the app's rail as the bridging class, got: {hover}",
     );
 }
 
@@ -1589,7 +1572,7 @@ package Zoo::Bird; sub new { bless {}, shift }\n\
         std::path::PathBuf::from("/tmp/perl_lsp_qualified_call_Zoo.pm"),
         std::sync::Arc::new(parse_analysis(provider_src)),
     );
-    let consumer_src = "use Zoo;\nmy $q = Zoo::adopt('cat');\nmy $n = Zoo::count();\n";
+    let consumer_src = "use Zoo;\nmy $q = Zoo::adopt('cat');\nmy $r = Zoo::adopt('crow');\nmy $n = Zoo::count();\n";
     let consumer = parse_analysis(consumer_src);
     let hover_at = |needle: &str| {
         let byte = consumer_src.find(needle).expect("declaration present") + 1;
@@ -1601,7 +1584,9 @@ package Zoo::Bird; sub new { bless {}, shift }\n\
         consumer.hover_info(point, consumer_src, Some(&idx)).unwrap_or_default()
     };
     let q = hover_at("$q");
-    assert!(q.contains("*type: Zoo::Bird|Zoo::Cat*"), "{q}");
+    assert!(q.contains("*type: Zoo::Cat*"), "{q}");
+    let r = hover_at("$r");
+    assert!(r.contains("*type: Zoo::Bird*"), "{r}");
     let n = hover_at("$n");
     assert!(n.contains("*type: Numeric*"), "{n}");
 }
@@ -1699,7 +1684,7 @@ sub register {\n\
     let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 5, column: 9 });
     let raw = parse_analysis(src);
     assert_eq!(raw.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);
-    assert_eq!(raw.inferred_type_via_bag_ctx("$app", at, None), None);
+    assert_eq!(raw.inferred_type_via_bag_ctx("$app", at, None), Some(InferredType::Unknown));
     let mut enriched = parse_analysis(src);
     enriched.enrich_imported_types_with_keys(Some(&idx));
     assert_eq!(enriched.inferred_type_via_bag_ctx("$h", at, Some(&idx)), routes);
@@ -1725,7 +1710,7 @@ fn a_bridged_helper_returns_through_its_files_imports() {
     let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 3, column: 0 });
     assert_eq!(
         analysis.inferred_type_via_bag_ctx("$w", at, Some(&idx)),
-        Some(InferredType::ClassName("Widget".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Widget"))),
     );
 }
 
@@ -1780,3 +1765,54 @@ fn held_lite_handler_completes_controller_members() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"current_user"), "the helper is a controller member; got {labels:?}");
 }
+
+// ---- keys of a level a literal holds under a key ----
+
+/// The key labels completion offers with the cursor at the end of the last
+/// line of `src`.
+fn key_labels_at_end(src: &str) -> Vec<String> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&ts_parser_perl::LANGUAGE.into()).unwrap();
+    let tree = parser.parse(src, None).unwrap();
+    let analysis = crate::build::builder::build(&tree, src.as_bytes());
+    let idx = ModuleIndex::new_for_test();
+    let last = src.trim_end_matches('\n').lines().count() - 1;
+    let col = src.trim_end_matches('\n').lines().last().unwrap().len();
+    let pos = Position { line: last as u32, character: col as u32 };
+    let mut labels: Vec<String> = completion_items_for_test(&analysis, &tree, src, pos, &idx, None)
+        .into_iter()
+        .filter(|i| i.kind == Some(tower_lsp::lsp_types::CompletionItemKind::PROPERTY) || i.detail.as_deref().is_some_and(|d| d.contains('{')))
+        .map(|i| i.label)
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+#[test]
+fn completion_offers_the_keys_of_the_level_a_literal_holds() {
+    // A hash variable's literal, one and two levels down.
+    let order = "my %order = ( options => { wrap => 1, card => { text => 1 } }, total => 3 );\n";
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{")), ["options", "total"]);
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{options}}{{")), ["card", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{order}$order{{options}}{{card}}{{")), ["text"]);
+    // A hashref, with and without the arrow between subscripts.
+    let h = "my $h = { options => { wrap => 1, tag => 2 }, size => 3 };\n";
+    assert_eq!(key_labels_at_end(&format!("{h}$h->{{options}}{{")), ["tag", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{h}$h->{{options}}->{{")), ["tag", "wrap"]);
+    // A variable holding an element's value reads that level.
+    assert_eq!(key_labels_at_end("my $cfg = { db => { host => 1 } };\nmy $db = $cfg->{db};\n$db->{"), ["host"]);
+    // A literal stored under a key by an element write, and a key written
+    // one level down.
+    assert_eq!(key_labels_at_end("my $x = {};\n$x->{opts} = { a => 1 };\n$x->{opts}{b} = 2;\n$x->{opts}{"), ["a", "b"]);
+    // A level no literal states offers nothing, never the outer keys.
+    assert_eq!(key_labels_at_end("my %h = ( a => 1 );\nmy $v = $h{a}{"), Vec::<String>::new());
+}
+
+#[test]
+fn completion_reads_a_level_through_an_alias() {
+    let src = "my %order = ( options => { wrap => 1 } );\nmy $gift = $order{options};\n$gift->{note} = 'x';\n";
+    assert_eq!(key_labels_at_end(&format!("{src}$gift->{{")), ["note", "wrap"]);
+    assert_eq!(key_labels_at_end(&format!("{src}$order{{options}}{{")), ["note", "wrap"]);
+}
+

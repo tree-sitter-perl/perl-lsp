@@ -95,9 +95,9 @@ t.test("hover: $db shows HashRef from return type", function()
     "$db  = $cfg->get_db_config()", 0, "HashRef")
 end)
 
-t.test("hover: $tags shows ArrayRef from return type", function()
-  hover_has("hover: $tags shows ArrayRef from return type",
-    "$tags = $cfg->get_tags()", 0, "ArrayRef")
+t.test("hover: $tags shows the qw tuple from return type", function()
+  hover_has("hover: $tags shows the qw tuple from return type",
+    "$tags = $cfg->get_tags()", 0, "Sequence&lt;'perl', 'lsp', 'tree-sitter'>")
 end)
 
 t.test("hover: $handler shows CodeRef from return type", function()
@@ -123,7 +123,7 @@ t.test("completion detail: $cfg->get_db_config shows → its keyed shape", funct
   local items = lsp.completion_items(buf, line, col + 6)
   local found = false
   for _, item in ipairs(items) do
-    if item.label == "get_db_config" and item.detail and item.detail:find("{ host: String, port: Numeric }", 1, true) then
+    if item.label == "get_db_config" and item.detail and item.detail:find("{ host: 'localhost', port: Numeric }", 1, true) then
       found = true; break
     end
   end
@@ -145,8 +145,8 @@ t.test("hint: sub get_db_config shows → its keyed shape", function()
   hint_has("hint: sub get_db_config shows → its keyed shape", "^sub get_db_config", "{ host, port }")
 end)
 
-t.test("hint: sub get_tags shows → ArrayRef", function()
-  hint_has("hint: sub get_tags shows → ArrayRef", "^sub get_tags", "ArrayRef")
+t.test("hint: sub get_tags shows the qw tuple", function()
+  hint_has("hint: sub get_tags shows the qw tuple", "^sub get_tags", "Sequence<'perl', 'lsp', 'tree-sitter'>")
 end)
 
 t.test("hint: sub get_handler shows → CodeRef", function()
@@ -168,9 +168,9 @@ end)
 
 -- ── 10. Re-assignment changes type ─────────────────────────────────
 
-t.test("hover: $x after reassignment to [] shows ArrayRef", function()
-  hover_has("hover: $x after reassignment to [] shows ArrayRef",
-    '$x->[0] = "hello";', 0, "ArrayRef")
+t.test("hover: $x after reassignment to [] shows the empty list", function()
+  hover_has("hover: $x after reassignment to [] shows the empty list",
+    '$x->[0] = "hello";', 0, "Sequence&lt;>")
 end)
 
 -- ── 13. Builtin return types ───────────────────────────────────────

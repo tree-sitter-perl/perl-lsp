@@ -36,7 +36,7 @@ fn test_refs_to_finds_sub_across_workspace_files() {
             kind: TargetKind::Sub {
                 package: Some("A".to_string()),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -85,7 +85,7 @@ fn test_refs_to_exporter_extensible_cross_file() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "foo".to_string(),
             kind: TargetKind::Sub { package: Some("Ext".to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -126,7 +126,7 @@ fn test_refs_to_exporter_declare_cross_file() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "foo".to_string(),
             kind: TargetKind::Sub { package: Some("Decl".to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -167,7 +167,7 @@ fn test_refs_to_importer_consumer_cross_file() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "foo".to_string(),
             kind: TargetKind::Sub { package: Some("Src::Mod".to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -201,7 +201,7 @@ fn test_refs_to_export_not_registered_without_use() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "phantom".to_string(),
             kind: TargetKind::Sub { package: Some("Plain".to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -242,7 +242,7 @@ $app->routes->post('/users')->to(controller => 'Users', action => 'create');
             kind: TargetKind::Method {
                 class: "Mojolicious::Controller::_Helper::users".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -271,7 +271,7 @@ $app->routes->post('/users')->to(controller => 'Users', action => 'create');
             kind: TargetKind::Method {
                 class: "Users".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -327,7 +327,7 @@ $b->run;
             kind: TargetKind::Method {
                 class: "Foo".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -364,7 +364,7 @@ $b->run;
             kind: TargetKind::Method {
                 class: "Bar".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -428,7 +428,7 @@ sub run {
             kind: TargetKind::Method {
                 class: "Widget".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -491,7 +491,7 @@ sub run {
             kind: TargetKind::Method {
                 class: "Widget".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -616,7 +616,7 @@ Bler->new->hi;
             kind: TargetKind::Method {
                 class: "Sner".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -663,7 +663,7 @@ Bler->new->hi;
             kind: TargetKind::Method {
                 class: "Bler".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -809,7 +809,7 @@ $b->run;
             names: crate::model::conventions::PERL_SPELLINGS,
             name,
             kind: TargetKind::Method { class },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         other => panic!(
             "rename_kind_at($f->run) should be Method{{class=Foo}}, got {:?}",
@@ -967,7 +967,7 @@ hi();
             kind: TargetKind::Sub {
                 package: package.clone(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         Some(RenameKind::Method { name, class, .. }) => TargetRef {
             names: crate::model::conventions::PERL_SPELLINGS,
@@ -975,7 +975,7 @@ hi();
             kind: TargetKind::Method {
                 class: class.clone(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         other => panic!("unexpected rename_kind_at = {:?}", other),
     };
@@ -1275,7 +1275,7 @@ $u->create(name => 'alice');
             names: crate::model::conventions::PERL_SPELLINGS,
             name,
             kind: TargetKind::Method { class },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         other => panic!("expected Method, got {:?}", other),
     };
@@ -1348,7 +1348,7 @@ fn test_refs_to_empty_when_no_hits() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "nonexistent".to_string(),
             kind: TargetKind::Sub { package: None },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1385,7 +1385,7 @@ fn test_refs_to_finds_hash_key_def_and_access_same_file() {
                 package: Some("Lib".to_string()),
                 name: "get_config".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1422,7 +1422,7 @@ fn test_refs_to_finds_cross_file_hash_key_def() {
                 package: Some("Lib".to_string()),
                 name: "get_config".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1465,7 +1465,7 @@ fn test_refs_to_package_qualified_sub_owner_isolates_name_collisions() {
                 package: Some("Alpha".to_string()),
                 name: "get_config".to_string(),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1512,7 +1512,7 @@ fn test_refs_to_qualified_call_resolves_to_def() {
             kind: TargetKind::Sub {
                 package: Some("A".to_string()),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1553,7 +1553,7 @@ fn test_refs_to_qualified_call_isolates_package() {
             kind: TargetKind::Sub {
                 package: Some("A".to_string()),
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -1581,7 +1581,7 @@ fn test_refs_to_role_mask_excludes_workspace() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "foo".to_string(),
             kind: TargetKind::Sub { package: None },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::OPEN,
     );
@@ -1656,14 +1656,15 @@ $b->touch();
     // so the test fails for the right reason.
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
-    let b_type = consumer_fa.inferred_type_via_bag(
+    let b_type = consumer_fa.inferred_type_via_bag_ctx(
         "$b",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         b_type.as_ref().and_then(|t| t.class_name()),
         Some("B"),
-        "precondition: enrichment must type $$b as B; got {:?}",
+        "precondition: the index must type $$b as B; got {:?}",
         b_type,
     );
 
@@ -1679,7 +1680,7 @@ $b->touch();
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "touch".to_string(),
         kind: TargetKind::Method { class: "B".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::WORKSPACE);
     let consumer_hit = refs.iter().any(|r| {
@@ -1797,15 +1798,16 @@ $x->ping();
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // Sanity: enrichment typed $x as C.
-    let x_type = consumer_fa.inferred_type_via_bag(
+    // Sanity: $x types as C through the index.
+    let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
         Some("C"),
-        "precondition: enrichment must type $$x as C; got {:?}",
+        "precondition: the index must type $$x as C; got {:?}",
         x_type,
     );
 
@@ -1825,7 +1827,7 @@ $x->ping();
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "ping".to_string(),
             kind: TargetKind::Method { class: "C".to_string() },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::WORKSPACE,
     );
@@ -1902,7 +1904,7 @@ sub touch  { 1 }
     let target = TargetRef {
         name: "touch".to_string(),
         kind: TargetKind::Method { class: "B".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
 
     // Warm-up — JIT'd registry caches, lazy index allocs.
@@ -1928,7 +1930,7 @@ sub touch  { 1 }
 /// invocants whose type comes from enrichment, but does NOT handle
 /// CHAIN invocants (`$x->makeFoo()->ping()`) when the inner
 /// `$x->makeFoo()` ref's invocant_class cache stayed None at build
-/// time — the hybrid's bag fallback hits `invocant_classes_in_scope`
+/// time — the hybrid's bag fallback hits `receiver_value`
 /// which doesn't know how to walk a chain at read time. Option 2's
 /// helper recurses on the inner receiver via `call_ref_by_start`,
 /// re-resolving fresh, so cross-file enrichment composes through
@@ -1972,15 +1974,16 @@ $x->makeFoo()->ping();
     let mut consumer_fa = parse(consumer_src);
     consumer_fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // Sanity: $x types as P via enrichment.
-    let x_type = consumer_fa.inferred_type_via_bag(
+    // Sanity: $x types as P through the index.
+    let x_type = consumer_fa.inferred_type_via_bag_ctx(
         "$x",
-        tree_sitter::Point { row: 4, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 4, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         x_type.as_ref().and_then(|t| t.class_name()),
         Some("P"),
-        "precondition: enrichment must type $$x as P; got {:?}",
+        "precondition: the index must type $$x as P; got {:?}",
         x_type,
     );
 
@@ -1999,7 +2002,7 @@ $x->makeFoo()->ping();
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "ping".to_string(),
             kind: TargetKind::Method { class: "P".to_string() },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::WORKSPACE,
     );
@@ -2118,7 +2121,7 @@ sub fire ($minion) {\n  $minion->enqueue('send_email' => ['a@b']);\n}\n1;\n",
                 name: "send_email".to_string(),
                 qualifier: None,
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -2336,7 +2339,7 @@ sub fire {\n  my $self = shift;\n  my $minion = My::Minion->new;\n  $minion->enq
                 name: "send_email".to_string(),
                 qualifier: None,
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -2388,7 +2391,7 @@ fn refs_to_fans_runtime_exported_sub_to_consumer() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: "sweeten".to_string(),
             kind: TargetKind::Sub { package: Some("Sugar::Sub".to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -2410,7 +2413,7 @@ fn refs_to_fans_runtime_exported_sub_to_consumer() {
 /// can't see, so the consumer's `make_account()` call is left
 /// `resolved_package: None`. Both rename directions must still link source
 /// and consumer: `refs_to` defers the call's package resolution to the
-/// index at query time (`deferred_call_package`), the same lazy seam method
+/// index at query time (`call_package`), the same lazy seam method
 /// dispatch + deferred hash-key owners use. (The explicit-`qw/.../` case
 /// already pins at build time — this is the implicit-export gap.)
 #[test]
@@ -2439,7 +2442,7 @@ fn refs_to_links_implicit_export_to_bare_use_consumer() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "make_account".to_string(),
         kind: TargetKind::Sub { package: Some("Bank".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE);
     let hit = |p: &PathBuf| refs.iter().any(|r| matches!(&r.key, FileKey::Path(x) if *x == crate::util::canonical_path::CanonicalPath::resolve(p)));
@@ -2488,7 +2491,7 @@ fn bareword_resolves_through_the_index() {
             names: crate::model::conventions::PERL_SPELLINGS,
             name: name.to_string(),
             kind: TargetKind::Sub { package: Some(package.to_string()) },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         };
         let consumer = crate::util::canonical_path::CanonicalPath::resolve(&consumer);
         let mut rows: Vec<usize> = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE)
@@ -2524,7 +2527,7 @@ fn bareword_calling_nothing_is_no_reference_of_a_call() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "STRAY".to_string(),
         kind: TargetKind::Sub { package: None },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let rows: Vec<usize> = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE).iter().map(|r| r.span.start.row).collect();
     assert_eq!(rows, vec![0], "only the call");
@@ -2568,7 +2571,7 @@ fn refs_to_links_return_hash_key_cross_file() {
             package: Some("Cfg".to_string()),
             name: "get_config".to_string(),
         },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert!(target.supports_cross_file_rename(), "HashKeyOfSub must rename cross-file now");
 
@@ -2628,7 +2631,7 @@ fn references_cross_file_sub_fans_out_and_stays_package_scoped() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "info_to_task".to_string(),
         kind: TargetKind::Sub { package: Some("TaskInfo".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE);
     let hit = |p: &PathBuf| refs.iter().any(|r| matches!(&r.key, FileKey::Path(x) if *x == crate::util::canonical_path::CanonicalPath::resolve(p)));
@@ -2683,7 +2686,7 @@ fn references_cross_file_method_matches_inheriting_invocant() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "success".to_string(),
         kind: TargetKind::Method { class: "Role::REST".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let refs = refs_to(&store, Some(&idx), &target, RoleMask::EDITABLE);
     let hit = |p: &PathBuf| refs.iter().any(|r| matches!(&r.key, FileKey::Path(x) if *x == crate::util::canonical_path::CanonicalPath::resolve(p)));
@@ -2719,7 +2722,7 @@ fn references_mask_scopes_to_editable_for_project_symbols() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "thing".to_string(),
         kind: TargetKind::Sub { package: Some("Proj".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert_eq!(
         references_mask_for(&store, Some(&idx), &in_ws).bits(),
@@ -2733,7 +2736,7 @@ fn references_mask_scopes_to_editable_for_project_symbols() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "nowhere".to_string(),
         kind: TargetKind::Sub { package: Some("CPAN::Thing".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert_eq!(
         references_mask_for(&store, Some(&idx), &dep_only).bits(),
@@ -2780,7 +2783,7 @@ fn refs_to_an_input_key_joins_the_read_and_the_calls_across_files() {
                 name: "new".to_string(),
                 slot: crate::model::file_analysis::InputSlot::Named,
             },
-            method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -2874,4 +2877,87 @@ sub fire ($minion) {\n  $minion->enqueue(mail => [timeout => 1]);\n}\n1;\n",
         refs.iter().any(|r| file_key_eq(&r.key, &key(&path_call)) && r.span.start == at(3, 28)),
         "the task's key finds the enqueue that passes it, got {refs:?}",
     );
+}
+
+/// The heatmap asks at every declaration. Those of one name share one
+/// reading of its uses, and each still gets only its own.
+#[test]
+fn declarations_of_one_name_share_one_reading_of_its_uses() {
+    let store = OpenDocs::new();
+    let lib = PathBuf::from("/tmp/shared_walk_lib.pm");
+    let user = PathBuf::from("/tmp/shared_walk_user.pl");
+    let fa_lib = parse(
+        "package Base; sub new { bless {}, shift }\nsub run { 1 }\n\
+package Quiet; our @ISA = ('Base');\n\
+package Loud; our @ISA = ('Base');\nsub run { 2 }\n\
+package Other; sub new { bless {}, shift }\nsub run { 3 }\n1;\n",
+    );
+    let fa_user = parse("Base->new->run;\nQuiet->new->run;\nLoud->new->run;\nOther->new->run;\nOther::run();\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test(lib.clone(), fa_lib.clone());
+    idx.insert_workspace_for_test(user.clone(), fa_user);
+    let shared = SharedWalks::new(&store, Some(&idx));
+    let user = crate::util::canonical_path::CanonicalPath::resolve(&user);
+    let uses_of = |row, scope| {
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&lib));
+        let image = resolve(&store, &fa_lib, key, tree_sitter::Point { row, column: 4 }, Some(&idx), scope).reference_image(&shared);
+        let rows: Vec<usize> = image.locs.iter().filter(|l| l.access != AccessKind::Declaration).map(|l| l.span.start.row).collect();
+        assert_eq!(image.uses_in(&user), rows.len(), "every use is in the user file");
+        rows
+    };
+    assert_eq!(uses_of(1, OverrideScope::Dispatch), [0, 1], "Base's own, and through Quiet, which inherits it");
+    assert_eq!(uses_of(4, OverrideScope::Dispatch), [2], "Loud's override");
+    assert_eq!(uses_of(6, OverrideScope::Dispatch), [3, 4], "an unrelated class's method, and it called as a sub");
+    assert_eq!(uses_of(1, OverrideScope::Hierarchy), [0, 1, 2], "the whole family");
+    assert_eq!(shared.names_read(), 1, "`run` is read once for all four asks");
+}
+
+/// An accessor is its method and its constructor key: asked from the
+/// declaration, both kinds of use count, each once.
+#[test]
+fn a_shared_walk_joins_the_spellings_of_an_accessor() {
+    let store = OpenDocs::new();
+    let lib = PathBuf::from("/tmp/shared_walk_accessor.pm");
+    let user = PathBuf::from("/tmp/shared_walk_accessor_user.pl");
+    let fa_lib = parse("package Point;\nuse Moo;\nhas x => (is => 'ro');\nhas y => (is => 'ro');\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test(lib.clone(), fa_lib.clone());
+    idx.insert_workspace_for_test(user.clone(), parse("my $p = Point->new(x => 1, y => 2);\n$p->x;\n$p->x;\n$p->y;\n"));
+    let shared = SharedWalks::new(&store, Some(&idx));
+    let user = crate::util::canonical_path::CanonicalPath::resolve(&user);
+    let uses_of = |row| {
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&lib));
+        let at = tree_sitter::Point { row, column: 4 };
+        resolve(&store, &fa_lib, key, at, Some(&idx), OverrideScope::default()).reference_image(&shared).uses_in(&user)
+    };
+    assert_eq!(uses_of(2), 3, "the key and two calls of `x`");
+    assert_eq!(uses_of(3), 2, "the key and one call of `y`");
+}
+
+/// `$self->escape` runs the sub its class imported, so it is a use of that
+/// sub: asked from the call or from the declaration, the answer is the same.
+#[test]
+fn references_of_an_imported_sub_include_its_method_calls() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let util = "package Util;\nour @EXPORT_OK = qw(escape);\nsub escape { 1 }\n1;\n";
+    let class = "package K;\nuse Util qw(escape);\nsub new { bless {}, shift }\nsub go { my $self = shift; $self->escape }\n1;\n";
+    // Its own `escape`, never Util's.
+    let other = "package Other;\nsub new { bless {}, shift }\nsub escape { 1 }\nsub go { my $self = shift; $self->escape }\n1;\n";
+    for (path, src) in [("/tmp/im_util.pm", util), ("/tmp/im_k.pm", class), ("/tmp/im_other.pm", other)] {
+        idx.insert_workspace_for_test(PathBuf::from(path), parse(src));
+    }
+    for (src, row, column) in [(util, 2, 5), (class, 3, 35)] {
+        let resolved = resolve_symbol(&parse(src), tree_sitter::Point { row, column }, Some(&idx));
+        let Some(ResolvedTarget::Target(target)) = resolved else { panic!("got {resolved:?}") };
+        let mut found: Vec<(String, usize)> = refs_to(&OpenDocs::new(), Some(&idx), &target, RoleMask::EDITABLE)
+            .iter()
+            .map(|r| {
+                let FileKey::Path(p) = &r.key else { panic!("got {r:?}") };
+                (p.file_name().unwrap().to_string_lossy().into_owned(), r.span.start.row)
+            })
+            .collect();
+        found.sort();
+        let want = [("im_k.pm", 1), ("im_k.pm", 3), ("im_util.pm", 1), ("im_util.pm", 2)];
+        assert_eq!(found, want.map(|(f, r)| (f.to_string(), r)), "asked at {row}:{column}");
+    }
 }

@@ -33,7 +33,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
-use tree_sitter::{Query, QueryCursor, StreamingIterator, Tree};
+use crate::build::query_run::{each_match, From};
+use tree_sitter::{Query, Tree};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Macro {
@@ -105,10 +106,6 @@ enum Region {
 }
 
 impl SpliceMap {
-    #[cfg(test)]
-    pub(crate) fn edits_for_test(&self) -> &[(usize, usize, usize)] {
-        &self.edits
-    }
 
     /// The raw `(orig_start, orig_end, new_len)` edit list, ordered. The
     /// erased-use re-mint walks the BETWEEN-edit segments with it to find

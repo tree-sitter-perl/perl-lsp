@@ -65,20 +65,32 @@ fn a_call_dispatches_on_its_own_arity() {
 }
 
 #[test]
-fn a_spread_argument_leaves_the_arity_unknown() {
-    // `@v` may be empty or not: the call is neither the zero-arg getter nor a
-    // pinned arity, so it reads the union's catch-all (the fluent writer).
-    let spread = returns("my $k = Kid->new; my @v; return $k->name(@v);");
-    assert_eq!(class(spread).as_deref(), Some("Kid"));
+fn a_spread_argument_reaches_the_getter_and_the_writer() {
+    // `@ARGV` may be empty or not: the zero-arg getter, or the fluent writer.
+    let spread = returns("my $k = Kid->new; return $k->name(@ARGV);");
+    assert_eq!(spread.as_ref().map(format_type_shape).as_deref(), Some("Kid|…"));
     assert_eq!(class(returns("my $k = Kid->new; return $k->name;")), None);
+    // A list measured empty where the call reads it passes nothing.
+    assert_eq!(class(returns("my $k = Kid->new; my @v; return $k->name(@v);")), None);
 }
 
+/// A parent constructor nothing here declares returns what it returns: the
+/// receiver's class, or anything.
 #[test]
-fn a_constructor_whose_parent_is_unseen_still_builds_its_receiver() {
-    let src = "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n";
-    let fa = build_fa(src);
-    let t = fa.sub_return_type_at_arity("new", None);
-    assert_eq!(class(t).as_deref(), Some("Orphan"));
+fn a_constructor_whose_parent_is_unseen_builds_its_receiver_or_anything() {
+    for src in [
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  return $self;\n}\n1;\n",
+        "package Orphan;\nsub new {\n  my ($class, %p) = @_;\n  my $self = $class->SUPER::new(%p);\n  return $self;\n}\n1;\n",
+        // A use as a hash says what the object is made of, never which
+        // class blessed it: past it the rest is a hash ref that may be
+        // blessed (`Orphan|HashRef`), which still dispatches open.
+        "package Orphan;\nour @ISA = ('Unseen::Base');\nsub new {\n  my $self = shift->SUPER::new;\n  $self->{k} = 1;\n  return $self;\n}\n1;\n",
+    ] {
+        let fa = build_fa(src);
+        let t = fa.sub_return_type_at_arity("new", None).expect("typed");
+        assert!(t.dispatches_open(), "{t:?}");
+        assert!(t.receiver_arms().iter().any(|a| a.class_name() == Some("Orphan")), "{t:?}");
+    }
 }
 
 #[test]
@@ -117,14 +129,15 @@ fn free_calls(src: &str) -> Vec<(String, bool, Vec<bool>)> {
         .witnesses
         .all()
         .iter()
-        .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Function { name, local, .. }, args, .. } => Some((
-                w.span.start,
-                name.clone(),
-                local.is_some(),
-                args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect(),
-            )),
-            _ => None,
+        .filter_map(|w| {
+            let WitnessPayload::Invoke { callee, args, .. } = &w.payload else { return None };
+            let (name, local) = match callee {
+                Callee::Function { name, local, .. } => (name, local.is_some()),
+                Callee::Bare { name, .. } => (name, false),
+                _ => return None,
+            };
+            let spreads = args.iter().flatten().map(|a| matches!(a, CallArg::Spread(_))).collect();
+            Some((w.span.start, name.clone(), local, spreads))
         })
         .collect();
     out.sort_by_key(|c| (c.0.row, c.0.column));
@@ -142,12 +155,36 @@ fn a_free_call_is_an_invoke_on_its_arguments() {
 }
 
 #[test]
+fn a_call_nothing_reads_states_what_it_passes() {
+    use crate::model::witnesses::{CallArg, WitnessAttachment, WitnessPayload};
+    let src = "sub save { }\nsub save_all { save([1]) for @_; push @_, save([2]); return }\nmy $o = Base->new;\n$o->keep([3]);\nif (@ARGV) { save([4]) }\n1;\n";
+    let fa = build_fa(src);
+    let mut passed: Vec<_> = fa
+        .witnesses
+        .all()
+        .iter()
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Invoke { args: Some(args), .. } => Some(args.clone()),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|a| match a {
+            CallArg::One(WitnessAttachment::Expr(at)) => Some((at.start.row, at.start.column, fa.expr_type_whole(at, None).is_some_and(|t| t.is_array_shaped()))),
+            _ => None,
+        })
+        .collect();
+    passed.sort();
+    passed.dedup();
+    assert_eq!(passed, vec![(1, 20, true), (1, 47, true), (3, 9, true), (4, 18, true)]);
+}
+
+#[test]
 fn a_callee_this_file_never_defines_is_looked_up_across_files() {
     let src = "my $x = imported(2);\nmy $y = Other::qualified(3);\nmy $z = join(',', 4);\n1;\n";
     assert_eq!(
         free_calls(src),
         vec![("imported".into(), false, vec![false])],
-        "a qualified call names its package and a builtin is no sub, so neither asks the exporters"
+        "a qualified call names its package and a builtin is no sub, so neither asks who the package has the name from"
     );
 }
 
@@ -156,7 +193,7 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
     use crate::model::witnesses::{Callee, WitnessPayload};
     // A named import binds the module's sub under the name it declares it
     // by; a bare `use` binds what the module exports, which only the index
-    // knows, so that call still asks the exporters.
+    // knows, so that call asks with the package it is written in.
     let src = "use Carp qw(confess);\nuse String::Formatter stringf => { -as => 'fmt' };\nuse List::Util;\nmy $a = confess('x');\nmy $b = fmt('%s', 1);\nmy $c = first(1);\n1;\n";
     let mut calls: Vec<String> = build_fa(src)
         .witnesses
@@ -164,13 +201,32 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
         .iter()
         .filter_map(|w| match &w.payload {
             WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
-            WitnessPayload::Invoke { callee: Callee::Function { name, local: None, .. }, .. } => Some(format!("?{name}")),
+            WitnessPayload::Invoke { callee: Callee::Bare { package, name }, .. } => Some(format!("{package}?{name}")),
             _ => None,
         })
         .collect();
     calls.sort();
     calls.dedup();
-    assert_eq!(calls, vec!["?first", "Carp::confess", "String::Formatter::stringf"]);
+    assert_eq!(calls, vec!["Carp::confess", "String::Formatter::stringf", "main?first"]);
+}
+
+/// A word before an arrow may be a sub of another file, which only the index
+/// says. A class this file declares, loads or inherits is not asked about.
+#[test]
+fn a_class_this_file_spells_is_not_asked_for_as_a_sub() {
+    use crate::model::witnesses::{Callee, WitnessPayload};
+    let src = "package A::Own;\nuse A::Loaded;\nuse parent -norequire, 'A::Up';\nsub f { A::Own->new; A::Loaded->new; A::Up->new; A::maybe->go }\n1;\n";
+    let mut asked: Vec<String> = build_fa(src)
+        .witnesses
+        .all()
+        .iter()
+        .filter_map(|w| match &w.payload {
+            WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
+            _ => None,
+        })
+        .collect();
+    asked.dedup();
+    assert_eq!(asked, ["A::maybe"]);
 }
 
 // ---- A parameter read answers the call's argument ----
@@ -232,19 +288,21 @@ fn a_parameter_with_no_call_site_answers_as_before() {
     let mut fa = build_fa(&format!("{PARAMS}1;\n"));
     let subs = ["ident", "copy_of", "second", "by_shift", "by_slot", "by_sig", "named", "shifted", "slot", "outer"];
     let vars = ["$o", "$obj", "$b", "$first", "$p", "$q", "$x"];
+    // `unknown` and no answer say the same: nothing types the value.
+    let said = |t: Option<InferredType>| t.filter(|t| !matches!(t, InferredType::Unknown));
     let probe = |fa: &FileAnalysis| {
-        let returns: Vec<_> = subs.iter().map(|s| fa.sub_return_type_at_arity(s, None)).collect();
+        let returns: Vec<_> = subs.iter().map(|s| said(fa.sub_return_type_at_arity(s, None))).collect();
         let reads: Vec<_> = vars
             .iter()
             .map(|v| {
                 let at = fa.symbols().iter().find(|s| s.name == *v).unwrap().selection_span.end;
-                fa.inferred_type_via_bag(v, at)
+                said(fa.inferred_type_via_bag(v, at))
             })
             .collect();
         (returns, reads)
     };
     let with = probe(&fa);
-    for tag in ["arg_window", "bless_class", "signature_param"] {
+    for tag in ["arg_window", "signature_param"] {
         assert!(fa.witnesses.remove_by_source_tag(tag) > 0, "{tag}");
     }
     assert_eq!(with, probe(&fa));
@@ -263,4 +321,138 @@ fn a_closure_call_binds_its_own_parameters_not_its_outer_subs() {
 fn a_call_passing_nothing_leaves_the_window_as_stated() {
     assert_eq!(param_returns("return ident();"), None);
     assert_eq!(param_returns("my @v; return second(@v);"), None);
+}
+
+/// A method is solved under its receiver's class as Self: a call from
+/// outside on an object of the class and the body's own call through its
+/// invocant ask one question, so the recursion closes at its first
+/// recurrence whichever end asked first.
+#[test]
+fn an_outside_call_and_a_self_call_are_one_question() {
+    use crate::model::file_analysis::format_type_shape;
+    use crate::model::witnesses::{fold_memo_entries, FoldMemoScope, WitnessAttachment};
+    // The parse of `t/self-rec.pl` in the receiver spike, with the tokens
+    // on the object: an argument is part of the key, and here both calls
+    // pass none.
+    let src = "\
+package Tree;
+sub new { bless { tokens => [] }, shift }
+sub parse {
+  my ($self) = @_;
+  my @left;
+  while (@{ $self->{tokens} }) {
+    my $t = shift @{ $self->{tokens} };
+    if ($t eq '(') { my @r = $self->parse; @left = [ $t => [ @left, @r ] ] }
+    else { push @left, [ -LIT => [$t] ] }
+  }
+  return @left;
+}
+package main;
+my $tree = Tree->new;
+my @ast = $tree->parse;
+1;
+";
+    let fa = build_fa(src);
+    let read = |var: &str, row: usize| {
+        fa.inferred_type_via_bag(var, Point::new(row, 0)).as_ref().map(format_type_shape)
+    };
+    let fresh = (read("@ast", 15), read("@left", 10));
+    let _scope = FoldMemoScope::enter();
+    let outside = read("@ast", 15);
+    let inside = read("@left", 10);
+    assert_eq!((outside, inside), fresh, "the shared question changed an answer");
+    let parse = WitnessAttachment::returns_of("Tree".to_string(), "parse".to_string());
+    assert_eq!(fold_memo_entries(&parse), 1, "the outside call and the self-call were asked apart");
+}
+
+/// The Self a method is solved under is the caller's own value again when
+/// the answer comes back: a fluent call returns the subclass the receiver
+/// holds, through a chain and an inherited method alike.
+#[test]
+fn a_fluent_answer_settles_to_the_callers_own_value() {
+    for body in [
+        "my $k = Kid->new; return $k->name('y');",
+        "my $k = Kid->new; return $k->name('y')->me;",
+        "my $k = Kid->new; my $n = $k->name('y'); return $n->me;",
+        "return Kid->new->me->name('y');",
+    ] {
+        let t = returns(body);
+        assert_eq!(class(t.clone()).as_deref(), Some("Kid"), "{body}");
+        assert!(!matches!(t, Some(InferredType::FirstParam { .. })), "{body}: the Self leaked out: {t:?}");
+    }
+}
+
+/// `@_` is an array: what a sub takes off it or writes to it is what every
+/// later read of it sees, `&second;` and `goto &second` among them. Each
+/// want is perl's.
+#[test]
+fn an_edit_of_the_argument_array_is_a_write_like_any_other() {
+    use crate::model::file_analysis::format_type_shape;
+    for (edit, passed, want) in [
+        ("unshift @_, 'p'; return &second", "P->new", "P"),
+        ("unshift @_, 'p'; goto &second", "P->new", "P"),
+        ("push @_, P->new; return &second", "1", "P"),
+        ("@_ = ('x', @_); return &second", "P->new", "P"),
+        ("$_[1] = P->new; return &second", "1", "P"),
+        ("$_[1] //= P->new; return &second", "1", "P"),
+        ("my $s = shift; unshift @_, 'p', $s; return &second", "P->new", "P"),
+        ("unshift @_, 'p'; return $_[1]", "P->new", "P"),
+        ("unshift @_, 'p'; my @x = @_; return $x[1]", "P->new", "P"),
+        ("unshift @_, 'p'; my ($p, $q) = @_; return $q", "P->new", "P"),
+        ("unshift @_, 'p'; shift; return shift", "P->new", "P"),
+        ("@_ = (P->new); return shift", "", "P"),
+        ("push @_, P->new; return pop", "1", "P"),
+        ("shift; return &second", "1, 2, P->new", "P"),
+        ("shift; return &second", "1, P->new", "Undef"),
+        // A shift that runs once a pass, or on one path, takes its slot there.
+        ("my $r = 'a'; while (@_) { my $k = shift; $r = $k } return $r", "1, P->new", "Hopefully<Numeric|P|'a'>"),
+        ("my $r; while (my $k = shift) { $r = $k } return $r", "1, P->new", "Maybe<Numeric|P>"),
+        ("shift if rand > 0.5; return shift", "1, P->new", "Numeric|P"),
+    ] {
+        let src = format!("package P; sub new {{ bless {{}}, shift }}\npackage main;\nsub second {{ return $_[1] }}\nsub f {{ {edit} }}\nsub top {{ return f({passed}) }}\n");
+        let fa = build_fa(&src);
+        let said = fa.sub_return_type_at_arity("top", None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(said, want, "{edit}");
+    }
+}
+
+/// A method's own object is the object it was called on, wherever it ends
+/// up: handed to another object's method and back, held in a hash another
+/// class's method fills, or read out of a slot a call that comes back round
+/// to itself, or a method of another object, fills. A plain call's object is
+/// the first argument it passes. Handed back to the method that passed it, it
+/// may still be of a child class.
+#[test]
+fn an_object_keeps_its_class_through_a_method_of_another() {
+    use crate::model::file_analysis::format_type_shape;
+    let classes = "package A;
+sub new { my $c = shift; return bless {}, $c }
+sub back { my ($s, $x) = @_; return $x }
+sub info { my ($s) = @_; my $h = {}; $h->{me} = $s; return $h }
+sub first { return $_[0] }
+sub own { my ($s) = @_; return $s }
+";
+    let link = "sub link { my ($s) = @_; my $b = B->new; $b->{up} = $s; return 1 }\n";
+    let lend = "sub lend { my ($s) = @_; my $b = B->new; $b->{to} = $s; return $b->{to} }\n";
+    let hook = "sub hook { return 1 }\n";
+    let cycle = "sub mk { my ($s) = @_; for my $i (1..3) { $s->{n} = $s->{t} } return $s }
+sub turn { my ($s) = @_; return $s->{k} }
+sub deep { my ($s) = @_; return $s->{t} = B->new->turn }
+sub fill { my $s = A->new; $s->{k} = $s->mk }
+";
+    for (more, method, on, asked, want) in [
+        ("", "my ($s) = @_; return B->new->back($s)", "C", "top", "C"),
+        ("", "my ($s) = @_; my $b = B->new; return $b->info->{me}", "C", "top", "B"),
+        ("", "my ($s) = @_; return $s->first", "C", "top", "C"),
+        (cycle, "my ($s) = @_; return $s->deep", "A", "top", "A|…"),
+        (link, "my ($s) = @_; return $s->{up}", "B", "top", "A|…"),
+        (lend, "my ($s) = @_; return $s->lend(B->new)", "C", "top", "A|…"),
+        ("", "return own(bless {}, 'X')", "A", "top", "X"),
+        (hook, "my ($s) = @_; return A->new->back($s)->hook", "A", "m", "Numeric|Sequence<>"),
+    ] {
+        let src = format!("{classes}{more}sub m {{ {method} }}\npackage B; use parent -norequire, 'A';\npackage C; use parent -norequire, 'A';\nsub hook {{ return [] }}\npackage main;\nsub top {{ return {on}->new->m }}\n");
+        let fa = build_fa(&src);
+        let said = fa.sub_return_type_at_arity(asked, None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(said, want, "{method}");
+    }
 }

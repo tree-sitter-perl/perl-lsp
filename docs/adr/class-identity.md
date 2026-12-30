@@ -43,7 +43,7 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    stands in for Y` (`widened_class_stand_ins`); references and rename
    stay exact, so a rename never rewrites a stranger.
 4. **The loud half**: the `resolved-by-widening` diagnostics lane
-   (`lsp::symbols::widening_diagnostics`, part of `pack_diagnostics`)
+   (`lsp::symbols::checks`, on for every language but Perl)
    fires on each class token whose identity nothing indexed declares and
    a same-leaf class answers for, and on each function or constant token
    the same way (`FileAnalysis::widened_references`):
@@ -227,7 +227,7 @@ method.
 The namespace sections are the namespace lane every language shares,
 `FileAnalysis::namespace_ranges` — Perl's packages are written to it by the
 same section-closing rule (`OpenSections`) and read by the same lookup
-(`namespace_range_at`). It is neither a witness nor a binding: it types and
+(`Nested::at`). It is neither a witness nor a binding: it types and
 resolves nothing, it is the region map a site's resolution reads, the way
 `control_regions` is. `namespace_at` reads it for every language; the
 enclosing class (`package_at`) reads it only where the language says a

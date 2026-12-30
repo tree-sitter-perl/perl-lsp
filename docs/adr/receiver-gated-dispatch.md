@@ -33,8 +33,8 @@ structural: the type carries the rule, the consumer can't re-decide it.
 `resolve_for` walks the single isa seam — the free `class_isa(class,
 target, local, module_index)` over local `PackageFacts::parents` ∪
 cross-file `parents_cached`. That is real ancestry only — a strict
-subset of what `parents_of` enumerates, which also appends the synthetic
-app-surface edge (see "Still deferred," below). No second ancestry walk
+subset of what `parents_of` enumerates, which also appends the
+rails (see "Still deferred," below). No second ancestry walk
 exists.
 
 The `gate` is one `ClassName` in Phase 1. Widening it to a small set later
@@ -54,7 +54,7 @@ isa-check runs at **query time**:
   (`FileAnalysis::dispatch_at`) both route through it, so a call site in a
   NON-open workspace/dependency file surfaces exactly like an open one.
 - The receiver class is the receiver expression's value, read with the
-  asker's index (`expr_type_at_span`; the call's MethodCall ref when the
+  asker's index (`expr_type_whole`; the call's MethodCall ref when the
   candidate names no receiver) — gate *input*, distinct from gated
   *content*. The build records the expression, never its class. Only the handler-link payload (name, owner) is protected.
 
@@ -113,8 +113,8 @@ per query through the reader's `BagContext::isa`, so a controller whose
 `Catalyst::Controller` ancestor is reachable only through a cross-file base
 types its `$c` for an index reader, an index-free reader gets no type, and
 every read of the param (its hover, a call on it, a chain through it) sees the
-same verdict in every copy, enriched or not. A `from_loader_config` param is
-the exception: its callers' shapes decide its type at enrichment, with the
+same verdict in every copy, enriched or not. A parameter a load
+verb's `config_to` names is the exception: its loads' shapes decide its type at enrichment, with the
 rule's static type as the fallback, because a bag holding both would let the
 class claim outvote the gathered shape.
 
@@ -124,8 +124,8 @@ these synthesize symbols feeding every symbol-table consumer, so there is no
 single query seam to gate — the answer is DEFERRAL, not gating. The build
 records the syntactically-matched-but-ungated `on_match` emission as a
 `file_analysis::GatedEmission` (file-analysis-native `GatedSymbol`/`GatedRef`
-+ the unfired `ClassIsa` prefixes), and two index-aware consumers re-fire it
-once `class_isa_prefix` resolves the ancestry: `enrich_imported_types_with_keys`
++ the unfired class tests), and two index-aware consumers re-fire it
+once `class_descends_from` resolves the ancestry: `enrich_imported_types_with_keys`
 (open docs + enriched overlay) and the index's view seam
 (`ModuleIndex::gated_view`, so every `*_present` view of a closed file carries
 it). Both ask `FileAnalysis::gate_verdicts`, which decides each emission's
@@ -144,7 +144,7 @@ package, the match is deferred with the receiver EXPRESSION
 the gate types that expression with the index in hand
 (`FileAnalysis::gate_verdicts` → `GateVerdict::Fires { receiver }`): the
 emission applies when the package or that class answers the plugin's
-`ClassIsa` prefixes, and the handlers it registers are owned by that class
+class triggers, and the handlers it registers are owned by that class
 (`GatedEmission::content`), so `Shop::App->notifier->on(...)` registers on
 whatever `notifier` returns. Typing reads the bag, so a file holding such an
 emission is decided on its whole copy (`ModuleIndex::gate_verdicts_of`; the
@@ -164,7 +164,7 @@ it with its index; an untyped receiver holds.
   above like a trigger gate (both must hold when both are present).
 - A `PluginLoadFact` carries `receiver`. Demand and Surface read every load
   as a candidate; the readers that act on one — the `$conf` shapes a
-  `from_loader_config` param joins and the entrypoint lint's "is it loaded"
+  `config_to` parameter joins and the entrypoint lint's "is it loaded"
   — read `FileAnalysis::settled_loads` through `ModuleIndex::settled_loads_of`,
   memoized per file like the receiver owners (`gated_views::Settled`). The
   index keeps only the set of files that load anything
@@ -172,6 +172,6 @@ it with its index; an untyped receiver holds.
 
 Still deferred:
 
-- the app-surface consumer set (already isa-shaped via `parents_of` +
-  `app_surface_consumers`; folding it onto `resolve_for` is a small
+- which classes reach a rail (already isa-shaped via `parents_of` +
+  `rails`; folding it onto `resolve_for` is a small
   consolidation, not a correctness gap).

@@ -9,6 +9,7 @@
 fn id() { "scalar-util" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name), so triggers are irrelevant.
 fn triggers() { [] }
@@ -20,14 +21,22 @@ fn ref_tag_functions() {
     ]
 }
 
-// Scalar::Util's one-argument functions are XS, declared `PROTOTYPE: $`: no
-// Perl source states it, so it is stated here. `blessed $x && $x->isa('Foo')`
-// is `blessed($x) && …`.
-fn prototypes() {
-    [
-        #{ "module": "Scalar::Util", prototype: "$", names: [
-            "blessed", "isdual", "isvstring", "isweak", "looks_like_number", "openhandle",
-            "readonly", "refaddr", "reftype", "tainted", "unweaken", "weaken",
-        ] },
-    ]
+// Scalar::Util's one-argument functions are written in C, so no Perl source
+// states their prototype. `blessed $x && $x->isa('Foo')` is `blessed($x) && …`.
+fn stubs() {
+    [`
+        package Scalar::Util;
+        sub blessed($);
+        sub isdual($);
+        sub isvstring($);
+        sub isweak($);
+        sub looks_like_number($);
+        sub openhandle($);
+        sub readonly($);
+        sub refaddr($);
+        sub reftype($);
+        sub tainted($);
+        sub unweaken($);
+        sub weaken($);
+    `]
 }

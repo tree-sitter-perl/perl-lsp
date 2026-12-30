@@ -13,23 +13,25 @@ use super::*;
 /// Everything `Surface::project` reads, borrowed from one `FileAnalysis`.
 /// Field reads go through the named borrows. The `analysis` handle exists
 /// ONLY for the derived queries whose conclusions land in projected values
-/// (`symbol_return_type_stated`, `is_linkage_visible`,
+/// (`is_linkage_visible`,
 /// `symbol_is_class_content`, `gated_candidates`, `bridge_classes`) — never for direct field access, which would
 /// bypass the classification gate.
 pub struct SurfaceFeed<'a> {
-    pub symbols: &'a [Symbol],
-    pub packages: &'a HashMap<String, PackageFacts>,
+    pub symbols: &'a SymbolTable,
+    pub packages: &'a PackageTable,
     pub imports: &'a ImportTable,
+    pub file_loads: &'a [FileLoad],
+    pub computed_subs: &'a [ComputedSub],
+    pub unread_exports: &'a UnreadExports,
     pub plugin_loads: &'a [PluginLoadFact],
+    pub prototypes: &'a [PrototypeRow],
     pub export: &'a [String],
     pub export_ok: &'a [String],
     pub export_tags: &'a HashMap<String, Vec<String>>,
     pub reexport_modules: &'a [String],
-    pub plugin_namespaces: &'a [PluginNamespace],
-    pub app_surface_consumers: &'a [String],
+    pub rails: &'a [Rail],
     pub macro_defs: &'a [MacroDef],
     pub include_directives: &'a [IncludeDirective],
-    pub dbic_source_name: &'a Option<String>,
     /// Derived-query handle — see the struct doc for its narrow license.
     pub analysis: &'a FileAnalysis,
 }
@@ -51,11 +53,23 @@ impl FileAnalysis {
             // so a new per-package fact is a compile error there.
             packages,
             imports,
+            prototypes:
+                PrototypeFacts {
+                    declared: prototypes,
+                    calls: _calls,         // which prototypes this file asks others for
+                    read_with: _read_with, // others' prototypes; what they change here shows in the facts read
+                },
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
-            dbic_source_name,
+            // A reader compares what it read of them, solved
+            // (`index/sub_needs.rs`), so an edit that changes no need it
+            // reads is not a change to it.
+            sub_needs: _sub_needs,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a
@@ -88,10 +102,11 @@ impl FileAnalysis {
                 },
             plugin:
                 PluginFacts {
-                    namespaces: plugin_namespaces,
+                    namespaces: _plugin_namespaces, // projected as the classes they bridge to (`bridge_classes`)
                     loads: plugin_loads,
-                    app_surface_consumers,
+                    rails,
                     diagnostics: _plugin_diagnostics, // own-file diagnostics presentation
+                    check_sites: _check_sites,        // own-file matches asked about when warnings are shown
                     gated_emissions: _gated_emissions, // projected as candidates through the derived-query handle (`gated_candidates`), the mint the rows read
                     receiver_owners: _receiver_owners, // own-file expression spans a reader's view settles; the handlers they own are candidates by name
                     meta_methods: _meta_methods,     // baked registry union — identical for every file under one plugin set, so it is a property of the PLUGIN FINGERPRINT (which already hard-clears the cache), never of this file's cross-file surface
@@ -112,12 +127,14 @@ impl FileAnalysis {
             refs: _refs,                         // the whole reference axis — use-sites, their indices, their baseline and eviction flag
             fold_ranges: _fold_ranges,
             unreadable: _unreadable, // where this file fails to parse; no other file reads it
+            ignores: _ignores, // which of this file's own findings it hides
             namespace_ranges: _namespace_ranges, // where this file's own code and spellings sit; its classes' identities already carry the namespace
-            call_bindings: _call_bindings,       // this file's call sites — the CONSUMER half of the edge; the provider names ride `imports`
+            name_guards: _name_guards,           // own-file, for the unknown-name hints
             guard_sites: _guard_sites,           // own-file narrowing diagnostics
             arrow_deref_sites: _arrow_deref_sites, // own-file deref diagnostics
             reassigned_vars: _reassigned_vars, // own-file shape trust gate
             flow_edges: _flow_edges,             // own-file value provenance
+            writes_unnamed_slots: _writes_unnamed_slots, // as `unrowed_attachment_names`: says of the evicted bag what no row does
             unrowed_attachment_names: _unrowed_attachment_names, // derived residency digest for the consult pre-filter; changes only when the bag/tables it derives from change, so it carries no Surface edge of its own
 
             // ---- Consumer-side / own-file enrichment inputs and local
@@ -126,6 +143,7 @@ impl FileAnalysis {
             provisional_dispatches: _provisional_dispatches, // this file's call-site candidates; foreign readers resolve them live
             loader_config_params: _loader_config_params, // callee markers joined by this file's OWN enrichment
             type_provenance: _type_provenance,   // read-only debugging aid (`--dump-package`)
+            containers: _containers, // as `column_keyed_verbs`
             column_keyed_verbs: _column_keyed_verbs, // baked from the plugin registry, not this file's source; the plugin fingerprint owns invalidation
             language: _language,                 // the origin's serving-language identity; `resolve()` reads it live per query, never baked into a consumer's cached state
             lib_roots: _lib_roots,               // `use lib` changes what THIS file sees of @INC, never what a consumer sees of this file
@@ -139,26 +157,28 @@ impl FileAnalysis {
             degraded: _degraded,
             use_map_pins: _use_map_pins, // sessional memo of a projection over the tables above
             base_witness_count: _base_witness_count,
-            stamped_at: _stamped_at, // sessional re-stamp bookkeeping; a consumer's view of this file does not change when we last stamped it
+            equations_stamp: _equations_stamp, // stamps stored rows; the deps' surface carries its own
             instance: _instance, // sessional copy identity, not content
 
             // ---- Derived indices, rebuilt from the tables above.
             export_lookup: _export_lookup,
         } = self;
         SurfaceFeed {
-            symbols: symbols.as_slice(),
+            symbols,
             packages,
             imports,
             plugin_loads,
+            prototypes,
             export,
             export_ok,
             export_tags,
+            file_loads,
+            computed_subs,
+            unread_exports,
             reexport_modules,
-            plugin_namespaces,
-            app_surface_consumers,
+            rails,
             macro_defs,
             include_directives,
-            dbic_source_name,
             analysis: self,
         }
     }

@@ -1,5 +1,6 @@
 //! Completion items: candidate conversion, in-scope + native paths, auto-import edits.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 pub(crate) fn fa_completion_kind(kind: &FaSymKind) -> CompletionItemKind {
@@ -18,12 +19,11 @@ pub(crate) fn fa_completion_kind(kind: &FaSymKind) -> CompletionItemKind {
     }
 }
 
-/// Rank scope-variable candidates whose inferred type matches `expected`
-/// first, keeping every other candidate in place (never prunes). A matching
-/// variable keeps its `PRIORITY_LOCAL` slot while the non-matching locals it
+/// Rank scope-variable candidates whose value suits `expected`
+/// (`Value::suits`) first, keeping every other candidate in place (never
+/// prunes). A matching variable keeps its `PRIORITY_LOCAL` slot while the non-matching locals it
 /// leads are nudged one tier down, so the client's sort_text agrees with the
-/// stable reorder the CLI/gold sees. Exact `InferredType` equality, or same
-/// class name (a `ClassName` matches by class).
+/// stable reorder the CLI/gold sees.
 fn rank_candidates_by_expected_type(
     candidates: &mut Vec<CompletionCandidate>,
     expected: &InferredType,
@@ -31,11 +31,12 @@ fn rank_candidates_by_expected_type(
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) {
+    let order = analysis.type_order(module_index);
     let is_match = |c: &CompletionCandidate| -> bool {
         matches!(c.kind, FaSymKind::Variable)
             && analysis
-                .inferred_type_via_bag_ctx(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
-                .is_some_and(|t| inferred_type_matches(expected, &t))
+                .variable_type_whole(&c.label, crate::model::witnesses::ReadPoint::position(point), module_index)
+                .is_some_and(|t| t.suits(expected, &order))
     };
     let mut tagged: Vec<(bool, CompletionCandidate)> =
         candidates.drain(..).map(|c| (is_match(&c), c)).collect();
@@ -58,16 +59,6 @@ fn rank_candidates_by_expected_type(
     }
     tagged.sort_by_key(|(m, _)| !*m); // stable: matches (key false) lead
     *candidates = tagged.into_iter().map(|(_, c)| c).collect();
-}
-
-/// Does `actual` satisfy the `expected` slot type — exact enum equality, or
-/// (for object types) the same class name.
-fn inferred_type_matches(expected: &InferredType, actual: &InferredType) -> bool {
-    expected == actual
-        || matches!(
-            (expected.class_name(), actual.class_name()),
-            (Some(a), Some(b)) if a == b
-        )
 }
 
 /// Payload ceiling for one completion response. The unbounded tiers (the
@@ -143,6 +134,7 @@ pub(crate) fn finish_completion(
     let typed_prefix = match slot {
         Slot::Identifier { prefix } | Slot::Label { prefix, .. } => prefix.clone(),
         Slot::Variable { sigil, prefix, .. } => format!("{sigil}{prefix}"),
+        Slot::ModulePath { typed, .. } => typed.clone(),
         _ => String::new(),
     };
     let capped = cap_completion_items(&mut items, &typed_prefix);
@@ -175,7 +167,62 @@ pub(crate) fn hold_back_members(candidates: &mut Vec<CompletionCandidate>, typed
     candidates.len() != before
 }
 
+/// Where a list's method rows say what each method returns.
+#[derive(Clone, Copy)]
+pub enum MethodTypes<'a> {
+    /// In the list, for a client that shows a row only as it was listed.
+    InList,
+    /// When the client asks for one row of the list made in this document
+    /// (`completionItem/resolve`).
+    PerRow(&'a Url),
+}
+
+/// What a listed method row carries for the client to hand back.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ListedRow {
+    uri: Url,
+    row: MethodRow,
+}
+
+/// The last step of every list: its method rows, which
+/// `candidate_to_completion_item` left untyped, are typed here in one pass or
+/// addressed to be typed one by one.
+pub(crate) fn finish_method_rows(
+    items: &mut [CompletionItem],
+    types: MethodTypes<'_>,
+    analysis: &FileAnalysis,
+    module_index: &dyn crate::model::file_analysis::CrossFileLookup,
+) {
+    let (mut listed, mut rows) = (Vec::new(), Vec::new());
+    for item in items.iter_mut() {
+        let Some(row) = item.data.take().and_then(|d| serde_json::from_value::<MethodRow>(d).ok()) else { continue };
+        match types {
+            MethodTypes::InList => {
+                listed.push(item);
+                rows.push(row);
+            }
+            MethodTypes::PerRow(uri) => item.data = serde_json::to_value(ListedRow { uri: uri.clone(), row }).ok(),
+        }
+    }
+    for (item, typed) in listed.into_iter().zip(analysis.typed_rows(&rows, Some(module_index))) {
+        item.detail = Some(typed);
+    }
+}
+
+/// The document and method of a row `MethodTypes::PerRow` listed.
+pub(crate) fn listed_method_row(item: &CompletionItem) -> Option<(Url, MethodRow)> {
+    let ListedRow { uri, row } = serde_json::from_value(item.data.clone()?).ok()?;
+    Some((uri, row))
+}
+
+/// A candidate as a list row. A method's row is named, not typed: it carries
+/// its `MethodRow` to `finish_method_rows`.
 pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> CompletionItem {
+    let (detail, data) = match c.detail {
+        Some(CandidateDetail::Method(row)) => (Some(row.place()), serde_json::to_value(row).ok()),
+        Some(CandidateDetail::Text(text)) => (Some(text), None),
+        None => (None, None),
+    };
     let additional_text_edits = if c.additional_edits.is_empty() {
         None
     } else {
@@ -227,7 +274,8 @@ pub(crate) fn candidate_to_completion_item(c: CompletionCandidate) -> Completion
     CompletionItem {
         label: c.label,
         kind: Some(kind),
-        detail: c.detail,
+        detail,
+        data,
         insert_text: c.insert_text,
         filter_text,
         sort_text,
@@ -258,7 +306,7 @@ pub fn in_scope_completion(analysis: &FileAnalysis, point: Point) -> Vec<Complet
         .unwrap_or_default();
     let mut seen: HashSet<&str> = HashSet::new();
     let mut items = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         // Top-level defs are addressable anywhere; everything else
         // (params, locals, a class's methods/fields) only where a scope
         // on the cursor's lookup chain binds it.
@@ -281,6 +329,7 @@ pub fn in_scope_completion(analysis: &FileAnalysis, point: Point) -> Vec<Complet
     items
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn completion_items(
     files: &crate::index::open_docs::OpenDocs,
     origin_key: &crate::index::open_docs::FileKey,
@@ -290,6 +339,27 @@ pub fn completion_items(
     pos: Position,
     module_index: &ModuleIndex,
     stable_packages: Option<&[(String, usize)]>,
+    types: MethodTypes<'_>,
+) -> (Vec<CompletionItem>, bool) {
+    // The asker's view: which copy of a module it loads is its own.
+    let scoped = crate::index::resolve::origin_scope(module_index, analysis, origin_key.canonical_path());
+    let (mut items, is_incomplete) =
+        completion_items_untyped(files, origin_key, analysis, tree, source, pos, module_index, &scoped, stable_packages);
+    finish_method_rows(&mut items, types, analysis, &scoped);
+    (items, is_incomplete)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn completion_items_untyped(
+    files: &crate::index::open_docs::OpenDocs,
+    origin_key: &crate::index::open_docs::FileKey,
+    analysis: &FileAnalysis,
+    tree: &Tree,
+    source: &str,
+    pos: Position,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
+    stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
 
@@ -298,11 +368,12 @@ pub fn completion_items(
     // (e.g. Minion's arg-0 task-name completion: pure tasks, no
     // Minion instance-method firehose).
     if let Some(qctx) = cursor_context::build_plugin_query_context(analysis, tree, source.as_bytes(), point, Some(module_index)) {
-        let registry = crate::build::plugin::default_plugin_registry();
-        let (uses, parents) = analysis.trigger_view_at(point);
+        let registry = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
+        let (uses, parents, framework) = analysis.trigger_view_at(point);
         let query = crate::build::plugin::TriggerQuery {
             package_uses: &uses,
             package_parents: &parents,
+            framework,
         };
         let mut plugin_items: Vec<CompletionItem> = Vec::new();
         let mut exclusive = false;
@@ -318,7 +389,7 @@ pub fn completion_items(
                 // reimplementing the symbol-table scan.
                 if let Some(req) = answer.dispatch_targets_for {
                     plugin_items.extend(dispatch_target_items_for(
-                        analysis, module_index, &req.owner_class, &req.dispatcher_names,
+                        analysis, module_index, &req.owner.node(), &req.dispatcher_names,
                     ));
                 }
             }
@@ -327,14 +398,14 @@ pub fn completion_items(
             return (plugin_items, false);
         }
         if !plugin_items.is_empty() {
-            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages);
+            let (native, is_incomplete) = completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages);
             let mut out = plugin_items;
             out.extend(native);
             return (out, is_incomplete);
         }
     }
 
-    completion_items_native(files, origin_key, analysis, tree, source, pos, module_index, stable_packages)
+    completion_items_native(files, origin_key, analysis, tree, source, pos, index, module_index, stable_packages)
 }
 
 /// Test-only convenience: completion against a bare analysis with an empty
@@ -351,7 +422,7 @@ pub fn completion_items_for_test(
 ) -> Vec<CompletionItem> {
     let files = crate::index::open_docs::OpenDocs::new();
     let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/test/origin.pl")));
-    completion_items(&files, &key, analysis, tree, source, pos, module_index, stable_packages).0
+    completion_items(&files, &key, analysis, tree, source, pos, module_index, stable_packages, MethodTypes::InList).0
 }
 
 /// The native completion path — the plugin-aware `completion_items`
@@ -364,7 +435,8 @@ fn completion_items_native(
     tree: &Tree,
     source: &str,
     pos: Position,
-    module_index: &ModuleIndex,
+    index: &ModuleIndex,
+    module_index: &crate::model::file_analysis::ScopedLookup<'_>,
     stable_packages: Option<&[(String, usize)]>,
 ) -> (Vec<CompletionItem>, bool) {
     let point = position_to_point(pos);
@@ -378,7 +450,7 @@ fn completion_items_native(
         analysis,
         origin_key.clone(),
         point,
-        Some(module_index),
+        Some(index),
         crate::index::resolve::OverrideScope::default(),
     );
 
@@ -426,8 +498,8 @@ fn completion_items_native(
     let mut suppress_firehose = false;
     if let Some(call_ctx) = cursor_context::find_call_context(tree, source.as_bytes(), point) {
         if call_ctx.is_method {
-            let dispatch_class = analysis.invocant_text_classes(call_ctx.invocant.as_deref(), point, Some(module_index));
-            let has_any_handlers = dispatch_class.iter().any(|c|
+            let dispatch_class = analysis.written_receiver_classes(call_ctx.receiver.as_ref(), Some(module_index));
+            let has_any_handlers = dispatch_class.anywhere().any(|c|
                 class_has_dispatch_handlers(analysis, module_index, c, &call_ctx.name)
             );
             // Debug line for dispatch completion — one-shot diagnoses
@@ -440,7 +512,7 @@ fn completion_items_native(
             // (false = bridges empty or filter mismatch).
             log::debug!(
                 "completion dispatch: method={:?} invocant={:?} class={:?} active_param={} has_handlers={}",
-                call_ctx.name, call_ctx.invocant, dispatch_class,
+                call_ctx.name, call_ctx.receiver, dispatch_class,
                 call_ctx.active_param, has_any_handlers,
             );
 
@@ -451,7 +523,7 @@ fn completion_items_native(
                 let dispatch_cands = dispatch_target_completions(
                     analysis,
                     module_index,
-                    call_ctx.invocant.as_deref(),
+                    &dispatch_class,
                     &call_ctx.name,
                     point,
                     tree,
@@ -505,18 +577,10 @@ fn completion_items_native(
             // walks below, so this is their one entry (empty for pack
             // languages, which mint no lexical subs).
             let mut member_cands = analysis.complete_lexical_methods_at(point);
-            member_cands.extend(if let Some(ref ty) = receiver.receiver_type {
-                // An unguarded optional receiver still offers its methods,
-                // a union the ones every arm has. Ref types get deref
-                // snippet completions (handled below).
-                analysis.shared_members(&analysis.dispatch_classes_of(ty, Some(module_index)), |cn| {
-                    analysis.complete_methods_for_class(cn, Some(module_index))
-                })
-            } else {
-                let invocant_text = receiver.receiver_text.as_deref().unwrap_or("");
-                analysis.complete_methods(invocant_text, point, Some(module_index))
-            });
-            if receiver.receiver_text.as_deref().is_some_and(|t| analysis.invocant_names_class(t, point, Some(module_index))) {
+            // Ref types get deref snippet completions (handled below).
+            let classes = receiver.receiver_type.as_ref().map(|t| analysis.dispatch_classes_of(t, Some(module_index)));
+            member_cands.extend(analysis.complete_methods(classes.as_ref(), Some(module_index)));
+            if receiver.written.as_ref().is_some_and(|r| analysis.written_receiver_names_class(r, Some(module_index))) {
                 for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
                     rank.on_class_receiver();
                 }
@@ -538,11 +602,12 @@ fn completion_items_native(
                 labels
             } else {
             let used = cursor_context::used_keys_in_enclosing_hash(tree, source.as_bytes(), point);
-            let class_name = owner.owner_type.as_ref().and_then(|t| t.class_name());
-            let candidates = if let Some(cn) = class_name {
-                analysis.complete_hash_keys_for_class(cn, point, Some(module_index))
-            } else if !owner.held.is_empty() {
-                analysis.complete_hash_keys_for_owners(&owner.held, Some(module_index))
+            let classes = owner.owner_type.as_ref().map(|t| analysis.column_classes_of(t, Some(module_index))).unwrap_or_default();
+            let mut candidates = if !classes.is_empty() {
+                let owners = crate::model::file_analysis::KeyOwners::each(classes.into_iter().map(crate::model::file_analysis::HashKeyOwner::Class));
+                analysis.complete_hash_keys_for_owners(&owners, Some(module_index))
+            } else if let Some(held) = &owner.held {
+                analysis.complete_hash_keys_for_owners(held, Some(module_index))
             } else if let Some(ref sub_name) = owner.source_sub {
                 // Routes to HashKeyOwner::Sub { name } — catches both
                 // plugin-emitted HashKeyDefs (minion enqueue options)
@@ -554,6 +619,11 @@ fn completion_items_native(
             } else {
                 analysis.complete_hash_keys(&owner.var_text, point, Some(module_index))
             };
+            // Keys an owner declares come first, with where they are declared;
+            // the value's type names the rest.
+            let stated = owner.owner_type.as_ref().map(|t| FileAnalysis::complete_stated_keys(t.stated_keys())).unwrap_or_default();
+            let named: std::collections::HashSet<String> = candidates.iter().map(|c| c.label.clone()).collect();
+            candidates.extend(stated.into_iter().filter(|c| !named.contains(&c.label)));
             candidates.into_iter().filter(|c| !used.contains(&c.label)).collect()
             }
         }
@@ -565,7 +635,7 @@ fn completion_items_native(
                 // Union across every candidate file of the module — a split
                 // exporter's surface spans the set (dedup by label, first
                 // candidate's detail wins).
-                let cands = module_index.visible_def_candidates(name);
+                let cands = module_index.visible_def_candidates(name, Acquire::Land);
                 if cands.is_empty() {
                     return (vec![import_list_loading_placeholder(name)], false);
                 }
@@ -574,7 +644,7 @@ fn completion_items_native(
                     cands
                         .iter()
                         .flat_map(|cached| {
-                            module_index.whole_present(cached).import_list_candidates()
+                            module_index.whole_present(cached).import_list_candidates(name, module_index)
                         })
                         .filter(|c| seen.insert(c.label.clone()))
                         .map(candidate_to_completion_item)
@@ -584,7 +654,7 @@ fn completion_items_native(
             }
             Vec::new()
         }
-        Slot::ModulePath { ref prefix } => {
+        Slot::ModulePath { ref prefix, .. } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
             // mid-expression → the qualified-path drill (subs + sub-packages).
             // Both are candidate-level on the set; this branch is the answer,
@@ -593,12 +663,13 @@ fn completion_items_native(
             let candidates = if slot_arm == crate::lsp::cursor_slot::DetectorArm::UseModule {
                 cs.complete_module_candidates(prefix)
             } else {
-                cs.complete_qualified_path(module_index, prefix)
+                let import_slot = cursor_context::takes_use_line(tree, point);
+                let mut drill = cs.complete_qualified_path(module_index, prefix, import_slot);
+                write_import_edits(&mut drill, analysis, point, stable_packages);
+                drill
             };
             let items: Vec<CompletionItem> =
                 candidates.into_iter().map(candidate_to_completion_item).collect();
-            // The candidate sources already narrowed by the qualifier
-            // prefix, so the cap's own prefix pass has nothing to add.
             return finish_completion(items, &slot, false);
         }
         Slot::Variable { sigil, declaring, .. } => {
@@ -609,7 +680,7 @@ fn completion_items_native(
             }
             variables
         }
-        Slot::Identifier { .. } => {
+        Slot::Identifier { ref prefix } => {
             let mut items = Vec::new();
             // Keyval arg completions if inside a call at key position.
             // (Dispatch-target completions are handled above the match
@@ -629,7 +700,7 @@ fn completion_items_native(
                     items.extend(analysis.complete_keyval_args(
                         &call_ctx.name,
                         call_ctx.is_method,
-                        call_ctx.invocant.as_deref(),
+                        call_ctx.receiver.as_ref(),
                         point,
                         &call_ctx.used_keys,
                         Some(module_index),
@@ -643,25 +714,20 @@ fn completion_items_native(
             // at arg-0 (they'd drown in it) — `suppress_firehose` is set
             // above when the cursor is at arg-0 of a known dispatcher
             // call, and withholds the affordance. The candidates carry the
-            // importable-from FACT; the edit is composed HERE, fact + slot
-            // affordance (`auto_import_span` needs the LSP-side stable
-            // outline) — placement is the adapter's, not the model's.
+            // importable-from FACT; the edit is composed here, fact + slot
+            // affordance (`write_import_edits`).
             let mut import_sourced = cs.complete("", !suppress_firehose);
             if !suppress_firehose {
-                let insert_at = auto_import_span(analysis, point, stable_packages);
-                for c in &mut import_sourced {
-                    match &c.import_fact {
-                        Some(crate::model::file_analysis::ImportFact::AddToQw { name, qw_close }) => {
-                            let at = crate::model::file_analysis::Span { start: *qw_close, end: *qw_close };
-                            c.additional_edits.push((at, format!(" {}", name)));
-                        }
-                        Some(crate::model::file_analysis::ImportFact::NewUse { module, name }) => {
-                            c.additional_edits
-                                .push((insert_at, format!("use {} qw({});\n", module, name)));
-                        }
-                        None => {}
+                if cursor_context::takes_use_line(tree, point) {
+                    // The class names scale with what is installed, so they
+                    // wait for a letter, and the client is told to ask again.
+                    if prefix.is_empty() {
+                        held_back = true;
+                    } else {
+                        import_sourced.extend(cs.complete_classes(prefix));
                     }
                 }
+                write_import_edits(&mut import_sourced, analysis, point, stable_packages);
             }
             items.extend(import_sourced);
 
@@ -701,11 +767,8 @@ fn completion_items_native(
 
     // Ref-type deref snippets when completing after ->
     if let Slot::Member { ref receiver, .. } = slot {
-        if let Some(ref ty) = receiver.receiver_type {
-            if !ty.is_object() {
-                items.extend(ref_type_snippet_completions(ty));
-            }
-        }
+        let kinds = receiver.receiver_type.as_ref().map(InferredType::reference_kinds);
+        items.extend(kinds.into_iter().flatten().map(deref_snippet));
     }
 
     // Payload cap over the assembled universe (the identifier slot's
@@ -728,37 +791,22 @@ fn import_list_loading_placeholder(module_name: &str) -> CompletionItem {
     }
 }
 
-/// Returns snippet completions for ref-type dereference after `->`.
-fn ref_type_snippet_completions(ty: &InferredType) -> Vec<CompletionItem> {
-    match ty {
-        InferredType::ArrayRef => vec![CompletionItem {
-            label: "[index]".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("array dereference".to_string()),
-            insert_text: Some("[$0]".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        InferredType::CodeRef { .. } => vec![CompletionItem {
-            label: "(args)".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("code dereference".to_string()),
-            insert_text: Some("($0)".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        InferredType::HashRef => vec![CompletionItem {
-            label: "{key}".to_string(),
-            kind: Some(CompletionItemKind::SNIPPET),
-            detail: Some("hash dereference".to_string()),
-            insert_text: Some("{$0}".to_string()),
-            insert_text_format: Some(InsertTextFormat::SNIPPET),
-            sort_text: Some("000".to_string()),
-            ..Default::default()
-        }],
-        _ => Vec::new(),
+/// How a `->` after a reference of this kind goes on.
+fn deref_snippet(kind: crate::solver::graph::NeedRep) -> CompletionItem {
+    use crate::solver::graph::NeedRep;
+    let (label, detail, insert) = match kind {
+        NeedRep::Array => ("[index]", "array dereference", "[$0]"),
+        NeedRep::Code => ("(args)", "code dereference", "($0)"),
+        NeedRep::Hash => ("{key}", "hash dereference", "{$0}"),
+    };
+    CompletionItem {
+        label: label.to_string(),
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some(detail.to_string()),
+        insert_text: Some(insert.to_string()),
+        insert_text_format: Some(InsertTextFormat::SNIPPET),
+        sort_text: Some("000".to_string()),
+        ..Default::default()
     }
 }
 
@@ -830,40 +878,38 @@ pub fn member_completion_for_type(
 
 // ---- Import resolution helpers ----
 
-/// Where a completion-accepted auto-import `use` edit lands: the standard
-/// insertion position for the package under `point`, clamped to fall at or
-/// above the cursor — an edit below the cursor would import after the call
-/// being completed.
+/// Turn each candidate's `ImportFact` into the edit accepting it makes.
+/// Placement needs the LSP-side stable outline, so it is the adapter's, not
+/// the model's.
+fn write_import_edits(
+    candidates: &mut [CompletionCandidate],
+    analysis: &FileAnalysis,
+    point: Point,
+    stable_packages: Option<&[(String, usize)]>,
+) {
+    use crate::model::file_analysis::{ImportFact, Span};
+    if candidates.iter().all(|c| c.import_fact.is_none()) {
+        return;
+    }
+    let insert_at = auto_import_span(analysis, point, stable_packages);
+    for c in candidates {
+        let edit = match &c.import_fact {
+            Some(ImportFact::AddToQw { name, qw_close }) => (Span { start: *qw_close, end: *qw_close }, format!(" {name}")),
+            Some(ImportFact::NewUse { module, name }) => (insert_at, format!("use {module} qw({name});\n")),
+            Some(ImportFact::Load { module }) => (insert_at, format!("use {module};\n")),
+            None => continue,
+        };
+        c.additional_edits.push(edit);
+    }
+}
+
+/// `use_insertion_position` as the empty span an edit inserts at.
 fn auto_import_span(
     analysis: &FileAnalysis,
     point: Point,
     stable_packages: Option<&[(String, usize)]>,
 ) -> crate::model::file_analysis::Span {
-    let mut insert_pos = find_use_insertion_position(analysis, point, stable_packages);
-
-    // If the computed position is after the cursor, fall back to inserting
-    // after the nearest import or package statement ABOVE the cursor.
-    if insert_pos.line as usize > point.row {
-        // Find the last import above the cursor
-        let last_import_above = analysis.imports.iter().rev()
-            .find(|imp| imp.span.start.row < point.row);
-        if let Some(imp) = last_import_above {
-            insert_pos = Position { line: imp.span.end.row as u32 + 1, character: 0 };
-        } else {
-            // Find the last package statement above the cursor
-            let last_pkg_above = analysis.symbols().iter().rev()
-                .find(|s| matches!(s.kind, FaSymKind::Package | FaSymKind::Class) && s.selection_span.start.row < point.row);
-            if let Some(pkg) = last_pkg_above {
-                insert_pos = Position { line: pkg.selection_span.start.row as u32 + 1, character: 0 };
-            }
-            // else: keep original position (top of file)
-        }
-    }
-
-    let p = tree_sitter::Point {
-        row: insert_pos.line as usize,
-        column: insert_pos.character as usize,
-    };
+    let p = position_to_point(super::code_actions::use_insertion_position(analysis, point, stable_packages));
     crate::model::file_analysis::Span { start: p, end: p }
 }
 
@@ -872,6 +918,7 @@ pub(super) fn format_imported_signature(
     analysis: &FileAnalysis,
     name: &str,
     sub_info: &SubInfo<'_>,
+    module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
     let params_str = sub_info
         .params()
@@ -880,7 +927,7 @@ pub(super) fn format_imported_signature(
         .collect::<Vec<_>>()
         .join(", ");
     let mut sig = format!("sub {}({})", name, params_str);
-    if let Some(rt) = sub_info.return_type(None).filter(InferredType::is_known) {
+    if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
     sig
@@ -986,7 +1033,7 @@ mod cap_tests {
 /// handler, the handler; else the call's own callee.
 fn call_arg_site(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,
@@ -1013,7 +1060,7 @@ fn call_arg_site(
 /// cursor is at no key or the callee declares none.
 fn call_arg_labels(
     analysis: &FileAnalysis,
-    module_index: &ModuleIndex,
+    module_index: &dyn CrossFileLookup,
     tree: &tree_sitter::Tree,
     source: &[u8],
     point: tree_sitter::Point,

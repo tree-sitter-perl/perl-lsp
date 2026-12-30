@@ -16,17 +16,12 @@ impl<'a> Builder<'a> {
 
     /// `bless $ref, $class` promotes `$ref`'s type from its hashref/
     /// arrayref rep to `ClassName($class)` — after the bless the value IS
-    /// an instance, so `$self->method` resolves. We push a `ClassName` TC
-    /// on the first arg scoped at the bless statement; the temporal fold
-    /// makes it win for queries past this point. Honest-miss when the class
-    /// isn't statically determinable (a computed `$class` that doesn't
-    /// resolve to a class name) — no TC, the value keeps its rep type.
+    /// an instance, so `$self->method` resolves. The new class lands on the
+    /// first arg past the call, as any write does: the call's own arguments
+    /// (`bless $o, $o->class`) still read what `$o` was. A class nothing
+    /// determines leaves `$ref` an object of an unknown one: whatever class
+    /// it had, it no longer has.
     ///
-    /// Class for the 2nd arg: the receiver idiom is deferred to the call
-    /// site; `__PACKAGE__` or a string/bareword literal is its text; any
-    /// other expression is read at query time; a missing 2nd arg (`bless
-    /// {}`) is the current package (Perl's one-arg bless blesses into the
-    /// caller's package).
     pub(super) fn visit_bless_call(&mut self, node: Node<'a>) {
         if let Some(p) = self.current_package.clone() {
             self.blessing_packages.insert(p);
@@ -36,125 +31,49 @@ impl<'a> Builder<'a> {
             Some(n) => *n,
             None => return,
         };
-        // Receiver-polymorphic statement bless — the Bugzilla::Object idiom
-        // (`bless($object, $class) if $object; return $object;`). The class
-        // is the CALL SITE's receiver, not a name resolvable here, so a
-        // concrete TC can't carry it: push the deferred witness on the
-        // VARIABLE (see `push_receiver_bless_witness`). The concrete TC
-        // below still fires when the class ALSO resolves statically
-        // (`$class` from `shift` → enclosing class via FirstParam): that
-        // concrete witness is the in-body baseline; the deferred one wins
-        // at real call sites via reducer order.
-        if obj.is(Kind::Scalar) {
-            if let Ok(text) = obj.utf8_text(self.source) {
-                let text = text.to_string();
-                self.push_receiver_bless_witness(&text, node);
-            }
+        // `bless $h->{k}, $class`: the call's own value is what `k` holds.
+        if matches!(obj.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) {
+            self.emit_expr_witness(node);
+            let made = crate::model::witnesses::WrittenValue::Of(crate::model::witnesses::WitnessAttachment::Expr(node_to_span(node)));
+            let edit = super::extract::ContainerEdit { key: None, write: node };
+            self.record_key_write_through(obj, Some(made), true, self.current_scope(), Some(edit));
+            return;
         }
-        let class = match args.get(1) {
-            // The receiver idiom is the deferred witness above.
-            Some(class_node) if self.bless_class_is_receiver(*class_node) => return,
-            Some(class_node) => match self.bless_class_spelled(*class_node) {
-                Some(c) => c,
-                None => {
-                    let Ok(text) = obj.utf8_text(self.source) else { return };
-                    if !obj.is(Kind::Scalar) {
-                        return;
-                    }
-                    let re = self.bless_class_value(*class_node);
-                    self.push_witness(crate::model::witnesses::Witness {
-                        attachment: crate::model::witnesses::WitnessAttachment::Variable {
-                            name: text.to_string(),
-                            scope: self.current_scope(),
-                        },
-                        source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
-                        payload: crate::model::witnesses::WitnessPayload::ReturnExpr(re),
-                        span: Span { start: node.start_position(), end: node.start_position() },
-                    });
-                    return;
-                }
-            },
-            // One-arg `bless {}` blesses into the current package.
-            None => match self.current_package.clone() {
-                Some(p) => p,
-                None => return,
-            },
-        };
-        self.push_var_type_constraint(obj, node, InferredType::ClassName(class));
-    }
-
-    /// If `bless_node` is a bless whose class argument denotes the RECEIVER
-    /// (`bless X, $class` / `ref $x || $x` — `bless_class_is_receiver`),
-    /// push the deferred `ReturnExpr::ReceiverOr(enclosing)` witness on
-    /// `var_name` — the receiver-polymorphic ctor's variable half. A
-    /// concrete TC can't carry "the call site's class"; the deferred
-    /// payload rides the variable, the return-arm chase reaches it through
-    /// `Edge(Variable)` with the caller's receiver threaded
-    /// (`query_variable_with_visited`), and `ReturnExprReducer` substitutes
-    /// at each call site — so an inherited `$class->new` types to the
-    /// subclass it was called on, cross-file included. Temporal: the
-    /// witness carries the bless span; pre-bless queries keep the rep type.
-    /// Returns whether a witness was pushed.
-    pub(super) fn push_receiver_bless_witness(&mut self, var_name: &str, bless_node: Node<'a>) -> bool {
-        if !self.is_bless_call(bless_node) {
-            return false;
-        }
-        let args = self.extract_call_args(bless_node);
-        let Some(class_node) = args.get(1) else { return false };
-        if !self.bless_class_is_receiver(*class_node) {
-            return false;
-        }
-        let re = match self.current_package.clone() {
-            Some(pkg) => {
-                crate::model::witnesses::ReturnExpr::ReceiverOr(InferredType::ClassName(pkg))
-            }
-            None => crate::model::witnesses::ReturnExpr::Receiver,
-        };
+        let (true, Ok(name)) = (obj.is(Kind::Scalar), obj.utf8_text(self.source)) else { return };
+        let (name, scope) = (name.to_string(), self.current_scope());
+        let landing = super::extract::past_node(self.syntax, node);
+        self.blesses_of_variables.push((node, name.clone()));
+        let Some(payload) = self.blessed_payload(obj, args.get(1).copied()) else { return };
+        self.push_reset_marker(name.clone(), scope, landing.start);
         self.push_witness(crate::model::witnesses::Witness {
-            attachment: crate::model::witnesses::WitnessAttachment::Variable {
-                name: var_name.to_string(),
-                scope: self.current_scope(),
-            },
-            source: crate::model::witnesses::WitnessSource::Builder("bless_receiver".into()),
-            payload: crate::model::witnesses::WitnessPayload::ReturnExpr(crate::model::witnesses::ReturnExpr::New(Box::new(re))),
-            // A write: zero-width at its site, so it holds from there on
-            // rather than only inside the call.
-            span: Span { start: bless_node.start_position(), end: bless_node.start_position() },
+            attachment: crate::model::witnesses::WitnessAttachment::Variable { name, scope },
+            source: crate::model::witnesses::WitnessSource::Builder("bless_class".into()),
+            payload,
+            span: landing,
         });
-        true
     }
 
-    /// Does this `bless`-class argument denote the RECEIVER (the call-site
-    /// invocant) rather than a fixed class? Matches the receiver-polymorphic
-    /// constructor idiom: a bare invocant (`shift` / `$self` / `$class` /
-    /// `$_[0]`), `ref <invocant>`, or `<a> || <b>` / `<a> // <b>` where a side
-    /// denotes the receiver (`ref $class || $class`). A string / bareword /
-    /// `__PACKAGE__` is NOT the receiver — it blesses into a fixed class. When
-    /// true the bless returns `ReturnExpr::ReceiverOr`, so an inherited ctor /
-    /// `SUPER::new` chain types to whatever subclass it was called on.
-    pub(super) fn bless_class_is_receiver(&self, node: Node<'a>) -> bool {
-        let node = crate::cst::peel_groups(node);
-        if self.is_shift_call(node) {
-            return true;
-        }
-        match node.kind_of() {
-            Kind::Scalar => crate::cst::is_conventional_invocant_scalar(node, self.source),
-            Kind::ArrayElementExpression => crate::cst::is_positional_receiver(node, self.source),
-            // `ref <invocant>`
-            Kind::Func1opCallExpression => {
-                node.child(0).and_then(|c| c.utf8_text(self.source).ok()) == Some("ref")
-                    && crate::cst::nth_element(node, 0)
-                        .map_or(false, |op| self.bless_class_is_receiver(op))
+    /// The object `bless obj, class` makes, holding what `obj` refers to. The
+    /// class is source text where it is spelled, the current package where it
+    /// is left out (Perl's one-arg bless takes `__PACKAGE__`, never the
+    /// receiver), and any other argument is a value whose class is read at
+    /// query time (`$class`, `shift`, `ref $self || $self` all read the
+    /// receiver through `@_`). `None` outside any package.
+    pub(super) fn blessed_payload(&mut self, obj: Node<'a>, class: Option<Node<'a>>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        let class: WitnessPayload = match class {
+            Some(c) => match self.bless_class_spelled(c) {
+                Some(class) => self.class_named(class).into(),
+                None => self.bless_class_value(c),
+            },
+            None => {
+                let class = self.current_package.clone()?;
+                self.class_named(class).into()
             }
-            // `<a> || <b>` / `<a> // <b>` — receiver if either side is.
-            Kind::BinaryExpression => {
-                matches!(self.get_operator_text(node).as_deref(), Some("||") | Some("//"))
-                    && (0..node.named_child_count())
-                        .filter_map(|i| node.named_child(i))
-                        .any(|c| self.bless_class_is_receiver(c))
-            }
-            _ => false,
-        }
+        };
+        let obj = crate::cst::peel_groups(obj);
+        self.emit_expr_witness(obj);
+        Some(WitnessPayload::Blessed { held: WitnessAttachment::Expr(node_to_span(obj)), class: Box::new(class) })
     }
 
     /// The class a `bless`'s class argument spells: `__PACKAGE__`, or a
@@ -169,39 +88,14 @@ impl<'a> Builder<'a> {
     }
 
     /// A blessed value whose class argument is an expression (`bless $r,
-    /// ref $x`, `bless {}, $kind`): a new value of the class that expression
-    /// names, read at query time (`ReturnExpr::New` reads a `ref`/`blessed`
-    /// string as the class it spells).
-    pub(super) fn bless_class_value(&mut self, class_node: Node<'a>) -> crate::model::witnesses::ReturnExpr {
-        self.emit_expr_witness(class_node);
-        crate::model::witnesses::ReturnExpr::New(Box::new(crate::model::witnesses::ReturnExpr::Of(
-            crate::model::witnesses::WitnessAttachment::Expr(node_to_span(class_node)),
-        )))
-    }
-
-    /// A `bless` whose class argument is a value, not a spelling (`bless
-    /// {…}, ref $obj`): under a call into the sub around it, the class that
-    /// value names, read from the bag with the call's arguments bound
-    /// (`ReturnExpr::Called`). The build-time reading stays as the answer
-    /// outside a call.
-    pub(super) fn push_bless_class_read(&mut self, bless_node: Node<'a>, class_node: Node<'a>) {
-        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        if self.bless_class_spelled(class_node).is_some() {
-            return;
-        }
+    /// ref $x`, `bless {}, $class`): a new object of the class that
+    /// expression names (`ProjectionStep::Constructed`).
+    pub(super) fn bless_class_value(&mut self, class_node: Node<'a>) -> crate::model::witnesses::WitnessPayload {
         let class_node = crate::cst::peel_groups(class_node);
         self.emit_expr_witness(class_node);
-        let span = node_to_span(bless_node);
-        let w = Witness {
-            attachment: WitnessAttachment::Expr(span),
-            source: WitnessSource::Builder("bless_class".into()),
-            payload: WitnessPayload::ReturnExpr(ReturnExpr::Called(Box::new(ReturnExpr::New(Box::new(
-                ReturnExpr::Of(WitnessAttachment::Expr(node_to_span(class_node))),
-            ))))),
-            span,
-        };
-        if !self.bag.for_attachment(&w.attachment).iter().any(|o| o.payload == w.payload) {
-            self.push_witness(w);
+        crate::model::witnesses::WitnessPayload::Projected {
+            base: crate::model::witnesses::WitnessAttachment::Expr(node_to_span(class_node)),
+            step: crate::model::witnesses::ProjectionStep::Constructed,
         }
     }
 }

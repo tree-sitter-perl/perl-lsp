@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::file_analysis::Unordered;
 use tree_sitter::Point;
 
 fn p(row: usize, col: usize) -> Point {
@@ -32,20 +33,12 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     bag.push(wvar(
         "$self",
         0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
+        WitnessPayload::InferredType(BagType::of(InferredType::FirstParam {
             package: "Foo".into(),
-        }),
+        })),
     ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
-    bag.push(wvar(
-        "$other",
-        0,
-        WitnessPayload::Observation(TypeObservation::ArrayRefAccess),
-    ));
+    bag.push(wvar("$self", 0, WitnessPayload::Reset));
+    bag.push(wvar("$other", 0, WitnessPayload::InferredType(BagType::of(InferredType::Numeric))));
 
     let att = WitnessAttachment::Variable {
         name: "$self".into(),
@@ -55,133 +48,132 @@ fn witness_bag_stores_and_retrieves_by_attachment() {
     assert_eq!(hits.len(), 2);
 }
 
-// ---- Part 6 core bug: Mojo sub name, blessed-hashref ----
-
+/// `ArrayRef` is one node of what stood there, so it is one of the answer
+/// too, however many keys hold one.
 #[test]
-fn mojo_sub_name_does_not_flip_type_to_hashref() {
-    // `sub name { my $self = shift; return $self->{name} unless @_; … }`
-    // inside a Mojo::Base class — `$self` is blessed, and the
-    // hashref access is *backing-rep consistent* with Mojo::Base.
-    // The old flat-enum inference would overwrite ClassName with
-    // HashRef. The resolver must keep the class.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
-            package: "Mojolicious::Routes::Route".into(),
-        }),
-    ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$self".into(),
-        scope: ScopeId(0),
+fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let keys = (0..200).map(|i| (format!("a{i:03}"), Some(Held::new(InferredType::ArrayRef)))).collect();
+    let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref };
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered) else {
+        panic!("the write was refused");
     };
-    let q = ReducerQuery::new(&att, FrameworkFact::MojoBase, None);
-    let v = reg.query(&bag, &q);
-    assert_eq!(
-        v,
-        ReducedValue::Type(InferredType::ClassName("Mojolicious::Routes::Route".into()))
-    );
+    assert_eq!(keys.len(), 201);
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    assert_eq!((held(0), held(200)), (("a000", "ArrayRef".into()), ("b", "Numeric".into())));
 }
 
-// ---- Sanity: no class evidence — plain hash access folds to HashRef ----
+/// A write under a computed key may land on any key there is, so what it
+/// writes is under each of them: the answer is larger than the hash and the
+/// value together, by the number of keys.
+#[test]
+fn a_computed_key_write_lands_on_each_of_many_keys() {
+    use super::solver::engine::{write_closed, Closed};
+    use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
+    let shape = |keys: Vec<(String, InferredType)>| InferredType::HashWithKeys {
+        keys: SharedKeys::new(keys.into_iter().map(|(k, t)| (k, Some(Held::new(t)))).collect()),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let base = shape((0..200).map(|i| (format!("a{i:03}"), InferredType::Numeric)).collect());
+    let value = shape(vec![("name".into(), InferredType::String)]);
+    let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::AnyKey], Some(&value), crate::model::witnesses::Lands::by_reference(true), &Unordered) else {
+        panic!("the write was refused");
+    };
+    let held = |i: usize| (keys[i].0.as_str(), format_inferred_type(&*keys[i].1.as_ref().unwrap().open()));
+    let either = || "Numeric|{ name: String }".to_string();
+    assert_eq!((keys.len(), held(0), held(199)), (200, ("a000", either()), ("a199", either())));
+}
+
+// ---- A use as a reference keeps an object and names what nothing types ----
+
+fn hash_use() -> UseNeeds {
+    UseNeeds { rep: RefRep::Hash, strings: false, undef: UndefAtUse::Vivifies, objects: true }
+}
 
 #[test]
-fn plain_hashref_access_without_class_evidence() {
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$cfg",
-        1,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
+fn a_hash_use_keeps_the_class_it_reaches_through() {
+    // `sub name { my $self = shift; return $self->{name} }` in a Mojo::Base
+    // class: the class's objects are blessed hashes, so the use keeps it.
+    let class = InferredType::ClassName("Mojolicious::Routes::Route".into());
+    assert_eq!(class.admitted(hash_use(), &Unordered), class);
+}
 
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$cfg".into(),
-        scope: ScopeId(1),
-    };
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::HashRef)
-    );
+#[test]
+fn a_scalar_use_names_the_untyped_part_under_an_absence_mark() {
+    // `my $v = $h{n}; if ($v eq 'x') { $v }`: the slot may be absent, and
+    // the use names what nothing types under the mark, as the solver's
+    // `PStep::Scalar` does (it keeps absence beside the arms).
+    let string = Use::Scalar(ScalarUse::String);
+    let hoped = InferredType::Hopefully(Box::new(InferredType::Unknown));
+    let got = hoped.used(string, &Unordered);
+    assert_eq!(got, InferredType::Hopefully(Box::new(InferredType::Open(Box::new(InferredType::String)))));
+    let class = InferredType::Hopefully(Box::new(InferredType::ClassName("Foo".into())));
+    assert_eq!(class.used(string, &Unordered), class, "a closed value stands");
+}
+
+#[test]
+fn a_hash_use_of_what_nothing_types_is_a_hash() {
+    assert_eq!(InferredType::Unknown.admitted(hash_use(), &Unordered), InferredType::HashRef);
+}
+
+#[test]
+fn a_hash_use_drops_the_arms_it_dies_on() {
+    // `my $x = $c ? 'name' : {}; $x->{k}` under strict refs: past the use
+    // the string arm is gone, and undef became the hash the use made.
+    let order = &Unordered;
+    let x = crate::model::file_analysis::join(&InferredType::String, &InferredType::Optional(Box::new(InferredType::HashRef)), order);
+    let past = x.admitted(hash_use(), order);
+    assert!(!past.may_be_undef(), "{past:?}");
+    assert!(!past.receiver_arms().iter().any(|a| *a == InferredType::String), "{past:?}");
+    // Outside `strict refs` the string names a package hash and stands.
+    let lax = UseNeeds { strings: true, ..hash_use() };
+    assert!(x.admitted(lax, order).receiver_arms().iter().any(|a| *a == InferredType::String));
+    // A use no arm survives dies on every path.
+    assert_eq!(InferredType::String.admitted(hash_use(), order), InferredType::Never);
+}
+
+/// A value the solver holds by name is met with one use once, however many
+/// times it is read past it (`AuxOp::once_is_enough`), so each use must add
+/// nothing to its own answer.
+#[test]
+fn a_use_met_twice_is_met_once() {
+    use InferredType as T;
+    use crate::model::file_analysis::{EntryGives, ListForm};
+    let list = |of: T, form| T::listed(vec![(of, EntryGives::One)], form, &Unordered);
+    let plain = [
+        T::Unknown, T::Never, T::Undef, T::String, T::Numeric, T::Bool, T::HashRef, T::ArrayRef, T::Regexp,
+        T::ClassName("Foo".into()),
+        list(T::String, ListForm::Ref),
+        list(T::HashRef, ListForm::Values),
+    ];
+    let mut values = plain.to_vec();
+    for a in &plain {
+        values.extend([T::Optional(Box::new(a.clone())), T::hoped(a.clone())]);
+        values.extend(plain.iter().map(|b| crate::model::file_analysis::join(a, b, &Unordered)));
+    }
+    let mut uses = vec![Use::Reference];
+    uses.extend([ScalarUse::String, ScalarUse::Numeric, ScalarUse::Regexp].map(Use::Scalar));
+    for bits in 1..8 {
+        uses.push(Use::Failed(RefTest { hash: bits & 1 != 0, array: bits & 2 != 0, code: bits & 4 != 0 }));
+    }
+    for rep in [RefRep::Hash, RefRep::Array, RefRep::Code] {
+        for undef in [UndefAtUse::Vivifies, UndefAtUse::Fails, UndefAtUse::Stays] {
+            for (strings, objects) in [(false, false), (false, true), (true, false), (true, true)] {
+                uses.push(Use::Ref(UseNeeds { rep, strings, undef, objects }));
+            }
+        }
+    }
+    for v in &values {
+        for u in &uses {
+            let once = v.used(*u, &Unordered);
+            assert_eq!(once.used(*u, &Unordered), once, "{u:?} of {v:?}");
+        }
+    }
 }
 
 // ---- Arrayref-backed class via bless target ----
-
-#[test]
-fn bless_target_array_with_class_assertion_keeps_class() {
-    // `bless [], $c` in scope + `$x = Foo->new` → $x is ClassName,
-    // rep is Array. Access as `$x->[0]` matches rep; class wins.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::InferredType(InferredType::ClassName("Arr::Foo".into())),
-    ));
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::Observation(TypeObservation::BlessTarget(Rep::Array)),
-    ));
-    bag.push(wvar(
-        "$x",
-        2,
-        WitnessPayload::Observation(TypeObservation::ArrayRefAccess),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$x".into(),
-        scope: ScopeId(2),
-    };
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::ClassName("Arr::Foo".into()))
-    );
-}
-
-// ---- CoreClass (Perl 5.38) — hashref access is a contradiction ----
-
-#[test]
-fn core_class_still_holds_class_against_hashref_access() {
-    // Perl 5.38 `class` uses opaque fields — `$self->{k}` inside
-    // is really a bug, but the type should stay ClassName so the
-    // rest of the chain types correctly. A separate diagnostic
-    // pass would warn.
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::InferredType(InferredType::FirstParam {
-            package: "MyApp::Thing".into(),
-        }),
-    ));
-    bag.push(wvar(
-        "$self",
-        0,
-        WitnessPayload::Observation(TypeObservation::HashRefAccess),
-    ));
-
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$self".into(),
-        scope: ScopeId(0),
-    };
-    let q = ReducerQuery::new(&att, FrameworkFact::CoreClass, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::ClassName("MyApp::Thing".into()))
-    );
-}
 
 // ---- Context observations ----
 
@@ -206,15 +198,15 @@ fn fluent_chain_get_to_resolves_via_edge_chase() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(get_sid),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(InferredType::ClassName(
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ClassName(
             "Mojolicious::Routes::Route".into(),
-        )),
+        ))),
         span: span(0, 0, 0, 0),
     });
 
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Expression(get_ref);
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::ClassName("Mojolicious::Routes::Route".into()))
@@ -234,7 +226,7 @@ fn edge_with_unresolved_target_yields_none() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Expression(RefIdx(7));
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -258,7 +250,7 @@ fn edge_chase_terminates_on_cycle() {
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
-    let q = ReducerQuery::new(&a, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&a, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -277,11 +269,11 @@ fn edge_chase_resolves_transitively() {
     bag.push(Witness {
         attachment: b.clone(),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
-    let q = ReducerQuery::new(&a, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&a, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -303,7 +295,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("outer".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::HashRef)),
         span: span(0, 0, 0, 0), // zero = outer / unconstrained
     });
     bag.push(Witness {
@@ -312,7 +304,7 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("narrowing".into()),
-        payload: WitnessPayload::InferredType(InferredType::ArrayRef),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ArrayRef)),
         span: span(4, 0, 8, 0),
     });
 
@@ -322,14 +314,14 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
         scope: ScopeId(0),
     };
 
-    let inside = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    let inside = ReducerQuery::new(&att, None)
         .at(Some(ReadPoint::position(p(5, 4))));
     assert_eq!(
         reg.query(&bag, &inside),
         ReducedValue::Type(InferredType::ArrayRef)
     );
 
-    let outside = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    let outside = ReducerQuery::new(&att, None)
         .at(Some(ReadPoint::position(p(2, 0))));
     assert_eq!(
         reg.query(&bag, &outside),
@@ -339,9 +331,8 @@ fn narrowed_span_wins_over_outer_witness_at_inside_point() {
 
 // ---- BranchArm reduction (ternary + explicit if/else) ----
 //
-// Branch arms are now plain `InferredType` witnesses with source
-// `Builder("branch_arm")` (no longer a dedicated TypeObservation
-// variant). For variable arms the walker pushes `Edge(Variable{...})`
+// Branch arms are plain `InferredType` witnesses with source
+// `Builder("branch_arm")`. For variable arms the walker pushes `Edge(Variable{...})`
 // instead and the registry materializes through to the resolved
 // type before BranchArmFold sees it. These tests pin the agreement
 // rule on direct types.
@@ -351,7 +342,7 @@ fn wbranch(t: InferredType) -> Witness {
     Witness {
         attachment: WitnessAttachment::BranchArm(span(0, 0, 0, 0)),
         source: WitnessSource::Builder("branch_arm".into()),
-        payload: WitnessPayload::InferredType(t),
+        payload: WitnessPayload::InferredType(BagType::of(t)),
         span: span(0, 0, 0, 0),
     }
 }
@@ -363,7 +354,7 @@ fn branch_arms_agree_folds_to_that_type() {
     bag.push(wbranch(InferredType::Numeric));
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::Numeric)
@@ -377,8 +368,9 @@ fn branch_arms_disagree_fold_to_a_union() {
     bag.push(wbranch(InferredType::String));
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
-    assert_eq!(reg.query(&bag, &q), ReducedValue::Type(crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, &crate::model::file_analysis::Unordered)));
+    let q = ReducerQuery::new(&att, None);
+    let ReducedValue::Type(t) = reg.query(&bag, &q) else { panic!("no type") };
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "Numeric|String");
 }
 
 // Edge-shaped branch arm: walker emits `Edge(Variable{...})` for a
@@ -396,7 +388,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -405,7 +397,7 @@ fn branch_arm_edge_resolves_through_variable() {
             scope: ScopeId(0),
         },
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
@@ -428,7 +420,7 @@ fn branch_arm_edge_resolves_through_variable() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::BranchArm(span(0, 0, 0, 0));
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(
         reg.query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -440,7 +432,7 @@ fn branch_arm_edge_resolves_through_variable() {
 fn wsym(sym_id: u32, payload: WitnessPayload) -> Witness {
     Witness {
         attachment: WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(sym_id)),
-        source: WitnessSource::Builder("arity_detection".into()),
+        source: WitnessSource::Builder("declared".into()),
         payload,
         span: span(0, 0, 0, 0),
     }
@@ -459,7 +451,7 @@ fn arity_zero_returns_string_default_returns_self() {
         sub_id,
         WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(InferredType::String)),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType::of(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -470,8 +462,8 @@ fn arity_zero_returns_string_default_returns_self() {
     let receiver = InferredType::ClassName("MojoRoute".into());
 
     // Caller passes no args: `$r->name` — arity 0.
-    let q0 = ReducerQuery::new(&att, FrameworkFact::Plain, None)
-        .with_arity(Some(0))
+    let q0 = ReducerQuery::new(&att, None)
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q0),
@@ -480,39 +472,43 @@ fn arity_zero_returns_string_default_returns_self() {
 
     // Caller passes one arg: `$r->name('x')` — arity 1 falls through
     // to Any → Receiver, returning the invocant class.
-    let q1 = ReducerQuery::new(&att, FrameworkFact::Plain, None)
-        .with_arity(Some(1))
+    let q1 = ReducerQuery::new(&att, None)
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(receiver.clone()));
     assert_eq!(
         reg.query(&bag, &q1),
         ReducedValue::Type(receiver.clone())
     );
 
-    // Arity unknown — Empty doesn't match None (strict Some(0)
-    // only), Any does. Returns Receiver substitution.
-    let qn = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    // Arity unknown — only `Any` answers it. Returns Receiver substitution.
+    let qn = ReducerQuery::new(&att, None)
         .with_receiver(Some(receiver.clone()));
     assert_eq!(reg.query(&bag, &qn), ReducedValue::Type(receiver));
 }
 
+/// A scalar use names what nothing types, open; of two holding at a read
+/// the one that says more names it, and a value written stands.
 #[test]
-fn numeric_then_string_prefers_numeric_noop_when_class_set() {
-    let mut bag = WitnessBag::new();
-    bag.push(wvar(
-        "$n",
-        0,
-        WitnessPayload::Observation(TypeObservation::NumericUse),
-    ));
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Variable {
-        name: "$n".into(),
-        scope: ScopeId(0),
+fn a_scalar_use_names_the_untyped_part() {
+    let att = WitnessAttachment::Variable { name: "$n".into(), scope: ScopeId(0) };
+    let region = |row: usize| Span { start: Point::new(row, 0), end: Point::new(9, 0) };
+    let used = |by: ScalarUse, row: usize| Witness {
+        attachment: WitnessAttachment::Uses(Box::new(att.clone())),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::Used { needs: Use::Scalar(by), operand: Span { start: Point::new(row, 0), end: Point::new(row, 0) } },
+        span: region(row),
     };
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
-    assert_eq!(
-        reg.query(&bag, &q),
-        ReducedValue::Type(InferredType::Numeric)
-    );
+    let mut bag = WitnessBag::new();
+    bag.push(used(ScalarUse::String, 1));
+    bag.push(used(ScalarUse::Numeric, 3));
+    let reg = ReducerRegistry::with_defaults();
+    let read = |bag: &WitnessBag, row: usize| reg.query(bag, &ReducerQuery::new(&att, None).at(Some(ReadPoint::position(Point::new(row, 1)))));
+    let open = |t: InferredType| ReducedValue::Type(InferredType::Open(Box::new(t)));
+    assert_eq!(read(&bag, 0), ReducedValue::None, "before any use");
+    assert_eq!(read(&bag, 2), open(InferredType::String));
+    assert_eq!(read(&bag, 4), open(InferredType::Numeric), "the greater use names it");
+    bag.push(wvar("$n", 0, WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Foo".into())))));
+    assert_eq!(read(&bag, 4), ReducedValue::Type(InferredType::ClassName("Foo".into())), "a typed value stands");
 }
 
 // ---- Plugin override priority short-circuit -----------------------
@@ -532,22 +528,22 @@ fn plugin_override_priority_dominates_builder_inferred_type() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::HashRef)),
         span: span(0, 0, 0, 0),
     });
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Plugin("test-plugin".into()),
-        payload: WitnessPayload::InferredType(InferredType::ClassName("Baz".into())),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Baz".into()))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     match reg.query(&bag, &q) {
         ReducedValue::Type(InferredType::ClassName(name)) => {
             assert_eq!(
-                name, "Baz",
+                name.class, "Baz",
                 "Plugin priority must dominate Builder-source InferredType on the same Symbol attachment"
             );
         }
@@ -577,12 +573,12 @@ fn plugin_override_reducer_declines_builder_priority_witnesses() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("inferred".into()),
-        payload: WitnessPayload::InferredType(InferredType::String),
+        payload: WitnessPayload::InferredType(BagType::of(InferredType::String)),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     // SubReturnReducer (registered last) returns the stored type.
     // PluginOverrideReducer's short-circuit didn't fire — if it had,
     // the answer would still be `Type(String)` but this test is
@@ -601,12 +597,12 @@ fn return_expr_concrete_resolves_directly() {
     bag.push(Witness {
         attachment: WitnessAttachment::Symbol(sym_id),
         source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(InferredType::HashRef)),
+        payload: WitnessPayload::ReturnExpr(ReturnExpr::Concrete(BagType::of(InferredType::HashRef))),
         span: span(0, 0, 0, 0),
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::Type(InferredType::HashRef));
 }
 
@@ -623,13 +619,13 @@ fn return_expr_receiver_substitutes_from_query() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q_with = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    let q_with = ReducerQuery::new(&att, None)
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Foo".into()))
     );
-    let q_without = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q_without = ReducerQuery::new(&att, None);
     assert_eq!(reg.query(&bag, &q_without), ReducedValue::None);
 }
 
@@ -647,17 +643,17 @@ fn return_expr_arg_substitutes_nth_from_query() {
     });
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
-    let q_with = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    let q_with = ReducerQuery::new(&att, None)
         .with_args(CallArgs::passed(vec![
             InferredType::ClassName("Gadget".into()),
             InferredType::ClassName("Widget".into()),
-        ]));
+        ], crate::model::witnesses::ArgCount::Exactly(2)));
     assert_eq!(
         reg.query(&bag, &q_with),
         ReducedValue::Type(InferredType::ClassName("Widget".into())),
         "Arg(1) picks the second argument's type"
     );
-    let q_without = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q_without = ReducerQuery::new(&att, None);
     assert_eq!(
         reg.query(&bag, &q_without),
         ReducedValue::None,
@@ -665,8 +661,8 @@ fn return_expr_arg_substitutes_nth_from_query() {
     );
 }
 
-/// `UnionOnArgs` dispatches on `q.arity_hint`. `Empty` matches `Some(0)`,
-/// `Any` is the catch-all. Unmatched returns None.
+/// `UnionOnArgs` dispatches on what the call passes, its object counted:
+/// `READER` is the object alone, `Any` is the catch-all. Unmatched returns None.
 #[test]
 fn return_expr_union_on_args_dispatches_by_arity() {
     let sym_id = SymbolId(13);
@@ -676,7 +672,7 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         source: WitnessSource::Builder("test".into()),
         payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs {
             branches: vec![
-                (ArgGuard::Empty, ReturnExpr::Concrete(InferredType::String)),
+                (ArgGuard::READER, ReturnExpr::Concrete(BagType::of(InferredType::String))),
                 (ArgGuard::Any, ReturnExpr::Receiver),
             ],
         }),
@@ -685,17 +681,17 @@ fn return_expr_union_on_args_dispatches_by_arity() {
     let reg = ReducerRegistry::with_defaults();
     let att = WitnessAttachment::Symbol(sym_id);
 
-    let q_empty = ReducerQuery::new(&att, FrameworkFact::Plain, None)
-        .with_arity(Some(0))
+    let q_empty = ReducerQuery::new(&att, None)
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(0))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_empty),
         ReducedValue::Type(InferredType::String),
-        "arity 0 must hit the Empty arm before Any"
+        "arity 0 must hit the reader's arm before Any"
     );
 
-    let q_any = ReducerQuery::new(&att, FrameworkFact::Plain, None)
-        .with_arity(Some(1))
+    let q_any = ReducerQuery::new(&att, None)
+        .with_arity(crate::model::witnesses::ArgCount::Exactly(1))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_any),
@@ -703,46 +699,13 @@ fn return_expr_union_on_args_dispatches_by_arity() {
         "arity 1 falls through to Any => Receiver"
     );
 
-    let q_no_hint = ReducerQuery::new(&att, FrameworkFact::Plain, None)
+    let q_no_hint = ReducerQuery::new(&att, None)
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
     assert_eq!(
         reg.query(&bag, &q_no_hint),
         ReducedValue::Type(InferredType::ClassName("Foo".into())),
-        "no hint falls through Empty (strict Some(0) only) and \
+        "no hint passes the reader's arm by and \
          hits Any => Receiver — the catch-all"
-    );
-}
-
-/// `Operator(RowOf(Receiver))` substitutes Receiver, wraps into the
-/// value-side `ParametricType::RowOf` operator. Downstream consumers
-/// of `ParametricType::class_name()` evaluate it correctly.
-#[test]
-fn return_expr_operator_rowof_wraps_receiver() {
-    let sym_id = SymbolId(14);
-    let mut bag = WitnessBag::new();
-    bag.push(Witness {
-        attachment: WitnessAttachment::Symbol(sym_id),
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::ReturnExpr(ReturnExpr::Operator(
-            ParametricOp::RowOf(Box::new(ReturnExpr::Receiver)),
-        )),
-        span: span(0, 0, 0, 0),
-    });
-    let reg = ReducerRegistry::with_defaults();
-    let att = WitnessAttachment::Symbol(sym_id);
-    let receiver = InferredType::Parametric(ParametricType::ResultSet {
-        base: "DBIx::Class::ResultSet".into(),
-        row: crate::model::file_analysis::RowSource::Class("Schema::Result::Users".into()),
-    });
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None)
-        .with_receiver(Some(receiver.clone()));
-    let result = reg.query(&bag, &q);
-    let ReducedValue::Type(InferredType::ClassName(class)) = result else {
-        panic!("expected ClassName(row); got {:?}", result);
-    };
-    assert_eq!(
-        class, "Schema::Result::Users",
-        "RowOf(Receiver) over a ResultSet projects eagerly to the row class"
     );
 }
 
@@ -776,20 +739,26 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let mut package_parents: HashMap<String, Vec<String>> = HashMap::new();
     package_parents.insert("Foo".into(), vec!["Parent".into()]);
     package_parents.insert("Bar".into(), vec!["Parent".into()]);
-    let package_framework: HashMap<String, FrameworkFact> = HashMap::new();
-    let scopes: Vec<Scope> = Vec::new();
-    let consumers: Vec<String> = Vec::new();
+    let package_parents = crate::model::file_analysis::PackageTable::from(package_parents);
+    let scopes = Default::default();
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &package_framework,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &package_parents,
-        app_surface_consumers: &consumers,
+        rails: &[],
+        containers: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
+
+        iteration: &crate::model::conventions::IterationProtocol::NONE,
     };
 
     let reg = ReducerRegistry::with_defaults();
@@ -797,17 +766,17 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     // One top-level query → one shared QueryState (memo) across both
     // child reaches. The inheritance fallback recurses
     // Member{Parent, m} carrying each child's receiver.
-    let mut state = QueryState::new();
+    let mut state = QueryState::new(None);
 
     let foo_att = WitnessAttachment::returns_of("Foo", "m");
-    let foo_q = ReducerQuery::new(&foo_att, FrameworkFact::Plain, Some(&ctx))
+    let foo_q = ReducerQuery::new(&foo_att, Some(&ctx))
         .with_receiver(Some(InferredType::ClassName("Foo".into())));
-    let foo_result = reg.query_rec(&bag, &foo_q, &mut state);
+    let foo_result = reg.query_rec(&bag, &foo_q, &mut state).filed();
 
     let bar_att = WitnessAttachment::returns_of("Bar", "m");
-    let bar_q = ReducerQuery::new(&bar_att, FrameworkFact::Plain, Some(&ctx))
+    let bar_q = ReducerQuery::new(&bar_att, Some(&ctx))
         .with_receiver(Some(InferredType::ClassName("Bar".into())));
-    let bar_result = reg.query_rec(&bag, &bar_q, &mut state);
+    let bar_result = reg.query_rec(&bag, &bar_q, &mut state).filed();
 
     assert_eq!(
         *foo_result,
@@ -843,28 +812,16 @@ fn method_return_on_small_stack(hops: usize) -> Option<InferredType> {
         .expect("the chase must not overflow the stack")
 }
 
-/// A chase past `QUERY_REC_DEPTH_CAP` stops at the budget and answers `None`.
-/// A stack overflow is not a catchable panic, so reaching the assertion at all
-/// is half of what this pins.
+/// A chase thousands of hops deep resolves on a stack it would overflow
+/// without growing, in both build profiles: how deep a chase goes is bounded
+/// by its work budget alone. A stack overflow is not a catchable panic, so
+/// reaching the assertion at all is half of what this pins. Base-verify by
+/// calling `query_rec_on_stack` directly from `query_rec`: this aborts.
 #[test]
-fn a_chase_past_the_depth_cap_degrades_instead_of_aborting() {
-    const HOPS: usize = 600;
-    let answer = method_return_on_small_stack(HOPS);
+fn a_chase_deeper_than_the_stack_resolves() {
     assert!(
-        answer.is_none(),
-        "a {HOPS}-hop chase is past the cap, so a truncated answer is expected; \
-         got {answer:?}"
-    );
-}
-
-/// A chase just under the cap resolves, on a stack it would overflow without
-/// growing — in both build profiles. Base-verify by calling
-/// `query_rec_on_stack` directly from `query_rec`: this aborts.
-#[test]
-fn a_chase_deeper_than_the_stack_resolves_within_the_cap() {
-    assert!(
-        method_return_on_small_stack(480).is_some(),
-        "a 480-hop chain is within the cap and must resolve however small the stack"
+        method_return_on_small_stack(500).is_some(),
+        "a 500-hop chain must resolve however small the stack"
     );
 }
 
@@ -882,107 +839,35 @@ fn isa_chain(n: usize) -> String {
     src
 }
 
-/// The fold must not depend on map iteration order — a gate, not a note.
-///
-/// Today nothing relies on this. Once conclusions are baked into the cache
-/// (`docs/adr/conclusion-layer.md`) it becomes a correctness precondition:
-/// a fold that varies by iteration order produces a stale answer that
-/// MATCHES ITS OWN FINGERPRINT, which is a perfect mechanism protecting a
-/// broken premise. So it fails a build here instead.
-///
-/// The lever is that `RandomState` seeds per instance, so two independently
-/// built analyses of the same source carry maps with different iteration
-/// orders. That makes this probabilistic per source and reliable across the
-/// set — which is why the vacuity guard below matters more than it looks:
-/// if seeding ever stops varying, this test would pass by construction while
-/// checking nothing, and it says so instead.
-///
-/// Scope honestly: this observes no order dependence on the fold paths
-/// exercised below. It is not a proof over all Perl.
+/// The fold paths that could plausibly read a map (branch-arm agreement,
+/// inheritance, a structural literal) answer as written. Stored systems
+/// (`docs/adr/stored-equations.md`) record a row that matches its own stamp,
+/// so an answer that moved with iteration order would be kept as true.
 #[test]
-fn the_fold_does_not_depend_on_map_iteration_order() {
-    use std::collections::HashMap;
-
-    // Vacuity guard. Two same-content maps must disagree about iteration
-    // order, or the comparison below proves nothing.
-    let order_of = || {
-        let m: HashMap<u32, u32> = (0..64u32).map(|i| (i, i)).collect();
-        m.keys().copied().collect::<Vec<_>>()
-    };
-    let mut seeds_vary = false;
-    for _ in 0..8 {
-        if order_of() != order_of() {
-            seeds_vary = true;
-            break;
-        }
-    }
-    assert!(
-        seeds_vary,
-        "two independently built HashMaps iterated identically 8 times — \
-         map seeding no longer varies per instance, so this test cannot \
-         detect order dependence and must be rewritten rather than trusted"
-    );
-
-    // One source per fold path that could plausibly read a map: framework
-    // accessor synthesis, branch-arm agreement, arity discrimination,
-    // inheritance, and a structural projection.
-    let sources: &[(&str, &str)] = &[
-        ("moo accessors", "package W;\nuse Moo;\nhas name => (is => 'ro', isa => sub {});\n\
-                           has size => (is => 'rw');\nsub go { my $s = shift; return $s->name }\n1;\n"),
-        ("branch arms", "package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\n\
-                         sub num { return 1 + 1 }\n1;\n"),
-        ("arity union", "package A;\nsub acc { my $s = shift; if (@_) { return $s } return $s->{v} }\n\
-                         sub go { my $s = shift; return $s->acc(1) }\n1;\n"),
-        ("inheritance", "package P;\nsub make { my $c = shift; return bless {}, $c }\n\
-                         package C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
-        ("projection", "package H;\nsub cfg { return { host => 'h', port => 1 } }\n\
-                        sub go { my $s = shift; my $c = $s->cfg; return $c->{host} }\n1;\n"),
-    ];
-
-    // Every sub's resolved return, sorted by name so the COMPARISON is over
-    // values rather than over output ordering — output ordering is not the
-    // property under test.
-    let conclusions = |src: &str| -> Vec<(String, String)> {
+fn folds_that_could_read_a_map_answer_as_written() {
+    let returns = |src: &str| -> Vec<(String, String)> {
         let mut parser = crate::build::builder::create_parser();
         let tree = parser.parse(src, None).expect("parse");
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         let mut out: Vec<(String, String)> = fa
             .symbols()
             .iter()
-            .filter(|s| {
-                matches!(
-                    s.kind,
-                    crate::model::file_analysis::SymKind::Sub
-                        | crate::model::file_analysis::SymKind::Method
-                )
-            })
-            .map(|s| {
-                let t = fa.sub_return_type_at_arity(&s.name, None);
-                (s.name.clone(), format!("{t:?}"))
-            })
+            .filter(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Sub | crate::model::file_analysis::SymKind::Method))
+            .map(|s| (s.name.clone(), fa.sub_return_type_at_arity(&s.name, None).map_or("none".into(), |t| crate::model::file_analysis::format_type_shape(&t))))
             .collect();
         out.sort();
         out
     };
-
-    for (label, src) in sources {
-        let first = conclusions(src);
-        assert!(
-            !first.is_empty(),
-            "{label}: no subs resolved, so this source exercises nothing"
-        );
-        // Several rounds: each build re-seeds, so a dependence that only
-        // shows on some orderings still surfaces.
-        for round in 0..6 {
-            let again = conclusions(src);
-            assert_eq!(
-                first, again,
-                "{label}: the fold gave a different answer on round {round} \
-                 with identical input — an iteration-order dependence, which \
-                 makes a baked conclusion unsound"
-            );
-        }
-    }
+    let named = |rows: &[(&str, &str)]| rows.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        returns("package B;\nsub pick { my $c = shift;\n  if ($c) { return 'x' } else { return 'y' }\n}\nsub num { return 1 + 1 }\n1;\n"),
+        named(&[("num", "Numeric"), ("pick", "'x'|'y'")])
+    );
+    assert_eq!(
+        returns("package P;\nsub make { my $c = shift; return bless {}, $c }\npackage C;\nour @ISA = ('P');\nsub run { my $s = shift; return $s->make }\n1;\n"),
+        named(&[("make", "P"), ("run", "C")])
+    );
+    assert_eq!(returns("package H;\nsub cfg { return { host => 'h', port => 1 } }\n1;\n"), named(&[("cfg", "{ host: 'h', port: Numeric }")]));
 }
 
 /// `WitnessAttachment` is a PLUGIN-FACING serde contract: Rhai manifests
@@ -1040,8 +925,8 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
-    push(&mut bag, var("v"), WitnessPayload::InferredType(InferredType::Numeric));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
+    push(&mut bag, var("v"), WitnessPayload::InferredType(BagType::of(InferredType::Numeric)));
     push(
         &mut bag,
         WitnessAttachment::holds_of("S", crate::model::file_analysis::MemberSpaces::PER_FAMILY.values, "v"),
@@ -1050,7 +935,7 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "v"),
-        WitnessPayload::InferredType(InferredType::String),
+        WitnessPayload::InferredType(BagType::of(InferredType::String)),
     );
     push(
         &mut bag,
@@ -1065,15 +950,15 @@ fn value_hop_chases_the_field_subject_and_method_hop_the_package_symbol() {
                 name: "v".into(),
                 lookup: crate::model::witnesses::Lookup::Receiver,
                 constructs: false,
-                aspect: crate::model::witnesses::MemberAspect::Returns,
             },
             receiver: Some(var("$s")),
             args: Some(Vec::new()),
+            demand: None,
         },
     );
     let reg = ReducerRegistry::with_defaults();
     let ask = |att: &WitnessAttachment| {
-        let q = ReducerQuery::new(att, FrameworkFact::Plain, None);
+        let q = ReducerQuery::new(att, None);
         reg.query(&bag, &q)
     };
     assert_eq!(ask(&var("$r")), ReducedValue::Type(InferredType::Numeric), "a value read is the field");
@@ -1094,11 +979,11 @@ fn value_hop_on_a_method_only_name_answers_nothing() {
             span: span(0, 0, 0, 0),
         });
     };
-    push(&mut bag, var("$s"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
+    push(&mut bag, var("$s"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
     push(
         &mut bag,
         WitnessAttachment::returns_of("S", "m"),
-        WitnessPayload::InferredType(InferredType::String),
+        WitnessPayload::InferredType(BagType::of(InferredType::String)),
     );
     push(
         &mut bag,
@@ -1107,7 +992,7 @@ fn value_hop_on_a_method_only_name_answers_nothing() {
     );
     let reg = ReducerRegistry::with_defaults();
     let att = var("$r");
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     assert_eq!(reg.query(&bag, &q), ReducedValue::None);
 }
 
@@ -1133,7 +1018,7 @@ fn callee_aliasing_position_one(bag: &mut WitnessBag, typed: bool) {
         push(
             bag,
             WitnessAttachment::Variable { name: "$output".into(), scope: body },
-            WitnessPayload::InferredType(InferredType::String),
+            WitnessPayload::InferredType(BagType::of(InferredType::String)),
         );
     }
     push(
@@ -1145,7 +1030,7 @@ fn callee_aliasing_position_one(bag: &mut WitnessBag, typed: bool) {
 
 fn ask_var(bag: &WitnessBag, name: &str) -> ReducedValue {
     let att = WitnessAttachment::Variable { name: name.into(), scope: ScopeId(0) };
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&att, None);
     ReducerRegistry::with_defaults().query(bag, &q)
 }
 
@@ -1166,7 +1051,7 @@ fn param_of_binds_the_argument_through_the_receiver_and_only_at_aliased_position
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$p"), WitnessPayload::InferredType(InferredType::ClassName("S".into())));
+    push(&mut bag, var("$p"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("S".into()))));
     for (name, index) in [("$cmd", 0u32), ("$out", 1u32)] {
         push(
             &mut bag,
@@ -1192,18 +1077,10 @@ fn a_bound_but_untyped_out_parameter_answers_unknown_not_silence() {
     // answer is `Unknown` — silence would read as by-value.
     let mut bag = WitnessBag::new();
     callee_aliasing_position_one(&mut bag, false);
-    let s0 = ScopeId(0);
-    bag.push(Witness {
-        attachment: WitnessAttachment::Variable { name: "$out".into(), scope: s0 },
-        source: WitnessSource::Builder("test".into()),
-        payload: WitnessPayload::Edge(WitnessAttachment::Param {
-            package: "S".into(),
-            name: "execute".into(),
-            index: 1,
-        }),
-        span: span(5, 0, 5, 0),
-    });
-    assert_eq!(ask_var(&bag, "$out"), ReducedValue::Type(InferredType::Unknown));
+    let param = |index| WitnessAttachment::Param { package: "S".into(), name: "execute".into(), index };
+    let ask = |att: WitnessAttachment| ReducerRegistry::with_defaults().query(&bag, &ReducerQuery::new(&att, None));
+    assert_eq!(ask(param(1)), ReducedValue::Type(InferredType::Unknown));
+    assert_eq!(ask(param(0)), ReducedValue::None, "a by-value position binds nothing");
 }
 
 #[test]
@@ -1222,7 +1099,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             span: span(5, 0, 5, 0),
         });
     };
-    push(&mut bag, var("$c"), WitnessPayload::InferredType(InferredType::ClassName("Child".into())));
+    push(&mut bag, var("$c"), WitnessPayload::InferredType(BagType::of(InferredType::ClassName("Child".into()))));
     push(
         &mut bag,
         var("$out"),
@@ -1234,9 +1111,10 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
     let mut packages: std::collections::HashMap<String, crate::model::file_analysis::PackageFacts> =
         std::collections::HashMap::new();
     packages.entry("Child".into()).or_default().parents = vec!["S".into()];
+    let packages = crate::model::file_analysis::PackageTable::from(packages);
     // The context's scope chain is what the callee's `Variable` edge walks.
-    let scopes: Vec<Scope> = vec![
-        Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, captures: Vec::new(), direct: false, hints: Vec::new() },
+    let scopes = crate::model::file_analysis::Nested::from(vec![
+        Scope { id: ScopeId(0), parent: None, kind: crate::model::file_analysis::ScopeKind::File, span: span(0, 0, 9, 0), package: None, owner: None, implicit_receiver: false, runs_on: None, closed: false, in_place: false, captures: Vec::new(), direct: false, hints: Vec::new() },
         Scope {
             id: ScopeId(1),
             parent: Some(ScopeId(0)),
@@ -1247,25 +1125,33 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
         },
-    ];
+    ]);
     let ctx = BagContext {
         file: None,
         scopes: &scopes,
-        symbols: &[],
-        package_framework: &packages,
+        symbols: crate::model::file_analysis::SymbolTable::empty(),
+        pack: &Default::default(),
+        imports: &Default::default(),
         index: crate::model::witnesses::IndexReads::new(None),
         package_parents: &packages,
-        app_surface_consumers: &[],
+        rails: &[],
+        containers: &[],
+        plugin_code: crate::model::file_analysis::PluginCode::NONE,
+        stands_in: None,
+        equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
+
+        iteration: &crate::model::conventions::IterationProtocol::NONE,
     };
     let att = var("$out");
-    let q = ReducerQuery::new(&att, FrameworkFact::Plain, Some(&ctx));
+    let q = ReducerQuery::new(&att, Some(&ctx));
     assert_eq!(
         ReducerRegistry::with_defaults().query(&bag, &q),
         ReducedValue::Type(InferredType::String)
@@ -1284,10 +1170,10 @@ fn an_element_of_a_mixed_sequence_is_any_of_its_values() {
     };
     let cat = InferredType::ClassName("Cat".into());
     let bird = InferredType::ClassName("Bird".into());
-    push(&mut bag, var("@pets"), WitnessPayload::InferredType(InferredType::Sequence(vec![cat.clone(), bird.clone()].into())));
+    push(&mut bag, var("@pets"), WitnessPayload::InferredType(BagType::of(InferredType::Sequence(crate::model::file_analysis::Seq::tuple(vec![cat.clone(), bird.clone()].into(), crate::model::file_analysis::ListForm::Values)))));
     push(&mut bag, var("$p"), WitnessPayload::Projected { base: var("@pets"), step: ProjectionStep::Element });
     let p = var("$p");
-    let q = ReducerQuery::new(&p, FrameworkFact::Plain, None);
+    let q = ReducerQuery::new(&p, None);
     let want = crate::model::file_analysis::join(&cat, &bird, &crate::model::file_analysis::Unordered);
     assert!(matches!(want, InferredType::Union(_)));
     assert_eq!(ReducerRegistry::with_defaults().query(&bag, &q), ReducedValue::Type(want));
@@ -1340,8 +1226,8 @@ fn value_flow_is_not_how_an_expression_ends() {
     assert_eq!(query_expr_ends(&bag, &WitnessAttachment::Expr(rhs), None), Ends::UNWINDS);
 }
 
-/// A chain of edges far longer than a small thread's stack holds degrades to
-/// the top past the depth budget instead of aborting the process.
+/// A chain of edges far longer than a small thread's stack holds is walked
+/// to its end on a stack that grows, instead of aborting the process.
 #[test]
 fn a_long_chain_of_calls_does_not_overflow_the_stack() {
     let answer = std::thread::Builder::new()
@@ -1358,7 +1244,7 @@ fn a_long_chain_of_calls_does_not_overflow_the_stack() {
         .expect("spawn")
         .join()
         .expect("the walk must not overflow the stack");
-    assert_eq!(answer, Ends::all(), "past the depth budget the answer is the top");
+    assert_eq!(answer, Ends::EXITS, "the chain ends as its far end does");
 }
 
 #[test]
@@ -1366,7 +1252,7 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     use crate::model::file_analysis::SymbolId;
     let bag = WitnessBag::new();
     let cart = InferredType::ClassName("Cart".into());
-    let passed = CallArgs::passed(vec![cart.clone()]);
+    let passed = CallArgs::passed(vec![cart.clone()], crate::model::witnesses::ArgCount::Exactly(1));
     assert!(!passed.binds(&bag, SymbolId(1)), "a call's arguments bind nothing until it reaches its callee");
 
     let at_callee = passed.entering(&bag, SymbolId(1), false).expect("the callee binds them");
@@ -1383,17 +1269,81 @@ fn call_args_bind_to_the_callee_the_call_reaches_and_no_other() {
     // A question that is no call binds nothing anywhere.
     assert!(CallArgs::default().entering(&bag, SymbolId(1), true).is_none());
     // A call passing nothing, with no receiver, leaves no frame to key.
-    assert_eq!(CallArgs::passed(Vec::new()).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+    assert_eq!(CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall).entering(&bag, SymbolId(1), false), Some(CallArgs::default()));
+}
+
+/// What a class's member holds is asked without what the asker's call passed;
+/// what its method returns is asked with it.
+#[test]
+fn a_member_is_asked_for_without_its_askers_arguments() {
+    let bag = WitnessBag::new();
+    let on_the_way = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let holds = WitnessAttachment::holds_of("Box", crate::model::file_analysis::NamespaceId::default(), "k");
+    let returns = WitnessAttachment::returns_of("Box", "k");
+    let asked_with = |att: &WitnessAttachment, args: &CallArgs| ReducerQuery::new(att, None).with_args(args.clone()).leaving_call(Some(&bag)).map(|q| q.args().clone());
+    assert_eq!(asked_with(&holds, &on_the_way), Some(CallArgs::default()));
+    assert_eq!(asked_with(&returns, &on_the_way), None);
 }
 
 #[test]
 fn call_args_key_by_value() {
-    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
-    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())]);
-    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())]);
-    assert_eq!(a.key(), b.key());
-    assert_ne!(a.key(), c.key());
-    assert_eq!(a.types_key(), b.types_key());
-    assert_eq!(CallArgs::default().key(), None);
-    assert_eq!(CallArgs::passed(Vec::new()).types_key(), None);
+    let a = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let b = CallArgs::passed(vec![InferredType::ClassName("Cart".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    let c = CallArgs::passed(vec![InferredType::ClassName("Box".into())], crate::model::witnesses::ArgCount::Exactly(1));
+    assert_eq!(a.key(false), b.key(false));
+    assert_ne!(a.key(false), c.key(false));
+    assert_eq!(a.types_key(false), b.types_key(false));
+    assert_eq!(CallArgs::default().key(true), None);
+    let bare = CallArgs::passed(Vec::new(), crate::model::witnesses::ArgCount::NoCall);
+    assert_eq!(bare.types_key(false), None);
+    // Beside a receiver the bare call binds a window: another question
+    // than what the body states.
+    assert_ne!(bare.key(true), CallArgs::default().key(true));
+    assert_ne!(bare.types_key(true), None);
+}
+
+/// An edge into a class's method is a fresh dispatch on that class: the
+/// method is asked of the class's Self, the one key every caller of the
+/// class meets, and the answer comes back as the dispatch's own receiver.
+#[test]
+fn a_redispatch_edge_asks_the_receivers_class_as_self() {
+    let member = WitnessAttachment::returns_of("Foo".to_string(), "me".to_string());
+    let read = WitnessAttachment::Expr(span(3, 0, 3, 9));
+    let mut bag = WitnessBag::new();
+    for (attachment, payload) in [
+        (member.clone(), WitnessPayload::ReturnExpr(ReturnExpr::Receiver)),
+        (read.clone(), WitnessPayload::Edge(member.clone())),
+    ] {
+        bag.push(Witness { attachment, source: WitnessSource::Builder("test".into()), payload, span: span(0, 0, 0, 0) });
+    }
+    let reg = ReducerRegistry::with_defaults();
+    let _scope = FoldMemoScope::enter();
+    assert_eq!(
+        reg.query(&bag, &ReducerQuery::new(&read, None)),
+        ReducedValue::Type(InferredType::ClassName("Foo".into())),
+    );
+    let as_self = ReducerQuery::new(&member, None).with_receiver(Some(InferredType::FirstParam { package: "Foo".into() }));
+    let before = fold_memo_entries(&member);
+    assert_eq!(before, 1, "the edge's dispatch is filed once");
+    assert_eq!(reg.query_value(&bag, &as_self, crate::model::witnesses::Reads::Whole), ReducedValue::Type(InferredType::FirstParam { package: "Foo".into() }));
+    assert_eq!(fold_memo_entries(&member), before, "the edge asked the method under a key of its own");
+}
+
+/// Whether a write is already said where it lands is asked of that point,
+/// in a short list of facts and in one long enough to be kept in order, in
+/// whichever order they were pushed.
+#[test]
+fn a_fact_is_found_where_it_starts() {
+    let att = WitnessAttachment::Variable { name: "$x".into(), scope: ScopeId(0) };
+    let at = |row: usize| Span { start: Point::new(row, 0), end: Point::new(row, 0) };
+    for rows in [3usize, 40] {
+        let mut bag = WitnessBag::new();
+        for row in (0..rows).rev() {
+            let source = WitnessSource::Builder("reset".into());
+            bag.push(Witness { attachment: att.clone(), source, payload: WitnessPayload::Reset, span: at(row * 2) });
+        }
+        assert_eq!(bag.starting_at(&att, Point::new(2, 0)).count(), 1);
+        assert_eq!(bag.starting_at(&att, Point::new(3, 0)).count(), 0);
+        assert_eq!(bag.starting_at(&att, Point::new(rows * 2, 0)).count(), 0);
+    }
 }

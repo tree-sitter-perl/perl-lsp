@@ -56,7 +56,7 @@ sub fire {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("sig help should surface handler sig");
     assert_eq!(sig.signatures.len(), 1, "one registered handler");
 
@@ -132,7 +132,7 @@ sub go {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx).expect("sig help should fire");
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx).expect("sig help should fire");
     assert_eq!(
         sig.signatures.len(),
         2,
@@ -186,7 +186,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("empty arg slot after comma should offer handler sig");
     let s = &sig.signatures[0];
     assert!(
@@ -239,7 +239,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("sig help must follow const folding like hover does");
     let s = &sig.signatures[0];
     assert!(
@@ -297,7 +297,7 @@ sub fire {
         character: col as u32,
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx)
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx)
         .expect("cursor in 2nd string arg should still surface handler sig");
     let s = &sig.signatures[0];
     assert!(
@@ -588,7 +588,6 @@ sub fire {
 /// handler name.
 #[test]
 fn completion_dispatch_textedit_handles_non_keyword_labels() {
-    use crate::index::module_index::ModuleIndex;
     use tower_lsp::lsp_types::CompletionTextEdit;
 
     // Route declarations: one URL path (leading `/`), one
@@ -1121,7 +1120,7 @@ sub fire {
         }
     };
 
-    let sig = signature_help(&analysis, &tree, src, pos, &idx);
+    let sig = signature_help_for_test(&analysis, &tree, src, pos, &idx);
     assert!(
         sig.is_none(),
         "no handler_params → no string-dispatch sig; also no local ->emit def"
@@ -1300,12 +1299,12 @@ fn keys_complete_by_place() {
 fn sig_help_past_a_unary_argument_is_the_enclosing_calls() {
     let before = "package A;\nsub one($) { $_[0] }\nsub make { my (%o) = @_; [$o{name}, $o{size}] }\nsub t { make(name => one 1) }\n1;\n";
     let after = before.replace("one 1)", "one 1, s)");
-    let mut doc = crate::index::document::Document::new(before.to_string()).unwrap();
+    let mut doc = crate::index::document::Document::new(before.to_string(), None).unwrap();
     doc.update(after.clone());
     let idx = ModuleIndex::new_for_test();
     let col = after.lines().nth(3).unwrap().find(", s)").unwrap() + 3;
     let pos = Position { line: 3, character: col as u32 };
-    let sig = signature_help(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
+    let sig = signature_help_for_test(&doc.analysis, &doc.tree, &after, pos, &idx).expect("sig help");
     assert!(sig.signatures[0].label.starts_with("make("), "{}", sig.signatures[0].label);
     // The third argument lands in `%o`, which collects them all.
     assert_eq!(sig.active_parameter, Some(0));
@@ -1343,8 +1342,9 @@ sub schema_side {
             .iter()
             .filter(|r| match &r.kind {
                 RefKind::DispatchCall { .. } => dispatch,
-                // The component accessor's ref sits on the class string itself.
-                RefKind::MethodCall { invocant_span, .. } => !dispatch && *invocant_span == Some(r.span),
+                // The component accessor's ref names its class outright: no
+                // receiver is written.
+                RefKind::MethodCall { invocant_span, .. } => !dispatch && invocant_span.is_none(),
                 _ => false,
             })
             .map(|r| format!("{}@{}", r.target_name, r.span.start.row))
@@ -1378,7 +1378,8 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
     let settled = fa.settled_loads(None);
     let names: Vec<&str> = settled.iter().map(|l| l.name.as_str()).collect();
     assert_eq!(names, vec!["Typed"], "only the Mojolicious receiver's load holds");
-    assert!(settled[0].config.is_some(), "its config value is typed");
+    let (to, _) = settled[0].config.as_ref().expect("its config value is typed");
+    assert_eq!((to.class.as_str(), to.method.as_str(), to.place), ("Mojolicious::Plugin", "register", 1));
 }
 
 /// An argument past a rest parameter's place lands in it: `%opt` stays
@@ -1386,10 +1387,10 @@ sub later { my ($x) = @_; $x->plugin('Untyped', { c => 1 }); }
 #[test]
 fn sig_help_a_rest_parameter_takes_every_later_argument() {
     let src = "use v5.36;\nsub f ($x, %opt) { }\nsub g { my ($p, @rest) = @_; }\nsub h ($y) { }\nf(1, a => 2, b => 3);\ng(1, 2, 3);\nh(1, 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let active = |line: u32, character: u32| {
-        signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
+        signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line, character }, &idx)
             .expect("sig help")
             .active_parameter
     };
@@ -1407,10 +1408,10 @@ fn sig_help_a_rest_parameter_takes_every_later_argument() {
 #[test]
 fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
     let src = "use v5.36;\npackage O { sub new { bless {}, shift } sub meth ($self, $y) { $y } }\nsub foo ($a, $b) { }\nsub bar ($x) { }\nmy $o = O->new;\nfoo(bar(3), 2);\nfoo($o->meth(1), 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
     let sig = |line: u32, character: u32| {
-        let s = signature_help(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
+        let s = signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line, character }, &idx).expect("sig help");
         (s.signatures[0].label.split('(').next().unwrap().to_string(), s.active_parameter)
     };
     assert_eq!(sig(5, 1), ("foo".into(), Some(2)), "on foo's name");
@@ -1426,9 +1427,9 @@ fn sig_help_on_a_callee_name_shows_it_with_nothing_lit() {
 #[test]
 fn sig_help_on_an_unknown_name_is_the_enclosing_calls() {
     let src = "use v5.36;\nsub foo ($a, $b) { }\nfoo(nope(3), 2);\n";
-    let doc = crate::index::document::Document::new(src.to_string()).unwrap();
+    let doc = crate::index::document::Document::new(src.to_string(), None).unwrap();
     let idx = ModuleIndex::new_for_test();
-    let s = signature_help(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
+    let s = signature_help_for_test(&doc.analysis, &doc.tree, src, Position { line: 2, character: 5 }, &idx).expect("sig help");
     assert!(s.signatures[0].label.starts_with("foo("), "{}", s.signatures[0].label);
     assert_eq!(s.active_parameter, Some(0));
 }

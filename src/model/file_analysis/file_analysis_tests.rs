@@ -1,3 +1,5 @@
+use crate::model::file_analysis::ObjectOf;
+use crate::model::file_analysis::Acquire;
 use super::*;
 use tree_sitter::Point;
 
@@ -19,10 +21,12 @@ fn fa_with_constraints(constraints: Vec<TypeConstraint>) -> FileAnalysis {
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     for tc in constraints {
@@ -39,7 +43,7 @@ fn constraint(var: &str, row: usize, inferred_type: InferredType) -> TypeConstra
             start: Point::new(row, 0),
             end: Point::new(row, 20),
         },
-        inferred_type,
+        inferred_type: crate::model::witnesses::BagType::of(inferred_type),
     }
 }
 
@@ -139,10 +143,12 @@ fn test_resolve_sub_return_type() {
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
-        }],
+        }]
+        .into(),
         symbols: vec![Symbol {
             id: SymbolId(0),
             name: "get_config".to_string(),
@@ -165,6 +171,7 @@ fn test_resolve_sub_return_type() {
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
                 prototype: None,
             },
             namespace: Namespace::Language,
@@ -176,7 +183,8 @@ fn test_resolve_sub_return_type() {
             declared_with: None,
             arity: None,
             in_force: None,
-        }],
+        }]
+        .into(),
         ..Default::default()
     });
     let zero_span = Span {
@@ -186,7 +194,7 @@ fn test_resolve_sub_return_type() {
     fa.witnesses.push(Witness {
         attachment: WitnessAttachment::Symbol(SymbolId(0)),
         source: WitnessSource::Builder("local_return".into()),
-        payload: WitnessPayload::InferredType(InferredType::HashRef),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType::of(InferredType::HashRef)),
         span: zero_span,
     });
     assert_eq!(
@@ -202,12 +210,8 @@ fn test_resolve_sub_return_type() {
 struct Perl;
 
 impl TypeOrder for Perl {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        Unordered.isa(child, ancestor)
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        Unordered.common_class(classes)
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Unordered.ancestry(class)
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -233,7 +237,7 @@ fn test_resolve_return_type_disagreement() {
 
 #[test]
 fn test_resolve_return_type_empty() {
-    assert_eq!(join_all(&[], &Perl), None);
+    assert_eq!(join_all::<EngineKinds>(&[], &Perl), None);
 }
 
 fn open(t: InferredType) -> InferredType {
@@ -285,16 +289,8 @@ fn an_undef_arm_does_not_wrap_unknown_in_optional() {
 struct Farm;
 
 impl TypeOrder for Farm {
-    fn isa(&self, child: &str, ancestor: &str) -> bool {
-        child == ancestor || (ancestor == "Animal" && ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&child))
-    }
-
-    fn common_class(&self, classes: &[&str]) -> Option<String> {
-        if classes.iter().all(|c| self.isa(c, "Animal")) {
-            Some("Animal".into())
-        } else {
-            Unordered.common_class(classes)
-        }
+    fn ancestry(&self, class: &str) -> Ancestry {
+        Ancestry::of(class, ["Dog", "Cat", "Cow", "Pig", "Hen"].contains(&class).then(|| "Animal".to_string()))
     }
 
     fn holds(&self, rule: Subsumption) -> bool {
@@ -304,15 +300,6 @@ impl TypeOrder for Farm {
 
 fn class(c: &str) -> InferredType {
     InferredType::ClassName(c.into())
-}
-
-#[test]
-fn join_takes_the_ancestor_of_related_classes() {
-    assert_eq!(join(&class("Dog"), &class("Animal"), &Farm), class("Animal"));
-    assert_eq!(join(&class("Animal"), &class("Dog"), &Farm), class("Animal"));
-    // An ancestor arriving later folds the union's arms into it.
-    let dog_or_cat = join(&class("Dog"), &class("Cat"), &Farm);
-    assert_eq!(join(&dog_or_cat, &class("Animal"), &Farm), class("Animal"));
 }
 
 #[test]
@@ -345,31 +332,27 @@ fn an_unknown_arm_opens_a_union() {
 }
 
 #[test]
-fn past_the_cap_classes_widen_to_their_common_class() {
-    let animals: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig"].iter().map(|c| class(c)).collect();
-    // At the cap: still a union.
-    assert!(matches!(join_all(&animals, &Farm), Some(InferredType::Union(_))));
-    let mut five = animals.clone();
-    five.push(class("Hen"));
+fn past_the_cap_kinds_are_the_top() {
+    // Classes are one kind, however many: at the cap, still a union.
+    let four = [class("Dog"), class("Cat"), InferredType::Numeric, InferredType::String, InferredType::Regexp];
+    assert!(matches!(join_all(&four, &Farm), Some(InferredType::Union(_))));
+    let mut five = four.to_vec();
+    five.push(InferredType::ArrayRef);
     let (t, steps) = join_all_traced(&five, &Farm).unwrap();
-    assert_eq!(t, class("Animal"));
-    assert!(matches!(&steps[..], [Widening::CommonClass { to, .. }] if to == "Animal"));
-    // No common class: top, and the trace says so.
-    let wild: Vec<InferredType> = ["A", "B", "C", "D", "E"].iter().map(|c| class(c)).collect();
-    let (t, steps) = join_all_traced(&wild, &Farm).unwrap();
     assert_eq!(t, InferredType::Unknown);
-    assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 5));
+    assert!(matches!(&steps[..], [Widening::Top { members }] if members.len() == 6));
     // The cap is a function of the set: any order lands the same.
     let mut rev = five.clone();
     rev.reverse();
-    assert_eq!(join_all(&rev, &Farm), Some(class("Animal")));
+    assert_eq!(join_all(&rev, &Farm), Some(InferredType::Unknown));
 }
 
 #[test]
 fn subsumption_is_the_languages_call() {
     let foo = class("Foo");
-    // Perl: an object is a blessed hash, truth is a number.
-    assert_eq!(join(&foo, &InferredType::HashRef, &Perl), foo);
+    // Perl: truth is a number. An object and a hash ref overlap (an object
+    // may be no hash, a hash ref may be any class's), so both stay.
+    assert!(matches!(join(&foo, &InferredType::HashRef, &Perl), InferredType::Union(_)));
     assert_eq!(join(&InferredType::Bool, &InferredType::Numeric, &Perl), InferredType::Numeric);
     // A language declaring neither keeps both arms.
     assert!(matches!(join(&foo, &InferredType::HashRef, &Unordered), InferredType::Union(_)));
@@ -384,11 +367,166 @@ fn join_lifts_a_plain_arm_into_an_optional() {
     assert_eq!(join(&foo, &opt, &Unordered), opt);
 }
 
+fn tuple(form: ListForm, slots: &[InferredType]) -> InferredType {
+    InferredType::Sequence(Seq::tuple(slots.to_vec().into(), form))
+}
+
+/// `$t = [$t, $t]`, thirty times over: the two lists joined share their parts,
+/// so a pair of them is met once per path to it, 2^30 times at the bottom.
+/// Merged once each, this is thirty merges.
+#[test]
+fn a_join_merges_a_pair_of_nested_lists_once() {
+    const DEEP: usize = 30;
+    let tower = |leaf: InferredType| (0..DEEP).fold(leaf, |t, _| tuple(ListForm::Ref, &[t.clone(), t]));
+    let mut at = join(&tower(InferredType::String), &tower(InferredType::Numeric), &Unordered);
+    for level in 0..DEEP {
+        let InferredType::Sequence(list) = &at else { panic!("level {level}: {at:?}") };
+        assert_eq!(list.slots().len(), 2, "level {level}");
+        at = InferredType::clone(&list.slots()[level % 2]);
+    }
+    assert_eq!(at, join(&InferredType::String, &InferredType::Numeric, &Unordered));
+}
+
+#[test]
+fn sequences_absorb_or_stay_arms_below_the_cap() {
+    use crate::solver::value::Value::{Numeric as N, String as S};
+    let ab = tuple(ListForm::Ref, &[N, S]);
+    let abc = tuple(ListForm::Ref, &[N, S, N]);
+    // Neither admits the other: two arms, both lengths intact.
+    assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
+    // A list admits a tuple: one of the slots' join is the answer as it is.
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref));
+    let list = list_of(&join(&N, &S, &Unordered));
+    assert_eq!(join(&list, &ab, &Unordered), list);
+    // By its layout, whatever its slots hold: the tuple's join in.
+    assert_eq!(join(&list_of(&N), &ab, &Unordered), list);
+    assert_eq!(join(&ab, &list_of(&N), &Unordered), list);
+    // Two tuples of one length are one tuple, slot by slot.
+    let ba = tuple(ListForm::Ref, &[S, N]);
+    let either = join(&N, &S, &Unordered);
+    assert_eq!(join(&ab, &ba, &Unordered), tuple(ListForm::Ref, &[either.clone(), either]));
+    // `ArrayRef` is a list of values nothing names: what a list held stays
+    // as what a slot may hold.
+    assert_eq!(join(&InferredType::ArrayRef, &abc, &Unordered), list_of(&join(&InferredType::Unknown, &join(&N, &S, &Unordered), &Unordered)));
+    assert_eq!(join(&InferredType::ArrayRef, &list_of(&InferredType::Unknown), &Unordered), InferredType::ArrayRef);
+    // A list's values and a reference to one never merge.
+    let values = tuple(ListForm::Values, &[N, S]);
+    assert!(matches!(join(&ab, &values, &Unordered), InferredType::Union(arms) if arms.len() == 2));
+    // No values or one nothing types is a list of values, never a reference.
+    let lengths: Vec<InferredType> = (0..6).map(|n| tuple(ListForm::Values, &vec![InferredType::Unknown; n])).collect();
+    let merged = join_all(&lengths, &Unordered).unwrap();
+    assert!(matches!(&merged, InferredType::Sequence(s) if s.form == ListForm::Values), "{merged:?}");
+}
+
+#[test]
+fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
+    use crate::solver::value::Value::Numeric as N;
+    // `ones`: (), (1), (1, 1), … — the join stops the width without a cap.
+    let arms: Vec<InferredType> = (1..=5)
+        .map(|n| tuple(ListForm::Values, &vec![N; n]))
+        .collect();
+    let (t, steps) = join_all_traced(&arms, &Unordered).unwrap();
+    assert_eq!(
+        t,
+        InferredType::Sequence(Seq::new(
+            vec![Held::new(N)],
+            vec![Held::new(N)],
+            ListForm::Values
+        ))
+    );
+    assert!(matches!(&steps[..], [Widening::Merged { members, .. }] if members.len() == 5));
+    let mut rev = arms.clone();
+    rev.reverse();
+    assert_eq!(join_all(&rev, &Unordered), Some(t));
+    // Tuples of one length merge slot by slot.
+    let five: Vec<InferredType> = ["Dog", "Cat", "Cow", "Pig", "Hen"]
+        .iter()
+        .map(|c| tuple(ListForm::Ref, &[class(c), N]))
+        .collect();
+    let InferredType::Sequence(seq) = join_all(&five, &Farm).unwrap() else {
+        panic!()
+    };
+    assert!(seq.is_exact());
+    assert_eq!(seq.slots().len(), 2);
+    // The classes in one slot are one kind.
+    assert_eq!(seq.slots()[0].open().receiver_arms().len(), 5);
+}
+
+#[test]
+fn a_hoped_for_value_joined_with_undef_keeps_both_marks() {
+    // Absence and undef are two facts: a key that may be missing and may
+    // hold undef is both (absence outermost), as the solver's lattice has it.
+    let foo = class("Foo");
+    let hoped = InferredType::hoped(foo.clone());
+    assert_eq!(join(&hoped, &foo, &Unordered), hoped);
+    assert_eq!(
+        join(&hoped, &InferredType::Undef, &Unordered),
+        InferredType::hoped(InferredType::Optional(Box::new(foo.clone())))
+    );
+    // It dispatches as what it holds, and a `defined` guard strips it.
+    assert_eq!(hoped.class_name(), Some("Foo"));
+    assert_eq!(hoped.defined_part(), Some(&foo));
+    // `Unknown` swallows undef and `…`, never absence: `~Top` is the top.
+    assert_eq!(
+        InferredType::hoped(InferredType::Unknown),
+        InferredType::Hopefully(Box::new(InferredType::Unknown))
+    );
+    assert!(!InferredType::hoped(InferredType::Unknown).is_known());
+}
+
+#[test]
+fn a_key_one_join_arm_lacks_is_hoped_for() {
+    let hash = |ks: &[(&str, InferredType)], rest: Option<KeyRest>| InferredType::HashWithKeys {
+        keys: ks
+            .iter()
+            .map(|(k, v)| (k.to_string(), Some(Held::new(v.clone()))))
+            .collect(),
+        rest,
+        form: ListForm::Ref,
+    };
+    let a = hash(&[("id", InferredType::Numeric)], None);
+    let ab = hash(
+        &[
+            ("id", InferredType::Numeric),
+            ("name", InferredType::String),
+        ],
+        None,
+    );
+    assert_eq!(
+        join(&a, &ab, &Unordered),
+        hash(
+            &[
+                ("id", InferredType::Numeric),
+                ("name", InferredType::hoped(InferredType::String))
+            ],
+            None
+        )
+    );
+    // Read through the other side's rest, the key holds what the rest does too.
+    let typed_rest = KeyRest {
+        key: Held::new(InferredType::String),
+        value: Held::new(InferredType::Numeric),
+    };
+    let joined = join(&hash(&[], Some(typed_rest.clone())), &ab, &Unordered);
+    let name = join(&InferredType::String, &InferredType::Numeric, &Unordered);
+    assert_eq!(
+        joined,
+        hash(
+            &[
+                ("id", InferredType::hoped(InferredType::Numeric)),
+                ("name", InferredType::hoped(name))
+            ],
+            Some(typed_rest)
+        )
+    );
+}
+
 #[test]
 fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
-        keys: ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect(),
-        open: false,
+        keys: SharedKeys::in_order(ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect()),
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     };
     let a = hash(&[("port", Some(InferredType::Numeric)), ("host", Some(InferredType::String))]);
     let b = hash(&[("user", None), ("port", Some(InferredType::String))]);
@@ -397,24 +535,45 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let num_or_str = join(&InferredType::Numeric, &InferredType::String, &Unordered);
     assert_eq!(
         ab,
-        hash(&[("host", Some(InferredType::String)), ("port", Some(num_or_str)), ("user", None)])
+        hash(&[
+            ("host", Some(InferredType::hoped(InferredType::String))),
+            ("port", Some(num_or_str)),
+            ("user", Some(InferredType::Hopefully(Box::new(InferredType::Unknown))))
+        ])
     );
     let c = hash(&[("port", Some(InferredType::Numeric))]);
     assert_eq!(join(&ab, &c, &Unordered), join(&a, &join(&b, &c, &Unordered), &Unordered));
 }
 
 #[test]
-fn test_resolve_return_type_object_subsumes_hashref() {
-    // Object + HashRef → Object wins (overloaded objects)
-    assert_eq!(
-        join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef,], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+fn test_resolve_return_type_object_beside_hashref() {
+    // Object + HashRef → both: a bare hash ref may be blessed into a class
+    // nothing here names, so the object does not stand for it.
+    let both = join_all(&[InferredType::ClassName("Foo".into()), InferredType::HashRef], &Perl).unwrap();
+    assert!(matches!(&both, InferredType::Union(arms) if arms.len() == 2), "got {both:?}");
     // Order shouldn't matter
-    assert_eq!(
-        join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into()),], &Perl),
-        Some(InferredType::ClassName("Foo".into())),
-    );
+    assert_eq!(join_all(&[InferredType::HashRef, InferredType::ClassName("Foo".into())], &Perl), Some(both));
+}
+
+#[test]
+fn a_bare_container_joined_with_a_shape_stays_open() {
+    // The join names the shape's parts and says nothing more of the bare
+    // hash or array: it may still be blessed.
+    let shape = InferredType::HashWithKeys {
+        keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let hash = join(&InferredType::HashRef, &shape, &Unordered);
+    assert!(hash.key_value("a").is_some(), "{hash:?}");
+    for t in [InferredType::HashRef, hash] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
+    let list = join(&InferredType::ArrayRef, &pair, &Unordered);
+    for t in [InferredType::ArrayRef, list] {
+        assert!(t.is_open_container() && t.dispatches_open(), "{t:?}");
+    }
 }
 
 #[test]
@@ -425,14 +584,15 @@ fn test_resolve_return_type_object_does_not_subsume_arrayref() {
 }
 
 #[test]
-fn test_resolve_return_type_two_classes_union_and_absorb_the_hash() {
+fn test_resolve_return_type_two_classes_union_beside_the_hash() {
+    let classes = join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl);
     assert_eq!(
         join_all(&[
             InferredType::ClassName("Foo".into()),
             InferredType::HashRef,
             InferredType::ClassName("Bar".into()),
         ], &Perl),
-        Some(join(&InferredType::ClassName("Bar".into()), &InferredType::ClassName("Foo".into()), &Perl)),
+        Some(join(&classes, &InferredType::HashRef, &Perl)),
     );
 }
 
@@ -501,7 +661,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     let syms_before: Vec<_> = fa.symbols.iter().map(|s| s.name.clone()).collect();
     let targets_before: Vec<_> =
         fa.refs.iter().map(|r| r.method_target().cloned()).collect();
-    let parents_before = fa.packages.clone();
+    let parents_before: std::collections::BTreeMap<_, _> = fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect();
     assert!(!refs_before.is_empty() && !syms_before.is_empty());
 
     fa.evict_witness_bag();
@@ -516,7 +676,7 @@ fn evict_witness_bag_keeps_pinned_drops_bag() {
     assert_eq!(refs_before, refs_after);
     assert_eq!(syms_before, syms_after);
     assert_eq!(targets_before, targets_after);
-    assert_eq!(parents_before, fa.packages);
+    assert_eq!(parents_before, fa.package_parent_edges().map(|(p, ps)| (p.clone(), ps.to_vec())).collect());
     // Idempotent.
     fa.evict_witness_bag();
     assert!(fa.bag_is_evicted());
@@ -682,8 +842,7 @@ fn test_qualified_call_does_not_cross_package() {
 
 /// Dynamic method dispatch: `my $m = 'get_config'; __PACKAGE__->$m()`.
 /// Constant folding recovers the method name "get_config" from the
-/// string assignment, so the MethodCallBinding fires and $c picks up
-/// the return type. The access $c->{host} then links to the HashKeyDef.
+/// string assignment, so $c picks up the return type. The access $c->{host} then links to the HashKeyDef.
 /// This path already worked for method-call types in the old builder;
 /// the phase 5 tests pin it so we don't regress when we refactor the
 /// fixup.
@@ -752,8 +911,6 @@ fn test_phase5_consumer_side_cross_file_resolves_via_enrichment() {
 
     // Stub `TestExporter` with `get_config` returning a hashref whose
     // keys (host, port, name) the builder synthesizes as HashKeyDefs.
-    // Enrichment reads these via `cached.sub_info("get_config").hash_keys()`
-    // and injects synthetic local HashKeyDefs against the consumer.
     let test_exporter_pm = r#"
 package TestExporter;
 use Exporter 'import';
@@ -806,7 +963,7 @@ fn defined_strips_an_optional_only_the_index_types() {
     let fa = build_fa_from_source(consumer);
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Maker.pm"), Arc::new(build_fa_from_source(producer)));
-    let foo = InferredType::ClassName("Foo".into());
+    let foo = InferredType::ClassName(ObjectOf::exactly("Foo"));
     assert_eq!(
         fa.inferred_type_via_bag_ctx("$r", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx)),
         Some(InferredType::Optional(Box::new(foo.clone()))),
@@ -833,7 +990,7 @@ fn a_parameter_read_across_files_answers_the_calls_argument() {
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Util.pm"), Arc::new(build_fa_from_source(util)));
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/Box.pm"), Arc::new(build_fa_from_source(boxed)));
-    let cart = Some(InferredType::ClassName("Cart".into()));
+    let cart = Some(InferredType::ClassName(ObjectOf::exactly("Cart")));
     for var in ["$a", "$b", "$d"] {
         let at = crate::model::witnesses::ReadPoint::position(Point::new(7, 4));
         assert_eq!(fa.inferred_type_via_bag_ctx(var, at, Some(&idx)), cart, "{var}");
@@ -882,14 +1039,6 @@ sub get_config { return { host => 'h', port => 1 }; }
     );
 }
 
-/// Enrichment's imported-name scan is NEED-driven (call-bindings-keyed):
-/// an imported sub the file never calls contributes nothing to enrichment
-/// — and must not COST anything either. This pins both halves against a
-/// producer exporting a called sub and a never-called one:
-/// the called binding still gets its TC + owner stamp and its hash-key
-/// completion, while the never-called import leaves zero artifacts (no TC,
-/// no owner stamp — there is no receiver variable a completion or rename
-/// could even start from, so nothing user-visible can depend on scanning it).
 /// A delta enrichment adds sits after the build's in the bag, whatever its
 /// line: the shapes a read folds are in source order, so the closed shape
 /// an imported value retypes at line 3 does not outrank the shape the
@@ -914,8 +1063,33 @@ fn an_enrichment_time_delta_does_not_outrank_a_later_write() {
     assert!(typos.is_empty(), "{:?}", typos);
 }
 
+/// What an imported sub gives can turn on what the call passes it: an open
+/// document's variable holds what the call gives, never what the sub gives
+/// a caller that passes nothing.
 #[test]
-fn enrichment_scan_is_call_binding_keyed_uncalled_imports_contribute_nothing() {
+fn a_stored_imported_call_reads_its_arguments() {
+    use crate::index::module_index::ModuleIndex;
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package Lib; use Exporter 'import'; our @EXPORT_OK = ('pick');
+sub pick { my ($n, $x) = @_; return $n ? $x : undef }
+1;
+";
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/Lib.pm"), std::sync::Arc::new(build_fa_from_source(lib)));
+    let mut fa = build_fa_from_source(
+        "package A; sub new { bless {}, shift }
+package main;
+use Lib 'pick';
+my $v = pick(1, A->new);
+$v;
+",
+    );
+    fa.enrich_imported_types_with_keys(Some(&idx));
+    let held = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point::new(4, 0)), Some(&idx));
+    assert_eq!(held, Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
+}
+
+#[test]
+fn an_import_the_file_never_calls_adds_nothing() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
@@ -938,7 +1112,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
-    // The CALLED import still enriches: owner stamp on the access...
+    // The called import's keys are its producer's...
     let hka = fa
         .refs
         .iter()
@@ -965,9 +1139,7 @@ sub get_other  { return { secret => 's', token => 't' }; }
         keys,
     );
 
-    // The NEVER-called import contributes nothing — exactly as before the
-    // narrowing (its map entries were dead weight: every consumer of the
-    // scan's output is keyed by `call_bindings`).
+    // The import never called adds nothing.
     assert!(
         !fa.symbols.iter().any(|s| s.name == "secret" || s.name == "token"),
         "no artifacts for an imported sub the file never calls",
@@ -1502,7 +1674,7 @@ sub name {
     let point_in_body = Point { row: 6, column: 4 };
     let t = fa.inferred_type_via_bag("$self", point_in_body);
     assert!(
-        matches!(t, Some(InferredType::ClassName(ref n)) if n == "Mojolicious::Routes::Route"),
+        matches!(t, Some(InferredType::ClassName(ref n)) if n.class == "Mojolicious::Routes::Route"),
         "via-bag type at body point should be ClassName(Route), got {:?}",
         t
     );
@@ -1558,9 +1730,9 @@ $r->get('/x')->to('Y#z');
     // Querying the bag for the get-call's return should yield
     // MyApp::Route (since its return is `return $self`, which is
     // FirstParam → ClassName projection).
-    let t = fa.method_call_return_type_via_bag(get_ref_idx, None);
+    let t = fa.call_value_type(get_ref_idx, None);
     assert!(
-        matches!(t, Some(InferredType::ClassName(ref n)) if n == "MyApp::Route"),
+        matches!(t, Some(InferredType::ClassName(ref n)) if n.class == "MyApp::Route"),
         "->get's return type via bag should be ClassName(MyApp::Route), got {:?}",
         t
     );
@@ -1693,9 +1865,8 @@ $r->get('/x')->to('Y#z');
     let _ = find_to_node; // silence unused warning in case we refactor
 }
 
-/// End-to-end wiring check: the public path
-/// `invocant_classes_in_scope` now goes through the witness bag, so
-/// the Mojo `$self->{k}` access inside a Mojo::Base method no
+/// A receiver read from its text goes through the witness bag, so the
+/// Mojo `$self->{k}` access inside a Mojo::Base method no
 /// longer flips `$self` to HashRef — method chains downstream
 /// still see the class.
 #[test]
@@ -1717,21 +1888,11 @@ sub name {
     // At a point inside the method body after `$self` has been
     // assigned via `shift`, the flat `inferred_type` returns
     // HashRef (because the access flipped it). The witness-based
-    // path — which is what `invocant_classes_in_scope` now calls —
-    // should return the class.
+    // path should return the class.
     let point = Point { row: 6, column: 15 };
 
-    // Walk up the scope chain to find the sub's scope.
-    let scope = fa.scope_at(point).expect("scope");
-
-    let resolved = fa.resolve_invocant_class_test("$self", scope, point);
-    assert_eq!(
-        resolved.as_deref(),
-        Some("Mojolicious::Routes::Route"),
-        "invocant_classes_in_scope (public path) should see $self as the class, \
-             not HashRef — got {:?}",
-        resolved
-    );
+    let classes = fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None);
+    assert_eq!(classes.single(), Some("Mojolicious::Routes::Route"));
 }
 
 /// Ternary RETURN: `sub f { return $c ? $self : $self }` —
@@ -1771,7 +1932,7 @@ sub disagree {
     let return_type = fa.symbol_return_type_stated(choose.id, None);
     assert!(
         matches!(&return_type, Some(InferredType::FirstParam { package }) if package == "MyApp::Widget")
-            || matches!(&return_type, Some(InferredType::ClassName(n)) if n == "MyApp::Widget"),
+            || matches!(&return_type, Some(InferredType::ClassName(n)) if n.class == "MyApp::Widget"),
         "choose's return: ternary arms both $self → class; got {:?}",
         return_type
     );
@@ -1796,7 +1957,7 @@ sub disagree {
     let return_type = fa.symbol_return_type_stated(disagree.id, None);
     assert_eq!(
         return_type,
-        Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        Some(join(&InferredType::Numeric, &InferredType::text("two"), &Unordered)),
         "disagree: arms Numeric vs String → their union"
     );
 }
@@ -1819,17 +1980,17 @@ my $x = $c ? 10 : "oops";
     let t_n = fa.inferred_type_via_bag("$n", p_n);
     assert_eq!(t_n, Some(InferredType::Numeric), "agreeing numeric arms");
 
-    // $s: both arms String.
+    // $s: either arm's string.
     let p_s = Point { row: 4, column: 0 };
     let t_s = fa.inferred_type_via_bag("$s", p_s);
-    assert_eq!(t_s, Some(InferredType::String), "agreeing string arms");
+    assert_eq!(t_s.map(|t| format_type_shape(&t)).as_deref(), Some("'a'|'b'"), "either arm's string");
 
     // $x: disagreeing arms join to their union.
     let p_x = Point { row: 5, column: 0 };
     let t_x = fa.inferred_type_via_bag("$x", p_x);
     assert_eq!(
         t_x,
-        Some(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        Some(join(&InferredType::Numeric, &InferredType::text("oops"), &Unordered)),
         "disagreeing arms: their union"
     );
 }
@@ -1872,12 +2033,12 @@ sub mix {
     // BranchArmFold to produce Numeric for `pick` and the arms' union
     // for `mix`.
     use crate::model::witnesses::{
-        FrameworkFact, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
+        ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment,
     };
     let reg = ReducerRegistry::with_defaults();
 
     let att_p = WitnessAttachment::Symbol(pick_sym.id);
-    let q_p = ReducerQuery::new(&att_p, FrameworkFact::Plain, None);
+    let q_p = ReducerQuery::new(&att_p, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_p),
         ReducedValue::Type(InferredType::Numeric),
@@ -1885,10 +2046,10 @@ sub mix {
     );
 
     let att_m = WitnessAttachment::Symbol(mix_sym.id);
-    let q_m = ReducerQuery::new(&att_m, FrameworkFact::Plain, None);
+    let q_m = ReducerQuery::new(&att_m, None);
     assert_eq!(
         reg.query(&fa.witnesses, &q_m),
-        ReducedValue::Type(join(&InferredType::Numeric, &InferredType::String, &Unordered)),
+        ReducedValue::Type(join(&InferredType::Numeric, &InferredType::text("nope"), &Unordered)),
         "mix: Numeric vs String → their union"
     );
 }
@@ -1923,46 +2084,46 @@ sub explicit_if {
     // postfix_eq: arity-indexed returns.
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::text("zero")),
         "postfix: arity 0 via `unless @_`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("one")),
         "postfix: arity 1 via `if @_ == 1`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(2)),
-        Some(InferredType::String),
+        Some(InferredType::text("two")),
         "postfix: arity 2 via `if @_ == 2`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_eq", Some(3)),
-        Some(InferredType::String),
+        Some(InferredType::text("many")),
         "postfix: arity 3 → default"
     );
 
     // postfix_scalar: `!@_` and `scalar(@_) == 1` variants.
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_scalar", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::text("zero")),
         "postfix: arity 0 via `if !@_`"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("postfix_scalar", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("one")),
         "postfix: arity 1 via `if scalar(@_) == 1`"
     );
 
     // explicit_if: `if (@_ == N) { return … }`.
     assert_eq!(
         fa.sub_return_type_at_arity("explicit_if", Some(1)),
-        Some(InferredType::String),
+        Some(InferredType::text("alpha")),
         "explicit: arity 1 via if (@_ == 1) return arm"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("explicit_if", Some(2)),
-        Some(InferredType::String),
+        Some(InferredType::text("beta")),
         "explicit: arity 2"
     );
 }
@@ -1984,24 +2145,24 @@ sub name {
         "#,
     );
 
-    let t0 = fa.sub_return_type_at_arity("name", Some(0));
-    let t1 = fa.sub_return_type_at_arity("name", Some(1));
+    let t0 = fa.sub_return_type_at_arity("name", Some(1));
+    let t1 = fa.sub_return_type_at_arity("name", Some(2));
     let td = fa.sub_return_type_at_arity("name", None);
 
     assert_eq!(
         t0,
-        Some(InferredType::String),
-        "arity=0 fires the `unless @_` branch (String return)"
+        Some(InferredType::text("configured")),
+        "the object alone fires the `unless @_` branch (String return)"
     );
     assert_eq!(
         t1,
         Some(InferredType::Numeric),
-        "arity=1 falls through to default branch (Numeric return)"
+        "one argument falls through to default branch (Numeric return)"
     );
     assert_eq!(
-        td,
-        Some(InferredType::Numeric),
-        "no arity hint also falls through to default"
+        td.map(|t| fa.render_type(&t)).as_deref(),
+        Some("Numeric|'configured'"),
+        "asked with no call, either"
     );
 }
 
@@ -2096,7 +2257,6 @@ $dog->speak();
 /// namespace that owns `list`.
 #[test]
 fn test_route_controller_token_resolves_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     // App file declaring the route. The mojo-routes plugin turns the
@@ -2162,7 +2322,6 @@ fn test_route_controller_token_resolves_cross_file() {
 /// ```
 #[test]
 fn test_partial_route_brand_composes_with_camelize_cross_file() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2257,7 +2416,6 @@ fn test_partial_route_brand_composes_with_camelize_cross_file() {
 /// actually defines the method is chosen.
 #[test]
 fn test_route_controller_token_disambiguates_by_ownership() {
-    use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
 
     let app = build_fa_from_source(
@@ -2323,7 +2481,7 @@ fn receiver_gated_applies_on_exact_gate() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 7u32);
     assert_eq!(
-        gated.resolve_for(Some("Minion"), &pp, None),
+        gated.resolve_for(Some("Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&7u32),
     );
 }
@@ -2335,7 +2493,7 @@ fn receiver_gated_applies_through_local_ancestry() {
     let gated = ReceiverGated::new("Minion", "payload");
     // A descendant resolves through the single `class_isa` walk.
     assert_eq!(
-        gated.resolve_for(Some("My::Minion"), &pp, None),
+        gated.resolve_for(Some("My::Minion"), &PackageTable::from(pp.clone()), None),
         GateResult::Applies(&"payload"),
     );
 }
@@ -2346,7 +2504,7 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
     let gated = ReceiverGated::new("Minion", 1u8);
     // A concrete, unrelated receiver is a settled negative — NOT untyped.
     assert_eq!(
-        gated.resolve_for(Some("Some::Other"), &pp, None),
+        gated.resolve_for(Some("Some::Other"), &PackageTable::from(pp.clone()), None),
         GateResult::DoesNotApply,
     );
 }
@@ -2355,8 +2513,8 @@ fn receiver_gated_does_not_apply_for_unrelated_class() {
 fn receiver_gated_untyped_for_unknown_receiver() {
     let pp: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     let gated = ReceiverGated::new("Minion", 1u8);
-    assert_eq!(gated.resolve_for(None, &pp, None), GateResult::ReceiverUntyped);
-    assert_eq!(gated.resolve_for(Some(""), &pp, None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(None, &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
+    assert_eq!(gated.resolve_for(Some(""), &PackageTable::from(pp.clone()), None), GateResult::ReceiverUntyped);
 }
 
 // ---- %EXPORT_TAGS membership folds into the export surface (B-tag / NAV-B) ----
@@ -2478,8 +2636,8 @@ fn cross_file_slot_write_types_the_read() {
     );
     assert_eq!(
         t,
-        Some(InferredType::ClassName("My::Conn".into())),
-        "read at {read_span:?} should narrow via the parent file's slot write",
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))),
+        "read at {read_span:?} should narrow via the parent file's slot write, open to writes no file in hand makes",
     );
     // and the variable that received it — `$x` rides Edge(Expr(read))
     let t2 = fa.inferred_type_via_bag_ctx(
@@ -2487,7 +2645,7 @@ fn cross_file_slot_write_types_the_read() {
         crate::model::witnesses::ReadPoint::position(Point { row: 6, column: 0 }),
         Some(&idx),
     );
-    assert_eq!(t2, Some(InferredType::ClassName("My::Conn".into())));
+    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
 }
 
 
@@ -2515,10 +2673,16 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
     let child_src = "package Child;\nour @ISA = ('Parent');\nsub new {\n    my ($class) = @_;\n    my $obj = $class->SUPER::new();\n    $obj->{conn} = My::Conn->new;\n    return $obj;\n}\nsub go {\n    my ($self) = @_;\n    my $x = $self->{conn};\n}\n1;\n";
     let mut parser = crate::build::builder::create_parser();
     let tree = parser.parse(child_src, None).unwrap();
-    let fa = crate::build::builder::build(&tree, child_src.as_bytes());
+    // The child is a project file like any other: the parent's `new` runs
+    // `$self->init` on the child, whose parents the index answers.
+    let fa = idx.insert_workspace_for_test(
+        std::path::PathBuf::from("/fake/Child.pm"),
+        crate::build::builder::build(&tree, child_src.as_bytes()),
+    );
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
-    assert_eq!(t, Some(InferredType::ClassName("My::Conn".into())));
+    // A slot is open to writes no file in hand makes.
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
 }
 
 /// Deterministic cost pin: every class's read of a key the build filed
@@ -2527,10 +2691,7 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
 /// chases each.
 #[test]
 fn reads_of_a_filed_key_resolve_its_writes_once() {
-    use crate::model::witnesses::{fold_memo_equiv_enabled, live_window_equiv_enabled, materialize_reads};
-    if live_window_equiv_enabled() || fold_memo_equiv_enabled() {
-        return;
-    }
+    use crate::model::witnesses::materialize_reads;
     let cost = |classes: usize| {
         let mut src = String::new();
         for i in 0..classes {
@@ -2543,7 +2704,7 @@ fn reads_of_a_filed_key_resolve_its_writes_once() {
         let before = materialize_reads();
         for i in 0..classes {
             let at = crate::model::witnesses::ReadPoint::position(Point { row: 5 * i + 4, column: 0 });
-            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::ClassName("My::Conn".into())), "class P{i}");
+            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))), "class P{i}");
         }
         materialize_reads() - before
     };
@@ -2591,24 +2752,202 @@ fn ref_of_the_invocant_names_its_class() {
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None), Some(InferredType::ClassName("Node".into())));
     assert_eq!(
-        fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 9, column: 0 }), None).as_ref().and_then(|t| t.dispatch_name()),
+        fa.inferred_type_via_bag_ctx("$class", crate::model::witnesses::ReadPoint::position(Point { row: 9, column: 0 }), None).map(InferredType::into_invocant).as_ref().and_then(InferredType::class_name),
         Some("Doc"),
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$self", crate::model::witnesses::ReadPoint::position(Point { row: 10, column: 0 }), None), Some(InferredType::ClassName("Doc".into())));
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+}
+
+/// A `shift` in one arm of a construct that runs one arm is not seen from
+/// its other arm; past the construct it may have run, so the window is
+/// unknown there.
+#[test]
+fn a_shift_in_one_arm_is_not_seen_from_the_other() {
+    let fa = build_fa_from_source(
+        "package Doc;\nsub new {\n    my $x = ref $_[0] ? do { shift; undef } : shift; bless {}, $x;\n    my $y = shift;\n    return $x;\n}\n1;\n",
+    );
+    let names = |var: &str| -> Vec<String> {
+        fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 0 }), None)
+            .map(|t| t.into_invocant().receiver_arms().iter().filter_map(|a| a.class_name().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    assert_eq!(names("$x"), vec!["Doc".to_string()]);
+    assert!(names("$y").is_empty(), "{:?}", names("$y"));
+}
+
+/// A call handed a variable declared in its own arguments writes that
+/// variable, though its name is bound only past the statement.
+#[test]
+fn a_call_writes_the_variable_declared_in_its_arguments() {
+    let fa = build_fa_from_source("sub f {\n    my $file = shift;\n    open(my $fh, '<', $file) or die;\n    return $fh;\n}\n1;\n");
+    let t = fa.inferred_type_via_bag_ctx("$fh", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 11 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
+/// A sub handed a reference may write through it however it was written:
+/// `$$r = ...` on a shifted parameter names no argument of its own.
+#[test]
+fn a_sub_handed_a_reference_may_write_through_it() {
+    let fa = build_fa_from_source(
+        "sub fill {\n    my $r = shift;\n    $$r = {};\n    return;\n}\n\
+         sub f {\n    fill(\\my $v);\n    return $v;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag_ctx("$v", crate::model::witnesses::ReadPoint::position(Point { row: 7, column: 4 }), None);
+    assert_ne!(t, Some(InferredType::Undef));
+}
+
+/// A string eval runs in the scope it is written in: it may write a lexical
+/// its text names, or any lexical when the text is not all there.
+#[test]
+fn a_string_eval_may_write_the_lexicals_it_can_reach() {
+    let fa = build_fa_from_source(
+        "sub f {\n    my $a = undef;\n    my $b = undef;\n    eval '$a = 1';\n    return;\n}\n\
+         sub g {\n    my ($code) = @_;\n    my $c = undef;\n    eval $code;\n    return;\n}\n\
+         sub h {\n    my $d = undef;\n    eval { 1 };\n    return;\n}\n1;\n",
+    );
+    let at = |var: &str, row| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: 4 }), None);
+    assert_ne!(at("$a", 4), Some(InferredType::Undef));
+    assert_eq!(at("$b", 4), Some(InferredType::Undef));
+    assert_ne!(at("$c", 10), Some(InferredType::Undef));
+    assert_eq!(at("$d", 15), Some(InferredType::Undef));
+}
+
+/// The names a string eval reaches are read off its text's own tree: a
+/// name's sigil is its container's, a word that only looks like `eval` runs
+/// nothing, an escaped quote hides nothing, and text that runs text of its
+/// own reaches everything.
+#[test]
+fn a_string_evals_names_come_from_its_tree() {
+    use crate::model::witnesses::ReadPoint;
+    // Whether `$v`, undef before the eval, is still undef for certain after.
+    let untouched = |eval: &str| {
+        let fa = build_fa_from_source(&format!("sub f {{\n    my $v = undef;\n    {eval};\n    return;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$v", ReadPoint::position(Point { row: 3, column: 4 }), None) == Some(InferredType::Undef)
+    };
+    for writes in [
+        r#"eval '$v = 1'"#,
+        r#"eval '${ v } = 1'"#,
+        r#"eval "\$v = \"a\\n\"""#,
+        r#"eval 'print "$v"'"#,
+        r#"eval 's/x/$v = 1/e'"#,
+        r#"eval 's/x/f(\'$v\')/ee'"#,
+        r#"eval '/(?{ $n++ })/'"#,
+        r#"eval 'eval $code'"#,
+        r#"eval 'evalbytes $code'"#,
+        r#"eval '$x = ; foo( {'"#,
+        r#"eval "f($code)""#,
+        r#"evalbytes '$v = 1'"#,
+        r#"evalbytes $code"#,
+        // Text the names are not read from.
+        r#"eval 'CORE::eval($code)'"#,
+        r#"eval 'CORE::evalbytes $code'"#,
+        r#"eval 'evalbytes'"#,
+        r#"CORE::eval($code)"#,
+        r#"evalbytes"#,
+        r#"s/x/f()/ee"#,
+        r#"/(?{ $v = 1 })/"#,
+        r#"eval "format X =\n@<\n\\\$v = 1\n.\nwrite""#,
+        r#"eval 'use re "eval"; /$p/'"#,
+        r#"use re 'eval'; /$p/"#,
+        r#"use re 'eval'; eval '/$p/'"#,
+        // Builtins that write what they are handed.
+        r#"tie $v, 'T'"#,
+        r#"vec($v, 3, 1) = 1"#,
+        r#"substr($v, 0, 0) = 'x'"#,
+        r#"substr($v, 0, 0) =~ s/x/y/"#,
+        r#"substr($v, 0, 0, 'x')"#,
+        r#"CORE::chomp($v)"#,
+    ] {
+        assert!(!untouched(writes), "{writes}");
+    }
+    for spares in [
+        r#"eval '$w = 1'"#,
+        r#"eval '$v[0] = 1; $v{k} = 1; $#v'"#,
+        r#"eval '$evaluate = 1'"#,
+        r#"eval '# $v'"#,
+        r#"eval 'eval { $w = 1 }'"#,
+        r#"eval '$w = \'a\''"#,
+        r#"eval "\$w = \"a\"""#,
+        r#"eval '$main::v = 1'"#,
+        // The pragma ends with its block, and a sub may be called anything.
+        r#"{ use re 'eval'; } /$p/"#,
+        r#"use re 'eval'; no re 'eval'; /$p/"#,
+        r#"use re '/x'; /$p/"#,
+        r#"sub evalbytes { 1 }"#,
+        r#"eval ''"#,
+        r#"evalbytes '$w = 1'"#,
+        // Text ending in a name the grammar reads to a line end.
+        r#"eval '\${^LAST_FH}'"#,
+        // The file's own subs, which the sigil calls past the builtin.
+        r#"&eval"#,
+        r#"&eval($code)"#,
+        r#"&evalbytes($code)"#,
+        r#"s/x/f()/e"#,
+        r#"/$p/"#,
+        r#"eval '/$p/'"#,
+        r#"vec($v, 3, 1)"#,
+        r#"substr($v, 0, 1)"#,
+    ] {
+        assert!(untouched(spares), "{spares}");
+    }
+}
+
+/// `&log($z)` calls the file's own `log`, so it says nothing the builtin's
+/// row says of its argument; `log($z)` does.
+#[test]
+fn a_sigil_call_is_never_the_builtin_of_its_name() {
+    use crate::model::witnesses::ReadPoint;
+    let after = |call: &str| {
+        let fa = build_fa_from_source(&format!("sub log {{ 1 }}\nsub f {{\n    my ($z) = @_;\n    {call};\n    return $z;\n}}\n1;\n"));
+        fa.inferred_type_via_bag_ctx("$z", ReadPoint::position(Point { row: 4, column: 11 }), None).as_ref().map(crate::model::file_analysis::format_type_shape)
+    };
+    assert_eq!(after("log($z)").as_deref(), Some("Numeric|…"), "the builtin takes a number");
+    assert_eq!(after("&log($z)").as_deref(), Some("unknown"), "the sub may be handed anything");
+}
+
+/// `ref` of a union spells each arm's class, so a constructor called on
+/// it, or a bless into it, builds one of each; an arm that is no object
+/// spells no class, and an open value's classes stay open.
+#[test]
+fn ref_of_a_union_names_each_arms_class() {
+    let fa = build_fa_from_source(
+        "package Base;\nsub new { my ($class) = @_; return bless {}, $class }\n\
+         package A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage main;\nuse Scalar::Util qw(blessed);\n\
+         sub pick { my ($c) = @_; return $c ? A->new : B->new }\n\
+         sub mixed { my ($c) = @_; return $c ? A->new : {} }\n\
+         sub opened { my ($c, $u) = @_; return $c ? A->new : $u }\n\
+         my $u = pick(1);\nmy $twin = ref($u)->new;\nmy $blessed = bless {}, ref $u;\nmy $named = blessed($u)->new;\n\
+         my $m = mixed(1);\nmy $mt = ref($m)->new;\n\
+         my $o = opened(1, $ARGV[0]);\nmy $ot = ref($o)->new;\n1;\n",
+    );
+    let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 19, column: 0 }), None);
+    let classes = |var: &str| -> Vec<String> {
+        at(var).map(|t| t.receiver_arms().iter().filter_map(|a| a.class_name().map(str::to_string)).collect()).unwrap_or_default()
+    };
+    let both = vec!["A".to_string(), "B".to_string()];
+    assert_eq!(classes("$twin"), both, "{:?}", at("$twin"));
+    assert_eq!(classes("$blessed"), both, "{:?}", at("$blessed"));
+    assert_eq!(classes("$named"), both, "{:?}", at("$named"));
+    // The `{}` arm says no class of its own; it takes none from the other.
+    assert_eq!(classes("$mt"), vec!["A".to_string()], "{:?}", at("$mt"));
+    assert!(at("$mt").is_some_and(|t| t.is_open()), "{:?}", at("$mt"));
+    assert_eq!(classes("$ot"), vec!["A".to_string()], "{:?}", at("$ot"));
+    assert!(at("$ot").is_some_and(|t| t.is_open()), "{:?}", at("$ot"));
 }
 
 #[test]
 fn ref_of_an_unblessed_value_stays_a_string() {
     let fa = build_fa_from_source("my $h = {};\nmy $t = ref $h;\nmy $u = ref($h) || 'HASH';\n1;\n");
     assert!(fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
-    assert!(fa.inferred_type_via_bag_ctx("$u", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.is_string()));
+    assert!(fa.inferred_type_via_bag_ctx("$u", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 0 }), None).is_some_and(|t| t.receiver_arms().iter().all(|a| a.is_string())));
 }
 
 #[test]
 fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
     // `ref $obj` of a plain parameter spells a class no one has named yet:
-    // the blessed value is unknown, never the string. A string that does
+    // the blessed value is an object of a class nothing names (`unknown`),
+    // never the string. A string that does
     // name one (`ref` of a value held here, or of the argument a call
     // passes) still builds that class.
     let fa = build_fa_from_source(
@@ -2619,11 +2958,11 @@ fn a_bless_into_a_string_that_names_no_class_builds_no_string() {
          my $c2 = copy_of(Cart->new);\nmy $c3 = copy_of();\n1;\n",
     );
     let at = |var: &str| fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 }), None);
-    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), None);
-    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), None);
-    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName("Cart".into())));
-    assert_eq!(at("$c2"), Some(InferredType::ClassName("Cart".into())), "the call's argument names the class");
-    assert_eq!(at("$c3"), None, "a call that passes nothing names no class");
+    assert_eq!(fa.sub_return_type_at_arity("copy_of", None), Some(InferredType::Unknown));
+    assert_eq!(fa.sub_return_type_at_arity("kind_of", None), Some(InferredType::Unknown));
+    assert_eq!(fa.sub_return_type_at_arity("twin", None), Some(InferredType::ClassName(ObjectOf::exactly("Cart"))));
+    assert_eq!(at("$c2"), Some(InferredType::ClassName(ObjectOf::exactly("Cart"))), "the call's argument names the class");
+    assert_eq!(at("$c3"), Some(InferredType::Unknown), "a call that passes nothing names no class");
 }
 
 #[test]
@@ -2639,7 +2978,7 @@ fn loader_config_types_register_conf_cross_file() {
         let tree = parser.parse(app_src, None).unwrap();
         let fa = crate::build::builder::build(&tree, app_src.as_bytes());
         assert!(
-            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config_span.is_some()),
+            fa.plugin.loads.iter().any(|f| f.name == "GenericCoApp" && f.config.is_some()),
             "the lite plugin arm should record the loader fact: {:?}",
             fa.plugin.loads,
         );
@@ -2669,7 +3008,7 @@ fn loader_config_types_register_conf_cross_file() {
     let mut fa = crate::build::builder::build(&tree, plugin_src.as_bytes());
     assert!(
         !fa.loader_config_params.is_empty(),
-        "the param_types from_loader_config rule should mint a marker",
+        "the load verb's config_to should mint a marker",
     );
     fa.enrich_imported_types_with_keys(Some(&idx));
 
@@ -2798,19 +3137,14 @@ sub tag  { my $self = shift; return $self->{name}; }
     }
 }
 
-/// A cross-file return-type cycle must terminate fast: `A::foo` returns a
+/// A cross-file return-type cycle answers nothing: `A::foo` returns a
 /// chained call whose type flows through `B`, and `B::bar` returns a
-/// chained call whose type flows back through `A`. Before the occurs
-/// check on the `expr_type_at_span` ⇄ `method_call_return_type_via_bag`
-/// pair this spun for minutes (the registry guards each single query, but
-/// the receiver chase mints a fresh query per FA hop, so the cross-file
-/// cycle re-entered unbounded). The guard makes a node already on the
-/// active resolution stack answer None instead of recursing.
+/// chained call whose type flows back through `A`. The registry
+/// answers a question already being asked with nothing, across files too.
 #[test]
 fn test_cross_file_return_type_cycle_terminates() {
     use crate::index::module_index::ModuleIndex;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     // `foo`'s return is the chained call `$b->bar->foo` (receiver is
     // itself a method call → exercises the FA-level mutual recursion, not
@@ -2855,20 +3189,7 @@ fn test_cross_file_return_type_cycle_terminates() {
         })
         .expect("chained `$b->bar->foo` emits a MethodCall ref for `foo`");
 
-    let start = Instant::now();
-    let ty = a.method_call_return_type_via_bag(foo_call_idx, Some(&idx));
-    let elapsed = start.elapsed();
-
-    assert!(
-        elapsed < Duration::from_secs(5),
-        "cross-file return-type cycle should short-circuit, took {elapsed:?}",
-    );
-    // Sane answer: either unresolved (cycle broken → None) or a concrete
-    // class — never a hang, never a panic.
-    assert!(
-        ty.is_none() || ty.as_ref().and_then(|t| t.class_name_lenient()).is_some(),
-        "expected None or a class type from the cycle, got {ty:?}",
-    );
+    assert_eq!(a.call_value_type(foo_call_idx, Some(&idx)), None);
 }
 
 /// `P->new->step->step->…` with `n` steps; `step` returns its invocant.
@@ -2905,31 +3226,31 @@ fn fluent_chain_return_on_small_stack(n: usize) -> Option<InferredType> {
                 .max_by_key(|(_, r)| (r.span.end.row, r.span.end.column))
                 .map(|(i, _)| i)
                 .expect("the chain emits `step` call refs");
-            fa.method_call_return_type_via_bag(outermost, None)
+            // Inside one pass, as every production reader asks: the chain is
+            // linear there, and quadratic with nothing remembered.
+            let _pass = fa.query_pass(None);
+            fa.call_value_type(outermost, None)
         })
         .expect("spawn")
         .join()
         .expect("the chase must not overflow the stack")
 }
 
-/// A chain within `RESOLVE_DEPTH_CAP` resolves on a stack it would overflow
-/// without growing. Base-verify by calling the `_uncached` resolvers directly
-/// from their guarded entries: this aborts.
+/// A chain resolves on a stack it would overflow without growing.
 #[test]
 fn a_fluent_chain_deeper_than_the_stack_resolves() {
     assert_eq!(
         fluent_chain_return_on_small_stack(120),
-        Some(InferredType::ClassName("P".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("P"))),
     );
 }
 
-/// Past the cap the receiver chase stops; the call still answers from its own
-/// build-time edge, and the process does not abort.
+/// So does one far longer than any real chain.
 #[test]
-fn a_fluent_chain_past_the_resolve_cap_does_not_abort() {
+fn a_very_long_fluent_chain_resolves() {
     assert_eq!(
         fluent_chain_return_on_small_stack(300),
-        Some(InferredType::ClassName("P".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("P"))),
     );
 }
 
@@ -2940,7 +3261,7 @@ fn a_fluent_chain_past_the_resolve_cap_does_not_abort() {
 #[test]
 fn binding_owner_restamp_drops_stale_symbol_link() {
     let mut r = Ref {
-        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false },
+        kind: RefKind::HashKeyAccess { var_text: "$cfg".to_string(), dies_on_undef: false, literal: false },
         span: Span { start: Point { row: 0, column: 0 }, end: Point { row: 0, column: 4 } },
         scope: ScopeId(0),
         target_name: "host".to_string(),
@@ -3201,14 +3522,14 @@ fn isa_walk_budget_bounds_a_pathological_chain() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     // Within budget: a normal chain resolves.
-    assert!(crate::model::file_analysis::class_isa("C0", "C10", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C10", &PackageTable::from(parents.clone()), None));
     // Past budget: the walk gives up instead of visiting 300 classes.
     assert!(
-        !crate::model::file_analysis::class_isa("C0", "C299", &parents, None),
+        !crate::model::file_analysis::class_isa("C0", "C299", &PackageTable::from(parents.clone()), None),
         "the visit budget must cut off a chain no real MRO produces"
     );
     // Self is always isa self, budget untouched.
-    assert!(crate::model::file_analysis::class_isa("C0", "C0", &parents, None));
+    assert!(crate::model::file_analysis::class_isa("C0", "C0", &PackageTable::from(parents.clone()), None));
 }
 
 /// DIVERGENT-CASE PIN, written BEFORE the walk engines collapse (the
@@ -3227,88 +3548,21 @@ fn deep_isa_chain_within_visit_budget_still_resolves() {
         parents.insert(format!("C{i}"), vec![format!("C{}", i + 1)]);
     }
     assert!(
-        crate::model::file_analysis::class_isa("C0", "C149", &parents, None),
+        crate::model::file_analysis::class_isa("C0", "C149", &PackageTable::from(parents.clone()), None),
         "depth 149 > the graph walker's 21, visits 150 < the isa budget 200: must hold"
     );
 }
 
-/// The re-stamp gate, honoured end to end — the skip actually happens, and the
-/// next wave un-skips it.
-///
-/// `restamp_gate_tests` covers the decision; this covers enrichment obeying it,
-/// which is the half that can rot silently. A gate that always answered "skip"
-/// and a gate that was never consulted look identical from the decision tests,
-/// and both look identical from every other suite, because a `MethodTarget`
-/// that is never re-derived simply keeps answering whatever it last held.
-///
-/// The observable is a poisoned binding: a re-stamp overwrites it, a skip
-/// leaves it. Nothing else in enrichment writes a baseline ref's binding, so
-/// the sentinel surviving means exactly one thing.
+/// A union receiver read under the index lives in the session's receiver
+/// memo, where the readers after it in the same session find it; nothing is
+/// frozen on the ref.
 #[test]
-fn a_marked_file_re_stamps_and_an_unmarked_one_skips() {
+fn a_union_receiver_read_under_the_index_lives_in_the_session_memo() {
     use crate::index::module_index::ModuleIndex;
-    use crate::model::file_analysis::{FrozenReceiver, MethodTarget, ReceiverSource, ReceiverView};
-
-    let path = std::path::PathBuf::from("/tmp/RestampGate.pm");
-    let mut fa = build_fa_from_source(
-        "package RestampGate;\nsub go { my $self = shift; return $self->hit }\nsub hit { return 1 }\n1;\n",
-    );
-    let idx = ModuleIndex::new_for_test();
-
-    let mc = |fa: &FileAnalysis| {
-        fa.refs
-            .iter()
-            .position(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "hit")
-            .expect("the `$self->hit` MethodCall ref")
-    };
-    let i = mc(&fa);
-
-    // A wave marks the file, so the next enrichment is owed a re-stamp.
-    let epoch = idx.mark_provider_diff([path.clone()]);
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.stamped_at,
-        Some(epoch),
-        "the stamp records the clock as it read it"
-    );
-    let stamped = fa.refs[i].method_target().cloned();
-    assert!(stamped.is_some(), "precondition: the stamp resolves this call");
-
-    // Poison it. With no NEW mark, the file's stamp is at or past the only
-    // mark there is, so the gate must skip and the poison must survive.
-    fa.refs[i].bind_receiver(FrozenReceiver::from_arms(
-        vec![MethodTarget::CrossFile { invocant_class: "SENTINEL".into() }],
-        ReceiverSource::Stated,
-        ReceiverView::Index,
-    ));
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.refs[i].method_target().map(|t| t.invocant_class()),
-        Some("SENTINEL"),
-        "no provider moved since the last stamp, so the re-stamp is re-deriving \
-         what it already froze — the gate must skip it"
-    );
-
-    // A second wave re-opens the debt; the poison is overwritten.
-    idx.mark_provider_diff([path.clone()]);
-    fa.enrich_imported_types_with_keys_for(Some(&idx), Some(&path));
-    assert_eq!(
-        fa.refs[i].method_target().cloned(),
-        stamped,
-        "a provider moved, so the re-stamp runs and re-derives the real target"
-    );
-}
-
-/// A stamp holding the index keeps a union receiver off the ref and in the
-/// session's receiver memo, where the readers after it in the same session
-/// find it; the ref keeps only what the file alone resolved.
-#[test]
-fn an_index_stamp_leaves_a_union_receiver_to_the_session_memo() {
-    use crate::index::module_index::ModuleIndex;
-    use crate::model::file_analysis::{ReceiverPolicy, ReceiverView};
+    use crate::model::file_analysis::ReceiverPolicy;
     use crate::model::witnesses::ResolutionSession;
 
-    let mut fa = build_fa_from_source(
+    let fa = build_fa_from_source(
         "package A;\nsub new { bless {}, shift }\nsub m { 1 }\n\
          package B;\nsub new { bless {}, shift }\nsub m { 2 }\n\
          package main;\nmy $c = 1;\nmy $x = $c ? A->new : B->new;\n$x->m;\n",
@@ -3321,20 +3575,16 @@ fn an_index_stamp_leaves_a_union_receiver_to_the_session_memo() {
         .expect("the `$x->m` MethodCall ref");
 
     let _session = ResolutionSession::enter_with_receivers(&idx);
-    fa.enrich_imported_types_with_keys(Some(&idx));
-    let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
-        .expect("the stamp left its answer in the memo");
-    assert_eq!(classes.iter().collect::<Vec<_>>(), ["A", "B"]);
-    assert!(
-        fa.refs[i].frozen_receiver().is_none_or(|f| f.view == ReceiverView::Local),
-        "a union resolved under the index is not frozen on the ref"
-    );
     assert_eq!(
         fa.receiver_classes(&fa.refs[i], Some(&idx), ReceiverPolicy::Navigate)
-            .iter()
+            .anywhere()
             .collect::<Vec<_>>(),
         ["A", "B"]
     );
+    let (classes, _) = ResolutionSession::receiver_answer(&idx, fa.instance.id(), i)
+        .expect("the read left its answer in the memo");
+    assert_eq!(classes.anywhere().collect::<Vec<_>>(), ["A", "B"]);
+    assert!(fa.refs[i].frozen_receiver().is_none(), "nothing is frozen on the ref");
 
     let copy = fa.clone();
     assert!(
@@ -3490,6 +3740,10 @@ fn test_complete_hash_keys_offers_literal_and_written_keys() {
     assert_eq!(keys, want);
 }
 
+fn a_of_foo() -> MethodRow {
+    MethodRow { class: "Foo".into(), method: "a".into(), from: None }
+}
+
 #[test]
 fn unknown_return_is_not_displayed() {
     // `fix`'s untyped argument flows to its return, which then joins an
@@ -3502,7 +3756,7 @@ fn unknown_return_is_not_displayed() {
          1;\n",
     );
     assert_eq!(fa.find_method_return_type("Foo", "a", None, None), Some(InferredType::Unknown));
-    assert_eq!(fa.method_detail("Foo", "a", None, None), "Foo");
+    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo"]);
 }
 
 #[test]
@@ -3516,9 +3770,9 @@ fn an_open_return_is_displayed_with_its_unknown_part() {
     );
     assert_eq!(
         fa.find_method_return_type("Foo", "a", None, None),
-        Some(InferredType::Open(Box::new(InferredType::String)))
+        Some(InferredType::Open(Box::new(InferredType::text(""))))
     );
-    assert_eq!(fa.method_detail("Foo", "a", None, None), "Foo → String|…");
+    assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo → ''|…"]);
 }
 
 /// A bareword invocant naming a sub whose zero-argument call returns a
@@ -3538,8 +3792,56 @@ shop->buy;
         "#,
     );
     let point = Point { row: 7, column: 6 };
-    assert_eq!(fa.invocant_text_classes(Some("shop"), point, None).single(), Some("Shop"));
-    assert_eq!(fa.invocant_text_type("shop", point, None), Some(InferredType::ClassName("Shop".into())));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("shop", point)), None).single(), Some("Shop"));
+    assert_eq!(fa.written_receiver_type(&WrittenReceiver::name("shop", point), None), Some(InferredType::ClassName(ObjectOf::exactly("Shop"))));
+}
+
+/// The sub's value may be several classes, or undef on some path: the word
+/// is still its call. A sub whose value says no class leaves the word a
+/// class spelling.
+#[test]
+fn bareword_invocant_is_the_call_whenever_its_value_says_a_class() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Dog;
+sub new { my $class = shift; return bless {}, $class }
+
+package main;
+sub pet { return $ENV{CAT} ? Cat->new : Dog->new }
+sub maybe { return unless $ENV{CAT}; return Cat->new }
+sub count { return 3 }
+pet->x; maybe->x; count->x;
+        "#,
+    );
+    let point = Point { row: 10, column: 5 };
+    let classes = |word| fa.written_receiver_classes(Some(&WrittenReceiver::name(word, point)), None).anywhere().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(classes("pet"), ["Cat", "Dog"]);
+    assert_eq!(classes("maybe"), ["Cat"]);
+    assert_eq!(classes("count"), ["count"]);
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("pet", point), None));
+    assert!(!fa.written_receiver_names_class(&WrittenReceiver::name("maybe", point), None));
+    assert!(fa.written_receiver_names_class(&WrittenReceiver::name("count", point), None));
+}
+
+/// A qualified word is a call only of its own package's sub.
+#[test]
+fn a_qualified_bareword_invocant_calls_that_packages_sub() {
+    let fa = build_fa_from_source(
+        r#"
+package Cat;
+sub new { my $class = shift; return bless {}, $class }
+package Foo;
+sub pet { return Cat->new }
+package main;
+sub Bar { return Cat->new }
+Foo::pet->x; Foo::Bar->x;
+        "#,
+    );
+    let point = Point { row: 7, column: 6 };
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::pet", point)), None).single(), Some("Cat"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("Foo::Bar", point)), None).single(), Some("Foo::Bar"));
 }
 
 /// A receiver reassigned in its method dispatches on its new value: the
@@ -3561,7 +3863,7 @@ sub m {
         "#,
     );
     let point = Point { row: 9, column: 10 };
-    assert_eq!(fa.invocant_text_classes(Some("$self"), point, None).single(), Some("Other"));
+    assert_eq!(fa.written_receiver_classes(Some(&WrittenReceiver::name("$self", point)), None).single(), Some("Other"));
 }
 
 /// Demand is what a file uses: its imports, its parents, and every package
@@ -3593,10 +3895,11 @@ fn used_identities_are_what_a_file_names_across_files() {
 }
 
 /// A class only a value's type names is demand too: nothing in the file
-/// spells `DBIx::Class::ResultSet`, and `->search` is looked up on it.
+/// but a plugin's Perl spells `DBIx::Class::ResultSet`, and `->search` is
+/// looked up on it.
 #[test]
 fn a_class_a_values_type_names_is_demand() {
-    let fa = build_fa_from_source("my $rs = $schema->resultset('Product');\n$rs->search({});\n");
+    let fa = build_fa_from_source("package My::Result::Artist;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->has_many(cds => 'My::Result::CD');\n");
     let used = fa.used_identities();
     assert!(used.iter().any(|u| u == "DBIx::Class::ResultSet"), "{used:?}");
 }
@@ -3648,11 +3951,11 @@ fn call_keys_reach_the_collecting_read_not_the_returned_slot() {
 /// key the sub takes, never the identically named key it returns.
 #[test]
 fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
-    let src = "connect(timeout => 30);\nsub connect { my %o = @_; return { timeout => $o{timeout} } }\n";
+    let src = "dial(timeout => 30);\nsub dial { my %o = @_; return { timeout => $o{timeout} } }\n";
     let fa = build_fa_from_source(src);
     let line1 = src.lines().nth(1).unwrap();
     let read_col = line1.find("$o{timeout}").unwrap() + "$o{".len();
-    let def = fa.find_definition(Point::new(0, 8), None).expect("timeout at the call has a def");
+    let def = fa.find_definition(Point::new(0, 5), None).expect("timeout at the call has a def");
     assert_eq!((def.start.row, def.start.column), (1, read_col));
 }
 
@@ -3661,9 +3964,10 @@ fn a_plain_call_reaches_what_its_sub_takes_not_what_it_returns() {
 #[test]
 fn a_callable_takes_one_key_set_and_returns_another() {
     let fa = build_fa_from_source("sub cfg { my %o = @_; my $v = $o{verbose}; return { host => 1 } }\n");
-    let info = fa.sub_info_view("cfg").unwrap();
+    let info = fa.sub_info(fa.symbols().callables_named("cfg").next().unwrap());
     assert_eq!(info.input_keys(), ["verbose".to_string()]);
-    assert_eq!(info.hash_keys(), ["host".to_string()]);
+    let returned = HashKeyOwner::Sub { package: Some("main".into()), name: "cfg".into() };
+    assert_eq!(fa.hash_key_defs_for_owner(&returned).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["host"]);
 }
 
 /// A package-qualified call names the callee by its own name in its own
@@ -3711,16 +4015,11 @@ fn a_named_parameter_is_its_call_keys() {
 /// `Foo` none, so `Foo`'s subclasses never inherit a `name` attr from it.
 #[test]
 fn a_bless_into_another_class_slots_that_class() {
-    use crate::model::file_analysis::AttrProjectionKind;
     let src = "package Foo;\nsub meta { my $c = shift; bless({ name => $c }, 'Meta') }\nsub new { my $c = shift; bless({ size => 1 }, $c) }\n1;\n";
     let fa = build_fa_from_source(src);
-    let slots: Vec<(&str, &str)> = fa
-        .attr_projections
-        .iter()
-        .filter(|a| matches!(a.kind, AttrProjectionKind::InternalKey))
-        .map(|a| (a.class.as_str(), a.attr.as_str()))
-        .collect();
-    assert_eq!(slots, [("Meta", "name"), ("Foo", "size")]);
+    let slotted = |class: &str, key: &str| fa.attr_projections.has_slot(class, key);
+    assert!(slotted("Meta", "name") && slotted("Foo", "size"));
+    assert!(!slotted("Foo", "name") && !slotted("Meta", "size"));
     assert!(fa.field_projections_named("name", "Foo").is_none());
 }
 
@@ -3779,10 +4078,10 @@ my $t = totals();
     assert_eq!(
         render_type_hints(src),
         vec![
-            "2: → { subtotal, discount, total }",
+            "2: → { discount, subtotal, total }",
             "3: → { job, next }",
             "4: → { a, b, c, d, … }",
-            "5: : { subtotal, discount, total }",
+            "5: : { discount, subtotal, total }",
         ],
     );
 }
@@ -3974,48 +4273,56 @@ fn returned_variable_keys_are_the_subs() {
     assert_eq!(keys("tail"), ["a", "b"]);
 }
 
-/// A scope answers a fact about a file or a class with its index's answer:
-/// another file's stored conclusions, its fingerprint, the flush epoch. It
-/// answered for the index before, so a query through a scope never used a
-/// stored answer and decoded instead.
+/// A scope answers a fact about a file with its index's answer: another
+/// file's stored system for a key. A scope that answered for the index would
+/// never use a stored answer and would decode instead.
 #[test]
 fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     use std::sync::Arc;
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
-            identity, resolution_epoch, restamp_owed, closedness_certificate,
-            store_closedness_certificate, callable_ends, member_ends, get_cached_scoped,
-            def_candidates, leaf_def_candidates, module_member_target, visible_def_candidates,
-            visible_def_candidates_widening, candidate_defining_sub,
-            candidate_defining_sub_in_package, bag_present, enriched_present, serves_enriched,
+        declaring_files,
+        bodiless_files,
+        files_computing_subs,
+        project_file_at,
+        exports_of,
+        program_of,
+        imported_elsewhere,
+            identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, callable_declared, member_ends, get_cached_scoped,
+            def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
+            visible_def_candidates_widening, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
-            ref_indexed_paths, prefetch_refs, cached_by_path, parents_cached, module_has_symbol,
+            ref_indexed_paths, cached_by_path, parents_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
-            visibility_scope, flat_scope, for_each_cached_file, for_each_workspace_file,
+            include_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
-            direct_specializations_of, includers_of, visible_defs_with_prefix, defs_with_prefix,
+            direct_specializations_of, includers_of, visible_defs_with_prefix,
         );
-        fn flush_epoch(&self) -> u64 {
-            7
-        }
-        fn class_is_bridged_to(&self, _class: &str) -> bool {
-            false
-        }
-        fn surface_fingerprint_of(&self, _path: &std::path::Path) -> Option<u64> {
-            Some(9)
-        }
-        fn conclusions_for(
+        fn stored_row(
             &self,
             _path: &std::path::Path,
-        ) -> Option<Arc<crate::model::witnesses::ConclusionMap>> {
-            Some(Arc::new(crate::model::witnesses::ConclusionMap::default()))
+            stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+        ) -> Option<Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+            (stamp == 9).then(|| Arc::new(crate::model::witnesses::solver::stored::StoredRow::Nothing))
+        }
+        fn reserve_stored_row(&self, _path: &std::path::Path, _stamp: u64, _key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+            false
+        }
+        fn record_stored_row(
+            &self,
+            _path: &std::path::Path,
+            _stamp: u64,
+            _key: &crate::model::witnesses::solver::stored::StoredKey,
+            _row: crate::model::witnesses::solver::stored::StoredRow,
+        ) {
         }
         fn complete_module_names(&self, _prefix: &str) -> Vec<(String, Option<FileRole>)> {
             vec![("Shop::Cart".into(), Some(FileRole::Dependency))]
         }
-        fn get_cached(&self, _m: &str) -> Option<Arc<CachedModule>> {
+        fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             None
         }
         fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
@@ -4024,37 +4331,30 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         fn find_exporters(&self, _n: &str) -> Vec<String> {
             Vec::new()
         }
-        fn defining_module_cached(&self, _e: &str, _n: &str) -> Option<Arc<CachedModule>> {
-            None
-        }
-        fn module_declaring_method_in_package(&self, _n: &str, _c: &str) -> Option<String> {
-            None
-        }
         fn for_each_cached(&self, _f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {}
-        fn for_each_reexport_module(
-            &self,
-            _s: Vec<String>,
-            _v: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-        ) {
-        }
         fn for_each_entity_bridged_to(
             &self,
             _c: &str,
             _f: &mut dyn FnMut(&str, &Arc<CachedModule>, &Symbol) -> std::ops::ControlFlow<()>,
         ) {
         }
-        fn direct_children_of(&self, _c: &str) -> Vec<(String, String)> {
+        fn direct_children_of(&self, _c: &str) -> Vec<String> {
             Vec::new()
         }
-        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &InferredType)) {}
+        fn for_each_loader_shape(&self, _f: &mut dyn FnMut(&str, &ConfigSlot, &InferredType)) {}
     }
     let fa = build_fa_from_source("package Shop::Order;\nsub total { $_[0]->{cart}->total }\n");
     let scope = ScopedLookup::for_origin(&Holds, &fa, None, PackVisibility::Host);
     let other = std::path::Path::new("/lib/Shop/Cart.pm");
-    assert!(scope.conclusions_for(other).is_some(), "another file's stored answers");
-    assert_eq!(scope.surface_fingerprint_of(other), Some(9));
-    assert_eq!(scope.flush_epoch(), 7);
-    assert!(!scope.class_is_bridged_to("Shop::Cart"));
+    let key = crate::model::witnesses::solver::stored::StoredKey {
+        key: crate::model::witnesses::ConclusionKey::returns_of("Shop::Cart", "total"),
+        receiver: true,
+        nargs: 0,
+        passed_as: Vec::new(),
+        arity: crate::model::witnesses::ArgCount::NoCall,
+        demand: None,
+    };
+    assert!(scope.stored_row(other, 9, &key).is_some(), "another file's stored system");
     assert_eq!(scope.complete_module_names("Shop"), vec![("Shop::Cart".to_string(), Some(FileRole::Dependency))]);
 }
 
@@ -4069,6 +4369,298 @@ fn key_access_refs(fa: &FileAnalysis, def: SymbolId) -> Vec<usize> {
         .filter(|(_, r)| matches!(r.kind, RefKind::HashKeyAccess { .. }) && spans.contains(&r.span))
         .map(|(i, _)| i)
         .collect()
+}
+
+#[test]
+fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
+    struct Php;
+    impl TypeOrder for Php {
+        fn ancestry(&self, class: &str) -> Ancestry {
+            Unordered.ancestry(class)
+        }
+        fn holds(&self, rule: Subsumption) -> bool {
+            rule == Subsumption::ListIntoMap
+        }
+    }
+    let list = tuple(ListForm::Ref, &[InferredType::Numeric]);
+    let map = InferredType::HashWithKeys {
+        keys: SharedKeys::new(vec![("k".to_string(), Some(Held::new(InferredType::String)))]),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
+    let joined = join(&list, &map, &Php);
+    assert_eq!(format_type_shape(&joined), "{ 0?: Numeric, k?: String }");
+    // Elsewhere a list and a map stay two arms.
+    assert!(matches!(join(&list, &map, &Unordered), InferredType::Union(_)));
+}
+
+/// The levels on a deep write's path are autovivified, never read: each
+/// fills its key while the key holds nothing, so the first write of a new
+/// top-level key is no read of a key the shape lacks (FHEM 24_TPLinkHS110).
+/// A plain read of a missing key still is.
+#[test]
+fn a_deep_write_fills_the_levels_on_its_path() {
+    let fa = build_fa_from_source(
+        "sub f { my %m = (); $m{'1.0'}{sys}{info} = 'a'; $m{'2.0'}{sys} = 1; return $m{'3.0'} }\n",
+    );
+    let typos: Vec<String> = fa.closed_shape_key_typos(None).into_iter().map(|t| t.key).collect();
+    assert_eq!(typos, ["3.0"]);
+}
+
+/// An escape inside a loop opens what the loop head settles to, though the
+/// head is still being solved when the body is read.
+#[test]
+fn an_escape_in_a_loop_reaches_past_it() {
+    for body in [
+        "for (0,1) { perform(1, $d) }",
+        "for (0,1) { push @R::x, $d; $d = $d }",
+        "while (rand) { perform(1, $d) }",
+    ] {
+        let src = format!("sub perform {{ my ($s, $d) = @_; $d->{{ok}} = 1; return 0; }}\nsub lo {{\n    my $d = {{}};\n    {body}\n    return $d->{{ok}};\n}}\n1;\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("$d", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 12 }), None);
+        assert!(t.as_ref().is_some_and(|t| t.closed_keys_lacking("ok").is_none()), "{body}: {t:?}");
+    }
+}
+
+/// `defined` on a value still being solved is the solver's to strip: kept
+/// whole, the strip was lost once the loop head read `Optional`, and the
+/// answer depended on which read solved the loop first.
+#[test]
+fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
+    let after_if_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    let head_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.inferred_type_via_bag_ctx("$r", at(2, 4), None);
+        fa.inferred_type_via_bag_ctx("$r", at(3, 13), None)
+    };
+    assert_eq!(after_if_first, Some(InferredType::Bool));
+    assert_eq!(head_first, after_if_first);
+}
+
+/// A wrapper over what a rewrite made a wrapped value is one wrapper:
+/// a held name inside `Open` solved to an open value is `Open(T)`, never
+/// `Open(Open(T))`, so an answer's spelling never says which read solved
+/// the name first.
+#[test]
+fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
+    let held = InferredType::Open(Box::new(InferredType::pending(7)));
+    let solved = InferredType::Open(Box::new(InferredType::String));
+    let out = held
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| solved.clone()))
+        .expect("the name was rewritten");
+    assert_eq!(out, solved);
+    let maybe = InferredType::Optional(Box::new(InferredType::pending(7)));
+    let out = maybe
+        .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| InferredType::Optional(Box::new(InferredType::String))))
+        .expect("the name was rewritten");
+    assert_eq!(out, InferredType::Optional(Box::new(InferredType::String)));
+}
+
+/// A question asked first answers with every name it opened closed: a
+/// string eval's write join over a file lexical that a `||= do {}` grows
+/// leaves no pass behind, asked alone or after the rest.
+#[test]
+fn a_string_eval_write_join_asked_alone_names_no_pass() {
+    let src = "package T;\nmy $b;\nsub perlcode { $b ||= do { my $t = 1; $t } }\nsub build {\n\tif ( $_[0] ) { return eval \"$_[0]\"; }\n\tif ( $_[1] ) { return eval \"$_[1]\"; }\n\treturn eval \"\\$b\";\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let joins: Vec<_> = fa
+        .witnesses
+        .attachments()
+        .filter(|a| matches!(a, crate::model::witnesses::WitnessAttachment::Join { of, .. } if of.start.row == 6))
+        .collect();
+    assert!(!joins.is_empty(), "the eval lays a write join");
+    let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
+    let ctx = fa.bag_context(None);
+    for att in joins {
+        let _pass = fa.query_pass(None);
+        let q = crate::model::witnesses::ReducerQuery::new(&att, Some(&ctx));
+        if let crate::model::witnesses::ReducedValue::Type(t) = reg.query(&fa.witnesses, &q) {
+            assert!(!t.names_a_pass(), "{att:?} answered {t:?}");
+        }
+    }
+}
+
+/// Two unknowns that name each other (a call on a recursion's own value,
+/// and an operation on that call's answer) are solved in one system:
+/// every question over the file ends with no unknown left unsolved (the
+/// engine's scope asserts it in test builds).
+#[test]
+fn unknowns_that_name_each_other_are_solved_together() {
+    let src = "package S;\nuse Mojo::Base -base;\nhas app => sub { shift->build_app('H') };\nsub build_app {\n  my ($self, $app) = (shift, shift);\n  return $self->app($app->new(@_))->app unless my $e = load_class $app;\n  die 'x';\n}\n1;\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// A call on the loop's topic written back to the topic: every question
+/// over the loop closes the call's unknowns (the engine's scope asserts
+/// it in test builds).
+#[test]
+fn a_call_written_back_to_the_loop_topic_leaves_nothing_unsolved() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) { $_ = $self->esc($_) }\n}\n";
+    let fa = build_fa_from_source(src);
+    let _ = fa.equivalence_dump();
+}
+
+/// An arm nothing types counts as untyped whether its chase met an outer
+/// loop or the answer came from an earlier question: a ternary with a call
+/// nothing resolves reads `String|…` asked alone or after the call.
+#[test]
+fn an_untyped_arm_counts_whichever_question_came_first() {
+    let src = "sub hidden {\n    my($self,@value) = @_;\n    for (@value) {\n\t$_ = defined($_) ? $self->esc($_,1) : '';\n    }\n}\n";
+    use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        if first {
+            for att in atts.iter().filter(|a| matches!(a, WitnessAttachment::Expression(_))) {
+                let _ = reg.query(&fa.witnesses, &ReducerQuery::new(att, Some(&ctx)));
+            }
+        }
+        let arm = atts.iter().find(|a| matches!(a, WitnessAttachment::BranchArm(_))).expect("the ternary's arms");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(arm, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::text("")))));
+    assert_eq!(ask(true), alone);
+}
+
+/// A statement-modifier loop's exit reads the place where its test ends,
+/// not where the exit lands: read there, the exit was its own value, and
+/// answered nothing when an enclosing join was asked first.
+#[test]
+fn a_modifier_loop_exit_reads_its_test_not_itself() {
+    let src = "sub f {\n    my @p = split /\\//, $_[0];\n    if ($X) {\n        shift @p while @p && $p[0] =~ /^\\.\\.?$/;\n    }\n    return join(\"/\", @p);\n}\n";
+    use crate::model::witnesses::{JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
+    let ask = |first: bool| {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let reg = ReducerRegistry::with_defaults();
+        let ctx = fa.bag_context(None);
+        let atts: Vec<_> = fa.witnesses.attachments().collect();
+        let role = |r: JoinRole| atts.iter().find(|a| matches!(a, WitnessAttachment::Join { role, .. } if *role == r)).cloned();
+        if first {
+            let after = role(JoinRole::After).expect("the if's after join");
+            let _ = reg.query(&fa.witnesses, &ReducerQuery::new(&after, Some(&ctx)));
+        }
+        let exit = role(JoinRole::Exit).expect("the loop's exit join");
+        let answer = match reg.query(&fa.witnesses, &ReducerQuery::new(&exit, Some(&ctx))) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        };
+        answer
+    };
+    let alone = ask(false);
+    assert!(alone.is_some(), "the exit holds what the loop leaves");
+    assert_eq!(ask(true), alone);
+}
+
+/// `$h{k} ||= {}` is the left once it passed the test, or the fallback:
+/// a left still being solved in a loop is stripped by the solver's term, so
+/// the value reads alike whether or not the left was read first.
+#[test]
+fn a_fallback_on_a_loop_value_strips_alike_whichever_read_comes_first() {
+    let src = "my %p;\nfor my $c (f()) {\n    if ($c) {\n        $p{cb} ||= {};\n        $p{cb} = { %{$p{cb}}, a => 1 };\n    }\n}\n";
+    let lhs = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 14 } };
+    let whole = Span { start: Point { row: 3, column: 8 }, end: Point { row: 3, column: 21 } };
+    let alone = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        fa.expr_type_at_span(whole, None)
+    };
+    let left_first = {
+        let fa = build_fa_from_source(src);
+        let _pass = fa.query_pass(None);
+        let _ = fa.expr_type_at_span(lhs, None);
+        fa.expr_type_at_span(whole, None)
+    };
+    assert!(alone.as_ref().is_some_and(|t| !matches!(t, InferredType::Hopefully(_))), "{alone:?}");
+    assert_eq!(alone, left_first);
+}
+
+/// `ProjectionStep::Constructed` builds each arm's object: an object keeps
+/// its class, a `ref` string builds the class it spells.
+#[test]
+fn a_constructed_value_is_each_arms_new_object() {
+    use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+    let mut fa = build_fa_from_source("sub t { }\n");
+    let sid = fa.symbols().iter().find(|s| s.name == "t").map(|s| s.id).expect("t");
+    let at = Point::new(5, 0);
+    let class_of = Span { start: at, end: at };
+    let tag = InferredType::RefTagOf {
+        subject: None,
+        site: fa.witnesses.local(class_of).expect("a source"),
+        via: RefTagFn::Ref,
+        of: None,
+        names: Some(Box::new(InferredType::ClassName("B".into()))),
+    };
+    let arms = [InferredType::ClassName("A".into()), tag]
+        .into_iter()
+        .reduce(|a, b| join(&a, &b, &Perl))
+        .expect("arms");
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Expr(class_of),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::InferredType(crate::model::witnesses::BagType::of(arms)),
+        span: class_of,
+    });
+    fa.witnesses.push(Witness {
+        attachment: WitnessAttachment::Symbol(sid),
+        source: WitnessSource::Builder("test".into()),
+        payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(class_of), step: ProjectionStep::Constructed },
+        span: class_of,
+    });
+    let t = fa.sub_return_type_at_arity("t", None).expect("typed");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&t), "A|B");
+}
+
+/// `ref $x` of a value a loop writes, read inside the loop: the string
+/// spells the class the loop's value is once it is solved, not the class
+/// of whatever the loop held when the string was asked.
+#[test]
+fn a_ref_of_a_loop_value_spells_its_class() {
+    let fa = build_fa_from_source(
+        "package A;\nsub new { my $c = shift; bless {}, $c }\nsub walk {\n    my $x = A->new;\n    while (@_) {\n        my $class = ref $x;\n        $x = $class->new;\n    }\n    return $x;\n}\n1;\n",
+    );
+    let t = fa.inferred_type_via_bag("$class", Point::new(6, 8)).expect("typed");
+    match t {
+        // The loop's value is `A|…`, so the string names `A` open.
+        InferredType::RefTagOf { names: Some(c), .. } => {
+            assert_eq!(c.receiver_arms().iter().filter_map(InferredType::class_name).collect::<Vec<_>>(), vec!["A"], "{c:?}")
+        }
+        other => panic!("not a tag naming A: {other:?}"),
+    }
+}
+
+/// A list op over a loop-written value is a solver step: `grep` over
+/// `keys` of a slot the loop writes reads a list whichever question is
+/// asked first.
+#[test]
+fn a_list_op_over_a_loop_value_reads_a_list_in_any_order() {
+    let src = "package Y;\nsub like {\n  my ($arg, $re) = @_;\n  while ($re) {\n    my @exports  = keys %{ $arg->{c} };\n    my @matching = grep { $_ =~ $re } @exports;\n    push @{ $arg->{i} }, [ @matching ];\n  }\n  1;\n}\n1;\n";
+    let alone = build_fa_from_source(src);
+    let first = alone.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed alone");
+    let after = build_fa_from_source(src);
+    let _ = after.inferred_type_via_bag("$arg", Point::new(6, 14));
+    let _ = after.inferred_type_via_bag("@exports", Point::new(5, 40));
+    let second = after.inferred_type_via_bag("@matching", Point::new(6, 24)).expect("typed after");
+    assert!(matches!(first.without_hope(), InferredType::Sequence(_)), "not a list: {first:?}");
+    assert_eq!(first, second);
 }
 
 /// A bare sigil completes Perl's own variables too (`perlvar`), in the forms
@@ -4103,4 +4695,224 @@ fn bare_sigil_completes_runtime_variables_below_the_files_own() {
         assert!(array.iter().any(|l| l == want), "{want} offered after @; got {array:?}");
     }
     assert!(!array.iter().any(|l| l == "@0" || l == "@!"), "no scalar after @; got {array:?}");
+}
+
+/// A read through a level vivifies it, as perl does (each row's last column
+/// is what `Data::Dumper` printed of `%h` after the line under perl 5, run
+/// offline): the level becomes the container the access takes, a container
+/// already there stays, and an rvalue read of a whole deref (`join`,
+/// `reverse`) dies instead, leaving the hash as it was.
+#[test]
+fn a_read_through_a_level_vivifies_it() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("my $t = exists $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $t = $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("if ($h{n}{m}) {}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $t = defined $h{n}{m}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $x = $h{n}{a}{b}", "{ k: Numeric, n: { a: {  } } }", "{k=>1,n=>{a=>{}}}"),
+        ("f($h{n}{m})", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("f($h{n}{a}{b})", "{ k: Numeric, n: { a: {  } } }", "{k=>1,n=>{a=>{}}}"),
+        ("f($h{n}->[0])", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my $r = $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my $e = exists $h{n}->[0]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("for (@{$h{n}}) {}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @a = map { $_ } @{$h{n}}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @k = keys %{$h{n}}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my @k = keys $h{n}->%*", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $c = $#{$h{n}}", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @s = @{$h{n}}[0,1]", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my @s = @{$h{n}}{qw(a)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my @s = $h{n}->@{qw(a b)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("f(@{$h{n}})", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("chomp(@{$h{n}})", "{ k: Numeric, n: ArrayRef }", "{k=>1,n=>[]}"),
+        ("@{$h{n}} = ()", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
+        ("my $t = $h{n}", "{ k: Numeric }", "{k=>1}"),
+        ("my $t = join ',', @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),
+        ("my @x = reverse @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, want, _perl) in rows {
+        let src = format!("sub f {{}}\nsub t {{\n    my %h = (k => 1);\n    {line};\n    my $p = %h;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 13 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A key that may be missing is there once an escape goes through it: Perl
+/// made it on the way down. Only the place handed over (`m` in
+/// `f($h{n}{m})`) stays unmade.
+#[test]
+fn an_escape_through_a_maybe_missing_key_makes_it() {
+    let rows: &[(&str, &str, &str)] = &[
+        ("f($h{n}{m})", "{ k: Numeric, n: { c?: Numeric } }", "{k=>1,n=>{}} or {k=>1,n=>{c=>1}}"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, want, _perl) in rows {
+        let src = format!("sub f {{}}\nsub t {{\n    my %h = (k => 1);\n    $h{{n}} = {{ c => 1 }} if $_[0];\n    {line};\n    my $p = %h;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 5, column: 13 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// `no autovivification` leaves a read through a level reading nothing.
+#[test]
+fn no_autovivification_keeps_a_read_from_vivifying() {
+    let src = "sub t {\n    no autovivification;\n    my %h = (k => 1);\n    my $t = exists $h{n}{m};\n    my $p = %h;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 4, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{ k: Numeric }"));
+}
+
+/// A scalar a read goes through is vivified for good: past the block that
+/// held the read it is the container, not the undef it was declared as.
+#[test]
+fn a_vivified_scalar_stays_a_container_past_its_block() {
+    let src = "sub t {\n    my $x;\n    { my $t = $x->{a}; }\n    my $p = $x;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).as_deref(), Some("{  }"));
+}
+
+/// Closing a name group and then a place group drops each one's own copy
+/// escape and no other write: the push below once vanished because the
+/// second group's escape was found by a position the first group's
+/// removal had shifted. Perl 5 (run offline) leaves `%h` as `{k=>1,n=>[1]}`.
+#[test]
+fn closing_alias_groups_drops_only_their_own_escapes() {
+    let src = "sub t {\n    my $x; my $q = $x;\n    my %y; my $u = $y{a};\n    my %h = (k => 1);\n    push @{$h{n}}, 1;\n    my $p = %h;\n}\n";
+    let fa = build_fa_from_source(src);
+    let t = fa.inferred_type_via_bag_ctx("%h", crate::model::witnesses::ReadPoint::position(Point { row: 5, column: 13 }), None);
+    assert_eq!(t.as_ref().map(format_type_shape).unwrap_or_default(), "{ k: Numeric, n: Sequence<Numeric> }");
+}
+
+/// `delete` takes the element out of its container, as perl does (each
+/// row's last column is what `Data::Dumper` printed under perl 5, run
+/// offline): a static key leaves the shape, a computed one may be any key,
+/// and the levels above it vivify, since a delete reads through them.
+#[test]
+fn delete_takes_the_element_out() {
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("my %h = (k => 1, n => 2); delete $h{n}", "%h", "{ k: Numeric }", "{k=>1}"),
+        ("my %h = (k => 1); delete $h{n}{m}", "%h", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my %h = (k => 1); delete $h{n}{m}{o}", "%h", "{ k: Numeric, n: { m: {  } } }", "{k=>1,n=>{m=>{}}}"),
+        ("my %h = (k => 1, n => {m => 1, z => 'a'}); delete $h{n}{m}", "%h", "{ k: Numeric, n: { z: 'a' } }", "{k=>1,n=>{z=>'a'}}"),
+        ("my %h = (k => 1, n => 2); if ($c) { delete $h{n} }", "%h", "{ k: Numeric, n?: Numeric }", "{k=>1} ($c true), {k=>1,n=>2} ($c false)"),
+        ("my %h = (k => 1, n => 2); delete $h{$q}", "%h", "{ k?: Numeric, n?: Numeric }", "{k=>1} ($q = 'n')"),
+        ("my $r = {k => 1}; delete $r->{n}{m}", "$r", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
+        ("my $r; delete $r->{n}", "$r", "{  }", "{}"),
+        ("my @a = (1, 'x', 2); delete $a[1]", "@a", "Sequence<Numeric, Maybe<Numeric|'x'>…>", "[1,undef,2]"),
+    ];
+    let mut wrong = Vec::new();
+    for (line, var, want, _perl) in rows {
+        let src = format!("sub t {{\n    my ($c, $q) = @_;\n    {line};\n    my $p = 0;\n}}\n");
+        let fa = build_fa_from_source(&src);
+        let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row: 3, column: 4 }), None);
+        let got = t.as_ref().map(format_type_shape).unwrap_or_default();
+        if got != *want {
+            wrong.push(format!("{line}: {got}, want {want}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_guard_takes_a_guessed_invocant_away_on_its_own_side() {
+    // No caller is in hand in a sub's body, so its first argument is
+    // guessed to be the invocant. `ref $e eq 'ARRAY'` says what one branch
+    // holds, and past both branches it is what either left.
+    let src = "package T;\nsub new { bless {}, shift }\n\
+         sub meth { my ($s) = @_; return $s->{x} }\n\
+         sub guarded { my ($e) = @_; if (ref $e eq 'ARRAY') { $e; 1 } else { $e; 2 } $e; 3 }\n1;\n";
+    let fa = build_fa_from_source(src);
+    let shape_before = |mark: &str, row: usize, var: &str| {
+        let line = src.lines().nth(row).unwrap();
+        let col = line[..line.find(mark).unwrap()].rfind(var).unwrap();
+        let t = fa.inferred_type_via_bag_ctx(var, crate::model::witnesses::ReadPoint::position(Point { row, column: col }), None);
+        t.map(|t| format_type_shape(&t))
+    };
+    assert_eq!(shape_before("->{x}", 2, "$s").as_deref(), Some("T"));
+    assert_eq!(shape_before("; 1", 3, "$e").as_deref(), Some("ArrayRef"), "the array side");
+    assert_eq!(shape_before("; 2", 3, "$e").as_deref(), Some("T"), "the other side");
+    assert_eq!(shape_before("; 3", 3, "$e").as_deref(), Some("ArrayRef|T"), "past the guard");
+}
+
+#[test]
+fn a_reftype_test_keeps_an_object_on_every_way_past_it() {
+    // An object is made of something, so `reftype` answering 'HASH' rules
+    // none out, read under the test or past a statement that leaves
+    // without it.
+    let forms = [
+        "if (reftype($o) eq 'HASH') { $o; 1 }",
+        "return 1 unless reftype($o) eq 'HASH'; $o; 1",
+        "die if !(reftype($o) eq 'HASH'); $o; 1",
+        "unless (reftype($o) eq 'HASH') { return 1 } $o; 1",
+        "reftype($o) eq 'HASH' or return 1; $o; 1",
+    ];
+    let mut src = String::from("package T; use Scalar::Util 'reftype';\nsub new { bless {}, shift }\n");
+    for (i, form) in forms.iter().enumerate() {
+        src.push_str(&format!("sub f{i} {{ my $o = T->new; {form} }}\n"));
+    }
+    let fa = build_fa_from_source(&src);
+    for (row, line) in src.lines().enumerate().skip(2) {
+        let column = line.rfind("$o; 1").unwrap();
+        let t = fa.inferred_type_via_bag_ctx("$o", crate::model::witnesses::ReadPoint::position(Point { row, column }), None);
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("T"), "{line}: {t:?}");
+    }
+}
+
+#[test]
+fn a_guessed_head_shows_as_the_invocant() {
+    // Outline, signature help and the receiver flag answer as the head's
+    // type does: a guard in the body changes none of them, and a sub the
+    // file only calls plainly has no invocant.
+    let src = "package T;\nsub new { bless {}, shift }\n\
+               sub meth { my ($s, $y) = @_; return $s->{x} }\n\
+               sub guarded { my ($g, $y) = @_; return 1 if ref $g eq 'ARRAY'; $g }\n\
+               sub plain { my ($e, $y) = @_; $e }\nplain(1, 2);\n1;\n";
+    let fa = build_fa_from_source(src);
+    let names = |sub: &str| {
+        let sym = fa.symbols().iter().find(|s| s.name == sub).expect(sub);
+        fa.params_of(sym).iter().filter(|p| !p.is_invocant()).map(|p| p.name.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(names("meth"), ["$y"]);
+    assert_eq!(names("guarded"), ["$y"]);
+    assert_eq!(names("plain"), ["$e", "$y"]);
+    let receiver = |name: &str, row: usize| {
+        let col = src.lines().nth(row).unwrap().find(name).unwrap();
+        fa.is_receiver_at(name, Point::new(row, col))
+    };
+    assert!(receiver("$s", 2));
+    assert!(receiver("$g", 3));
+    assert!(!receiver("$e", 4));
+    let arity = |sub: &str| fa.param_arity(fa.symbols().iter().find(|s| s.name == sub).unwrap()).unwrap().total;
+    assert_eq!((arity("meth"), arity("guarded"), arity("plain")), (1, 1, 2));
+}
+
+#[test]
+fn a_package_is_a_class_only_as_the_file_shows_it() {
+    // `package T` blesses in one file; another adds `helper` to it. The
+    // guess reads only what the sub's own file says of T, so no other
+    // file's `bless` (one in a shared `package main`) turns its helpers
+    // into methods.
+    use std::sync::Arc;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let class_src = "package T;\nsub new { bless {}, shift }\n1;\n";
+    let mut parser = crate::build::builder::create_parser();
+    let tree = parser.parse(class_src, None).unwrap();
+    let class_fa = crate::build::builder::build(&tree, class_src.as_bytes());
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/guess/T.pm"), Arc::new(class_fa));
+    let fa = build_fa_from_source("package T;\nsub helper { my ($s) = @_; return $s->{x} }\n1;\n");
+    let at = |index| fa.inferred_type_via_bag_ctx("$s", crate::model::witnesses::ReadPoint::position(Point { row: 1, column: 28 }), index);
+    assert_eq!(at(None), Some(InferredType::Unknown));
+    assert_eq!(at(Some(&idx)), Some(InferredType::Unknown), "another file's `bless` does not count");
 }

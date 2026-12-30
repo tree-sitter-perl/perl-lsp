@@ -12,15 +12,17 @@
 use std::sync::Arc;
 
 use rhai::{
-    serde::{from_dynamic, to_dynamic},
+    serde::to_dynamic,
     Array, Dynamic, Engine, AST,
 };
 
-use crate::model::file_analysis::{HashKeyOwner, InferredType, Span};
+use crate::model::conventions::PERL_LANGUAGE;
+use crate::model::file_analysis::{HashKeyOwner, ListForm, PluginDiagnostic, Span};
+use crate::model::witnesses::StatedType;
 use tree_sitter::Point;
 
 use super::{
-    AttributeMacro, CompletionQueryContext, ConstraintParam, DispatchVerb, EmitAction,
+    AttributeMacro, CheckAnswers, CompletionQueryContext, PluginWarning, ConstraintParam, DispatchVerb, EmitAction,
     FrameworkModeMaker, FrameworkPlugin, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
     SigHelpQueryContext, Trigger, TypeOverride, UseContext,
 };
@@ -30,17 +32,9 @@ use super::{
 pub fn make_engine() -> Engine {
     let mut engine = Engine::new();
     engine.set_max_expr_depths(64, 64);
-    // Kill switch: a runaway Rhai script (infinite loop, stuck on a bad
-    // input) would otherwise hang the LSP build thread indefinitely.
-    // 1M operations is comfortably more than any sensible plugin hook
-    // needs (emit hooks top out in the hundreds; query hooks lower) and
-    // low enough to bail in well under a second on modern hardware.
-    // Override via `PERL_LSP_RHAI_MAX_OPS` for debugging heavy plugins.
-    let max_ops: u64 = std::env::var("PERL_LSP_RHAI_MAX_OPS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1_000_000);
-    engine.set_max_operations(max_ops);
+    // A runaway Rhai script (infinite loop, stuck on a bad input) would
+    // otherwise hang the LSP build thread indefinitely.
+    engine.set_max_operations(crate::util::settings::BuildBudget::PluginOperations.in_force());
 
     // Shorthand constructors for `HashKeyOwner` — Rhai scripts avoid writing
     // enum discriminants by using these helper functions.
@@ -64,52 +58,75 @@ pub fn make_engine() -> Engine {
         to_dynamic(owner).unwrap_or(Dynamic::UNIT)
     });
 
-    // `InferredType` convenience constructors — scripts can say
-    // `type_class("Foo")` instead of nesting enum variants manually.
-    engine.register_fn("type_string", || to_dynamic(InferredType::String).unwrap());
-    engine.register_fn("type_numeric", || to_dynamic(InferredType::Numeric).unwrap());
-    engine.register_fn("type_hashref", || to_dynamic(InferredType::HashRef).unwrap());
-    engine.register_fn("type_arrayref", || to_dynamic(InferredType::ArrayRef).unwrap());
-    engine.register_fn("type_coderef", || {
-        to_dynamic(InferredType::CodeRef { return_edge: None }).unwrap()
-    });
-    engine.register_fn("type_regexp", || to_dynamic(InferredType::Regexp).unwrap());
-    engine.register_fn("type_class", |class: String| {
-        to_dynamic(InferredType::ClassName(class)).unwrap_or(Dynamic::UNIT)
-    });
+    fn given<T: serde::Serialize>(part: T) -> Dynamic {
+        to_dynamic(part).unwrap_or(Dynamic::UNIT)
+    }
+    engine
+        .register_type_with_name::<UseContext>("UseContext")
+        .register_get("module_name", |ctx: &mut UseContext| given(&ctx.module_name))
+        .register_get("args", |ctx: &mut UseContext| given(&*ctx.args))
+        .register_get("negated", |ctx: &mut UseContext| ctx.negated)
+        .register_get("current_package", |ctx: &mut UseContext| given(&ctx.current_package))
+        .register_get("span", |ctx: &mut UseContext| given(ctx.span));
 
-    // Project a constraint type to what it constrains — the rhai mirror of
-    // `InferredType::constrained_inner`. A nested constructor param
-    // (`Maybe[InstanceOf['Foo']]`) arrives as a `ConstraintParam.ty` typed
-    // `TypeConstraintOf(inner)`; a passthrough fold (`Maybe[T]` → T's inner)
-    // asks the value for its inner without destructuring the serde shape.
-    // Unit for a non-constraint `ty` (or `()`), so the fold declines cleanly.
-    engine.register_fn("constrained_inner", |ty: Dynamic| -> Dynamic {
-        let Ok(t) = from_dynamic::<InferredType>(&ty) else { return Dynamic::UNIT; };
-        match t.constrained_inner() {
-            Some(inner) => to_dynamic(inner.clone()).unwrap_or(Dynamic::UNIT),
-            None => Dynamic::UNIT,
+    // The types a plugin states, each an opaque value (`StatedType`) a
+    // script holds, nests and hands back. Unit where a script has none to
+    // give is anything at all: `ArrayRef[Any]` is a list of anything.
+    let held = |d: &Dynamic| decode::<StatedType>(d).ok();
+    let any = move |d: &Dynamic| held(d).unwrap_or_else(StatedType::unknown);
+    engine.register_fn("type_string", || given(StatedType::string()));
+    engine.register_fn("type_numeric", || given(StatedType::number()));
+    engine.register_fn("type_bool", || given(StatedType::boolean()));
+    engine.register_fn("type_undef", || given(StatedType::null()));
+    engine.register_fn("type_hashref", || given(StatedType::any_map()));
+    engine.register_fn("type_arrayref", || given(StatedType::any_list()));
+    engine.register_fn("type_coderef", || given(StatedType::callable(None)));
+    engine.register_fn("type_regexp", || given(StatedType::regexp()));
+    engine.register_fn("type_class", |class: String| given(StatedType::class(class)));
+
+    // What a constraint constrains: a nested constructor param
+    // (`Maybe[InstanceOf['Foo']]`) arrives as the constraint `ty`, and a
+    // passthrough fold asks it for its inner. Unit for a `ty` that is no
+    // constraint (or `()`), so the fold declines cleanly.
+    engine.register_fn("constrained_inner", move |ty: Dynamic| given(held(&ty).and_then(|t| t.constrained_inner())));
+
+    // `Maybe[T]` is undef or T. Unit in, unit out, so a fold can pipe a
+    // declined inner straight through without re-checking it.
+    engine.register_fn("type_optional", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_undef)));
+
+    // A slot that may be absent (`Optional[Int]` in a `Dict` or `Tuple`),
+    // which a `Maybe` (present, maybe undef) is not.
+    engine.register_fn("type_hoped", move |inner: Dynamic| given(held(&inner).map(StatedType::maybe_absent)));
+
+    // The containers a constraint states.
+    engine.register_fn("type_list", move |elem: Dynamic| given(StatedType::list_of(any(&elem), ListForm::Ref)));
+    engine.register_fn("type_map", move |key: Dynamic, value: Dynamic| {
+        given(StatedType::map_of(any(&key), any(&value), ListForm::Ref))
+    });
+    // A tuple entry by entry; a list of values (`type_values`) splices in.
+    engine.register_fn("type_tuple", move |entries: Array| {
+        given(StatedType::declared_tuple(entries.iter().map(any).collect(), ListForm::Ref))
+    });
+    // A shape: each entry a `[key, type]` pair, or a map of values
+    // (`type_values`) whose value every other key holds.
+    engine.register_fn("type_shape", move |entries: Array| {
+        let mut keys = Vec::new();
+        let mut rest = None;
+        for e in entries {
+            let Some(pair) = e.clone().try_cast::<Array>() else {
+                rest = any(&e).values_of_pairs().or(rest);
+                continue;
+            };
+            if let [k, v] = pair.as_slice() {
+                if let Some(k) = k.clone().try_cast::<String>() {
+                    keys.push((k, any(v)));
+                }
+            }
         }
+        given(StatedType::shape_of(keys, rest, ListForm::Ref))
     });
-
-    // Lift a type to `Optional<T>` — `Maybe[T]` is undef-or-T, and a plugin
-    // that resolved T needs to say so without knowing the enum's shape.
-    // Idempotent: an already-Optional value passes through rather than
-    // nesting. Unit in, unit out, so a fold can pipe a declined inner
-    // straight through without re-checking it.
-    engine.register_fn("type_optional", |inner: Dynamic| -> Dynamic {
-        let Ok(t) = from_dynamic::<InferredType>(&inner) else { return Dynamic::UNIT; };
-        let lifted = match t {
-            InferredType::Optional(_) => t,
-            other => InferredType::Optional(Box::new(other)),
-        };
-        to_dynamic(lifted).unwrap_or(Dynamic::UNIT)
-    });
-
-    // Boolean rep, for `isa => Bool`.
-    engine.register_fn("type_bool", || {
-        to_dynamic(InferredType::Bool).unwrap_or(Dynamic::UNIT)
-    });
+    // A container as its values (`Slurpy[ArrayRef[Str]]`).
+    engine.register_fn("type_values", move |t: Dynamic| given(any(&t).as_values()));
 
     // Wrap a resolved inner as the constraint VALUE, or — passed unit — as a
     // constraint whose inner is not expressible (`Object`, `Any`, a bare
@@ -118,15 +135,7 @@ pub fn make_engine() -> Engine {
     // while a constraint with no inner means "mine, and it constrains
     // nothing I can name". Collapsing them is what makes a registered type
     // look like a user class.
-    engine.register_fn("type_constraint", |inner: Dynamic| -> Dynamic {
-        let boxed = from_dynamic::<InferredType>(&inner).ok().map(Box::new);
-        to_dynamic(InferredType::TypeConstraintOf(boxed)).unwrap_or(Dynamic::UNIT)
-    });
-
-    // The definitive bottom. `isa => Undef` is a real Type::Tiny constraint.
-    engine.register_fn("type_undef", || {
-        to_dynamic(InferredType::Undef).unwrap_or(Dynamic::UNIT)
-    });
+    engine.register_fn("type_constraint", move |inner: Dynamic| given(StatedType::constraint(held(&inner))));
 
     // Mark a param-list's first element as the implicit invocant.
     // Framework callbacks typically receive the receiver as their
@@ -165,7 +174,7 @@ pub fn make_engine() -> Engine {
     engine.register_fn(
         "subspan_cols",
         |base: Dynamic, col_start_delta: i64, col_end_delta: i64| -> Dynamic {
-            let Ok(span) = from_dynamic::<Span>(&base) else { return Dynamic::UNIT; };
+            let Ok(span) = decode::<Span>(&base) else { return Dynamic::UNIT; };
             let start = Point::new(
                 span.start.row,
                 (span.start.column as i64 + col_start_delta).max(0) as usize,
@@ -178,6 +187,21 @@ pub fn make_engine() -> Engine {
         },
     );
 
+    // `words(args)` — the texts of an argument list in order, an array
+    // literal's among them: `-except => [qw(a b)]` gives `-except`, `a`, `b`.
+    engine.register_fn("words", |args: Array| -> Array {
+        let mut out = Array::new();
+        for arg in &args {
+            let word = arg_map_field(arg, "string_value");
+            if word.is_string() {
+                out.push(word);
+            } else if let Ok(items) = arg_map_field(&arg_map_field(arg, "value_shape"), "ArrayItems").into_array() {
+                out.extend(items);
+            }
+        }
+        out
+    });
+
     // `classified_pairs(args, start)` — THE shared keyval-pairing primitive
     // over a flat `ctx.args`. Pairs `args[start]`,`args[start+1]` as
     // `(key, value)`, stepping by two — separator-agnostic (`k => v` and
@@ -189,11 +213,6 @@ pub fn make_engine() -> Engine {
     // keyval verb share one implementation. Args reach here already peeled
     // flat (`Builder::flat_call_args`), so the nested `has 'x' => (...)`
     // form pairs the same as the flat `has 'x', k => v` one.
-    fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
-        d.read_lock::<rhai::Map>()
-            .and_then(|m| m.get(key).cloned())
-            .unwrap_or(Dynamic::UNIT)
-    }
     engine.register_fn("classified_pairs", |args: Array, start: i64| -> Array {
         let mut out = Array::new();
         if start < 0 {
@@ -236,40 +255,185 @@ pub fn make_engine() -> Engine {
     engine
 }
 
+/// A field of a value a plugin was handed, `()` where it has none.
+fn arg_map_field(d: &Dynamic, key: &str) -> Dynamic {
+    d.read_lock::<rhai::Map>().and_then(|m| m.get(key).cloned()).unwrap_or(Dynamic::UNIT)
+}
+
+/// What a decode refused, in the plugin author's words: rhai calls a bad
+/// value a syntax error and names a type by its path in this crate.
+fn said(e: &rhai::EvalAltResult) -> String {
+    if let rhai::EvalAltResult::ErrorMismatchOutputType(wanted, got, _) = e {
+        let leaf = wanted.rsplit(|c: char| !c.is_alphanumeric()).next();
+        return format!("expected {}, got {got}", leaf.unwrap_or(wanted));
+    }
+    let text = e.to_string();
+    text.strip_prefix("Syntax error: ").map_or_else(|| text.clone(), str::to_string)
+}
+
+/// Decode what a script handed over: the one door every manifest entry,
+/// emission and answer comes in by. A key nothing reads is an error naming it,
+/// because `selction_span` leaves the field it meant at its default and the
+/// plugin quietly does less. Asked of the decode itself, so a new type or
+/// field needs no attribute to be covered. What serde buffers before decoding
+/// (`OverrideReturn`'s untagged types) reads as consumed whole.
+pub(super) fn decode<T: serde::de::DeserializeOwned>(value: &Dynamic) -> Result<T, String> {
+    use serde::de::IntoDeserializer;
+    let mut unknown = Vec::new();
+    let mut at = serde_path_to_error::Track::new();
+    let mut note = |path: serde_ignored::Path| unknown.push(path.to_string());
+    let read = serde_path_to_error::Deserializer::new(value.into_deserializer(), &mut at);
+    let decoded = serde_ignored::deserialize(read, &mut note);
+    let decoded = decoded.map_err(|e: Box<rhai::EvalAltResult>| match at.path() {
+        path if path.iter().next().is_some() => format!("`{path}`: {}", said(&e)),
+        _ => said(&e),
+    })?;
+    match unknown.as_slice() {
+        [] => Ok(decoded),
+        [key] => Err(format!("unknown key `{key}`")),
+        keys => Err(format!("unknown keys `{}`", keys.join("`, `"))),
+    }
+}
+
 /// Read an optional list-shaped manifest hook: a missing fn is empty, a
-/// failed call or a bad element logs and skips.
+/// failed call or a bad element refuses the plugin, naming the entry: a
+/// misspelt word in one would otherwise leave the rule off and say so only
+/// in a log.
 ///
-/// Every manifest family shares this contract because a broken plugin must
-/// not break the build — and because one transcription per family is how the
-/// families drift apart. `topic_route_dsl` is deliberately not here: it reads
-/// a single map, not an array.
+/// Every manifest family shares this contract, because one transcription per
+/// family is how the families drift apart. `topic_route_dsl` is deliberately
+/// not here: it reads a single map, not an array.
 fn read_manifest_list<T: serde::de::DeserializeOwned>(
     engine: &Engine,
     ast: &AST,
     signatures: &[String],
     id: &str,
     fn_name: &str,
-) -> Vec<T> {
-    let mut out = Vec::new();
+) -> Result<Vec<T>, String> {
     if !signatures.iter().any(|n| n == fn_name) {
-        return out;
+        return Ok(Vec::new());
     }
-    match engine.call_fn::<Array>(&mut rhai::Scope::new(), ast, fn_name, ()) {
-        Ok(arr) => {
-            for d in arr {
-                match from_dynamic::<T>(&d) {
-                    Ok(v) => out.push(v),
-                    Err(e) => log::error!("plugin `{}` {}() bad entry: {}", id, fn_name, e),
-                }
-            }
+    engine
+        .call_fn::<Array>(&mut rhai::Scope::new(), ast, fn_name, ())
+        .map_err(|e| format!("plugin `{id}` {fn_name}(): {e}"))?
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            decode::<T>(d).map_err(|e| format!("plugin `{id}` {fn_name}() entry {}: {e}", i + 1))
+        })
+        .collect()
+}
+
+/// A script compiled as far as saying what it is: its `id()`, `api()` and
+/// `language()`. The manifests are read only from a script written for the
+/// language being served.
+struct Script {
+    id: String,
+    language: String,
+    engine: Arc<Engine>,
+    ast: AST,
+}
+
+impl Script {
+    fn compile(source: &str, engine: Arc<Engine>) -> Result<Self, String> {
+        let ast = engine
+            .compile(source)
+            .map_err(|e| format!("rhai compile: {}", e))?;
+
+        let id: String = engine
+            .call_fn(&mut rhai::Scope::new(), &ast, "id", ())
+            .map_err(|e| format!("rhai `id()`: {}", e))?;
+        let defines = |name: &str| ast.iter_functions().any(|f| f.name == name);
+
+        // Checked before any other hook is read: a plugin written for
+        // another API may read a manifest shape this host no longer means.
+        let api: i64 = if defines("api") {
+            engine
+                .call_fn(&mut rhai::Scope::new(), &ast, "api", ())
+                .map_err(|e| format!("rhai `api()`: {}", e))?
+        } else {
+            log::warn!("plugin `{}` declares no `api()`; reading it as plugin API 1", id);
+            1
+        };
+        if api != crate::build::plugin::PLUGIN_API {
+            return Err(format!(
+                "plugin `{}` is written for plugin API {}; this perl-lsp speaks API {} \
+                 (see docs/PLUGIN_AUTHORING.md, API versions)",
+                id,
+                api,
+                crate::build::plugin::PLUGIN_API
+            ));
         }
-        Err(e) => log::error!("plugin `{}` {}() failed: {}", id, fn_name, e),
+
+        if !defines("language") {
+            return Err(format!(
+                "plugin `{id}` does not say which language it is for: add `fn language() {{ \"perl\" }}`"
+            ));
+        }
+        let language: String = engine
+            .call_fn(&mut rhai::Scope::new(), &ast, "language", ())
+            .map_err(|e| format!("rhai `language()`: {}", e))?;
+        Ok(Script { id, language, engine, ast })
     }
-    out
+
+    /// Whether the script is for `language`, or why it is for none this
+    /// build serves.
+    fn is_for(&self, language: &str) -> Result<bool, String> {
+        language_is_served(&self.id, &self.language)?;
+        Ok(self.language == language)
+    }
+}
+
+/// A plugin for a language this build has no driver for is an error: a
+/// misspelt one would otherwise never run and never say so.
+fn language_is_served(id: &str, language: &str) -> Result<(), String> {
+    let served = crate::build::language_driver::LanguageRegistry::compiled().languages();
+    if served.contains(&language) {
+        return Ok(());
+    }
+    Err(format!("plugin `{id}` is for language `{language}`; this build serves: {}", served.join(", ")))
+}
+
+/// The hooks core calls only while it reads Perl: the pattern and use hooks,
+/// the cursor hooks, and the manifests about Perl's subs, classes and types.
+pub(super) const PERL_HOOKS: &[&str] = &[
+    "patterns", "on_match", "on_check", "on_use", "on_signature_help", "on_completion",
+    "overrides", "dispatch_verbs", "load_verbs", "param_types",
+    "type_constraint_names", "type_constraint_inner", "rails",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
+    "type_check_functions", "type_check_methods", "constraint_libraries",
+    "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "checks", "meta_methods",
+    "topic_route_dsl",
+];
+
+/// The hook the pack analyze path reads for its own language.
+pub(super) const PACK_HOOK: &str = "attribute_macros";
+
+/// Functions core once called in a plugin and no longer does, with what says
+/// the same thing now. Read as a helper of the plugin's own, one would load
+/// and do nothing.
+pub(super) const GONE_HOOKS: &[(&str, &str)] = &[
+    ("on_function_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("on_method_call", "match the call in `patterns()` and answer in `on_match`"),
+    ("arg_name_verbs", "read the names with the `list` or `args` projection of a pattern"),
+    ("fluent_verbs", "say it in `overrides()`: `returns: \"$_[0]\"` for each method"),
+    ("list_fluent_verbs", "say it in `overrides()`: `returns: \"wantarray ? @x : $_[0]\"` for each method"),
+    ("app_surface_consumers", "name the place and the classes that look there in `rails()`"),
+    ("prototypes", "declare the subs in `stubs()`: `sub first(&@);`"),
+];
+
+/// Whether core ever calls `function` in a plugin for `language`. A function
+/// that is no hook is the plugin's own helper.
+pub(super) fn hook_runs_for(function: &str, language: &str) -> bool {
+    match language == PERL_LANGUAGE {
+        true => function != PACK_HOOK,
+        false => !PERL_HOOKS.contains(&function),
+    }
 }
 
 pub struct RhaiPlugin {
     id: String,
+    language: String,
     triggers: Vec<Trigger>,
     overrides: Vec<TypeOverride>,
     dispatch_verbs: Vec<DispatchVerb>,
@@ -278,17 +442,19 @@ pub struct RhaiPlugin {
     load_verbs: Vec<crate::build::plugin::LoadVerb>,
     param_types: Vec<ParamType>,
     type_constraint_names: Vec<String>,
-    app_surface_consumers: Vec<String>,
+    rails: Vec<crate::model::file_analysis::Rail>,
     role_makers: Vec<String>,
-    prototypes: Vec<crate::build::plugin::ModulePrototypes>,
+    stubs: Vec<crate::build::plugin::Stub>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
     type_check_functions: Vec<TypeCheckFunction>,
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
-    column_keyed_verbs: Vec<String>,
+    column_keyed_verbs: Vec<crate::build::plugin::Slot>,
+    containers: Vec<crate::model::file_analysis::Container>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
+    checks: Vec<crate::build::plugin::PluginCheck>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
     patterns: Vec<crate::build::plugin::PatternSpec>,
@@ -308,42 +474,20 @@ impl RhaiPlugin {
         source: &str,
         engine: Arc<Engine>,
     ) -> Result<Self, String> {
-        let ast = engine
-            .compile(source)
-            .map_err(|e| format!("rhai compile: {}", e))?;
+        Self::read(Script::compile(source, engine)?)
+    }
 
-        let id: String = engine
-            .call_fn(&mut rhai::Scope::new(), &ast, "id", ())
-            .map_err(|e| format!("rhai `id()`: {}", e))?;
-
-        // Checked before any other hook is read: a plugin written for
-        // another API may read a manifest shape this host no longer means.
-        let api: i64 = if ast.iter_functions().any(|f| f.name == "api") {
-            engine
-                .call_fn(&mut rhai::Scope::new(), &ast, "api", ())
-                .map_err(|e| format!("rhai `api()`: {}", e))?
-        } else {
-            log::warn!("plugin `{}` declares no `api()`; reading it as plugin API 1", id);
-            1
-        };
-        if api != crate::build::plugin::PLUGIN_API {
-            return Err(format!(
-                "plugin `{}` is written for plugin API {}; this perl-lsp speaks API {} \
-                 (see docs/PLUGIN_AUTHORING.md, API versions)",
-                id,
-                api,
-                crate::build::plugin::PLUGIN_API
-            ));
-        }
+    fn read(script: Script) -> Result<Self, String> {
+        let Script { id, language, engine, ast } = script;
 
         let trig_dyn: Array = engine
             .call_fn(&mut rhai::Scope::new(), &ast, "triggers", ())
             .map_err(|e| format!("rhai `triggers()`: {}", e))?;
 
         let mut triggers = Vec::with_capacity(trig_dyn.len());
-        for d in trig_dyn {
-            let t: Trigger = from_dynamic(&d)
-                .map_err(|e| format!("bad trigger from `{}`: {}", id, e))?;
+        for (i, d) in trig_dyn.iter().enumerate() {
+            let t: Trigger = decode(d)
+                .map_err(|e| format!("plugin `{id}` triggers() entry {}: {e}", i + 1))?;
             triggers.push(t);
         }
 
@@ -351,61 +495,111 @@ impl RhaiPlugin {
             .iter_functions()
             .map(|f| f.name.to_string())
             .collect();
-        // Every list-shaped manifest hook shares ONE optional, fail-safe
-        // contract — see `read_manifest_list`. Adding a manifest family is a
-        // line here plus a field; the per-family transcription this replaced
-        // is how a family silently acquired a different failure mode.
+        if let Some((hook, instead)) = GONE_HOOKS.iter().find(|(gone, _)| signatures.iter().any(|f| f == gone)) {
+            return Err(format!("plugin `{id}` defines `{hook}()`, which the plugin API no longer has: {instead}"));
+        }
+        if let Some(hook) = signatures.iter().find(|f| !hook_runs_for(f, &language)) {
+            return Err(format!("plugin `{id}` defines `{hook}`, which never runs for language `{language}`"));
+        }
+        // Every list-shaped manifest hook shares ONE contract — see
+        // `read_manifest_list`. Adding a manifest family is a line here plus
+        // a field.
         let overrides: Vec<TypeOverride> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "overrides");
+            read_manifest_list(&engine, &ast, &signatures, &id, "overrides")?;
         let dispatch_verbs: Vec<DispatchVerb> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "dispatch_verbs");
+            read_manifest_list(&engine, &ast, &signatures, &id, "dispatch_verbs")?;
         let attribute_macros: Vec<AttributeMacro> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "attribute_macros");
+            read_manifest_list(&engine, &ast, &signatures, &id, "attribute_macros")?;
         let load_verbs: Vec<crate::build::plugin::LoadVerb> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "load_verbs");
+            read_manifest_list(&engine, &ast, &signatures, &id, "load_verbs")?;
         let param_types: Vec<ParamType> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "param_types");
+            read_manifest_list(&engine, &ast, &signatures, &id, "param_types")?;
+        if let Some(p) = param_types.iter().find(|p| !matches!(p.param, crate::model::file_analysis::SlotPlace::FromStart(_))) {
+            return Err(format!("plugin `{id}` param_types(): `param` of `{}` counts `from_start`", p.ty.text()));
+        }
         let type_constraint_names: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names");
-        let app_surface_consumers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "app_surface_consumers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_constraint_names")?;
+        let rails: Vec<crate::model::file_analysis::Rail> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "rails")?;
+        if let Some(r) = rails.iter().find(|r| r.reached_from.is_empty()) {
+            return Err(format!("plugin `{id}` rails(): no class reaches `{}`: list the classes in `reached_from`", r.name));
+        }
         let role_makers: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "role_makers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "role_makers")?;
         let framework_mode_makers: Vec<FrameworkModeMaker> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers");
+            read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers")?;
         let ref_tag_functions: Vec<RefTagFunction> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions");
-        let prototypes: Vec<crate::build::plugin::ModulePrototypes> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "prototypes");
+            read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
+        let stubs: Vec<crate::build::plugin::Stub> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "stubs")?;
         let type_check_functions: Vec<TypeCheckFunction> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_functions")?;
         let type_check_methods: Vec<TypeCheckMethod> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods");
+            read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods")?;
         let constraint_libraries: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries");
-        let column_keyed_verbs: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs");
-        let input_keys: Vec<crate::build::plugin::InputKeys> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys");
-        let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts");
-        let meta_methods: Vec<String> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods");
-        let patterns: Vec<crate::build::plugin::PatternSpec> =
-            read_manifest_list(&engine, &ast, &signatures, &id, "patterns");
-
-        // `topic_route_dsl()` — optional manifest map; bad shapes log
-        // and disable rather than fail the plugin.
-        let mut topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl> = None;
-        if signatures.iter().any(|n| n == "topic_route_dsl") {
-            match engine.call_fn::<Dynamic>(&mut rhai::Scope::new(), &ast, "topic_route_dsl", ()) {
-                Ok(d) => match from_dynamic::<crate::build::plugin::TopicRouteDsl>(&d) {
-                    Ok(t) => topic_route_dsl = Some(t),
-                    Err(e) => log::error!("plugin `{}` topic_route_dsl() bad shape: {}", id, e),
-                },
-                Err(e) => log::error!("plugin `{}` topic_route_dsl() failed: {}", id, e),
+            read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries")?;
+        let column_keyed_verbs: Vec<crate::build::plugin::Slot> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs")?;
+        let containers: Vec<crate::model::file_analysis::Container> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "containers")?;
+        // A verb is a method: its rule holds on a receiver of the slot's class.
+        for (family, slots) in [
+            ("dispatch_verbs", dispatch_verbs.iter().map(|v| &v.slot).collect::<Vec<_>>()),
+            ("load_verbs", load_verbs.iter().map(|v| &v.slot).collect()),
+            ("column_keyed_verbs", column_keyed_verbs.iter().collect()),
+        ] {
+            if let Some(slot) = slots.into_iter().find(|s| s.method().is_none()) {
+                return Err(format!("plugin `{id}` {family}(): the target is a `Method`, not {:?}", slot.target));
             }
         }
+        if let Some(slot) = column_keyed_verbs.iter().find(|s| !matches!(s.place, crate::model::file_analysis::SlotPlace::FromStart(_))) {
+            return Err(format!("plugin `{id}` column_keyed_verbs(): the place of {:?} counts `from_start`", slot.target));
+        }
+        for slot in load_verbs.iter().filter_map(|v| v.config_to.as_ref()) {
+            slot.config().map_err(|e| format!("plugin `{id}` load_verbs(): {e}"))?;
+        }
+        let input_keys: Vec<crate::build::plugin::InputKeys> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
+        let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
+        let checks: Vec<crate::build::plugin::PluginCheck> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "checks")?;
+        if let Some(i) = (1..checks.len()).find(|&i| checks[..i].iter().any(|c| c.name == checks[i].name)) {
+            return Err(format!("plugin `{id}` checks() entry {}: `{}` is listed twice", i + 1, checks[i].name));
+        }
+        let meta_methods: Vec<String> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "meta_methods")?;
+        let patterns: Vec<crate::build::plugin::PatternSpec> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "patterns")?;
+        for spec in &patterns {
+            spec.check().map_err(|e| format!("plugin `{id}` pattern `{}` {e}", spec.name))?;
+        }
+        for check in &checks {
+            check.check(&patterns).map_err(|e| format!("plugin `{id}` check `{}` {e}", check.name))?;
+            if check.on.is_some() && !signatures.iter().any(|n| n == "on_check") {
+                return Err(format!("plugin `{id}` check `{}` has `on`, so it needs `fn on_check(name, site)`", check.name));
+            }
+        }
+        for (family, slot) in dispatch_verbs
+            .iter()
+            .map(|v| ("dispatch_verbs", &v.slot))
+            .chain(load_verbs.iter().map(|v| ("load_verbs", &v.slot)))
+            .chain(input_keys.iter().map(|k| ("input_keys", &k.slot)))
+            .chain(callback_contracts.iter().map(|c| ("callback_contracts", &c.slot)))
+        {
+            slot.check().map_err(|e| format!("plugin `{id}` {family}(): {e}"))?;
+        }
+
+        // `topic_route_dsl()` — optional manifest map.
+        let topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl> =
+            if signatures.iter().any(|n| n == "topic_route_dsl") {
+                let map = engine
+                    .call_fn::<Dynamic>(&mut rhai::Scope::new(), &ast, "topic_route_dsl", ())
+                    .map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?;
+                Some(decode(&map).map_err(|e| format!("plugin `{id}` topic_route_dsl(): {e}"))?)
+            } else {
+                None
+            };
 
         Ok(Self {
             has_on_match: signatures.iter().any(|n| n == "on_match"),
@@ -414,6 +608,7 @@ impl RhaiPlugin {
             has_on_signature_help: signatures.iter().any(|n| n == "on_signature_help"),
             has_on_completion: signatures.iter().any(|n| n == "on_completion"),
             id,
+            language,
             triggers,
             overrides,
             dispatch_verbs,
@@ -421,17 +616,19 @@ impl RhaiPlugin {
             load_verbs,
             param_types,
             type_constraint_names,
-            app_surface_consumers,
+            rails,
             role_makers,
-            prototypes,
+            stubs,
             framework_mode_makers,
             ref_tag_functions,
             type_check_functions,
             type_check_methods,
             constraint_libraries,
             column_keyed_verbs,
+            containers,
             input_keys,
             callback_contracts,
+            checks,
             meta_methods,
             topic_route_dsl,
             patterns,
@@ -460,7 +657,7 @@ impl RhaiPlugin {
             }
         };
         if v.is_unit() { return None; }
-        match from_dynamic::<T>(&v) {
+        match decode::<T>(&v) {
             Ok(parsed) => Some(parsed),
             Err(e) => {
                 log::error!("plugin `{}`::{} bad return: {}", self.id, fn_name, e);
@@ -476,6 +673,17 @@ impl RhaiPlugin {
     /// The N-ary sibling of `dispatch` — `on_match` takes
     /// `(pattern_name, ctx)`. Same fail-safe emission decoding.
     fn dispatch_args(&self, fn_name: &str, args: impl rhai::FuncArgs) -> Vec<EmitAction> {
+        self.call_list(fn_name, args, |a| self.reports_its_own_check(a))
+    }
+
+    /// Call a hook that returns a list, reading each entry and leaving out,
+    /// with an error in the log, one that can't be read or `accept` refuses.
+    fn call_list<T: serde::de::DeserializeOwned>(
+        &self,
+        fn_name: &str,
+        args: impl rhai::FuncArgs,
+        accept: impl Fn(T) -> Result<T, String>,
+    ) -> Vec<T> {
         let out: Result<Array, _> =
             self.engine.call_fn(&mut rhai::Scope::new(), &self.ast, fn_name, args);
         let arr = match out {
@@ -485,20 +693,38 @@ impl RhaiPlugin {
                 return Vec::new();
             }
         };
-        arr.into_iter()
-            .filter_map(|d| {
-                from_dynamic::<EmitAction>(&d)
-                    .map_err(|e| {
-                        log::error!(
-                            "plugin `{}`::{} bad emission: {}",
-                            self.id,
-                            fn_name,
-                            e
-                        )
-                    })
+        arr.iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                decode::<T>(d)
+                    .and_then(&accept)
+                    .map_err(|e| log::error!("plugin `{}` {fn_name}() entry {}: {e}", self.id, i + 1))
                     .ok()
             })
             .collect()
+    }
+
+    /// A diagnostic's `code` is one `checks()` lists: any other could be
+    /// neither named in an ignore comment nor told from a typo there.
+    fn reports_its_own_check(&self, action: EmitAction) -> Result<EmitAction, String> {
+        match &action {
+            EmitAction::Diagnostic { code, .. } if !self.checks.iter().any(|c| c.name == *code) => {
+                Err(format!("`code`: `{code}` is not in checks(); add `#{{ name: \"{code}\" }}` there"))
+            }
+            _ => Ok(action),
+        }
+    }
+}
+
+impl RhaiPlugin {
+    /// The language this plugin is written for (its `language()`).
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// Refuses a plugin whose language this build does not serve.
+    pub fn language_is_served(&self) -> Result<(), String> {
+        language_is_served(&self.id, &self.language)
     }
 }
 
@@ -535,16 +761,16 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.type_constraint_names
     }
 
-    fn app_surface_consumers(&self) -> &[String] {
-        &self.app_surface_consumers
+    fn rails(&self) -> &[crate::model::file_analysis::Rail] {
+        &self.rails
     }
 
     fn role_makers(&self) -> &[String] {
         &self.role_makers
     }
 
-    fn prototypes(&self) -> &[crate::build::plugin::ModulePrototypes] {
-        &self.prototypes
+    fn stubs(&self) -> &[crate::build::plugin::Stub] {
+        &self.stubs
     }
 
     fn framework_mode_makers(&self) -> &[FrameworkModeMaker] {
@@ -567,7 +793,11 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.constraint_libraries
     }
 
-    fn column_keyed_verbs(&self) -> &[String] {
+    fn containers(&self) -> &[crate::model::file_analysis::Container] {
+        &self.containers
+    }
+
+    fn column_keyed_verbs(&self) -> &[crate::build::plugin::Slot] {
         &self.column_keyed_verbs
     }
 
@@ -579,6 +809,29 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.callback_contracts
     }
 
+
+    fn checks(&self) -> &[crate::build::plugin::PluginCheck] {
+        &self.checks
+    }
+
+    fn on_check(&self, check: &str, site: &CheckAnswers) -> Vec<PluginDiagnostic> {
+        let site = match to_dynamic(site) {
+            Ok(site) => site,
+            Err(e) => {
+                log::error!("plugin `{}`: on_check answers: {e}", self.id);
+                return Vec::new();
+            }
+        };
+        let warnings: Vec<PluginWarning> = self.call_list("on_check", (check.to_string(), site), Ok);
+        let named = |w: PluginWarning| PluginDiagnostic {
+            message: w.message,
+            span: w.span,
+            severity: w.severity,
+            code: check.to_string(),
+            plugin_id: self.id.clone(),
+        };
+        warnings.into_iter().map(named).collect()
+    }
 
     fn meta_methods(&self) -> &[String] {
         &self.meta_methods
@@ -592,7 +845,7 @@ impl FrameworkPlugin for RhaiPlugin {
         &self,
         name: &str,
         params: &[ConstraintParam],
-    ) -> Option<InferredType> {
+    ) -> Option<StatedType> {
         if !self.has_type_constraint_inner {
             return None;
         }
@@ -613,7 +866,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if v.is_unit() {
             return None;
         }
-        match from_dynamic::<InferredType>(&v) {
+        match decode::<StatedType>(&v) {
             Ok(t) => Some(t),
             Err(e) => {
                 log::error!(
@@ -659,13 +912,7 @@ impl FrameworkPlugin for RhaiPlugin {
         if !self.has_on_use {
             return Vec::new();
         }
-        match to_dynamic(ctx) {
-            Ok(d) => self.dispatch("on_use", d),
-            Err(e) => {
-                log::warn!("plugin `{}`: use ctx serialize: {}", self.id, e);
-                Vec::new()
-            }
-        }
+        self.dispatch("on_use", Dynamic::from(ctx.clone()))
     }
 }
 
@@ -681,16 +928,23 @@ const BUNDLED: &[(&str, &str)] = &[
     ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
     ("minion", include_str!("../../../frameworks/minion.rhai")),
     ("data-printer", include_str!("../../../frameworks/data-printer.rhai")),
+    ("test-more", include_str!("../../../frameworks/test-more.rhai")),
     ("english", include_str!("../../../frameworks/english.rhai")),
     ("env", include_str!("../../../frameworks/env.rhai")),
     ("log4perl", include_str!("../../../frameworks/log4perl.rhai")),
     ("vars", include_str!("../../../frameworks/vars.rhai")),
     ("strict", include_str!("../../../frameworks/strict.rhai")),
+    ("namespace-clean", include_str!("../../../frameworks/namespace-clean.rhai")),
+    ("warnings", include_str!("../../../frameworks/warnings.rhai")),
     ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
+    ("re", include_str!("../../../frameworks/re.rhai")),
     ("dbic-resultddl", include_str!("../../../frameworks/dbic-resultddl.rhai")),
     ("dbic", include_str!("../../../frameworks/dbic.rhai")),
     ("type-tiny", include_str!("../../../frameworks/type-tiny.rhai")),
     ("scalar-util", include_str!("../../../frameworks/scalar-util.rhai")),
+    ("test2", include_str!("../../../frameworks/test2.rhai")),
+    ("anyevent", include_str!("../../../frameworks/anyevent.rhai")),
+    ("try-blocks", include_str!("../../../frameworks/try-blocks.rhai")),
     ("dancer", include_str!("../../../frameworks/dancer.rhai")),
     ("moo", include_str!("../../../frameworks/moo.rhai")),
     ("monkey-patch", include_str!("../../../frameworks/monkey-patch.rhai")),
@@ -720,14 +974,29 @@ pub fn load_bundled_plugin(id: &str, engine: Arc<Engine>) -> Option<Box<dyn Fram
     }
 }
 
-pub fn load_bundled(engine: Arc<Engine>) -> Vec<Box<dyn FrameworkPlugin>> {
+/// The plugin `source` is, or `None` when it is for another language this
+/// build serves.
+fn load_for(source: &str, language: &str, engine: Arc<Engine>) -> Result<Option<RhaiPlugin>, String> {
+    let script = Script::compile(source, engine)?;
+    Ok(match script.is_for(language)? {
+        true => Some(RhaiPlugin::read(script)?),
+        false => None,
+    })
+}
+
+/// The bundled plugins written for `language`.
+pub fn load_bundled(language: &str, engine: Arc<Engine>) -> Vec<Box<dyn FrameworkPlugin>> {
     let mut out: Vec<Box<dyn FrameworkPlugin>> = Vec::new();
     for (id, src) in BUNDLED {
-        match RhaiPlugin::from_source(src, engine.clone()) {
-            Ok(p) => {
+        // A bundled plugin's language may be one this build leaves out.
+        let loaded = Script::compile(src, engine.clone())
+            .and_then(|s| (s.language == language).then(|| RhaiPlugin::read(s)).transpose());
+        match loaded {
+            Ok(Some(p)) => {
                 log::info!("loaded bundled plugin `{}`", id);
                 out.push(Box::new(p));
             }
+            Ok(None) => {}
             Err(e) => {
                 log::error!("bundled plugin `{}` failed to load: {}", id, e);
             }
@@ -778,7 +1047,7 @@ pub fn workspace_root() -> Option<std::path::PathBuf> {
 /// loaded" and "what invalidates the cache" can't drift apart.
 pub fn plugin_search_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::var("PERL_LSP_PLUGIN_DIR") {
+    if let Some(dir) = crate::util::settings::Host::PluginDir.value() {
         let p = std::path::PathBuf::from(dir);
         if p.is_dir() {
             dirs.push(p);
@@ -810,6 +1079,8 @@ pub fn plugin_search_dirs() -> Vec<std::path::PathBuf> {
 ///     path — catches user-plugin add / remove / rename / edit across
 ///     LSP restarts, whether the plugin lives in `$PERL_LSP_PLUGIN_DIR`
 ///     or a repo-local `.perl-lsp/`.
+///   * The build budgets in force: a hook that ran out of operations left
+///     its emissions out, so a run that allows more must build again.
 ///
 /// Read-only: no compile, no side effects, no log spam. Fails open
 /// (returns the bundled-only hash) if a dir can't be read, matching
@@ -822,6 +1093,7 @@ pub fn plugin_fingerprint() -> String {
 
     // A host that speaks another API reads the same plugins differently.
     crate::build::plugin::PLUGIN_API.hash(&mut hasher);
+    crate::util::settings::build_budgets_in_force().hash(&mut hasher);
     for (id, src) in BUNDLED {
         id.hash(&mut hasher);
         src.hash(&mut hasher);
@@ -850,7 +1122,7 @@ pub fn plugin_fingerprint() -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// The on-disk `.rhai` files the next `default_plugin_registry()` build
+/// The on-disk `.rhai` files the next `plugin_registry()` build
 /// would load, sorted — the registry cache's identity key. Paths only, no
 /// content reads: the registry never hot-reloads an edited plugin within a
 /// process (that has always required a restart), so content is not part of
@@ -872,11 +1144,13 @@ pub fn plugin_source_paths() -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Load all `*.rhai` files from a directory. Used for user-installed plugins.
-/// Load every `.rhai` in `dir`. Returns the plugins that loaded and one
-/// line per file that did not (path and reason), for the registry to keep.
+/// Load every `.rhai` in `dir` written for `language`. Returns the plugins
+/// that loaded and one line per file refused (path and reason), for the
+/// registry to keep; a plugin for another language this build serves is
+/// neither.
 pub fn load_plugin_dir(
     dir: &std::path::Path,
+    language: &str,
     engine: Arc<Engine>,
 ) -> (Vec<Box<dyn FrameworkPlugin>>, Vec<String>) {
     let mut out: Vec<Box<dyn FrameworkPlugin>> = Vec::new();
@@ -885,8 +1159,10 @@ pub fn load_plugin_dir(
         Ok(r) => r,
         Err(_) => return (out, refused),
     };
-    for entry in read.flatten() {
-        let path = entry.path();
+    // By name: of two plugins listing one check, the first is kept.
+    let mut paths: Vec<_> = read.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.extension().and_then(|s| s.to_str()) != Some("rhai") {
             continue;
         }
@@ -898,11 +1174,17 @@ pub fn load_plugin_dir(
                 continue;
             }
         };
-        match RhaiPlugin::from_source(&source, engine.clone()) {
-            Ok(p) => {
+        let loaded = load_for(&source, language, engine.clone()).and_then(|p| {
+            // Only a project's own: the bundled ones are checked by our
+            // tests and compiled side by side (`warm_pattern_queries`).
+            p.map(|p| crate::build::builder::pattern_dispatch::patterns_compile(p.id(), p.patterns()).map(|()| p)).transpose()
+        });
+        match loaded {
+            Ok(Some(p)) => {
                 log::info!("loaded plugin {} from {}", p.id(), path.display());
                 out.push(Box::new(p));
             }
+            Ok(None) => log::info!("plugin {} is for another language", path.display()),
             Err(e) => {
                 log::error!("plugin {}: {}", path.display(), e);
                 refused.push(format!("{}: {}", path.display(), e));
@@ -915,6 +1197,7 @@ pub fn load_plugin_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cst::KnownText;
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;
 
@@ -933,13 +1216,11 @@ mod tests {
             content_span: None,
             value_shape: None,
             sub_params: Vec::new(),
-            callable_return_edge: None,
             list: Vec::new(),
             is_package_receiver: None,
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         }
@@ -956,6 +1237,7 @@ mod tests {
         let src = r#"
             fn id() { "demo" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [ #{ UsesModule: "Demo" } ] }
             fn patterns() {
                 [
@@ -997,6 +1279,7 @@ mod tests {
             pattern: "greet_call".into(),
             span: sp(0, 0, 0, 10),
             package: Some("Demo::App".into()),
+            package_span: None,
             package_parents: vec![],
             package_uses: vec!["Demo".into()],
             captures,
@@ -1024,7 +1307,7 @@ mod tests {
         //   2. Sensitivity — editing a `.rhai` in the user plugin dir
         //      must change the fingerprint, so the cache invalidates
         //      on the next LSP restart and the author can QA their
-        //      changes.
+        //      changes. So must raising a build budget.
         let dir = std::env::temp_dir().join(format!(
             "perl-lsp-fp-test-{}-{}",
             std::process::id(),
@@ -1046,6 +1329,13 @@ mod tests {
         std::fs::write(&plugin_path, r#"fn id() { "v2" } fn triggers() { [] }"#).unwrap();
         let v2 = plugin_fingerprint();
 
+        let limit = crate::util::settings::BuildBudget::PluginOperations.name();
+        std::env::set_var(limit, "1");
+        let lowered = plugin_fingerprint();
+        std::env::set_var(limit, "2000000");
+        let raised = plugin_fingerprint();
+        std::env::remove_var(limit);
+
         // Restore env BEFORE asserting so a panic doesn't leak the override.
         match saved {
             Some(v) => std::env::set_var("PERL_LSP_PLUGIN_DIR", v),
@@ -1057,6 +1347,8 @@ mod tests {
         assert!(!v1a.is_empty(), "fingerprint should never be empty");
         assert_eq!(v1a, v1b, "fingerprint must be deterministic");
         assert_ne!(v1a, v2, "fingerprint must change when a user plugin's source changes");
+        assert_eq!(v2, lowered, "a limit under stock is stock, so it keys the same store");
+        assert_ne!(v2, raised, "a raised limit can record more, so it keys another");
     }
 
     #[test]
@@ -1073,17 +1365,24 @@ mod tests {
             ("mojo-lite", include_str!("../../../frameworks/mojo-lite.rhai")),
             ("minion", include_str!("../../../frameworks/minion.rhai")),
             ("data-printer", include_str!("../../../frameworks/data-printer.rhai")),
+            ("test-more", include_str!("../../../frameworks/test-more.rhai")),
             ("english", include_str!("../../../frameworks/english.rhai")),
             ("env", include_str!("../../../frameworks/env.rhai")),
             ("log4perl", include_str!("../../../frameworks/log4perl.rhai")),
             ("vars", include_str!("../../../frameworks/vars.rhai")),
             ("strict", include_str!("../../../frameworks/strict.rhai")),
+            ("namespace-clean", include_str!("../../../frameworks/namespace-clean.rhai")),
+            ("warnings", include_str!("../../../frameworks/warnings.rhai")),
             ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
+            ("re", include_str!("../../../frameworks/re.rhai")),
     ("autovivification", include_str!("../../../frameworks/autovivification.rhai")),
             ("dbic-resultddl", include_str!("../../../frameworks/dbic-resultddl.rhai")),
             ("dbic", include_str!("../../../frameworks/dbic.rhai")),
             ("type-tiny", include_str!("../../../frameworks/type-tiny.rhai")),
             ("scalar-util", include_str!("../../../frameworks/scalar-util.rhai")),
+            ("test2", include_str!("../../../frameworks/test2.rhai")),
+            ("anyevent", include_str!("../../../frameworks/anyevent.rhai")),
+            ("try-blocks", include_str!("../../../frameworks/try-blocks.rhai")),
             ("dancer", include_str!("../../../frameworks/dancer.rhai")),
             ("moo", include_str!("../../../frameworks/moo.rhai")),
             ("catalyst", include_str!("../../../frameworks/catalyst.rhai")),
@@ -1100,7 +1399,7 @@ mod tests {
         use crate::model::file_analysis::{HandlerOwner, ReceiverOwner};
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "mojo-events")
@@ -1130,7 +1429,7 @@ mod tests {
         captures.insert(
             "event".to_string(),
             CaptureValue::One(Box::new(CaptureData {
-                string_value: Some("connect".into()),
+                string_values: vec![KnownText::stated("connect".into())],
                 ..cap("'connect'", evt_span)
             })),
         );
@@ -1142,6 +1441,7 @@ mod tests {
             pattern: "event_call".into(),
             span: sp(3, 4, 3, 45),
             package: Some("My::Emitter".into()),
+            package_span: None,
             package_parents: vec!["Mojo::EventEmitter".into()],
             package_uses: vec![],
             captures,
@@ -1170,7 +1470,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "dbic-resultddl")
@@ -1190,7 +1490,7 @@ mod tests {
             captures.insert(
                 "name".to_string(),
                 one(crate::build::plugin::CaptureData {
-                    string_value: Some(accessor.into()),
+                    string_values: vec![KnownText::stated(accessor.into())],
                     ..mcap(accessor, name_span)
                 }),
             );
@@ -1198,6 +1498,7 @@ mod tests {
                 pattern: "ddl_decl".into(),
                 span: sp(1, 0, 1, 20),
                 package: Some("My::Schema::Result::Thing".into()),
+                package_span: None,
                 package_parents: vec![],
                 package_uses: vec!["DBIx::Class::ResultDDL".into()],
                 captures,
@@ -1218,7 +1519,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled.into_iter().find(|p| p.id() == "dbic-resultddl").unwrap();
 
         // Dynamic column name (`col $field => ...`) — no fold, nothing to
@@ -1231,6 +1532,7 @@ mod tests {
             pattern: "ddl_decl".into(),
             span: sp(1, 0, 1, 20),
             package: Some("My::Schema::Result::Thing".into()),
+            package_span: None,
             package_parents: vec![],
             package_uses: vec!["DBIx::Class::ResultDDL".into()],
             captures,
@@ -1244,7 +1546,7 @@ mod tests {
         use crate::build::plugin::MatchContext;
 
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "mojo-events")
@@ -1261,6 +1563,7 @@ mod tests {
             pattern: "event_call".into(),
             span: sp(0, 0, 0, 25),
             package: Some("Foo".into()),
+            package_span: None,
             package_parents: vec!["Mojo::EventEmitter".into()],
             package_uses: vec![],
             captures,
@@ -1278,6 +1581,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-flags" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn on_match(name, m) {
                 [ #{ DispatchCall: #{ name: "x", dispatcher: "enabled",
@@ -1292,6 +1596,7 @@ mod tests {
             pattern: "flag".into(),
             span: sp(0, 0, 0, 12),
             package: None,
+            package_span: None,
             package_parents: vec![],
             package_uses: vec![],
             captures,
@@ -1309,6 +1614,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-ends" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn overrides() {
                 [
@@ -1324,7 +1630,7 @@ mod tests {
         let plugin = RhaiPlugin::from_source(src, engine).expect("compiles");
         let ovs = plugin.overrides();
         assert_eq!(ovs.len(), 1);
-        assert_eq!(ovs[0].return_type, None);
+        assert_eq!(ovs[0].returns, None);
         assert_eq!(ovs[0].ends, Some(vec![crate::build::plugin::OverrideEnds::Unwinds]));
     }
 
@@ -1339,12 +1645,13 @@ mod tests {
         let src = r#"
             fn id() { "demo-overrides" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
             fn overrides() {
                 [
                     #{
                         target: #{ Method: #{ class: "Foo", name: "bar" } },
-                        return_type: #{ ClassName: "Foo" },
+                        returns: "Foo->new",
                         reason: "test",
                     }
                 ]
@@ -1361,11 +1668,16 @@ mod tests {
             }
             other => panic!("expected Method target, got {:?}", other),
         }
-        assert_eq!(
-            ovs[0].return_type,
-            Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Foo".into())))
-        );
+        assert_eq!(ovs[0].returns.as_ref().map(|c| c.text()), Some("Foo->new"));
         assert_eq!(ovs[0].reason, "test");
+    }
+
+    #[test]
+    fn a_script_nests_a_type_and_cannot_read_into_it() {
+        let engine = make_engine();
+        let list: Dynamic = engine.eval(r#"type_list(type_class("Foo"))"#).expect("nests");
+        assert_eq!(decode::<StatedType>(&list).ok(), Some(StatedType::list_of(StatedType::class("Foo"), ListForm::Ref)));
+        assert!(engine.eval::<Dynamic>(r#"type_class("Foo").ClassName"#).is_err());
     }
 
     #[test]
@@ -1377,6 +1689,7 @@ mod tests {
         let src = r#"
             fn id() { "demo-attrs" }
             fn api() { 2 }
+            fn language() { "cpp" }
             fn triggers() { [] }
             fn attribute_macros() {
                 [
@@ -1405,7 +1718,7 @@ mod tests {
         // The bundled cpp-attributes plugin is the C++ vocabulary: Qt export
         // macros signal "exported", deprecation macros "deprecated".
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled("cpp", engine);
         let plugin = bundled
             .iter()
             .find(|p| p.id() == "cpp-attributes")
@@ -1425,6 +1738,7 @@ mod tests {
         let src = r#"
             fn id() { "no-overrides" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [] }
         "#;
         let engine = Arc::new(make_engine());
@@ -1435,7 +1749,7 @@ mod tests {
     #[test]
     fn catalyst_plugin_loads_and_has_overrides() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1448,28 +1762,28 @@ mod tests {
         let has_req = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "req")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Request".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Request->new")
         });
         assert!(has_req, "missing req → Catalyst::Request override");
 
         let has_res = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "res")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Response".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Response->new")
         });
         assert!(has_res, "missing res → Catalyst::Response override");
 
         let has_stash = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "stash")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::HashRef))
+                && o.returns.as_ref().map(|c| c.text()) == Some("\\%Catalyst::stash")
         });
         assert!(has_stash, "missing stash → HashRef override");
 
         let has_log = ovs.iter().any(|o| {
             matches!(&o.target, crate::build::plugin::OverrideTarget::Method { class, name }
                 if class == "Catalyst" && name == "log")
-                && o.return_type == Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Catalyst::Log".into())))
+                && o.returns.as_ref().map(|c| c.text()) == Some("Catalyst::Log->new")
         });
         assert!(has_log, "missing log → Catalyst::Log override");
     }
@@ -1488,7 +1802,7 @@ mod tests {
         captures.insert(
             "target".to_string(),
             one(crate::build::plugin::CaptureData {
-                string_value: Some(target.into()),
+                string_values: vec![KnownText::stated(target.into())],
                 content_span: Some(target_span),
                 ..mcap(&format!("'{target}'"), target_span)
             }),
@@ -1497,6 +1811,7 @@ mod tests {
             pattern: "context_call".into(),
             span: sp(0, 0, 0, 30),
             package: Some("MyApp::Controller::Root".into()),
+            package_span: None,
             package_parents: vec!["Catalyst::Controller".into()],
             package_uses: vec![],
             captures,
@@ -1506,7 +1821,7 @@ mod tests {
     #[test]
     fn catalyst_model_call_emits_method_call_ref() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1516,8 +1831,8 @@ mod tests {
         let emissions = plugin.on_match("context_call", &m);
         // A MethodCallRef pointing at Foo::new (the component class).
         let has_ref = emissions.iter().any(|e| {
-            matches!(e, EmitAction::MethodCallRef { method_name, invocant, .. }
-                if method_name == "new" && invocant == "Foo")
+            matches!(e, EmitAction::MethodCallRef { method_name, receiver: crate::build::plugin::CallReceiver::Class(class), .. }
+                if method_name == "new" && class == "Foo")
         });
         assert!(has_ref,
             "model('Foo') must emit MethodCallRef into class Foo; got: {:?}", emissions);
@@ -1526,7 +1841,7 @@ mod tests {
     #[test]
     fn catalyst_forward_emits_dispatch_call() {
         let engine = Arc::new(make_engine());
-        let bundled = load_bundled(engine);
+        let bundled = load_bundled(PERL_LANGUAGE, engine);
         let plugin = bundled
             .into_iter()
             .find(|p| p.id() == "catalyst")
@@ -1549,6 +1864,7 @@ mod tests {
         let src = r#"
             fn id() { "demo2" }
             fn api() { 2 }
+            fn language() { "perl" }
             fn triggers() { [ #{ Always: () } ] }
             fn patterns() {
                 [ #{ name: "wanted_call", query: "(function_call_expression) @call" } ]
@@ -1567,6 +1883,7 @@ mod tests {
             pattern: "other_call".into(),
             span: sp(0, 0, 0, 3),
             package: None,
+            package_span: None,
             package_parents: vec![],
             package_uses: vec![],
             captures,

@@ -14,6 +14,7 @@
 fn id() { "flags" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // The declarations and the lookups sit in different files, so the plugin
 // runs everywhere and lets its patterns do the choosing.
@@ -48,7 +49,7 @@ fn patterns() {
 (#any-of? @verb "feature_flag" "enabled"))
 `,
             // The flag's name is the first argument, whatever its spelling.
-            bind_args: #{ of: "args", names: ["flag"] },
+            bind_args: #{ of: "args", names: #{ flag: #{ from_start: 0 } } },
             projections: #{ flag: ["str", "content_span"] },
             expect: [
                 #{ src: "feature_flag new_checkout => (default => 0);", matches: 1 },

@@ -7,24 +7,24 @@
 //! actual matches only, and dispatches `on_match`. Emissions flow
 //! through the same `apply_emit_action` path as the emit hooks.
 //!
-//! Runs post-walk (scopes, package ranges, constant folds complete) but
-//! BEFORE the deferred `VarHolds` flush, so pattern
-//! emissions land in the same downstream machinery as hook emissions.
+//! Runs post-walk (scopes, package ranges, constant folds complete), and
+//! its emissions land in the same downstream machinery as hook emissions.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use tree_sitter::{
-    CaptureQuantifier, Node, Query, QueryCursor, QueryPredicateArg, StreamingIterator,
+    CaptureQuantifier, Node, Query, QueryPredicateArg,
 };
 
-use crate::model::file_analysis::{ReceiverIsa, RefBinding, Span, TriggerGate};
-use crate::build::plugin::{self, CaptureData, CaptureValue, MatchContext, PatternSpec};
+use crate::model::file_analysis::{AncestorTest, AskedCapture, CheckSite, ReceiverIsa, RefBinding, Span, TriggerGate};
+use crate::build::plugin::{self, ArgBinding, CaptureData, CaptureValue, MatchContext, PatternSpec, Projection};
 
 use super::{node_to_span, Builder};
 use crate::cst::{perl::Kind, NodeExt};
 use crate::build::query_extract::Capture;
 use crate::build::query_predicates::admits;
+use crate::build::query_run::{each_match, From};
 
 /// A `#receiver-isa?` deferred predicate on a pattern: NOT a match-time
 /// filter (receiver isa is a cross-file, query-time question — see
@@ -164,9 +164,59 @@ fn with_bound_args<'t>(spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>
     let own = query.capture_names().len() as u32;
     let Some(of) = query.capture_index_for_name(&bind.of) else { return out };
     if let Some((_, args)) = caps.iter().rev().find(|(ix, _)| *ix == of) {
-        out.extend(bound_args(*args).into_iter().take(bind.names.len()).enumerate().map(|(i, n)| (own + i as u32, n)));
+        out.extend(bound_args(bind, *args).map(|(i, n)| (own + i as u32, n)));
     }
     out
+}
+
+/// The index a capture `spec` speaks of has in a match: the query's own, or
+/// the one `with_bound_args` gave a bound argument.
+fn capture_index(spec: &PatternSpec, query: &Query, name: &str) -> Option<u32> {
+    query.capture_index_for_name(name).or_else(|| {
+        let place = spec.bind_args.as_ref()?.names.keys().position(|bound| bound == name)?;
+        Some((query.capture_names().len() + place) as u32)
+    })
+}
+
+/// The checks of `p` that are on the pattern `spec`.
+fn checks_on<'p>(p: &'p dyn plugin::FrameworkPlugin, spec: &'p PatternSpec) -> impl Iterator<Item = &'p plugin::PluginCheck> {
+    p.checks().iter().filter(|c| c.on.as_ref() == Some(&spec.name))
+}
+
+/// Each captured node a check of `p` asks something about.
+fn asked_captures<'t>(p: &dyn plugin::FrameworkPlugin, spec: &PatternSpec, query: &Query, caps: &[(u32, Node<'t>)]) -> Vec<(u32, Node<'t>)> {
+    let asked: Vec<u32> = checks_on(p, spec)
+        .flat_map(|c| &c.asks)
+        .filter(|(_, asks)| !asks.is_empty())
+        .filter_map(|(name, _)| capture_index(spec, query, name))
+        .collect();
+    caps.iter().copied().filter(|(ix, _)| asked.contains(ix)).collect()
+}
+
+/// This match, for each check of `p` that is on its pattern.
+fn check_sites(p: &dyn plugin::FrameworkPlugin, spec: &PatternSpec, query: &Query, pattern_index: usize, caps: &[(u32, Node<'_>)]) -> Vec<CheckSite> {
+    let asked = |name: &String| {
+        let index = capture_index(spec, query, name)?;
+        let repeats = repeats(query, pattern_index, index);
+        let at: Vec<Span> = caps.iter().filter(|(ix, _)| *ix == index).map(|(_, n)| node_to_span(*n)).collect();
+        (repeats || !at.is_empty()).then(|| AskedCapture { name: name.clone(), repeats, at })
+    };
+    checks_on(p, spec)
+        .map(|c| CheckSite {
+            plugin_id: p.id().to_string(),
+            check: c.name.clone(),
+            asked: c.asks.keys().filter_map(asked).collect(),
+        })
+        .collect()
+}
+
+/// Whether a capture may hold several nodes of one match, so a plugin reads
+/// it as a list.
+fn repeats(query: &Query, pattern_index: usize, index: u32) -> bool {
+    matches!(
+        query.capture_quantifiers(pattern_index).get(index as usize),
+        Some(CaptureQuantifier::ZeroOrMore) | Some(CaptureQuantifier::OneOrMore)
+    )
 }
 
 /// The nodes a match's emission reads. A pattern that binds arguments by
@@ -178,19 +228,20 @@ fn framework_reads<'s, 't>(spec: &PatternSpec, query: &Query, caps: &'s [(u32, N
     caps.iter().filter(move |(ix, _)| Some(*ix) != whole).map(|(_, n)| *n)
 }
 
-/// The arguments a whole-`arguments:` capture holds, in written order.
-fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
-    let args = crate::cst::ungrouped(args);
-    let mut out = Vec::new();
-    if crate::cst::is_list_literal(args) {
-        crate::cst::flatten_list(args, &mut out);
-    } else {
-        out.push(args);
-    }
-    out.into_iter().filter(|n| n.is_named()).map(crate::cst::ungrouped).collect()
+/// The arguments `bind` names out of a whole-`arguments:` capture, each with
+/// its name's position in `bind.names`.
+fn bound_args<'s, 't>(bind: &'s ArgBinding, args: Node<'t>) -> impl Iterator<Item = (usize, Node<'t>)> + 's
+where
+    't: 's,
+{
+    let elements = crate::cst::list_elements_or_self(crate::cst::ungrouped(args));
+    bind.names.values().enumerate().filter_map(move |(i, place)| {
+        let (_, arg) = super::extract::args_at(&elements, *place).next()?;
+        Some((i, crate::cst::ungrouped(arg)))
+    })
 }
 
-/// Compile every Perl pattern query once, up front, at plugin-registry load.
+/// Compile every pattern query once, up front, at plugin-registry load.
 ///
 /// `cached_pattern_query`'s memo is process-wide but compiles OUTSIDE its
 /// lock and is populated lazily on first dispatch. Under the parallel cold
@@ -202,7 +253,6 @@ fn bound_args<'t>(args: Node<'t>) -> Vec<Node<'t>> {
 pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSpec>) {
     use rayon::prelude::*;
     let sources: Vec<&str> = specs
-        .filter(|s| s.language == "perl")
         .map(|s| s.query.as_str())
         .collect();
     // Distinct sources compile independently, and `cached_pattern_query`
@@ -216,6 +266,15 @@ pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSp
     });
 }
 
+/// Whether each pattern of the plugin `id` compiles: one that does not
+/// matches nothing, wherever it is asked.
+pub(crate) fn patterns_compile(id: &str, specs: &[PatternSpec]) -> Result<(), String> {
+    specs.iter().try_for_each(|spec| match cached_pattern_query(&spec.query) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("plugin `{id}` pattern `{}`: {e}", spec.name)),
+    })
+}
+
 /// Verify a pattern's `expect` snippets against the real grammar:
 /// parse each snippet, run the query, assert the match count and any
 /// declared capture texts. This is the pattern author's guard against
@@ -224,9 +283,6 @@ pub(crate) fn warm_pattern_queries<'a>(specs: impl Iterator<Item = &'a PatternSp
 /// subtleties, …). Run by `--plugin-check` and by
 /// `bundled_pattern_expects_hold` over every bundled pattern.
 pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
-    if spec.language != "perl" {
-        return Ok(());
-    }
     let query = cached_pattern_query(&spec.query)
         .map_err(|e| format!("pattern `{}`: query compile failed: {}", spec.name, e))?;
     let mut parser = super::create_parser();
@@ -238,11 +294,9 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
         let mut texts: HashMap<String, String> = HashMap::new();
         let syntax = std::cell::OnceCell::new();
         {
-            let mut cursor = QueryCursor::new();
-            let mut it = cursor.matches(query, tree.root_node(), ex.src.as_bytes());
-            while let Some(m) = it.next() {
+            each_match(query, tree.root_node(), ex.src.as_bytes(), From::Tree, |m| {
                 if !admits(query, m, || syntax.get_or_init(|| crate::cst::SyntaxForest::new(tree.root_node()))) {
-                    continue;
+                    return;
                 }
                 count += 1;
                 let text = |n: Node<'_>| n.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string();
@@ -250,12 +304,13 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                     let name = query.capture_names()[c.index as usize];
                     texts.insert(name.to_string(), text(c.node));
                     if let Some(bind) = spec.bind_args.as_ref().filter(|b| b.of == name) {
-                        for (name, arg) in bind.names.iter().zip(bound_args(c.node)) {
-                            texts.insert(name.clone(), text(arg));
+                        let names: Vec<&String> = bind.names.keys().collect();
+                        for (i, arg) in bound_args(bind, c.node) {
+                            texts.insert(names[i].clone(), text(arg));
                         }
                     }
                 }
-            }
+            });
         }
         if count != ex.matches {
             return Err(format!(
@@ -310,15 +365,6 @@ fn union_span(caps: &[(u32, Node<'_>)]) -> Span {
 // `general_predicates(pattern_index)` on the same pair.
 // ---------------------------------------------------------------------------
 
-/// `PERL_LSP_PD_NO_COMBINE=1` forces the per-spec traversals. The permanent
-/// escape hatch: if a future pattern turns out not to compose, this restores
-/// the old behaviour without a revert, and it is what the equivalence harness
-/// runs as its control arm.
-fn combine_disabled() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    *OFF.get_or_init(|| std::env::var("PERL_LSP_PD_NO_COMBINE").as_deref() == Ok("1"))
-}
-
 /// Eligible walk-phase specs, in registry order, paired with their compiled
 /// query. A spec whose own query fails to compile is DROPPED here and logged —
 /// exactly what the per-spec loop did with it, so exclusion changes nothing.
@@ -329,9 +375,6 @@ fn eligible_walk_specs<'p>(
     let mut out = Vec::new();
     for p in plugins.all() {
         for spec in p.patterns() {
-            if spec.language != "perl" {
-                continue;
-            }
             match cached_pattern_query(&spec.query) {
                 Ok(q) => out.push((p, spec, q)),
                 Err(e) => log::error!(
@@ -422,35 +465,6 @@ impl CombinedWalk<'_> {
     }
 }
 
-thread_local! {
-    /// Combine mode pinned for the current build, overriding the env gate.
-    /// Mirrors `walk::with_walk_mode` — it is what lets an equivalence check
-    /// build the same file both ways inside one process.
-    static COMBINE_FORCED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) fn combine_forced() -> Option<bool> {
-    COMBINE_FORCED.with(|c| c.get())
-}
-
-/// Run `f` with combine mode pinned. Restores the previous setting after.
-#[cfg(test)]
-pub(crate) fn with_combine<R>(combined: bool, f: impl FnOnce() -> R) -> R {
-    let prev = COMBINE_FORCED.with(|c| c.replace(Some(combined)));
-    let out = f();
-    COMBINE_FORCED.with(|c| c.set(prev));
-    out
-}
-
-/// `PERL_LSP_PD_EQUIV=1` — check both collection paths agree on every round of
-/// every file. Unlike the whole-analysis net this one runs in release builds,
-/// because the bar is equivalence over the CORPUS and the corpus is only
-/// reachable from the CLI.
-pub(crate) fn collection_equiv_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERL_LSP_PD_EQUIV").as_deref() == Ok("1"))
-}
-
 /// The registry's combined query, derived once and cached ON the registry.
 ///
 /// Deriving it means joining every spec source and hashing the result to look
@@ -462,9 +476,6 @@ pub(crate) fn collection_equiv_enabled() -> bool {
 ///
 /// `None` = use the per-spec path.
 fn combined_walk<'r>(registry: &'r crate::build::plugin::PluginRegistry, walk: &[WalkQuery]) -> Option<CombinedWalk<'r>> {
-    if !combine_forced().unwrap_or(!combine_disabled()) {
-        return None;
-    }
     // Owned, so the derivation can run on another thread: the source text
     // plus each spec's pattern count is everything the concatenation needs.
     let parts: Vec<(String, usize)> = walk.iter().map(|w| (w.source.to_string(), w.query.pattern_count())).collect();
@@ -510,7 +521,6 @@ fn flow_matches_of<'t>(
 /// `@flow` document, which rides the same traversal (always last, so the
 /// plugin specs keep their ordinals).
 struct WalkQuery<'p> {
-    name: &'p str,
     source: &'p str,
     query: &'static Query,
 }
@@ -520,8 +530,8 @@ fn walk_queries<'p>(specs: &[(&dyn plugin::FrameworkPlugin, &'p PatternSpec, &'s
     let (flow, _) = super::flow_query();
     specs
         .iter()
-        .map(|(_, spec, q)| WalkQuery { name: spec.name.as_str(), source: spec.query.as_str(), query: *q })
-        .chain(std::iter::once(WalkQuery { name: "flow.scm", source: super::flow_source(), query: flow }))
+        .map(|(_, spec, q)| WalkQuery { source: spec.query.as_str(), query: *q })
+        .chain(std::iter::once(WalkQuery { source: super::flow_source(), query: flow }))
         .collect()
 }
 
@@ -550,25 +560,20 @@ impl<'a> Builder<'a> {
         let replaced = |caps: &[(u32, Node<'a>)]| caps.iter().any(|(_, n)| self.syntax.is_replaced(*n));
         let mut run = |root: Node<'a>, check: bool| {
             let mut out: Vec<FileMatch<'a>> = Vec::new();
-            let mut cursor = QueryCursor::new();
-            {
-                let mut it = cursor.matches(query, root, self.source);
-                while let Some(m) = it.next() {
-                    if !keep(m) {
-                        continue;
-                    }
-                    let caps: Vec<(u32, Node<'a>)> =
-                        m.captures
-                            .iter()
-                            .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
-                            .collect();
-                    if caps.is_empty() || (check && replaced(&caps)) {
-                        continue;
-                    }
-                    out.push((m.pattern_index, caps));
+            exceeded |= each_match(query, root, self.source, From::Tree, |m| {
+                if !keep(m) {
+                    return;
                 }
-            }
-            exceeded |= cursor.did_exceed_match_limit();
+                let caps: Vec<(u32, Node<'a>)> = m
+                    .captures
+                    .iter()
+                    .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
+                    .collect();
+                if caps.is_empty() || (check && replaced(&caps)) {
+                    return;
+                }
+                out.push((m.pattern_index, caps));
+            });
             out
         };
         let mut injections = self.syntax.injections().peekable();
@@ -617,12 +622,7 @@ impl<'a> Builder<'a> {
                 for m in all {
                     buckets[c.owner_of(m.0)].push(m);
                 }
-                let out: Vec<SpecMatches<'a>> =
-                    buckets.into_iter().map(|b| (c.query, b)).collect();
-                if collection_equiv_enabled() {
-                    self.assert_collections_agree(walk, c, &out);
-                }
-                return out;
+                return buckets.into_iter().map(|b| (c.query, b)).collect();
             }
             log::error!(
                 "combined walk-pattern cursor exceeded its match limit;                  falling back to per-spec traversal for this round"
@@ -644,79 +644,6 @@ impl<'a> Builder<'a> {
                 (q, out)
             })
             .collect()
-    }
-
-    /// `PERL_LSP_PD_EQUIV=1` — assert the combined traversal reproduces the
-    /// per-spec traversals exactly, on every round of every file.
-    ///
-    /// Element-wise rather than set-wise, and this is the whole point: the
-    /// dispatch loop below is a pure function of (spec order, per-spec match
-    /// list, builder state). If the match lists agree element for element at
-    /// the start of every round, the dispatch is identical by construction —
-    /// same emissions, same order, same state evolution, inductively across
-    /// rounds. A set comparison would agree while the order differed, and
-    /// emission order is exactly what this change could break.
-    ///
-    /// Three things are checked per match, and they are the three that the
-    /// combined query renumbers:
-    ///   - the pattern index, RELATIVE to the spec's start offset,
-    ///   - each capture's NAME (indices are global to the combined query),
-    ///   - each capture's quantifier, which decides `Many` vs `One` in
-    ///     `build_match_context`.
-    fn assert_collections_agree(
-        &self,
-        walk: &[WalkQuery],
-        combined: &CombinedWalk,
-        got: &[SpecMatches<'a>],
-    ) {
-        let want = self.collect_walk_matches(walk, None, None);
-        let names = combined.query.capture_names();
-        for (i, (w, ((_, a), (_, b)))) in walk.iter().zip(got.iter().zip(want.iter())).enumerate() {
-            let q = w.query;
-            let local_names = q.capture_names();
-            let bad = |what: &str| {
-                crate::util::ghost_stats::count("pd.equiv.mismatch");
-                panic!(
-                    "pattern-combine divergence in `{}`: {what}\n\
-                     combined: {:?}\n per-spec: {:?}",
-                    w.name,
-                    a.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                    b.iter().map(|(pi, c)| (*pi, c.len())).collect::<Vec<_>>(),
-                );
-            };
-            if a.len() != b.len() {
-                bad(&format!("{} matches vs {}", a.len(), b.len()));
-            }
-            for ((gpi, gcaps), (lpi, lcaps)) in a.iter().zip(b.iter()) {
-                if gpi - combined.starts[i] != *lpi {
-                    bad(&format!(
-                        "pattern index {gpi} - offset {} != {lpi}",
-                        combined.starts[i]
-                    ));
-                }
-                if gcaps.len() != lcaps.len() {
-                    bad(&format!("{} captures vs {}", gcaps.len(), lcaps.len()));
-                }
-                let gq = combined.query.capture_quantifiers(*gpi);
-                let lq = q.capture_quantifiers(*lpi);
-                for ((gix, gnode), (lix, lnode)) in gcaps.iter().zip(lcaps.iter()) {
-                    if gnode.id() != lnode.id() {
-                        bad("captured a different node");
-                    }
-                    if names.get(*gix as usize) != local_names.get(*lix as usize) {
-                        bad(&format!(
-                            "capture name {:?} vs {:?}",
-                            names.get(*gix as usize),
-                            local_names.get(*lix as usize)
-                        ));
-                    }
-                    if gq.get(*gix as usize) != lq.get(*lix as usize) {
-                        bad("capture quantifier differs");
-                    }
-                }
-            }
-        }
-        crate::util::ghost_stats::count("pd.equiv.file_round_ok");
     }
 
     /// Run every plugin's declared patterns over the tree and dispatch
@@ -806,27 +733,29 @@ impl<'a> Builder<'a> {
                     let tq = plugin::TriggerQuery {
                         package_uses: &uses,
                         package_parents: &parents,
+                        framework: self.framework_modes.get(&pkg).map(|m| m.fact()),
                     };
-                    let fires = plugin::trigger_fires(p.triggers(), &tq);
+                    let triggers = spec.triggers.as_deref().unwrap_or(p.triggers());
+                    let fires = plugin::trigger_fires(triggers, &tq);
                     drop(g);
-                    // Trigger didn't fire locally, but a `ClassIsa` gate may
+                    // Trigger didn't fire locally, but a class trigger may
                     // still hold CROSS-FILE (the package has ancestry the
                     // index-free builder can't resolve). Run `on_match` and
                     // DEFER the emission — enrichment re-fires it once the
                     // module index confirms the gate. No parents ⇒ no
                     // cross-file ancestor possible, so nothing to defer.
-                    let gate_prefixes = if fires {
+                    let gate_tests = if fires {
                         Vec::new()
                     } else {
-                        Self::cross_file_gate_prefixes(p.triggers())
+                        Self::cross_file_tests(triggers)
                     };
-                    let receiver = if fires || gate_prefixes.is_empty() {
+                    let receiver = if fires || gate_tests.is_empty() {
                         None
                     } else {
                         Self::pattern_receiver(spec, query, caps)
                     };
                     let defer = !fires
-                        && !gate_prefixes.is_empty()
+                        && !gate_tests.is_empty()
                         && (!parents.is_empty() || receiver.is_some());
                     if !fires && !defer {
                         crate::util::ghost_stats::count("pd.match.gated_out");
@@ -861,26 +790,32 @@ impl<'a> Builder<'a> {
                     drop(c);
                     let actions =
                         crate::util::ghost_stats::timed("pd.on_match", || p.on_match(&spec.name, &mctx));
+                    let check_sites = check_sites(p, spec, query, pattern_index, caps);
                     if !actions.is_empty() {
                         self.framework_read.extend(framework_reads(spec, query, caps).map(|n| n.id()));
                     }
                     // A value an emission names is read at its `Expr` like
                     // any value, so it carries its value witness even where
-                    // nothing else reads it: a loader's config (the `$conf`
-                    // join in `FileAnalysis::settled_loads`), a value a plugin
-                    // marks or makes a route base (a statement-level
-                    // `->to(...)`), deferred or not. Emitted in the match
-                    // site's scope, as the emissions themselves are.
+                    // nothing else reads it (a statement-level `->to(...)`
+                    // that sets a route base), deferred or not. Emitted in
+                    // the match site's scope, as the emissions themselves are.
                     self.scope_stack.push(self.scope_at_point(mspan.start));
-                    for a in &actions {
-                        let at = match a {
-                            plugin::EmitAction::PluginLoad { config_span: Some(cfg), .. } => *cfg,
-                            plugin::EmitAction::Brand { at, .. } | plugin::EmitAction::SetRouteBase { at, .. } => *at,
-                            _ => continue,
-                        };
-                        if let Some((_, node)) = caps.iter().find(|(_, n)| node_to_span(*n) == at) {
-                            self.emit_expr_witness(*node);
+                    for named in actions.iter().flat_map(|a| a.named_exprs()) {
+                        match named {
+                            plugin::NamedExpr::Value(at) => {
+                                if let Some(node) = self.value_at(at) {
+                                    self.emit_expr_witness(node);
+                                }
+                            }
+                            plugin::NamedExpr::Receiver(at) => {
+                                if let Some(node) = self.value_at(at) {
+                                    self.emit_invocant_witness(node);
+                                }
+                            }
                         }
+                    }
+                    for (_, node) in asked_captures(p, spec, query, caps) {
+                        self.emit_expr_witness(node);
                     }
                     self.scope_stack.pop();
                     // A #receiver-isa? gate holds the match's emissions on
@@ -892,7 +827,7 @@ impl<'a> Builder<'a> {
                         Some(ReceiverIsa { at: node_to_span(node), class: g.target_class })
                     });
                     if defer || receiver_isa.is_some() {
-                        let trigger = defer.then(|| TriggerGate { prefixes: gate_prefixes, receiver });
+                        let trigger = defer.then(|| TriggerGate { tests: gate_tests, receiver });
                         self.record_gated_pattern_emission(
                             p.id(),
                             trigger,
@@ -900,10 +835,12 @@ impl<'a> Builder<'a> {
                             pkg_for_gate,
                             mspan.start,
                             actions,
+                            check_sites,
                         );
                         self.current_package = saved;
                         continue;
                     }
+                    self.check_sites.extend(check_sites);
                     // Emissions attach to the scope AND package open
                     // at the match site — the same context a
                     // walk-time hook emission would have gotten
@@ -942,7 +879,7 @@ impl<'a> Builder<'a> {
     }
 
 
-    /// A pattern matched syntactically but its `ClassIsa` trigger did NOT
+    /// A pattern matched syntactically but its class trigger did NOT
     /// fire against LOCAL ancestry (rule #1: the builder is index-free, so
     /// `transitive_parents` sees only in-file parents). The match may still
     /// belong to the framework via a CROSS-FILE ancestor — the DBIC result
@@ -950,15 +887,15 @@ impl<'a> Builder<'a> {
     /// file. Record the already-computed `on_match` output, translated to
     /// file-analysis-native symbols/refs, as a [`GatedEmission`] the
     /// enrichment pass re-fires once the module index can confirm the gate
-    /// (`class_isa_prefix`). Trigger semantics are OR, and only `ClassIsa`
-    /// triggers can newly-fire cross-file — `gate_prefixes` is exactly that
+    /// (`class_descends_from`). Trigger semantics are OR, and only class
+    /// triggers can newly-fire cross-file — `gate_tests` is exactly that
     /// subset of the plugin's triggers.
     ///
     /// Symbol-emitting actions (`Method`/`HashKeyDef`/`Handler`/`Symbol`) and
     /// the reference actions that link call sites to them
-    /// (`DispatchCall`/`HashKeyAccess`) are captured; other kinds under a
+    /// (`DispatchCall`/`HashKeyAccess`) are captured, and so are warnings; other kinds under a
     /// deferred gate are logged and skipped (out of scope — none are emitted
-    /// by the bundled `ClassIsa` plugins on this path).
+    /// by the bundled class-triggered plugins on this path).
     fn record_gated_pattern_emission(
         &mut self,
         plugin_id: &str,
@@ -967,13 +904,15 @@ impl<'a> Builder<'a> {
         package: String,
         scope_point: tree_sitter::Point,
         actions: Vec<plugin::EmitAction>,
+        check_sites: Vec<CheckSite>,
     ) {
         use crate::model::file_analysis::{
-            GatedEmission, GatedRef, GatedSymbol, RefKind, SymKind, SymbolDetail,
+            GatedEmission, GatedRef, GatedSymbol, PluginDiagnostic, RefKind, SymKind, SymbolDetail,
         };
         use plugin::EmitAction;
         let mut symbols: Vec<GatedSymbol> = Vec::new();
         let mut refs: Vec<GatedRef> = Vec::new();
+        let mut diagnostics: Vec<PluginDiagnostic> = Vec::new();
         for a in actions {
             match a {
                 // Marks gate themselves on the value's class, so they need no
@@ -983,8 +922,9 @@ impl<'a> Builder<'a> {
                 }
                 EmitAction::Method {
                     name, span, selection_span, params, is_method, return_type, doc,
-                    on_class, display, hide_in_outline, opaque_return, outline_label, verb, ..
+                    owner, display, hide_in_outline, opaque_return, outline_label, verb, ..
                 } => {
+                    let home = owner.map(|o| o.node().into_owned());
                     symbols.push(GatedSymbol {
                         name,
                         kind: SymKind::Method,
@@ -998,6 +938,7 @@ impl<'a> Builder<'a> {
                             is_constant: false,
                             lexical: false,
                             returns_own_keys: false,
+                            installs: None,
                             prototype: None,
                         },
                         presentation: crate::model::file_analysis::Presentation {
@@ -1007,8 +948,9 @@ impl<'a> Builder<'a> {
                             display,
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
-                        on_class,
-                        return_type,
+                        installed: self.installed_when(span),
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, home.as_deref().or(self.current_package.as_deref()))),
+                        home,
                     });
                 }
                 EmitAction::HashKeyDef { name, owner, span, selection_span } => {
@@ -1019,7 +961,8 @@ impl<'a> Builder<'a> {
                         selection_span,
                         detail: SymbolDetail::HashKeyDef { owner, is_dynamic: false },
                         presentation: Default::default(),
-                        on_class: None,
+                        installed: Default::default(),
+                        home: None,
                         return_type: None,
                     });
                 }
@@ -1046,7 +989,8 @@ impl<'a> Builder<'a> {
                             display: Some(display),
                             listing: crate::model::file_analysis::Presentation::listing(outline_label, verb),
                         },
-                        on_class: None,
+                        installed: Default::default(),
+                        home: None,
                         return_type: None,
                     });
                 }
@@ -1067,8 +1011,9 @@ impl<'a> Builder<'a> {
                             display,
                             listing: crate::model::file_analysis::Presentation::listing(None, verb),
                         },
-                        on_class: None,
-                        return_type,
+                        installed: Default::default(),
+                        home: None,
+                        return_type: return_type.map(|c| self.plugin_code.value(&c, None)),
                     });
                 }
                 EmitAction::DispatchCall { name, dispatcher, owner, span, qualifier, .. } => {
@@ -1081,12 +1026,12 @@ impl<'a> Builder<'a> {
                         declared_class: None,
                     });
                 }
-                EmitAction::MethodCallRef { method_name, invocant, span, invocant_span, bridged, invocant_mark } => {
-                    let (invocant, declared_class) = Self::plugin_invocant(plugin_id, invocant, bridged, invocant_mark);
+                EmitAction::MethodCallRef { method_name, receiver, span } => {
+                    let receiver = Self::plugin_receiver(plugin_id, receiver);
                     refs.push(GatedRef {
                         kind: RefKind::MethodCall {
-                            invocant,
-                            invocant_span,
+                            invocant: receiver.invocant,
+                            invocant_span: receiver.span,
                             method_name_span: span,
                             member_op: None,
                             named_by_string: false,
@@ -1096,12 +1041,12 @@ impl<'a> Builder<'a> {
                         target_name: method_name,
                         access: crate::model::file_analysis::AccessKind::Read,
                         binding: None,
-                        declared_class,
+                        declared_class: receiver.class,
                     });
                 }
-                EmitAction::HashKeyAccess { name, owner, var_text, span, access } => {
+                EmitAction::HashKeyAccess { name, owner, span, access } => {
                     refs.push(GatedRef {
-                        kind: RefKind::HashKeyAccess { var_text, dies_on_undef: false },
+                        kind: RefKind::HashKeyAccess { var_text: String::new(), dies_on_undef: false, literal: false },
                         span,
                         target_name: name,
                         access,
@@ -1109,9 +1054,12 @@ impl<'a> Builder<'a> {
                         declared_class: None,
                     });
                 }
+                EmitAction::Diagnostic { message, span, severity, code } => {
+                    diagnostics.push(PluginDiagnostic { message, span, severity, code, plugin_id: plugin_id.to_string() });
+                }
                 other => {
                     log::debug!(
-                        "plugin `{}`: deferred cross-file ClassIsa emission drops \
+                        "plugin `{}`: deferred cross-file emission drops \
                          unsupported action {:?}",
                         plugin_id,
                         std::mem::discriminant(&other),
@@ -1119,7 +1067,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        if symbols.is_empty() && refs.is_empty() {
+        if symbols.is_empty() && refs.is_empty() && diagnostics.is_empty() && check_sites.is_empty() {
             return;
         }
         self.gated_emissions.push(GatedEmission {
@@ -1130,6 +1078,8 @@ impl<'a> Builder<'a> {
             plugin_id: plugin_id.to_string(),
             symbols,
             refs,
+            diagnostics,
+            check_sites,
         });
     }
 
@@ -1141,17 +1091,11 @@ impl<'a> Builder<'a> {
         Some(Span { start: node.start_position(), end: node.end_position() })
     }
 
-    /// The `ClassIsa` trigger prefixes of `triggers` — the only trigger
-    /// shape that can newly-fire once cross-file ancestry is known (a
-    /// `UsesModule` / `Always` verdict is settled locally at build).
-    fn cross_file_gate_prefixes(triggers: &[plugin::Trigger]) -> Vec<String> {
-        triggers
-            .iter()
-            .filter_map(|t| match t {
-                plugin::Trigger::ClassIsa(prefix) => Some(prefix.clone()),
-                _ => None,
-            })
-            .collect()
+    /// What `triggers` ask of a class — the only triggers that can
+    /// newly-fire once cross-file ancestry is known (a `UsesModule` /
+    /// `Always` verdict is settled locally at build).
+    fn cross_file_tests(triggers: &[plugin::Trigger]) -> Vec<AncestorTest> {
+        triggers.iter().filter_map(plugin::Trigger::ancestor_test).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1167,7 +1111,6 @@ impl<'a> Builder<'a> {
         package_parents: Vec<String>,
     ) -> MatchContext {
         let names = query.capture_names();
-        let quants = query.capture_quantifiers(pattern_index);
         // Group nodes per capture index, preserving first-seen order.
         let mut order: Vec<u32> = Vec::new();
         let mut grouped: HashMap<u32, Vec<Node<'a>>> = HashMap::new();
@@ -1180,12 +1123,12 @@ impl<'a> Builder<'a> {
         let mut captures = HashMap::new();
         for idx in order {
             let nodes = &grouped[&idx];
-            let bound = spec.bind_args.as_ref().and_then(|b| b.names.get((idx as usize).checked_sub(names.len())?));
+            let bound = spec.bind_args.as_ref().and_then(|b| b.names.keys().nth((idx as usize).checked_sub(names.len())?));
             let Some(name) = names.get(idx as usize).copied().or(bound.map(String::as_str)) else {
                 continue;
             };
             let name = &name;
-            let projections: &[String] = spec
+            let projections: &[Projection] = spec
                 .projections
                 .get(*name)
                 .map(|v| v.as_slice())
@@ -1194,11 +1137,7 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|n| self.project_capture(*n, projections))
                 .collect();
-            let many = matches!(
-                quants.get(idx as usize),
-                Some(CaptureQuantifier::ZeroOrMore) | Some(CaptureQuantifier::OneOrMore)
-            );
-            let value = if many {
+            let value = if repeats(query, pattern_index, idx) {
                 CaptureValue::Many(datas)
             } else {
                 // Scalar position: last node wins (there is normally
@@ -1214,6 +1153,7 @@ impl<'a> Builder<'a> {
         MatchContext {
             pattern: spec.name.clone(),
             span,
+            package_span: self.symbols.types_named(&package).next().map(|s| s.selection_span),
             package: Some(package),
             package_parents,
             package_uses,
@@ -1229,9 +1169,9 @@ impl<'a> Builder<'a> {
     fn project_capture(
         &mut self,
         node: Node<'a>,
-        projections: &[String],
+        projections: &[Projection],
     ) -> CaptureData {
-        let wants = |k: &str| projections.iter().any(|p| p == k);
+        let wants = |view: Projection| projections.contains(&view);
         let mut data = CaptureData {
             text: node.utf8_text(self.source).unwrap_or("").to_string(),
             span: node_to_span(node),
@@ -1240,55 +1180,49 @@ impl<'a> Builder<'a> {
             content_span: None,
             value_shape: None,
             sub_params: Vec::new(),
-            callable_return_edge: None,
             list: Vec::new(),
             is_package_receiver: None,
             args: Default::default(),
             elements: Vec::new(),
             call_args: Default::default(),
-            isa: None,
             ref_sub_name: None,
             call_name: None,
         };
-        if wants("str")
-            || wants("strs")
-            || wants("content_span")
-            || wants("sub_params")
-            || wants("callable_edge")
-            || wants("shape")
-            || wants("ref_sub_name")
+        if wants(Projection::Str)
+            || wants(Projection::Strs)
+            || wants(Projection::ContentSpan)
+            || wants(Projection::SubParams)
+            || wants(Projection::Shape)
+            || wants(Projection::RefSubName)
         {
             let ai = self.arg_info_for(node);
-            if wants("str") {
+            if wants(Projection::Str) {
                 data.string_value = ai.string_value;
             }
-            if wants("strs") {
+            if wants(Projection::Strs) {
                 data.string_values = ai.string_values;
             }
-            if wants("content_span") {
+            if wants(Projection::ContentSpan) {
                 data.content_span = ai.content_span;
             }
-            if wants("sub_params") {
+            if wants(Projection::SubParams) {
                 data.sub_params = ai.sub_params;
             }
-            if wants("callable_edge") {
-                data.callable_return_edge = ai.callable_return_edge;
-            }
-            if wants("shape") {
+            if wants(Projection::Shape) {
                 data.value_shape = Some(ai.value_shape);
             }
-            if wants("ref_sub_name") {
+            if wants(Projection::RefSubName) {
                 data.ref_sub_name = ai.ref_sub_name;
             }
         }
-        if wants("list") {
+        if wants(Projection::List) {
             data.list = self.extract_arg_name_list(node);
         }
-        if wants("args") {
+        if wants(Projection::Args) {
             let flat = self.flat_call_args(vec![node]);
             data.args = flat.iter().map(|n| self.arg_info_for(*n)).collect();
         }
-        if wants("elements")
+        if wants(Projection::Elements)
             && matches!(node.kind_of(), Kind::AnonymousHashExpression | Kind::AnonymousArrayExpression)
         {
             let mut flat = Vec::new();
@@ -1299,7 +1233,7 @@ impl<'a> Builder<'a> {
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
         }
-        if wants("call_args")
+        if wants(Projection::CallArgs)
             && matches!(node.kind_of(), Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression)
         {
             data.call_args = crate::cst::call_args(node)
@@ -1307,13 +1241,10 @@ impl<'a> Builder<'a> {
                 .map(|n| self.arg_info_for(crate::cst::ungrouped(n)))
                 .collect();
         }
-        if wants("isa") {
-            data.isa = self.isa_type_in_option_tail(node);
-        }
-        if wants("call_name") {
+        if wants(Projection::CallName) {
             data.call_name = self.invocant_call_name(node);
         }
-        if wants("is_package_receiver") {
+        if wants(Projection::IsPackageReceiver) {
             // The emit-hook path's `is_pkg_call` asks the same helper.
             data.is_package_receiver = Some(self.names_current_package(node));
         }

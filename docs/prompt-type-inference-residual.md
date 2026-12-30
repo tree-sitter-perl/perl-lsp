@@ -50,27 +50,18 @@ or `()`) splices nothing, while a `Scalar` (`return undef`) contributes a
 lone undef and leaves the list odd-length. The payload is dormant and
 pinned by a test; this is the consumer it is waiting for.
 
-Today each `HashKeyDef` has exactly one owner. Real code composes:
-
 ```perl
 my $full = { %$defaults, %$overrides };
 $full->{host};   # key from either source
-
-sub make_result {
-    return { %$base, extra => 1 };   # merge with literal
-}
 ```
 
-We emit `InferredType::HashRef` for `$full` but don't know where its keys
-come from.
+**Landed:** the type. A spread is a part of the hash it is written in
+(`HashPart::Spread`, `adr/structural-shapes.md`), so `$full` holds the keys
+and types of both and completes them.
 
-**Forward work:** Add `HashKeyOwner::Union(Vec<HashKeyOwner>)` (or a
-union-witness pattern). Builder walks `%$var` splices in
-`visit_anon_hash` and records origins. Linker expands Union defs into one
-entry per member at index time so `(target_name, owner)` lookups work.
-
-Cap recursion on cycles (`$a = { %$b }; $b = { %$a }`). Cross-file
-splices defer to enrichment.
+**Forward work:** the link. Go-to-definition on `$full->{host}` should land on
+the key in `$defaults`: each `HashKeyDef` has one owner, and a key read
+through a spread has the source hash's.
 
 ## Part 3 — Method loops (dynamic dispatch over lists)
 
@@ -154,22 +145,7 @@ if (ref $r eq 'HASH') {
 }
 ```
 
-**Status:** The agreement-across-branches half (`BranchArmFold`) landed.
-Scope-narrowed-by-condition beliefs aren't wired.
-
-**Forward work:** Walk `if`/`unless`/`elsif` conditions. Patterns:
-
-| Condition | Effect in then-body |
-|---|---|
-| `if ($v)` / `if (defined $v)` | narrow away undef |
-| `if (ref $v eq 'ARRAY')` | narrow to `ArrayRef` |
-| `if (blessed $v)` | narrow away non-objects |
-| `if ($v->{tag} eq 'literal')` | narrow Union to matching tag-shape |
-
-Each emits a `Witness { attachment: Variable, payload:
-InferredType(narrowed), span: if_body_span }`. The bag-fold prefers the
-narrowest-span witness containing the query point. No new
-`narrowing_scope` field — the span IS the narrowing.
+**Landed:** `adr/flow-narrowing.md` (tests on `defined`, `ref` and `blessed`).
 
 ## Part 5c — Parametric types (DBIC, indexed string collections) — LANDED
 

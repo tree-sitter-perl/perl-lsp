@@ -510,13 +510,9 @@ fn include_closure_cache(
 /// complete gather next session re-derives it. An UNRESOLVED include (a system
 /// header off the search path) is NOT incompleteness — it's a legitimate
 /// closure boundary, deterministic across runs.
-pub fn include_closure(file_path: &std::path::Path, src: &str) -> (Vec<String>, bool) {
-    let (gather, complete) = include_gather(file_path, src);
-    (gather.closure.clone(), complete)
-}
-
-/// `include_closure` plus each direct directive's target — the driver's
-/// include step, which mints `IncludeDirective::target` from it.
+///
+/// Each direct directive's target comes with it: the driver's include step
+/// mints `IncludeDirective::target` from that.
 pub fn include_gather(
     file_path: &std::path::Path,
     src: &str,
@@ -664,9 +660,7 @@ fn include_paths_tree(tree: &Tree, src: &str) -> Vec<String> {
     let q = cached_query(&INCLUDE_Q, &tree.language(), INCLUDE_QUERY);
     let names = q.capture_names().to_vec();
     let mut out = Vec::new();
-    let mut cursor = QueryCursor::new();
-    let mut it = cursor.matches(q, tree.root_node(), src.as_bytes());
-    while let Some(m) = it.next() {
+    each_match(q, tree.root_node(), src.as_bytes(), From::Tree, |m| {
         for c in m.captures {
             let Ok(t) = c.node.utf8_text(src.as_bytes()) else { continue };
             match names[c.index as usize] {
@@ -675,7 +669,7 @@ fn include_paths_tree(tree: &Tree, src: &str) -> Vec<String> {
                 _ => {}
             }
         }
-    }
+    });
     out
 }
 

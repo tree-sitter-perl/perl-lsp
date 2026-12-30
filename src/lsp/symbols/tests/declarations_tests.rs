@@ -103,16 +103,39 @@ fn completion_offers_a_declared_and_defined_sub_once() {
 fn signature_help_shows_a_declarations_prototype() {
     let (tree, fa) = parsed(SRC);
     let idx = ModuleIndex::new_for_test();
-    let sig = signature_help(&fa, &tree, SRC, pos_of(SRC, "fwd(1, 2)", 7), &idx).expect("sig help");
+    let sig = signature_help(&fa, &tree, SRC, pos_of(SRC, "fwd(1, 2)", 7), &idx, None, None).expect("sig help");
     assert_eq!(sig.signatures[0].label, "fwd($, $)", "the prototype's slots");
     assert_eq!(sig.active_parameter, Some(1));
 }
 
+/// A definition in any file is what a name lands on, whichever file sorts
+/// first; a declaration answers for a name nothing defines.
 #[test]
-fn a_declaration_is_not_an_overload_of_its_definition() {
-    let (_, fa) = parsed(SRC);
-    let info = fa.sub_info_view("foo").expect("foo is a sub");
-    assert_eq!(info.param_counts(), vec![1], "the definition alone, not the declaration beside it");
-    let fwd = fa.sub_info_view("fwd").expect("a declaration alone still answers");
-    assert_eq!(fwd.param_counts(), vec![0]);
+fn a_definition_in_another_file_answers_before_a_declaration() {
+    let idx = ModuleIndex::new_for_test();
+    for (path, src) in [
+        ("/w/A.pm", "package Q;\nsub foo;\nsub stop;\nsub bar { 1 }\n1;\n"),
+        ("/w/B.pm", "package R;\nsub baz { 1 }\n1;\n"),
+        ("/w/Y.pm", "package R;\nsub baz;\nsub only;\n1;\n"),
+        ("/w/Z.pm", "package Q;\nsub foo { 'z' }\nsub stop { die }\n1;\n"),
+    ] {
+        idx.register_workspace_module(path.into(), std::sync::Arc::new(parsed(src).1));
+    }
+    let (_, asker) = parsed("1;\n");
+    let home = |at: &crate::model::file_analysis::Declared| at.module.path.to_str().unwrap().to_string();
+    for (package, name, file) in [("Q", "foo", "/w/Z.pm"), ("R", "baz", "/w/B.pm"), ("R", "only", "/w/Y.pm")] {
+        let called = crate::model::file_analysis::declaration_of(&idx, package, name).expect("declared");
+        assert_eq!(home(&called), file, "{package}::{name}()");
+        match asker.resolve_method_in_ancestors(package, name, Some(&idx)) {
+            Some(crate::model::file_analysis::MethodResolution::CrossFile { at: Some(at), .. }) => assert_eq!(home(&at), file, "{package}->{name}"),
+            other => panic!("{package}->{name}: {other:?}"),
+        }
+    }
+    let returns = asker.find_method_return_type("Q", "foo", Some(&idx), None);
+    assert_eq!(returns, Some(InferredType::text("z")), "a declaration leaves another file's return as it is");
+    let (_, beside) = parsed("package Q;\nsub foo;\nmy $v = foo();\n1;\n");
+    let v = beside.variable_type_whole("$v", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(3, 0)), Some(&idx));
+    assert_eq!(v, Some(InferredType::text("z")), "a call beside the declaration runs the other file's body");
+    let ends = idx.member_ends("Q", "stop");
+    assert_eq!(ends, crate::model::file_analysis::MemberEnds::Declared(crate::model::witnesses::Ends::UNWINDS), "nor does it say that a call comes back");
 }

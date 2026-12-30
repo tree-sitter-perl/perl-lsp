@@ -11,16 +11,23 @@ fn build_fa(source: &str) -> FileAnalysis {
 
 /// `{}` — a closed shape with no keys yet.
 fn empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), open: false }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }
+}
+
+/// `[]`: the empty list.
+fn empty_list_shape() -> InferredType {
+    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
 }
 
 /// `{}` after it escaped: any key may have been written.
 fn escaped_empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), open: true }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
 }
 
+mod key_names_tests;
 mod core_tests;
 mod invoke_tests;
+mod sub_needs_tests;
 mod refs_types_tests;
 mod queries_recovery_tests;
 mod inheritance_tests;
@@ -30,15 +37,34 @@ mod plugins_queries_tests;
 mod plugins_more_tests;
 mod synthetic_isa_tests;
 mod exports_runtime_tests;
+mod file_loads_tests;
 mod globs_accessors_tests;
+mod slices_tests;
 mod slots_hashkeys_tests;
 mod assignment_ops_tests;
 mod paren_spelling_tests;
 mod comment_trivia_tests;
 mod const_fold_tests;
 mod union_tests;
+mod exact_class_tests;
+mod alias_groups_tests;
+mod eval_returns_tests;
+mod rails_tests;
+mod runs_now_tests;
+mod shared_end_tests;
+mod signature_defaults_tests;
+mod list_reads_tests;
+mod list_operations_tests;
 mod effect_gate_tests;
 mod try_arms_tests;
+mod declarations_tests;
+mod args_count_tests;
+mod args_front_tests;
+mod comes_round_tests;
+mod arity_guards_tests;
+mod length_tests;
+mod lookup_tests;
+mod text_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

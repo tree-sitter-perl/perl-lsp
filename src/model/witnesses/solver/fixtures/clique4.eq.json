@@ -1,0 +1,1721 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/clique4.pm",
+ "note": "",
+ "unknowns": [
+  {
+   "id": 0,
+   "label": "Member G::c0 Returns",
+   "attachment": "Member G::c0 Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "c0"
+   ]
+  },
+  {
+   "id": 1,
+   "label": "Member G::c1 Returns",
+   "attachment": "Member G::c1 Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "c1"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member G::c2 Returns",
+   "attachment": "Member G::c2 Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "c2"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "Member G::c3 Returns",
+   "attachment": "Member G::c3 Returns",
+   "scc": 0,
+   "member": [
+    "G",
+    "c3"
+   ]
+  },
+  {
+   "id": 10,
+   "label": "$self of c0",
+   "attachment": "$self of c0",
+   "scc": 0
+  },
+  {
+   "id": 11,
+   "label": "$self of c1",
+   "attachment": "$self of c1",
+   "scc": 0
+  },
+  {
+   "id": 12,
+   "label": "$self of c2",
+   "attachment": "$self of c2",
+   "scc": 0
+  },
+  {
+   "id": 13,
+   "label": "$self of c3",
+   "attachment": "$self of c3",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    0,
+    1,
+    2,
+    3,
+    10,
+    11,
+    12,
+    13
+   ],
+   "canonical_order": [
+    0,
+    1,
+    2,
+    3,
+    10,
+    11,
+    12,
+    13
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 0,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "k0": {
+         "send": [
+          {
+           "x": 10
+          },
+          "c0",
+          [],
+          null
+         ]
+        },
+        "k1": {
+         "send": [
+          {
+           "x": 10
+          },
+          "c1",
+          [],
+          null
+         ]
+        },
+        "k2": {
+         "send": [
+          {
+           "x": 10
+          },
+          "c2",
+          [],
+          null
+         ]
+        },
+        "k3": {
+         "send": [
+          {
+           "x": 10
+          },
+          "c3",
+          [],
+          null
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 1,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "k0": {
+         "send": [
+          {
+           "x": 11
+          },
+          "c0",
+          [],
+          null
+         ]
+        },
+        "k1": {
+         "send": [
+          {
+           "x": 11
+          },
+          "c1",
+          [],
+          null
+         ]
+        },
+        "k2": {
+         "send": [
+          {
+           "x": 11
+          },
+          "c2",
+          [],
+          null
+         ]
+        },
+        "k3": {
+         "send": [
+          {
+           "x": 11
+          },
+          "c3",
+          [],
+          null
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "k0": {
+         "send": [
+          {
+           "x": 12
+          },
+          "c0",
+          [],
+          null
+         ]
+        },
+        "k1": {
+         "send": [
+          {
+           "x": 12
+          },
+          "c1",
+          [],
+          null
+         ]
+        },
+        "k2": {
+         "send": [
+          {
+           "x": 12
+          },
+          "c2",
+          [],
+          null
+         ]
+        },
+        "k3": {
+         "send": [
+          {
+           "x": 12
+          },
+          "c3",
+          [],
+          null
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "ty": "Undef"
+     },
+     {
+      "hash": {
+       "keys": {
+        "k0": {
+         "send": [
+          {
+           "x": 13
+          },
+          "c0",
+          [],
+          null
+         ]
+        },
+        "k1": {
+         "send": [
+          {
+           "x": 13
+          },
+          "c1",
+          [],
+          null
+         ]
+        },
+        "k2": {
+         "send": [
+          {
+           "x": 13
+          },
+          "c2",
+          [],
+          null
+         ]
+        },
+        "k3": {
+         "send": [
+          {
+           "x": 13
+          },
+          "c3",
+          [],
+          null
+         ]
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 10,
+   "term": {
+    "ty": {
+     "ClassName": "G"
+    }
+   }
+  },
+  {
+   "x": 11,
+   "term": {
+    "ty": {
+     "ClassName": "G"
+    }
+   }
+  },
+  {
+   "x": 12,
+   "term": {
+    "ty": {
+     "ClassName": "G"
+    }
+   }
+  },
+  {
+   "x": 13,
+   "term": {
+    "ty": {
+     "ClassName": "G"
+    }
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 0,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c0",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c1",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c2",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 3,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c3",
+     "owner": "G",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c0",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c1",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c2",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c3",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c0",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c1",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c2",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "c3",
+      "owner": "G",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Optional": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "k0",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Optional": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "k0",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k1",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k2",
+                     {
+                      "RecVar": 0
+                     }
+                    ],
+                    [
+                     "k3",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k1",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k2",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ],
+          [
+           "k3",
+           {
+            "Rec": {
+             "defs": {
+              "Ref": 1
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c0",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Optional": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "k0",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Optional": {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "k0",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k1",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k2",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k3",
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k1",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k2",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k3",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c1",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Optional": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "k0",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Optional": {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "k0",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k1",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k2",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k3",
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k1",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k2",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k3",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c2",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Optional": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "k0",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Optional": {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "k0",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k1",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k2",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k3",
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k1",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k2",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k3",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "c3",
+     "owner": "G",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "Optional": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "k0",
+          {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "Optional": {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "k0",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k1",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k2",
+                    {
+                     "RecVar": 0
+                    }
+                   ],
+                   [
+                    "k3",
+                    {
+                     "RecVar": 0
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k1",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k2",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ],
+         [
+          "k3",
+          {
+           "Rec": {
+            "defs": {
+             "Ref": 1
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   }
+  ]
+ ]
+}

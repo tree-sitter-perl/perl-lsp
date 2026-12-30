@@ -8,10 +8,12 @@
 #   EQUIV_WORK      scratch root (worktrees, target dirs, dumps)
 #                   default ${XDG_CACHE_HOME:-~/.cache}/perl-lsp-equiv
 #   EQUIV_FEATURES  cargo features for both sides (default cpp,php,python)
-#   EQUIV_TESTS     1 = also dump every build `cargo test` makes (default 1)
+#   EQUIV_TESTS     1 = also dump every build the test suite makes (default 1)
 #   EQUIV_EXTRA     extra Perl paths to dump (space-separated)
 #   TSP_DIR         tree-sitter-perl checkout whose test/corpus is split into
 #                   inputs (default ../tree-sitter-perl, skipped if absent)
+#   EQUIV_HEAD_MAP  a diff.py --head-map module (a representation refactor's
+#                   head spelling rewritten to the base's; scripts/equiv/maps/)
 #   EQUIV_KEEP      1 = keep the dumps of a passing run (default: deleted;
 #                   a failing run always keeps them)
 set -uo pipefail
@@ -71,8 +73,8 @@ side() {
     if [ "$run_tests" = 1 ]; then
         t0=$SECONDS
         (cd "$tree" && CARGO_TARGET_DIR=$work/target-$label-test PERL_LSP_EQUIV_DUMP_DIR=$out/$label/tests \
-            cargo test --features "$features" -q >"$out/$label.tests.log" 2>&1) \
-            || echo "equiv: [$label] cargo test failed (dumps kept; see $out/$label.tests.log)" >&2
+            cargo nextest run --features "$features" --no-fail-fast >"$out/$label.tests.log" 2>&1) \
+            || echo "equiv: [$label] tests failed (dumps kept; see $out/$label.tests.log)" >&2
         echo "equiv: [$label] test dump $((SECONDS - t0)) s" >&2
     fi
 }
@@ -83,9 +85,10 @@ side head "$repo" || exit 2
 rc=0
 echo "== cli inputs (fixtures, gold substrate, grammar corpus) =="
 roots=(--root "$repo" --root "$base_tree")
+[ -n "${EQUIV_HEAD_MAP:-}" ] && roots+=(--head-map "$EQUIV_HEAD_MAP")
 python3 "$repo/scripts/equiv/diff.py" "${roots[@]}" "$out/base/cli" "$out/head/cli" || rc=1
 if [ "$run_tests" = 1 ]; then
-    echo "== cargo test inputs =="
+    echo "== test suite inputs =="
     python3 "$repo/scripts/equiv/diff.py" "${roots[@]}" "$out/base/tests" "$out/head/tests" || rc=1
 fi
 # A run's dumps are about a gigabyte; only a failure needs them read.

@@ -17,7 +17,6 @@ designs live in `docs/prompt-storage-residuals.md`.
 | --- | --- | --- |
 | [Answer honesty under index/enrichment windows](#answer-honesty-under-indexenrichment-windows--2026-07-14--open-claude) | 07-14 | which verbs block for honest answers vs stay fast-best-effort — now that honest cold references costs ~27 s on abseil? |
 | [Decl→def ranking on QUALIFIED / member goto-def](#decldef-ranking-on-qualified--member-goto-def--2026-07-15--open-claude) | 07-15 | should qualified goto-def rank def-over-decl, via the shared seam (B) or a local patch (A)? |
-| [DBIC source-moniker disambiguation without a typed `$schema`](#dbic-source-moniker-disambiguation-without-a-typed-schema--2026-07-17--open-claude) | 07-17 | is the largest-source-family heuristic acceptable as the interim, or should moniker resolution wait for schema-value provenance? |
 
 Format per entry:
 
@@ -64,6 +63,23 @@ Format per entry:
   (`Backend::bounded_wait_with_progress` — silent under 500 ms, so
   Interactive waits never mint a token), so the block is visible in the
   editor rather than reading as a hung request.
+- **What a verb does when its wait runs out** is `Backend::fell_short`, one
+  place for every policy. Symbol search and the call and type trees are
+  `Partial`: they wait as long as hover does, answer with what is indexed,
+  and tell the reader beside the list that it is incomplete
+  (`window/showMessage`), once per index, with a second message when the
+  index lands. LSP's own partial results do not help: a server may stream
+  only to a client that sends a `partialResultToken`, and VS Code's client,
+  Neovim, eglot and Telescope send none on these requests. References and
+  implementations are `Complete`: they wait up to 120 s, then answer and say
+  the same. Rename is `Whole`: it waits as long, then refuses with an error
+  the client shows, and changes nothing.
+- **Dependencies are part of the policy:** `Backend::run_query` takes the
+  verb's policy, and the reads of every verb but an `Interactive` one wait
+  for each dependency they miss (`ModuleIndex::waiting_for`), landing it, up
+  to the policy's limit for all of them together. A call whose receiver is
+  typed by a class nobody loaded was otherwise dropped, at any time after
+  startup and not only during it (Laravel: a rename wrote 20 of 44 edits).
 - **The curl server-context case — RESOLVED 2026-07-16:** server
   references answered 4 sites where the CLI answers 155. Root cause was
   the DEGRADED-OPEN window, not target minting: `did_open` builds pack
@@ -117,52 +133,3 @@ Format per entry:
   at all, and if so via the shared `preferred_definitions` seam (B) or a
   local `member_def_location` patch (A)? B is the rule-#10-consistent pick.
 
----
-
-## DBIC source-moniker disambiguation without a typed `$schema` — 2026-07-17 — OPEN (Claude)
-- **Context:** H7-15. `$schema->resultset('Artist')`
-  names a row by its DBIC SOURCE MONIKER (`Artist`), not the FQ result class
-  (`DBICTest::Schema::Artist`). `resolve_dbic_source_moniker`
-  (`file_analysis.rs`) resolves it at query time: a candidate is any indexed
-  class that is a DBIC result (transitively `isa DBIx::Class::Core`/`::Row`)
-  whose basename or `source_name` equals the moniker. The CORRECT scoping is
-  the receiver's schema: DBIC registers `moniker → class` per schema
-  (`load_classes`/`load_namespaces`/`source_name`), so the schema value picks
-  the source unambiguously.
-- **The fork:** in the real DBIx-Class corpus the `$schema` value is
-  UNTYPED at the resultset call (`$schema = DBICTest->init_schema()` returns
-  through `compose_namespace`/`connect`; `$s = DBICTest::Schema->connect(...)`
-  types only to the generic `DBIx::Class::Schema` base). With no concrete
-  schema, the moniker is genuinely ambiguous — `Artist` matches three indexed
-  result classes (`DBICTest::Schema::Artist`, `ViewDeps::Result::Artist`,
-  `ViewDepsBad::Result::Artist`). Resolving it correctly needs the
-  long-distance value-provenance tier (`prompt-type-inference-residual.md`)
-  to type `$schema` to its concrete schema class — the same parked tier the
-  instance-brands work waits on.
-- **Options:**
-  - **A — largest-source-family heuristic (picked, reversible).** When the
-    schema is unknown and >1 candidate matches, pick the candidate whose
-    parent namespace holds the most indexed classes (a proxy for the
-    workspace's primary schema), lexicographic tie-break. Deterministic;
-    picks `DBICTest::Schema::Artist` on the corpus. `schema_hint` (threaded
-    as `None` today) already scopes correctly the moment `$schema` types to a
-    concrete schema, so this degrades to exact resolution for free.
-  - **B — schema-value provenance first.** Block moniker resolution on typing
-    `$schema` (model `connect`/`compose_namespace`/`init_schema` returns as
-    the concrete invocant class, cross-file). Correct, but a large separate
-    inference effort (the parked value-provenance tier).
-  - **C — resolve only when unambiguous.** Resolve a moniker only when
-    exactly one DBIC result matches; keep the short moniker otherwise. Honest
-    (never wrong) but leaves the corpus's `Artist` sites dark — fails the
-    goto-def/references acceptance.
-- **Picked:** A (reversible). The heuristic lives entirely in
-  `resolve_dbic_source_moniker`; deleting the family-size sort and returning
-  `None` on ambiguity reverts to C. The `schema_hint` parameter is the seam
-  where B plugs in — when `$schema` becomes typeable, thread the concrete
-  schema class and the heuristic never fires.
-- **Discussion needed:** is the largest-family heuristic acceptable as the
-  interim, or should moniker resolution wait for schema-value provenance (B)?
-  And should the moniker→class CONVENTION (basename / `source_name` under a
-  schema's result namespaces) move from core (`resolve_dbic_source_moniker`,
-  where it sits with `extract_resultset_parametric`) into the DBIC plugin
-  manifest when the DBIC-as-plugin port lands?

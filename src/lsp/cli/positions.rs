@@ -36,16 +36,6 @@ impl CoordFmt {
             }
         }
     }
-
-    /// Render an LSP `Position` (already 0-based **character**-counted) in this
-    /// dialect — no byte→char step. Used for the handful of sites that hand back
-    /// an lsp `Location`/`Range` (cpp `#include` goto-def) instead of a raw span.
-    pub(super) fn render_pos(self, row0: usize, char0: usize) -> (usize, usize) {
-        match self {
-            CoordFmt::ZeroBasedByte => (row0, char0),
-            CoordFmt::EditorOneBasedChar => (row0 + 1, char0 + 1),
-        }
-    }
 }
 
 /// Encode one rename edit's span as JSON in the caller's coordinate dialect.

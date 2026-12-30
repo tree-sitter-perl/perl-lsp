@@ -29,6 +29,7 @@
 fn id() { "minion" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Options accepted in the hash enqueue takes after the task's arguments.
 // Installed in Minion.pm on `sub enqueue`; a call reaches them through its
@@ -48,7 +49,7 @@ fn input_keys() {
 // in a task written in place, held in a variable or named by `\&name`.
 fn callback_contracts() {
     [ #{ slot: #{ target: #{ Method: #{ class: "Minion", name: "add_task" } }, place: #{ from_start: 1 } },
-         passes: [ #{ ClassName: "Minion::Job" } ],
+         passes: [ "Minion::Job->new" ],
          when: () } ]
 }
 
@@ -76,7 +77,10 @@ fn dispatch_verbs() {
                  "perform_jobs_in_foreground", "foreground"];
     let out = [];
     for v in verbs {
-        out += #{ verb: v, target_class: "Minion", owner_class: "Minion", name_arg_index: 0 };
+        out += #{
+            slot: #{ target: #{ Method: #{ class: "Minion", name: v } }, place: #{ from_start: 0 } },
+            owner: #{ Class: "Minion" },
+        };
     }
     out
 }
@@ -84,23 +88,23 @@ fn dispatch_verbs() {
 fn triggers() {
     [
         // Fire wherever Minion is in play. `use Minion;` covers
-        // standalone scripts; `ClassIsa: "Minion"` handles subclasses.
+        // standalone scripts; `ClassUnder: "Minion"` handles subclasses
+        // and jobs (`Minion::Job`).
         // Mojolicious plugin loads (`$app->plugin('Minion', ...)`)
         // generally don't `use Minion`, but the receiver type will
         // still be Minion once typed, and the per-method receiver
         // check below gates us on that.
         #{ UsesModule: "Minion" },
-        #{ ClassIsa: "Minion" },
+        #{ ClassUnder: "Minion" },
         // Lite apps commonly load Minion via the plugin system — fire
         // there too and rely on method-name + receiver checks.
         #{ UsesModule: "Mojolicious::Lite" },
         #{ UsesModule: "Mojolicious" },
-        #{ ClassIsa: "Mojolicious" },
-        // Tasks are most often registered in a Mojo plugin's `register`
+        // Apps, and plugins: tasks are most often registered in a Mojo plugin's `register`
         // (`$app->minion->add_task(...)`), whose package isn't a Minion
         // or Mojolicious subclass. The receiver-type gate below still
         // confirms it's a Minion call.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious" },
     ]
 }
 
@@ -129,10 +133,10 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["task", "callback"] },
+            bind_args: #{ of: "args", names: #{ task: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             projections: #{
-                task: ["str"],
-                callback: ["sub_params", "callable_edge"],
+                task: ["strs"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$minion->add_task(send_email => sub { my ($job) = @_; });", matches: 1,
@@ -145,30 +149,23 @@ fn patterns() {
     ]
 }
 
-// Extract the task name and name-span from the match. Returns () when
-// the call isn't eligible (dynamic name). The span is the whole first
-// arg (quotes included) — matches the pre-pattern behavior.
-fn resolve_task(m) {
-    let task = m.captures.task;
-    if task == () { return (); }
-    let name = task.str;
-    if name == () { return (); }
-
-    #{
-        name: name,
-        owner: #{ Class: "Minion" },
-        name_span: task.span,
+// A loop names several tasks (`add_task($_ => …) for qw(a b)`), each its
+// own. The span is the whole first arg, quotes included.
+fn on_match(pattern, m) {
+    let out = [];
+    let captured = m.captures.task;
+    if captured == () { return out; }
+    for name in captured.strs {
+        out += task_emissions(m, #{ name: name, owner: #{ Class: "Minion" }, name_span: captured.span });
     }
+    out
 }
 
-fn on_match(pattern, m) {
+fn task_emissions(m, task) {
     let out = [];
     let verb = m.captures.verb.text;
 
     let is_register = verb == "add_task";
-
-    let task = resolve_task(m);
-    if task == () { return out; }
 
     // Every call-site is a reference — both registration and enqueue
     // sites. `gr` on a task name returns the full wiring.
@@ -206,7 +203,7 @@ fn on_match(pattern, m) {
                     "foreground",
                 ],
                 params: params,
-                callable: if cb == () { () } else { cb.callable_edge },
+                callable: if cb == () { () } else { cb.span },
                 // Extent covers the whole `add_task(name => sub {…})` so the
                 // outline node encloses the task body — editor sticky-scroll /
                 // breadcrumb pin the task while the cursor is inside it.
@@ -276,14 +273,9 @@ fn is_minion_dispatch_call(callframe) {
     if callframe == () { return false; }
     if !callframe.is_method { return false; }
     if !is_enqueue_dispatcher(callframe.name) { return false; }
-    let rt = callframe.receiver_type;
-    if rt != () && rt.contains("ClassName") {
-        let rcn = rt.ClassName;
-        return rcn == "Minion" || rcn.starts_with("Minion::");
-    }
     // Untyped receiver is OK — the method-name + trigger filter
     // already narrowed us to Minion-shaped calls.
-    true
+    callframe.receiver_isa.len() == 0 || "Minion" in callframe.receiver_isa
 }
 
 // Sig help at dispatcher cursor positions we claim.
@@ -334,7 +326,7 @@ fn on_signature_help(ctx) {
     // (local + cross-file via for_each_dispatch_handler_on_class) and invocant strip.
     #{
         ShowHandler: #{
-            owner_class: "Minion",
+            owner: #{ Class: "Minion" },
             dispatcher: callframe.name,
             handler_name: name,
             active_param: container.active_slot,
@@ -357,7 +349,7 @@ fn on_completion(ctx) {
         items: [],
         exclusive: true,
         dispatch_targets_for: #{
-            owner_class: "Minion",
+            owner: #{ Class: "Minion" },
             dispatcher_names: [
                 "enqueue", "enqueue_p", "perform_jobs",
                 "perform_jobs_in_foreground", "foreground",

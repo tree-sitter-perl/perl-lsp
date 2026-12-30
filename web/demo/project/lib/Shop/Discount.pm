@@ -13,6 +13,12 @@ sub amount_off {
     return 0;
 }
 
+# A copy, of the same class as the original.
+sub clone {
+    my ($self) = @_;
+    return ref($self)->new(%$self);
+}
+
 sub describe {
     my ($self) = @_;
     return ref($self) . ' saves ' . $self->amount_off(100) . ' per 100';

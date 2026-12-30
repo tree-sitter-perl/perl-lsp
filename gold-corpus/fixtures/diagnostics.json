@@ -51,8 +51,8 @@
           "\"file\":\"Logger.pm\",\"line\":\"879\""
         ]
       },
-      "status": "xfail",
-      "note": "codegen'd accessor is_warn at Logger.pm:879 flagged unresolved-method; should be suppressed. XPASSes only on a cache whose ref-rows migration silently failed (bag-evicted sweep copies drop the invocant type, hiding the FP) — a healthy store still shows the diagnostic."
+      "status": "gold",
+      "note": "is_warn is installed under a computed glob name (`*{__PACKAGE__ . \"::$lclevel\"}`), so the package may hold it: docs/adr/openness.md."
     },
     {
       "id": "diag-10",
@@ -69,8 +69,8 @@
           "\"file\":\"Logger.pm\",\"line\":\"883\""
         ]
       },
-      "status": "xfail",
-      "note": "codegen'd method warn at Logger.pm:883 flagged unresolved-method; should be suppressed. XPASSes only on a cache whose ref-rows migration silently failed (bag-evicted sweep copies drop the invocant type, hiding the FP) — a healthy store still shows the diagnostic."
+      "status": "gold",
+      "note": "warn is installed under a computed glob name (`*{__PACKAGE__ . \"::$lclevel\"}`), so the package may hold it: docs/adr/openness.md."
     },
     {
       "id": "diag-13",
@@ -142,6 +142,294 @@
       },
       "status": "gold",
       "note": "`on(request => sub { my $tx = shift; $tx->req })` — an anonymous sub has its own @_ window with no invocant head, so $tx stays untyped and the Daemon-typed unresolved-method FP is gone."
+    },
+    {
+      "id": "diag-never-runs-key-used-as-ref",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "IO/Socket/SSL/Intercept.pm",
+      "line": 151,
+      "col": 0,
+      "expect": {
+        "all": [
+          "\"file\":\"Intercept.pm\",\"line\":\"151\""
+        ],
+        "none": []
+      },
+      "status": "gold",
+      "note": "`while (my($k,$v) = each %{ $self->{cache}})` reads `$k->{cert}`: $k is a key, a string, so the deref dies under strict refs. A real bug in the module ($v was meant); perl dies at line 153."
+    },
+    {
+      "id": "diag-undef-deref-fp-throwable",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "Throwable.pm",
+      "line": 74,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Throwable.pm\",\"line\":\"74\""
+        ]
+      },
+      "status": "gold",
+      "note": "`throw` is called on a class name or an object; $inv is never undef at `$inv->new`."
+    },
+    {
+      "id": "diag-undef-deref-fp-io-html",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "IO/HTML.pm",
+      "line": 91,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"HTML.pm\",\"line\":\"91\""
+        ]
+      },
+      "status": "gold",
+      "note": "The `if (not defined $encoding)` arm assigns or croaks, and this arm is its `elsif (ref $encoding)`: $encoding is an object."
+    },
+    {
+      "id": "diag-undef-deref-fp-type-tiny-class",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "Type/Tiny/Class.pm",
+      "line": 56,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Class.pm\",\"line\":\"56\""
+        ]
+      },
+      "status": "gold",
+      "note": "$proto is the invocant of `new`, never undef."
+    },
+    {
+      "id": "diag-undef-deref-fp-plack-handler-fcgi",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "Plack/Handler/FCGI.pm",
+      "line": 83,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"FCGI.pm\",\"line\":\"83\""
+        ]
+      },
+      "status": "gold",
+      "note": "Inside `if ($self->{manager})`: the slot holds a class name here."
+    },
+    {
+      "id": "diag-undef-deref-fp-specio-exception",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "Specio/Exception.pm",
+      "line": 62,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Exception.pm\",\"line\":\"62\""
+        ]
+      },
+      "status": "gold",
+      "note": "`die $self if blessed $self` leaves the class name, not undef."
+    },
+    {
+      "id": "diag-unknown-key-fp-capture-tiny",
+      "difficulty": "tricky",
+      "semantic_area": "structural-shapes",
+      "file": "Capture/Tiny.pm",
+      "line": 121,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Tiny.pm\",\"line\":\"121\""
+        ]
+      },
+      "status": "gold",
+      "note": "`my %dup` lives across calls: line 129 writes the key for the next one."
+    },
+    {
+      "id": "diag-unknown-key-fp-minion-worker",
+      "difficulty": "tricky",
+      "semantic_area": "structural-shapes",
+      "file": "Minion/Worker.pm",
+      "line": 112,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Worker.pm\",\"line\":\"112\""
+        ]
+      },
+      "status": "gold",
+      "note": "$status is the worker's `status` attribute, and `run` gives the key its default."
+    },
+    {
+      "id": "diag-unknown-key-fp-path-tiny",
+      "difficulty": "tricky",
+      "semantic_area": "structural-shapes",
+      "file": "Path/Tiny.pm",
+      "line": 436,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Tiny.pm\",\"line\":\"436\""
+        ]
+      },
+      "status": "gold",
+      "note": "$opts comes from _parse_file_temp_args, which hands back the caller's own hash when there is one."
+    },
+    {
+      "id": "diag-unknown-key-fp-mojo-promise",
+      "difficulty": "tricky",
+      "semantic_area": "structural-shapes",
+      "file": "Mojo/Promise.pm",
+      "line": 70,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Promise.pm\",\"line\":\"70\""
+        ]
+      },
+      "status": "gold",
+      "note": "$options is the caller's own hash when it passes one, `{}` only otherwise."
+    },
+    {
+      "id": "diag-unresolved-fn-fp-type-params-signature",
+      "difficulty": "tricky",
+      "semantic_area": "codegen",
+      "file": "Type/Params/Signature.pm",
+      "line": 88,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Signature.pm\",\"line\":\"88\""
+        ]
+      },
+      "status": "gold",
+      "note": "is_Str comes from a type library's `-is` tag on the `use` line."
+    },
+    {
+      "id": "diag-unresolved-fn-fp-dbi",
+      "difficulty": "tricky",
+      "semantic_area": "codegen",
+      "file": "{arch}/DBI.pm",
+      "line": 1285,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"DBI.pm\",\"line\":\"1285\""
+        ]
+      },
+      "status": "gold",
+      "note": "_new_handle is an XS sub, installed at load."
+    },
+    {
+      "id": "diag-unresolved-fn-fp-namespace-clean",
+      "difficulty": "tricky",
+      "semantic_area": "codegen",
+      "file": "namespace/clean.pm",
+      "line": 220,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"clean.pm\",\"line\":\"220\""
+        ]
+      },
+      "status": "gold",
+      "note": "`sub stash_for` is declared inside a string eval in BEGIN."
+    },
+    {
+      "id": "diag-unresolved-fn-fp-sub-install",
+      "difficulty": "tricky",
+      "semantic_area": "codegen",
+      "file": "Sub/Install.pm",
+      "line": 237,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Install.pm\",\"line\":\"237\""
+        ]
+      },
+      "status": "gold",
+      "note": "`*install_sub = _build_public_installer(...)` installs the sub."
+    },
+    {
+      "id": "diag-unresolved-fn-fp-moosex-types",
+      "difficulty": "tricky",
+      "semantic_area": "codegen",
+      "file": "MooseX/Types.pm",
+      "line": 492,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Types.pm\",\"line\":\"492\""
+        ]
+      },
+      "status": "gold",
+      "note": "croak comes from `use Carp::Clan`, which exports it from its own `import`."
+    },
+    {
+      "id": "diag-never-runs-fp-app-cmd",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "App/Cmd.pm",
+      "line": 44,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Cmd.pm\",\"line\":\"44\""
+        ]
+      },
+      "status": "xfail",
+      "note": "The base has `sub _plugin_plugins { return }`; App::Cmd::Setup installs the real one into the subclass with Sub::Install, so the loop does run. An override written as a `sub` is already read."
+    },
+    {
+      "id": "diag-never-runs-fp-gld",
+      "difficulty": "tricky",
+      "semantic_area": "flow",
+      "file": "Getopt/Long/Descriptive.pm",
+      "line": 602,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Descriptive.pm\",\"line\":\"602\""
+        ]
+      },
+      "status": "xfail",
+      "note": "`my (%arg) = validate(@_, {...})` (Params::Validate) types `never`, so everything read from it does too. An option with both `default` and `implies` runs this branch."
+    },
+    {
+      "id": "diag-minion-admin-c",
+      "difficulty": "tricky",
+      "semantic_area": "mojo-routes",
+      "file": "Mojolicious/Plugin/Minion/Admin.pm",
+      "line": 35,
+      "col": 0,
+      "expect": {
+        "all": [],
+        "none": [
+          "\"file\":\"Admin.pm\",\"line\":\"35\""
+        ]
+      },
+      "status": "xfail",
+      "note": "`$prefix->get('/' => \\&_dashboard)`: the handler's first argument is a controller, and `my $c = shift` is read as the plugin."
     }
   ]
 }

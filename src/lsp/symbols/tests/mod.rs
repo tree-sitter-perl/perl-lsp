@@ -4,12 +4,20 @@
 
 use super::*;
 
-mod diagnostics_tests;
+pub(super) mod diagnostics_tests;
+mod second_names_tests;
+mod string_edits_tests;
 use diagnostics_tests::{fake_cached, moo_installed_index, parse_analysis};
 mod actions_tests;
 mod dispatch_tests;
 mod chain_tests;
 mod exports_tests;
+mod openness_tests;
 mod lint_tests;
+mod argument_needs_tests;
+mod ignore_actions_tests;
+mod ignore_tests;
 mod inlay_tests;
 mod declarations_tests;
+mod expression_receiver_tests;
+mod signature_tests;

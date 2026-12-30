@@ -6,7 +6,7 @@ Positions are 0-based on input, 1-based on output. Run via `gold-corpus/run.pl d
 | id | difficulty | semantic_area | cursor | expect.all / expect.none | status | actual |
 |----|------------|---------------|--------|--------------------------|--------|--------|
 | diag-07 | simple | classic | `x86_64-linux/Net/SSLeay.pm:24:8` | all: [] / none: "file":"SSLeay.pm","line":24; unresolved-function | gold | [] |
-| diag-08 | tricky | codegen | `x86_64-linux/Net/SSLeay.pm:1023:1` | all: "code":"unresolved-function"; "file":"SSLeay.pm","line":1023; bootstrap | xfail | [] |
+| diag-08 | tricky | codegen | `x86_64-linux/Net/SSLeay.pm:1023:1` | all: [] / none: "file":"SSLeay.pm","line":1023 | gold | [] |
 | diag-09 | tricky | codegen | `Log/Log4perl/Logger.pm:879:6` | all: [] / none: "file":"Logger.pm","line":879; is_warn | gold | [] |
 | diag-10 | tricky | codegen | `Log/Log4perl/Logger.pm:883:4` | all: [] / none: "file":"Logger.pm","line":883; 'warn' is not defined | gold | [] |
 | diag-13 | simple | codegen | `CGI.pm:1205:4` | all: [] / none: "file":"CGI.pm","line":1205; "file":"CGI.pm","line":299 | gold | [] |

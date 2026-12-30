@@ -8,6 +8,11 @@ one story — `Optional` creates the
 imprecision, a `defined`/`blessed` guard resolves it, the negative side
 knows it's `Undef`.
 
+A slot not proven present (an index into a list's rest, a key only some
+join arms name) is neither: it is `Hopefully<T>` (`sequence-types.md`
+§Proven and hoped-for slots), which dispatches as `T` where an `Optional`
+does not, and which a join with undef turns into `Optional<T>`.
+
 Scoped to `Optional<T>` and a bottom `Undef`; general `Foo | Bar` is
 `Union` (`union-types.md`), and a maybe-undef union is spelled
 `Optional(Union)`, so everything here holds for it. Both variants are
@@ -23,10 +28,7 @@ Two projections, deliberately split:
   `Undef`. The fold's return-type math depends on this: a sub returning
   `Optional<Foo>` must keep *typing* as `Optional<Foo>` (else
   `{Optional<Foo>, Foo}` arm joins would collapse and lose the
-  optionality). `subsumes_narrowing`: a concrete `self` subsumes an
-  incoming `Optional` narrowing (narrowing already happened); the reverse
-  is `false` so a `defined` guard's `Optional<T> → T` wins. `Undef` rides
-  the discriminant fallback (`(Undef, Undef) → true`, else `false`).
+  optionality).
 
 - **`class_name_lenient()` peels `Optional`** — the consumer-side
   receiver projection that `method_call_invocant_classes` (and thus

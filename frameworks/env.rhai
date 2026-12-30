@@ -9,16 +9,18 @@
 fn id() { "env" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "Env" } ] }
 
 fn on_use(ctx) {
     if ctx.module_name != "Env" || ctx.negated { return []; }
     let out = [];
-    for w in ctx.import_words {
-        let name = w.text;
+    for a in ctx.args {
+        let name = a.string_value;
+        if name == () { continue; }
         if !name.starts_with("$") && !name.starts_with("@") { name = "$" + name; }
-        out.push(#{ PackageVariable: #{ name: name, span: w.span } });
+        out.push(#{ PackageVariable: #{ name: name, span: a.content_span ?? a.span } });
     }
     out
 }

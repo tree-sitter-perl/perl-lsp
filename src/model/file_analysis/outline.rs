@@ -37,8 +37,10 @@ pub const MOD_DECLARATION: u32 = 0;
 pub const MOD_READONLY: u32 = 1;
 pub const MOD_MODIFICATION: u32 = 2;
 pub const MOD_DEFAULT_LIBRARY: u32 = 3;
-#[allow(dead_code)] pub const MOD_DEPRECATED: u32 = 4;
-#[allow(dead_code)] pub const MOD_STATIC: u32 = 5;
+#[expect(dead_code, reason = "an index of the legend no token carries yet")]
+pub const MOD_DEPRECATED: u32 = 4;
+#[expect(dead_code, reason = "an index of the legend no token carries yet")]
+pub const MOD_STATIC: u32 = 5;
 pub const MOD_SCALAR: u32 = 6;
 pub const MOD_ARRAY: u32 = 7;
 pub const MOD_HASH: u32 = 8;
@@ -205,7 +207,7 @@ impl FileAnalysis {
             }
             // The method receiver (`self`/`cls`) is tagged with the class by
             // the sticky context but isn't outline structure.
-            if sym.flags.contains(SymbolFlags::RECEIVER) {
+            if self.is_receiver(sym) {
                 continue;
             }
             // Local variables — navigation targets (goto-def, hover) but not
@@ -255,7 +257,7 @@ impl FileAnalysis {
                     // says "helper". Its detail is then the parameters.
                     let default_word = if matches!(sym.kind, SymKind::Method) { "method" } else { "sub" };
                     let params = match &sym.detail {
-                        SymbolDetail::Sub { params, .. } => outline_params(params),
+                        SymbolDetail::Sub { .. } => outline_params(&self.params_of(sym)),
                         _ => None,
                     };
                     let (label, outline_detail) = if sym.presentation.verb().is_some() {
@@ -400,10 +402,10 @@ impl FileAnalysis {
         let mut tokens: Vec<PerlSemanticToken> = Vec::new();
 
         // ---- Variable/parameter/self declarations from symbols ----
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             match sym.kind {
                 SymKind::Variable | SymKind::Field => {
-                    let is_self = sym.flags.contains(SymbolFlags::RECEIVER);
+                    let is_self = self.is_receiver(sym);
                     let (sigil, is_readonly, is_param) = match &sym.detail {
                         // Anchored on a use, not a declaration: the use's
                         // own ref carries the token.
@@ -464,8 +466,8 @@ impl FileAnalysis {
         // Local `use constant` decls, keyed by (package, name) — usages color
         // like the declaration. Package-keyed so a same-named non-constant sub
         // in a different package isn't mis-colored as a constant (the recolor
-        // matches the call's resolved_package, not just the bare name).
-        let constant_names: std::collections::HashSet<(&str, &str)> = self.symbols.iter()
+        // matches the package the call's name is in, not just the bare name).
+        let constant_names: std::collections::HashSet<(&str, &str)> = self.symbols.every()
             .filter_map(|s| match &s.detail {
                 SymbolDetail::Sub { is_constant: true, .. } =>
                     s.package.as_deref().map(|p| (p, s.name.as_str())),
@@ -473,7 +475,7 @@ impl FileAnalysis {
             })
             .collect();
 
-        for r in self.refs() {
+        for r in self.refs().every() {
             // Skip declaration refs — the symbol loop already emits tokens for declarations
             if matches!(r.access, AccessKind::Declaration) {
                 continue;
@@ -484,7 +486,7 @@ impl FileAnalysis {
                     let is_self = r
                         .resolved_symbol()
                         .and_then(|sid| self.symbols.get(sid.0 as usize))
-                        .is_some_and(|s| s.flags.contains(SymbolFlags::RECEIVER));
+                        .is_some_and(|s| self.is_receiver(s));
                     let token_type = if is_self { TOK_KEYWORD } else { TOK_VARIABLE };
                     // Don't add sigil modifier for $self/$class — it would override the keyword color
                     let mut mods = if is_self { 0 } else { sigil_modifier(sigil) };
@@ -493,8 +495,8 @@ impl FileAnalysis {
                 }
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     // Constant usages color like the decl; framework DSL keywords → macro.
-                    let is_const = r.resolved_package().map_or(false, |pkg| {
-                        constant_names.contains(&(pkg, r.unqualified_target_name(self.names())))
+                    let is_const = self.call_package(r, None).is_some_and(|pkg| {
+                        constant_names.contains(&(&*pkg, r.unqualified_target_name(self.names())))
                     });
                     let scope = self.import_scope_at(r.span.start);
                     let token_type = if is_const {
@@ -516,7 +518,9 @@ impl FileAnalysis {
                 }
                 RefKind::MethodCall { method_name_span, .. } => {
                     // Use method_name_span for precise highlighting of just the method name
-                    let mods = 0; // TODO: readonly for ro accessors, static for class methods
+                    // TODO(method-token-modifiers): `readonly` where the
+                    // name is a read-only accessor, `static` on a class method.
+                    let mods = 0;
                     tokens.push(PerlSemanticToken { span: *method_name_span, token_type: TOK_METHOD, modifiers: mods });
                 }
                 RefKind::FieldAccess { member_name_span, .. } => {
@@ -541,7 +545,7 @@ impl FileAnalysis {
         }
 
         // ---- HashKeyDef symbols → property tokens ----
-        for sym in &self.symbols {
+        for sym in self.symbols.every() {
             if matches!(sym.kind, SymKind::HashKeyDef) {
                 tokens.push(PerlSemanticToken {
                     span: sym.selection_span,
@@ -565,6 +569,6 @@ impl FileAnalysis {
 
 /// The non-invocant parameters as the outline's detail: `($o, %opts)`.
 fn outline_params(params: &[ParamInfo]) -> Option<String> {
-    let visible: Vec<&str> = params.iter().filter(|p| !p.is_invocant).map(|p| p.name.as_str()).collect();
+    let visible: Vec<&str> = params.iter().filter(|p| !p.is_invocant()).map(|p| p.name.as_str()).collect();
     (!visible.is_empty()).then(|| format!("({})", visible.join(", ")))
 }

@@ -38,9 +38,7 @@ fn the_receiver_is_a_union_of_its_branches() {
 
 #[test]
 fn a_call_on_a_union_joins_what_each_arm_returns() {
-    // Both arms agree on the value's type.
-    assert_eq!(returns("return $pet->sound;"), Some(InferredType::String));
-    // They disagree, so the call is either.
+    assert_eq!(arms(&returns("return $pet->sound;").expect("typed")), ["'meow'", "'tweet'"]);
     let t = returns("return $pet->legs;").expect("typed");
     assert!(matches!(&t, InferredType::Union(a) if a.len() == 2), "got {t:?}");
 }
@@ -50,13 +48,13 @@ fn each_arm_is_the_receiver_its_method_sees() {
     let t = returns("return $pet->me;").expect("typed");
     assert_eq!(arms(&t), ["Bird", "Cat"]);
     // And the chain keeps dispatching on both.
-    assert_eq!(returns("return $pet->me->sound;"), Some(InferredType::String));
+    assert_eq!(arms(&returns("return $pet->me->sound;").expect("typed")), ["'meow'", "'tweet'"]);
 }
 
 #[test]
 fn an_arm_without_the_method_adds_nothing() {
     // `purr` is Cat's alone: a Bird there is a runtime error, not a type.
-    assert_eq!(returns("return $pet->purr;"), Some(InferredType::String));
+    assert_eq!(returns("return $pet->purr;"), Some(InferredType::text("purr")));
 }
 
 #[test]
@@ -64,7 +62,7 @@ fn a_drill_into_a_union_reads_every_arm_it_can() {
     let src = "sub k { my $v = rand() ? { k => 'x' } : [1]; return $v->{k} }\n\
                sub i { my $v = rand() ? { k => 'x' } : [1]; return $v->[0] }\n1;\n";
     let fa = build_fa(src);
-    assert_eq!(fa.sub_return_type_at_arity("k", None), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("k", None), Some(InferredType::text("x")));
     assert_eq!(fa.sub_return_type_at_arity("i", None), Some(InferredType::Numeric));
 }
 
@@ -82,5 +80,5 @@ fn a_maybe_union_receiver_distributes_like_the_union() {
     assert!(matches!(&pet, InferredType::Optional(inner) if matches!(**inner, InferredType::Union(_))), "got {pet:?}");
     let t = fa.sub_return_type_at_arity("probe", None).expect("typed");
     assert!(matches!(&t, InferredType::Union(a) if a.len() == 2), "got {t:?}");
-    assert_eq!(fa.sub_return_type_at_arity("one", None), Some(InferredType::String));
+    assert_eq!(fa.sub_return_type_at_arity("one", None), Some(InferredType::text("purr")));
 }

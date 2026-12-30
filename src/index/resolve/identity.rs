@@ -1,5 +1,6 @@
 //! Cursor → identity: `resolve_symbol_scoped`'s Target/Group/Local verdict,
 //! the inherited-attr group walk, and the pack class-content gate.
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 /// Resolve an attribute-group spelling on `start_class` to the group minted from
@@ -28,7 +29,7 @@ pub(super) fn attr_group_via_ancestors(
             .filter(ok)
             .or_else(|| {
                 // Whichever candidate file declaring `c` mints the group.
-                idx.visible_def_candidates(c)
+                idx.visible_def_candidates(c, Acquire::Land)
                     .iter()
                     .find_map(|cc| {
                         idx.whole_present(cc).field_projections_named(bare, c).filter(&ok)
@@ -68,7 +69,7 @@ pub(super) fn attr_group_via_ancestors(
     }
     // The defining class's declaring file is whichever candidate mints the
     // projection group, not the name-slot winner.
-    idx.visible_def_candidates(&defining).iter().find_map(|cached| {
+    idx.visible_def_candidates(&defining, Acquire::Land).iter().find_map(|cached| {
         let whole = idx.whole_present(cached);
         let p = whole.field_projections_named(bare, &defining).filter(&ok)?;
         Some(group_from_projections(p, &whole, Some(cached.path.clone()), Some(idx)))
@@ -99,7 +100,7 @@ fn input_group_of_callee(
         return Some(group_from_projections(p, origin, None, Some(idx)));
     }
     let declaring = declaring?;
-    idx.visible_def_candidates(&declaring).iter().find_map(|cached| {
+    idx.visible_def_candidates(&declaring, Acquire::Land).iter().find_map(|cached| {
         let whole = idx.whole_present(cached);
         let p = whole.input_projections_named(bare, &declared)?;
         Some(group_from_projections(p, &whole, Some(cached.path.clone()), Some(idx)))
@@ -191,34 +192,6 @@ pub fn resolve_symbol_scoped(
     // An `our` package global is a cross-file rename (`$Pkg::var` reaches it
     // from anywhere) — claim it before the lexical `Variable => Local` path.
     if let Some((package, name)) = analysis.package_var_at(point) {
-        if package == "main" {
-            // `main` is the catch-all namespace every package-less entry script
-            // shares, so two *unrelated* scripts' `our $x` both land in
-            // `main::x`. Without program-boundary (entrypoint) analysis we can't
-            // tell those apart, so a cross-file fan-out would rename one script's
-            // global from another's. Stay file-local here (a real package fans
-            // out): collect this file's spellings (decl + bare reads + `$main::x`
-            // / `$::x`) as a flat group. Lift this once entrypoint analysis can
-            // group a program's files (docs/prompt-entrypoint-analysis.md — the
-            // same root as multi-app Mojo instance brands).
-            let mut locs = Vec::new();
-            collect_package_var(&FileKey::Path(CanonicalPath::default()), analysis, &package, &name, &mut locs);
-            // A group's spans are all rewritten, so a site with no name
-            // token of its own (`${$n}`) is represented by its literal.
-            let mut spans: Vec<Span> = locs.into_iter().filter(|l| l.rewrite.rewrites()).map(|l| l.span).collect();
-            // The decl token is both a symbol and a self-ref; dedup so a span
-            // isn't rewritten twice.
-            spans.sort_by_key(|s| (s.start.row, s.start.column, s.end.row, s.end.column));
-            spans.dedup();
-            return Some(ResolvedTarget::Group {
-                local_spans: spans,
-                pinned_spans: Vec::new(),
-                // The `our` decl is in the origin file, where goto-def's
-                // local path already lands — no group-level decl to add.
-                decl_spans: Vec::new(),
-                members: Vec::new(),
-            });
-        }
         return Some(ResolvedTarget::Target(TargetRef::new(
             name,
             TargetKind::PackageVar { package },
@@ -245,7 +218,7 @@ pub fn resolve_symbol_scoped(
         // them apart; only the USE shape differs (a member is a member-access
         // `MethodCall`, an enum constant a bare `Variable` value read). Both
         // resolve to the SAME `Method{class}` target their uses resolve to;
-        // `collect_from_analysis` matches both shapes. The structural
+        // `sites` matches both shapes. The structural
         // class-content gate keeps a lexical local out — a pack local inside
         // an inline method carries the class as sticky `package` too, so the
         // package tag alone would over-claim.
@@ -344,12 +317,11 @@ pub fn resolve_symbol_scoped(
                     // Whole view: the class-content / file-scope shape tests
                     // walk symbols, which the resident copy may have evicted.
                     // Any candidate file declaring the name may claim.
-                    idx.visible_def_candidates(&r.target_name).iter().find_map(|cached| {
+                    idx.visible_def_candidates(&r.target_name, Acquire::Land).iter().find_map(|cached| {
                         let whole = idx.whole_present(cached);
                         whole
                             .symbols()
-                            .iter()
-                            .filter(|s| s.name == r.target_name)
+                            .named(&r.target_name)
                             .find_map(|s| class_or_value(&whole, s))
                     })
                 }),
@@ -419,9 +391,7 @@ pub fn resolve_symbol_scoped(
                         Vec::new()
                     } else {
                         analysis
-                            .refs()
-                            .iter()
-                            .filter(|r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                            .key_refs_named(&name)
                             .filter(|r| analysis.key_owner(r, module_index).any(|o| local.contains(&o)))
                             .map(|r| r.span)
                             .collect()
@@ -465,6 +435,11 @@ pub(super) fn key_target_kind(owner: &crate::model::file_analysis::HashKeyOwner)
         // A bridged key (DBIC column condition-arg / accessor): the fallback
         // when no field-group path caught it (e.g. single-file, no index).
         HashKeyOwner::Bridged { class } => TargetKind::HashKeyOfBridged(class),
+        // A level is as reachable as the owner it hangs from.
+        held @ HashKeyOwner::Held { .. } => {
+            key_target_kind(held.root())?;
+            TargetKind::HashKeyOfHeld(held)
+        }
         HashKeyOwner::Class(_) | HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } => return None,
     })
 }
@@ -482,39 +457,20 @@ pub(super) fn class_member_bare_constant(
     class: &str,
     origin: &FileAnalysis,
     idx: Option<&dyn CrossFileLookup>,
-    memo: Option<&WalkMemo>,
 ) -> Option<bool> {
-    let check = |a: &FileAnalysis| {
-        a.symbols()
+    declares_bare_constant(name, class, origin).or_else(|| {
+        let idx = idx?;
+        // Whichever candidate file declaring `class` holds the member.
+        idx.visible_def_candidates(class, Acquire::Land)
             .iter()
-            .find(|s| {
-                s.name == name
-                    && s.package.as_deref() == Some(class)
-                    && a.symbol_is_class_content(s)
-            })
-            .map(|s| a.class_content_is_bare_constant(s))
-    };
-    check(origin).or_else(|| {
-        idx.and_then(|i| {
-            // Whichever candidate file declaring `class` holds the member.
-            // A candidate's verdict is a whole-copy fetch plus a scan of
-            // THAT file; under a walk memo each candidate pays it once
-            // however many askers (scoped or not) reach it.
-            i.visible_def_candidates(class).iter().find_map(|c| {
-                let Some(memo) = memo else {
-                    return check(&i.whole_present(c));
-                };
-                if let Some(v) = memo.bare_constant_by_candidate.borrow().get(c.path.as_path()) {
-                    return *v;
-                }
-                let v = check(&i.whole_present(c));
-                memo.bare_constant_by_candidate
-                    .borrow_mut()
-                    .insert(c.path.to_path_buf(), v);
-                v
-            })
-        })
+            .find_map(|c| declares_bare_constant(name, class, &idx.whole_present(c)))
     })
+}
+
+/// `class_member_bare_constant`'s verdict from one file declaring `class`.
+pub(super) fn declares_bare_constant(name: &str, class: &str, a: &FileAnalysis) -> Option<bool> {
+    let member = a.symbols().named_in(name, Some(class)).find(|s| a.symbol_is_class_content(s))?;
+    Some(a.class_content_is_bare_constant(member))
 }
 
 /// A Method target on pack class content is the same one its DEF site
@@ -523,7 +479,7 @@ pub(super) fn class_member_bare_constant(
 /// (no gate).
 fn stamp_class_content(t: &mut TargetRef, analysis: &FileAnalysis, module_index: Option<&dyn CrossFileLookup>) {
     if let TargetKind::Method { class } = &t.kind {
-        if let Some(bare) = class_member_bare_constant(&t.name, class, analysis, module_index, None) {
+        if let Some(bare) = class_member_bare_constant(&t.name, class, analysis, module_index) {
             t.def_paths = pack_class_def_paths(t, analysis, module_index);
             t.bare_constant = bare;
         }
@@ -545,13 +501,13 @@ fn member_access_target(
     scope: OverrideScope,
 ) -> Option<ResolvedTarget> {
     let bare = r.unqualified_target_name(analysis.names()).to_string();
-    let mut per_class = classes.iter().filter_map(|class| {
+    let mut per_class = analysis.classes_answering(r, classes, module_index).into_iter().filter_map(|class| {
         let attr = module_index
             .and_then(|idx| attr_group_via_ancestors(class, &bare, analysis, idx, true, false, scope));
         attr.or_else(|| {
             let kind = crate::model::file_analysis::RenameKind::Method {
                 name: bare.clone(),
-                class: class.to_string(),
+                class: analysis.method_import_origin(class, &bare, module_index).unwrap_or_else(|| class.to_string()),
                 member: MemberKind::of_ref(&r.kind),
             };
             let mut t = TargetRef::from_rename_kind(kind, analysis, module_index, scope)?;

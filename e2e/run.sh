@@ -50,7 +50,8 @@ reap_servers() {
   local pid pgid
   for pid in $(pgrep -x perl-lsp 2>/dev/null || true); do
     [[ -n "${_preexisting_lsp[$pid]:-}" ]] && continue
-    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')
+    # Gone since pgrep listed it: nothing to reap, and no failure of the run.
+    pgid=$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ') || continue
     [[ "$pgid" == "$our_pgid" ]] && kill -TERM "$pid" 2>/dev/null || true
   done
 }

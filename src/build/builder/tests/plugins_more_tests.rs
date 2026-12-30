@@ -866,8 +866,7 @@ fn a_call_counted_as_one_is_read_at_what_it_gives() {
 
 #[test]
 fn an_arrayref_return_does_not_move_the_pairs() {
-    // `[1, 2]` reads as a two-item Sequence, the same type as `(1, 2)`;
-    // one value either way until the type tells them apart.
+    // `[1, 2]` is a reference: one value, however many it holds.
     let src = "\
 package Refs;
 sub new { bless {}, shift }
@@ -1009,7 +1008,7 @@ sub longmess_heavy { return "ouch"; }
     let rt = fa.sub_return_type_at_arity("longmess", None);
     assert_eq!(
         rt,
-        Some(InferredType::String),
+        Some(InferredType::text("ouch")),
         "longmess must fold to String through both arms — \
          got {:?}. Walk-order regression: longmess_heavy is \
          defined after longmess.",
@@ -1033,7 +1032,7 @@ sub forward_sub { return "ok"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("caller_sub", None),
-        Some(InferredType::String),
+        Some(InferredType::text("ok")),
     );
 }
 
@@ -1056,8 +1055,8 @@ sub handle_b { return "b"; }
 "#;
     let fa = build_fa(src);
     assert_eq!(
-        fa.sub_return_type_at_arity("dispatch", None),
-        Some(InferredType::String),
+        fa.sub_return_type_at_arity("dispatch", None).map(|t| format_type_shape(&t)).as_deref(),
+        Some("'a'|'b'"),
     );
 }
 
@@ -1079,7 +1078,7 @@ sub canon { return "yes"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("bridge", None),
-        Some(InferredType::String),
+        Some(InferredType::text("yes")),
     );
 }
 
@@ -1110,7 +1109,7 @@ sub helper { return "fin"; }
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("tail", None),
-        Some(InferredType::String),
+        Some(InferredType::text("fin")),
     );
 }
 
@@ -1216,12 +1215,58 @@ fn mojo_base_has_undef_default_makes_no_getter_claim() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("parent", Some(0)),
-        None,
+        Some(InferredType::Unknown),
         "an undef slot default must not become a getter return contract",
     );
     assert_eq!(
         fa.sub_return_type_at_arity("name", Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::text("x")))),
         "a real default still types the getter",
     );
+}
+
+/// A plugin's method that is a written sub runs with the call it got, so the
+/// sub's parameters are that call's arguments: a Mojolicious helper, and a
+/// sub `monkey_patch` installs.
+#[test]
+fn a_registered_sub_reads_the_arguments_of_a_call_of_its_name() {
+    let src = "package App;
+use Mojo::Base 'Mojolicious';
+sub startup {
+    my $app = shift;
+    my $held = sub { my ($c, $x) = @_; $x };
+    $app->helper(second => sub { my ($c, $x) = @_; $x });
+    $app->helper(held => $held);
+}
+package Tool; sub new { bless {}, shift }
+use Mojo::Util qw(monkey_patch);
+monkey_patch 'Tool', itself => sub { $_[0] }, given => sub { $_[1] };
+package Plain; sub new { bless {}, shift }
+package main;
+sub call_second { return App->new->second(Plain->new) }
+sub call_held { return App->new->held(Plain->new) }
+sub call_itself { return Tool->new->itself(Plain->new) }
+sub call_given { return Tool->new->given(Plain->new) }
+1;
+";
+    let fa = build_fa(src);
+    for (call, class) in [("second", "Plain"), ("held", "Plain"), ("itself", "Tool"), ("given", "Plain")] {
+        let gives = fa.sub_return_type_at_arity(&format!("call_{call}"), None);
+        assert_eq!(gives.and_then(|t| t.class_name().map(str::to_string)).as_deref(), Some(class), "{call}");
+    }
+}
+
+/// What `$c` holds after a `where { @$_ }` declared with `uses`.
+fn after_a_where_block(uses: &str) -> Option<String> {
+    let fa = build_fa(&format!("package T;\nuse {uses};\nfoo('Pair', where {{ @$_ }});\nmy $c = $_->{{city}};\n$c;\n"));
+    fa.inferred_type_via_bag("$c", Point::new(4, 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
+#[test]
+fn a_type_declarations_block_reads_its_own_topic() {
+    // Read as a hash, the braces ran in place, so `$_` was an array after
+    // them and no key could be read from it.
+    for module in ["Mouse::Util::TypeConstraints", "MooseX::Types -declare => ['P']"] {
+        assert_eq!(after_a_where_block(module).as_deref(), Some("unknown"), "{module}");
+    }
 }

@@ -27,27 +27,41 @@ of comparing its name against a per-language list. `CONSTRUCTOR`,
 `@mark.<flag>` on the declaration's name token: php's document marks
 `__construct`, every method declared without a body, and a class whose
 body declares a catch-all. Perl mints the first two where it mints the
-symbol, from its `new` convention and from a role's `requires`.
+symbol, from its `new` convention and from a role's `requires`. A Perl
+named sub's first parameter is a guessed receiver
+(`Invocant::Guessed`): it carries no flag, and readers ask
+`FileAnalysis::is_receiver`, which reads the flag or the guess.
 `SCOPE_WIDE` is the kind of def that minted it: a variable `@def.assigned`
 declares is in force across its scope, so the binding rule
 (`variable_use`) reads it off the symbol.
 
 `BODILESS` is Perl's `sub NAME;` / `method NAME;`, minted where the walker
 sees no body: all the Perl text an XS or AUTOLOADed sub has. Whether a
-definition exists elsewhere is resolution's to answer, so the rule lives
-on the lookups: a file's name index lists bodied symbols first, and
-`FileAnalysis::callable_rank` orders candidate files the same way (a body
-anywhere beats a declaration anywhere), so a declaration answers only for
-a name nothing defines. The rule has one home in the model, in two
-halves: `FileAnalysis::definition_of_declaration` (in-file) and
-`prefer_definitions` (across a set of hits). Listings read
-`listed_symbols()` — outline, both completion lanes, workspace/symbol's
-resident sweep — and workspace/symbol runs `prefer_definitions` over the
-gathered hits. Goto-def from the declaration itself goes through the
-CandidateSet's decl→def step (`preferred_definitions`), whose Perl arm
-lands on the definition a call lands on, the declaration kept second.
-cpp's bodiless prototypes do not mint `BODILESS` yet: that step's pack arm
-asks whether a callable has a body scope.
+definition exists elsewhere is resolution's to answer, so the rule (a
+definition in any file beats a declaration in any file, and a declaration
+answers only for a name nothing defines) lives on the lookups:
+
+- **In a file**, `SymbolTable::settle_declarations` ranks it with the
+  declarations that hold a name only where nothing else does
+  (`InstalledAt::Never`), so any definition of the name replaces it. The
+  builder mints it past every pass that asks what the file defines
+  (`mint_forward_declarations`), so a call beside `sub NAME;` is still asked
+  of the file that has the body.
+- **Across files**, the index files it in a relation of its own
+  (`CrossFileLookup::bodiless_files`): `declaring_files` stays the files that
+  define a name, which is what types a call and says whether it comes back.
+  `declared_in_package` / `declaration_of` and the method walk
+  (`member_resolution_on_class_pass`) answer with a declaration only when no
+  file defines the name.
+- **Listings** read `listed_symbols()` (outline, both completion lanes, the
+  heatmap, workspace/symbol's resident sweep), and workspace/symbol runs
+  `prefer_definitions` over the gathered hits.
+- **Goto-def from the declaration itself** goes through the CandidateSet's
+  decl→def step (`preferred_definitions`), whose Perl arm lands on the
+  definition a call lands on, the declaration kept second.
+
+cpp's bodiless prototypes do not mint `BODILESS`: that step's pack arm asks
+whether a callable has a body scope.
 
 A `@mark` also states a declared attribute whose modifiers come in any
 order, which one def pattern cannot list (php's `private` / `protected`

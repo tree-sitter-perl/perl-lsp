@@ -1,7 +1,12 @@
 # Epic 3 — Openness: one answer to "is this unresolved name real?"
 
-> **Status:** not started (audited 2026-11-19: no `Openness` / `OpenCause`
-> type; `deferral.rs` holds only the `ClassIsaPrefix` question decider).
+> **Status:** Phases A and B landed: `docs/adr/openness.md` owns the verdict,
+> its causes and what they cover. Phase B's audit found the string set was the
+> smaller half of the unknown-function noise; the program and import work it
+> needed is in `docs/adr/program-boundaries.md`. Phases C, D and E are open
+> (audited 2026-12-27: `Base->nope` is reported, `$self->SUPER::typo()` and
+> `$self->Base::nope()` are not; `optional-deref`, `redundant-guard` and
+> `unresolved-method-cross-file` are still opt-in).
 > **Design owner-docs:** `docs/prompt-graph-walking.md` §"Deferred:
 > Scope nodes", `docs/open-problems.md` §"Qualified-name resolution
 > suppression is coarse", `docs/adr/graph-walking.md` (the landed walker
@@ -24,38 +29,12 @@ exhausting CLOSED ones, stay silent; if every namespace on the chain is
 closed and the name still does not resolve, warn.* Then use the trust
 gained to flip diagnostic flags default-on per the promotion path.
 
-## The vocabulary collision, up front
-
-**There is already a `closedness` concept in this codebase, and it is
-NOT this one.** Read both before naming anything:
-
-- `model/witnesses/closedness.rs` + `index/closedness_store.rs` — a
-  per-class **certificate** that a class's ancestry was fully
-  enumerable at mint time, used to turn a conclusion bake's *silence*
-  about a member into a trusted `None` instead of a full blob decode.
-  It is a performance instrument on the type-chase path, it
-  self-validates against the live index, and correctness never depends
-  on it (`docs/adr/conclusion-layer.md` §"World-level closedness").
-- This epic's **openness verdict** — a diagnostics-suppression
-  question: may a name legitimately exist that this analysis cannot
-  see?
-
-They ask overlapping questions of the same graph and they are not
-interchangeable: a class can be perfectly enumerable (certificate
-valid) and still be Open to arbitrary method names because it has an
-`AUTOLOAD`. Reuse the certificate as an *input* where it helps — a
-class whose ancestry failed to certify is a strong `UnresolvedAncestor`
-signal, and it is already computed — but do not fold the two verdicts
-into one type. Name yours distinctly and say why in the ADR.
-
 ## Read first, in this order
 
 1. `CLAUDE.md` — rule #10 (this epic exists because of it), the
    resolution CandidateSet paragraph, "Inheritance & frameworks".
 2. `docs/adr/graph-walking.md` — `GraphView`, the closed `EdgeKind`,
    exhaustive `edges_from`, why file roles are NOT graph nodes.
-3. `docs/adr/conclusion-layer.md` §"World-level closedness" — the
-   collision above.
 4. `docs/prompt-graph-walking.md` — the deferred Scope-node taxonomy;
    note its warning that scope parent-climbing is a linked list, so
    `Node::Scope` must be *earned* by Openness, not ported for its own
@@ -72,16 +51,15 @@ into one type. Name yours distinctly and say why in the ADR.
 | Suppression rule to subsume | Where | Find it |
 | --- | --- | --- |
 | `framework_imports` string set (unresolved-function) | `lsp/symbols/diagnostics.rs` | `grep -n 'framework_imports' src/lsp/symbols/diagnostics.rs` |
-| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — Epic 2 Phase A split it (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
+| The `UNIVERSAL::` list + `meta_methods` | `lsp/symbols/diagnostics.rs` | `grep -n 'meta_methods' src/lsp/symbols/diagnostics.rs` — split (landed): the true `UNIVERSAL::` names stay inline, the framework half is the plugins' `meta_methods` manifest. Both are genuine facts and become INPUTS to the one walk, not a parallel path |
 | AUTOLOAD-in-MRO skip | `lsp/symbols/diagnostics.rs` | `grep -n 'AUTOLOAD' src/lsp/symbols/diagnostics.rs` — this IS an openness fact; fold it in |
 | Unresolved-ancestor skip | `model/file_analysis/` | `grep -rn 'class_has_unresolved_ancestor' src/` |
 | `SUPER::`/qualified-name syntactic skip | `lsp/symbols/diagnostics.rs` | `grep -n 'SUPER::' src/lsp/symbols/` — replace with real resolution (Phase C) |
 | Open-world dispatch noise | `model/file_analysis/` | `grep -rn 'fn guard_redundancies' src/model/` |
 | Role-ness (already an openness fact) | `PackageFacts::is_role` | roles are Open by definition (`docs/adr/role-contracts.md`) |
-| Plugin namespaces / app surface | `plugin_facts.rs` | `for_each_entity_bridged_to`, `app_surface_consumers` |
+| Plugin namespaces / rails | `plugin_facts.rs` | `for_each_entity_bridged_to`, `rails` |
 | Gated emissions (a class may gain content at query time) | `model/file_analysis/enrichment.rs` | `grep -n 'gated_emissions\|apply_gated_emissions' src/` — **landed**; a package with pending gated emissions is Open until its gate resolves |
 | Descendant fan-out | `children_index` via `GraphView` INHERITS_INV | reuse for "is this method overridden below me" |
-| The certificate (an input, not the verdict) | `index/closedness_store.rs` | `grep -n 'ClosednessCertificate' src/` |
 
 ## Non-goals — do NOT do these
 
@@ -93,61 +71,19 @@ into one type. Name yours distinctly and say why in the ADR.
   inputs, not competitors.
 - Do NOT make the walk recursive over arbitrary lexical scopes. Perl
   lexical scopes do not affect method resolution; the chain is package
-  → ancestry (+ bridges + app surface), which `parents_of` already
+  → ancestry (+ bridges + rails), which `parents_of` already
   enumerates. `Node::Scope` is justified ONLY if the implementation
   genuinely needs lexical nodes — the expected outcome is that it does
   not. **Record the decision either way in the ADR.**
-- Do NOT merge with the closedness certificate (see above).
 
 ## Phase breakdown
 
-### Phase A — the openness verdict, as data
+### Phases A and B — landed
 
-1. New Model-layer API (`src/model/graph.rs` or a sibling — check
-   `src/layering_tests.rs`' layer map and assign the file if new; an
-   `.rs` outside a layer directory fails the walk):
-   ```rust
-   pub enum Openness { Open(OpenCause), Closed }
-   pub enum OpenCause { Autoload, Role, UnresolvedAncestor,
-                        PluginNamespace, AppSurface, DynamicParent,
-                        PendingGatedEmission }
-   ```
-   `openness_of(class, analysis, module_index) -> Openness` walks
-   ancestry via the existing `parents_of` seam — **never a second
-   parent enumeration** — and answers Open on the FIRST open fact.
-2. `OpenCause` exists for diagnostics text and tests: a verdict should
-   be able to say WHY it stayed silent.
-3. **Also verify the applicability matrix** in
-   `prompt-enrichment-inheritance-residual.md` here: `gated_emissions`
-   landed, so the doc's "two real gaps" header is stale. Confirm which
-   matrix rows are closed, update the doc, and add
-   `PendingGatedEmission` above only if a package can genuinely still
-   be awaiting a gate at diagnostic time. If it cannot, drop the
-   variant and say so — a cause nothing produces is dead weight.
-4. **Take the member name.** `prompt-catch-all-surface.md` narrows a
-   catch-all to the names it answers, so `Autoload` openness is per
-   name and per member family, not per class. Give `openness_of` the
-   name and family now, even while every cause ignores them; adding
-   them after the lanes call it is a retrofit across every caller.
-5. **Acceptance:** unit tests per cause, plus a Closed case (plain
-   class, full local MRO, no bridges) that stays Closed.
-
-### Phase B — unresolved-method/function rewired
-
-1. In the diagnostics block: after the universal/meta-method skips and
-   the local/workspace gates, replace the AUTOLOAD skip and the
-   unresolved-ancestor skip with one `openness_of(class) == Open →
-   continue`.
-2. unresolved-function: replace the `framework_imports.contains` skip
-   with openness of the ENCLOSING package. Keep `framework_imports` as
-   the implementation detail *behind* the verdict if that is the honest
-   mapping — but the diagnostic consults ONE function.
-3. **Behavior must not regress:** substrate audit before and after.
-   `unresolved-method` / `unresolved-function` counts may only go DOWN
-   or stay equal; always-on `undef-deref` at exact parity.
-4. **Acceptance:** existing diagnostics tests green unchanged; new
-   tests asserting AUTOLOAD suppression now reports through the same
-   path (message/absence identical to before).
+`docs/adr/openness.md`. The verdict takes the name, as A.4 asked, because a
+computed name opens only what its fixed part fits. Roles, rails
+and pending gated emissions are not causes: a role's `requires` is its own
+fact, and plugin content is declared, so it answers the name lookup itself.
 
 ### Phase C — qualified names resolve instead of hiding
 
@@ -209,10 +145,7 @@ can never pass" is wrong.
    turns "still noisy" into a scheduled fix. Do NOT flip `unresolvedMethodCrossFile` here
    — its ladder promotes it last, and the named-helper first-param-self
    gap in `gold-corpus/KNOWN-GAPS.md` is still open.
-4. Write `docs/adr/openness.md`: the verdict enum, the single
-   `parents_of`-seam walk, what subsumed what, the `Node::Scope`
-   decision, the deliberate separation from the closedness certificate,
-   and the promotion results.
+4. Add the promotion results to `docs/adr/openness.md`.
 
 ## Language-pack beat
 
@@ -228,16 +161,16 @@ exception is the C++ use-after-move channel, off by default
 
 What that means for the design:
 
-1. **`openness_of` must not be reachable from a language-agnostic path
-   that assumes Perl's causes.** `Autoload` and `Role` are Perl facts;
-   `PluginNamespace` and `AppSurface` are plugin facts; `DynamicParent`
-   is a runtime-`@ISA` fact. A C++ class is Open for entirely different
+1. **The verdict (`function_may_exist` / `method_may_exist`) must not be
+   reachable from a language-agnostic path that assumes Perl's causes.**
+   `Autoload` and `Computed` are Perl facts, and `UnseenParent` covers a
+   runtime `@ISA`. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a
    translation unit outside the include closure.
 2. So: put the verdict in the Model layer (it walks the graph), but let
    the **cause set be produced per language**. The cheapest honest
-   shape is that `openness_of` consults facts already on the
+   shape is that it consults facts already on the
    `FileAnalysis` — which is language-tagged — and a pack language
    simply produces none of the Perl causes and gets `Closed`. That is
    correct only because nothing consults the verdict for pack
@@ -265,7 +198,7 @@ What that means for the design:
 
 ## Scaling beat
 
-**`openness_of` runs per unresolved reference site, and it walks
+**The verdict runs per unresolved reference site, and it walks
 ancestry.** That is the most dangerous shape in this epic: the current
 suppression pile is mostly string-set membership (O(1)) and this
 replaces it with a graph walk.
@@ -283,12 +216,6 @@ Where that bites, measured:
    pure over (class, analysis, index generation), so a per-pass memo is
    sound and is the difference between "one walk" and "one walk per
    reference".
-3. **Consult the closedness certificate before walking.** It already
-   exists, it is byte-bounded (`ClosednessStore`, 8 MiB default), and
-   its whole purpose is to answer "was this class's ancestry fully
-   enumerable" without a decode. A class that fails to certify is
-   `UnresolvedAncestor` — Open — with no walk at all. This turns the
-   expensive case into the *cheap* case, which is the right way round.
 4. **Measure on the right corpus.** Not `crm`. FHEM for the monoculture
    shape and Koha (3,554 files, the only corpus hitting DBIC and Mojo
    plugin paths together — minutes per round) for the normal shape.
@@ -307,17 +234,13 @@ Where that bites, measured:
 - `parents_of` stays the single ancestor-enumeration seam.
 - The CandidateSet stays the one resolution entry point — Phase C
   reuses its answers, never a parallel resolve.
-- The closedness certificate stays a performance instrument whose
-  staleness costs a validation, never a wrong answer. If this epic
-  makes a diagnostic depend on it for *correctness*, the design is
-  wrong.
 - Always-on `undef-deref` at exact parity in every audit re-run.
 - Every count that goes UP in the audit gets a per-site triage note in
   the PR.
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit before/after with per-code deltas and triage ·
 FHEM + Koha `--check` wall and peak RSS, three runs, dated.
 

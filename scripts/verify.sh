@@ -78,18 +78,23 @@ require_bin() {  # a missing prerequisite is a hard error, never a silent skip
 
 # ---- gates ----------------------------------------------------------------
 
+# nextest, so every test runs under its budget (`.config/nextest.toml`).
+unit_passed() { grep -oE '[0-9]+ tests? run: [0-9]+ passed' "$1" | tail -1 | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || echo 0; }
+
 gate_unit() {
-  run_logged unit cargo test
+  require_bin cargo-nextest unit "install it: cargo install cargo-nextest --locked" || return
+  run_logged unit cargo nextest run
   local rc=$?
-  local n; n="$(grep -oE '^test result: ok\. [0-9]+ passed' "$LOGDIR/unit.log" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/) t+=$i} END{print t+0}')"
+  local n; n="$(unit_passed "$LOGDIR/unit.log")"
   echo "$n" > "$LOGDIR/.unit-count"
   [ $rc -eq 0 ] && record unit PASS "$n passed" || record unit FAIL "rc=$rc — see unit.log"
 }
 
 gate_unit_cpp() {
-  run_logged unit-cpp cargo test --features cpp
+  require_bin cargo-nextest unit-cpp "install it: cargo install cargo-nextest --locked" || return
+  run_logged unit-cpp cargo nextest run --features cpp
   local rc=$?
-  local n; n="$(grep -oE '^test result: ok\. [0-9]+ passed' "$LOGDIR/unit-cpp.log" | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/) t+=$i} END{print t+0}')"
+  local n; n="$(unit_passed "$LOGDIR/unit-cpp.log")"
   if [ $rc -ne 0 ]; then record unit-cpp FAIL "rc=$rc — see unit-cpp.log"; return; fi
   # PREMISE: the cpp build must run strictly MORE tests than the perl-only one.
   # Equal counts mean the feature did not actually take, which exits 0.

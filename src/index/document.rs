@@ -43,17 +43,62 @@ pub struct Document {
     /// Retained per open doc (bounded by editor tabs) so the record never
     /// depends on when enrichment ran. Perl-only; pack freshness is the
     /// invalidator's disk-side gate.
-    pub baseline_surface: Option<crate::model::surface::Surface>,
+    pub baseline_surface: Option<Arc<BuiltSurface>>,
     /// The file's path, for cross-file analysis (C++ resolves #include'd
-    /// macros relative to it). `None` for Perl / unrouted docs.
+    /// macros relative to it, Perl the files that share its `main`). `None`
+    /// for a buffer that is no file.
     pub path: Option<std::path::PathBuf>,
     /// The file's canonical spelling, stamped by `OpenDocs` as the document
     /// enters the store, so a query reads it instead of resolving the URL.
     pub canonical_path: crate::util::canonical_path::CanonicalPath,
-    /// What the cursor tier holds across this document's keystrokes. `Arc`
-    /// for the same reason as `analysis`: a handler clones it out of the
-    /// store guard.
-    pub held_callee: Arc<crate::build::cursor_sentinel::HeldCallee>,
+    /// What the cursor tier asks this document besides its text, tree and
+    /// analysis. A handler clones it out of the store guard with those, so
+    /// all four are of one moment.
+    pub cursor: crate::build::cursor_sentinel::DocCursor,
+}
+
+/// What a build shows to other files, projected when the freshness record
+/// first asks: the document's own verbs never read it, so an edit answers
+/// them before this is paid, and a build the next keystroke replaces never
+/// pays it.
+pub struct BuiltSurface(std::sync::Mutex<Projection>);
+
+enum Projection {
+    /// The pristine analysis, let go once projected.
+    Built(Arc<FileAnalysis>),
+    /// The surface and what the build answers (`edge_digest`), which the next
+    /// edit is compared with.
+    Projected(crate::model::surface::Surface, u64),
+}
+
+impl BuiltSurface {
+    fn of(built: &Arc<FileAnalysis>) -> Option<Arc<Self>> {
+        Some(Arc::new(BuiltSurface(std::sync::Mutex::new(Projection::Built(Arc::clone(built))))))
+    }
+
+    #[cfg(test)]
+    pub fn is_projected(&self) -> bool {
+        matches!(&*self.0.lock().unwrap(), Projection::Projected(..))
+    }
+
+    /// The surface and its answers. The first ask solves what the file
+    /// answers, so only the index asks (`ModuleIndex::record_open_doc`), and
+    /// the message loop can't reach it.
+    pub(in crate::index) fn read(&self) -> (crate::model::surface::Surface, u64) {
+        // A projection that panicked left the build in place.
+        let mut held = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Projection::Built(built) = &*held {
+            // One memo for both: they ask the same questions of the file.
+            let _answer_memo = crate::model::witnesses::FoldMemoScope::enter_unless_open();
+            let surface = crate::model::surface::Surface::project(built.as_ref());
+            let answers = crate::model::surface::edge_digest(built.as_ref());
+            *held = Projection::Projected(surface, answers);
+        }
+        match &*held {
+            Projection::Projected(surface, answers) => (surface.clone(), *answers),
+            Projection::Built(_) => unreachable!("projected above"),
+        }
+    }
 }
 
 impl Document {
@@ -78,14 +123,27 @@ impl Document {
             baseline_surface: None,
             path,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
     }
 
-    pub fn new(text: String) -> Option<Self> {
+    /// A Perl document. `path` is the file it is: whose `main` it shares and
+    /// what its `do` lines load are asked by it.
+    pub fn new(text: String, path: Option<std::path::PathBuf>) -> Option<Self> {
+        Self::read_with(text, path, &[])
+    }
+
+    /// `new`, read with the prototypes other files give the subs it calls
+    /// (`FileAnalysis::imported_prototypes`).
+    pub fn read_with(
+        text: String,
+        path: Option<std::path::PathBuf>,
+        imported: &[crate::model::file_analysis::PrototypeRow],
+    ) -> Option<Self> {
+        let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        let tree = builder::parse_as_read(&mut parser, text.as_bytes(), None)?;
+        let read = builder::parse_as_read(&mut parser, text.as_bytes(), None, imported)?;
         let elapsed = t0.elapsed();
         if elapsed.as_millis() > 100 {
             log::warn!("Slow parse (new): {:?} for {} bytes", elapsed, text.len());
@@ -98,21 +156,30 @@ impl Document {
                 text.len()
             );
         }
-        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&tree, text.as_bytes()));
+        let analysis = crate::util::timings::phase("build()", || builder::build_as_read(&file, &read, text.as_bytes()));
         let stable_outline =
             crate::util::timings::phase("stable_outline", || StableOutline::from_analysis(&analysis));
-        let baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
+        let analysis = Arc::new(analysis);
+        let baseline_surface = BuiltSurface::of(&analysis);
         Some(Document {
             text,
-            tree,
-            analysis: Arc::new(analysis),
+            tree: read.tree,
+            analysis,
             stable_outline,
             language: "perl",
             baseline_surface,
-            path: None,
+            path,
             canonical_path: Default::default(),
-            held_callee: Default::default(),
+            cursor: Default::default(),
         })
+    }
+
+    /// Take over `read`, the same text read with other prototypes.
+    pub(crate) fn take_reading(&mut self, read: Document) {
+        self.tree = read.tree;
+        self.analysis = read.analysis;
+        self.baseline_surface = read.baseline_surface;
+        self.stable_outline.update(&self.analysis, &self.text);
     }
 
     /// Debounced-rebuild FAST path for a keystroke: reparse the tree + swap
@@ -134,19 +201,22 @@ impl Document {
             if let Some(tree) = parser.parse(&new_text, None) {
                 self.tree = tree;
             }
+            self.cursor.analysis_behind |= self.text != new_text;
             self.text = new_text;
         }
     }
 
-    /// Write back an analysis built off-lock (from a text snapshot) +
+    /// Write back the analysis built off-lock from `text`, a snapshot, +
     /// refresh the outline. Pairs with a `spawn_blocking` rebuild.
-    pub fn apply_rebuilt(&mut self, analysis: crate::model::file_analysis::FileAnalysis) {
+    pub fn apply_rebuilt(&mut self, text: &str, analysis: crate::model::file_analysis::FileAnalysis) {
+        self.cursor.analysis_behind = self.text != text;
+        let analysis = Arc::new(analysis);
         // The build-time Surface record is the hub freshness lane's input;
         // other languages' freshness is the invalidator's disk-side gate.
         if crate::build::language_driver::LanguageRegistry::caps(self.language).hub_enrichment {
-            self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
+            self.baseline_surface = BuiltSurface::of(&analysis);
         }
-        self.analysis = Arc::new(analysis);
+        self.analysis = analysis;
         self.stable_outline.update(&self.analysis, &self.text);
     }
 
@@ -164,6 +234,7 @@ impl Document {
             let reg = crate::build::language_driver::LanguageRegistry::compiled();
             if let Some(driver) = reg.for_id(self.language) {
                 self.analysis = Arc::new(driver.analyze_with_path(&self.text, self.path.as_deref()));
+                self.cursor.analysis_behind = false;
                 self.stable_outline.update(&self.analysis, &self.text);
             }
             return;
@@ -209,19 +280,27 @@ impl Document {
             });
         }
 
+        let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, self.path.as_deref());
         let mut parser = create_parser();
         let t0 = std::time::Instant::now();
-        if let Some(tree) = builder::parse_as_read(&mut parser, new_text.as_bytes(), Some(&self.tree)) {
-            self.tree = tree;
-        }
+        // What it was read with stands until a publish asks the index again
+        // (`OpenDocs::enrich_open`).
+        let imported = &self.analysis.prototypes.read_with;
+        let Some(read) = builder::parse_as_read(&mut parser, new_text.as_bytes(), Some(&self.tree), imported) else {
+            log::warn!("the parser gave up on {} bytes; the document keeps its last analysis", new_text.len());
+            self.cursor.analysis_behind = true;
+            self.text = new_text;
+            return;
+        };
         let elapsed = t0.elapsed();
         if elapsed.as_millis() > 100 {
             log::warn!("Slow parse (update): {:?} for {} bytes", elapsed, new_text.len());
         }
         self.text = new_text;
-        let analysis = builder::build_as_read(&self.tree, self.text.as_bytes());
-        self.baseline_surface = Some(crate::model::surface::Surface::project(&analysis));
+        let analysis = builder::build_as_read(&file, &read, self.text.as_bytes());
+        self.tree = read.tree;
         self.analysis = Arc::new(analysis);
+        self.baseline_surface = BuiltSurface::of(&self.analysis);
         self.stable_outline.update(&self.analysis, &self.text);
     }
 }
@@ -229,7 +308,7 @@ impl Document {
 impl StableOutline {
     pub(crate) fn from_analysis(analysis: &FileAnalysis) -> Self {
         let mut outline = StableOutline::default();
-        for sym in analysis.symbols() {
+        for sym in analysis.symbols().every() {
             match sym.kind {
                 SymKind::Package | SymKind::Class => {
                     outline.packages.push((sym.name.clone(), sym.selection_span.start.row));

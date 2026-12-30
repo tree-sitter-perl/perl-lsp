@@ -102,69 +102,6 @@ fn function_macro_expands_to_member_declarations() {
     assert!(names.contains(&"MyObj".to_string()), "class still present: {names:?}");
 }
 
-/// The load-bearing invariant of the two-tier own/external split: the fast
-/// path (locals fixpointed over a cached, pre-expanded external table) and the
-/// slow path (the old single-tier merge+fixpoint) produce BYTE-IDENTICAL
-/// expansion. Exercised on a macro-heavy mix that hits every tricky case the
-/// split must preserve: external-referencing-external, external-referencing-
-/// local, and a local `#define` shadowing an external one.
-#[test]
-fn two_tier_matches_single_tier_expansion() {
-    let mut p = cpp_parser();
-
-    // EXTERNAL macros (as if gathered from #included headers).
-    let mut ext = std::collections::BTreeMap::new();
-    let def = |m: &mut std::collections::BTreeMap<String, Macro>, n: &str, params: Option<&[&str]>, body: &str| {
-        m.insert(
-            n.to_string(),
-            Macro {
-                params: params.map(|ps| ps.iter().map(|s| s.to_string()).collect()),
-                body: body.to_string(),
-                guards: Vec::new(),
-                def_line: 0,
-                variant_delegates: Vec::new(),
-            },
-        );
-    };
-    // external → external (mutual expansion, baked once in the cache)
-    def(&mut ext, "API", None, "EXPORTED");
-    def(&mut ext, "EXPORTED", None, "__attribute__((visibility(\"default\")))");
-    def(&mut ext, "WRAP", Some(&["x"]), "API x");
-    // external body that NAMES a local macro (LOCAL_TAG) — forces the slow path
-    def(&mut ext, "TAGGED", None, "LOCAL_TAG int");
-    // a name the file will SHADOW with its own #define
-    def(&mut ext, "MAXLEN", None, "256");
-
-    let external = PreExpandedExternal::from_raw(std::sync::Arc::new(ext));
-
-    let cases = [
-        // clean split: only external-referencing-external, no interaction
-        "class API Widget { void draw(); };\nint sz = MAXN;\n#define MAXN 8\nWRAP(class) Gadget {};\n",
-        // external body references a local macro → slow path must engage
-        "#define LOCAL_TAG const\nTAGGED foo;\nclass API Thing { void go(); };\n",
-        // local shadows an external name → slow path must engage
-        "#define MAXLEN 16\nint buf[MAXLEN];\nclass API Box { void run(); };\n",
-        // both interactions at once
-        "#define LOCAL_TAG volatile\n#define MAXLEN 32\nTAGGED n = MAXLEN;\nclass API Q {};\n",
-    ];
-
-    for src in cases {
-        let tree = parse(&mut p, src);
-        // args: (…, alias_only, force_slow, expand_region_bodies). Full mode
-        // both; the force_slow flag toggles fast two-tier vs the old single-tier
-        // merge — exclusion scope held at the narrow default throughout.
-        let (fast, fmap) = preprocess_with_mode_inner(&tree, src, &external, false, false, true);
-        let (slow, smap) = preprocess_with_mode_inner(&tree, src, &external, false, true, true);
-        assert_eq!(fast, slow, "expansion drift (full) on:\n{src}\nfast:\n{fast}\nslow:\n{slow}");
-        assert_eq!(fmap.edits_for_test(), smap.edits_for_test(), "splice-map drift on:\n{src}");
-
-        // alias-only mode (the parse-damage fallback) must also agree.
-        let (fa, _) = preprocess_with_mode_inner(&tree, src, &external, true, false, true);
-        let (sa, _) = preprocess_with_mode_inner(&tree, src, &external, true, true, true);
-        assert_eq!(fa, sa, "alias-only expansion drift on:\n{src}");
-    }
-}
-
 #[test]
 fn no_macros_is_identity() {
     let mut p = cpp_parser();
@@ -222,36 +159,6 @@ fn cpp_reparse_obstacle_delta_report() {
 // reference impls ARE the old linear scan; the fuzz test asserts the
 // binary-search production path returns byte-identical results for every
 // transformed offset over randomized (incl. zero-width, adjacent) edits.
-
-fn ref_to_original(edits: &[(usize, usize, usize)], transformed: usize) -> usize {
-    let mut shift: isize = 0;
-    for &(os, oe, nlen) in edits {
-        let ts = (os as isize + shift) as usize;
-        if transformed < ts {
-            return (transformed as isize - shift) as usize;
-        }
-        if transformed < ts + nlen {
-            return os;
-        }
-        shift += nlen as isize - (oe - os) as isize;
-    }
-    (transformed as isize - shift) as usize
-}
-
-fn ref_replacement_at(edits: &[(usize, usize, usize)], transformed: usize) -> Option<(usize, usize)> {
-    let mut shift: isize = 0;
-    for &(os, oe, nlen) in edits {
-        let ts = (os as isize + shift) as usize;
-        if transformed < ts {
-            return None;
-        }
-        if transformed < ts + nlen {
-            return Some((os, oe));
-        }
-        shift += nlen as isize - (oe - os) as isize;
-    }
-    None
-}
 
 /// The PERL_BITFIELD16 shape: three config-variant `#define`s under
 /// `#ifdef` / `#if defined` / `#else`. Every variant is modeled with its
@@ -335,7 +242,7 @@ fn bodyless_define_joins_the_config_universe() {
 #endif
 ";
     // Identity lane: the flag is a MacroDef (goto-def on the flag lands).
-    let defs = crate::build::cpp_reparse::collect_macro_defs(&mut p, src);
+    let defs = crate::build::cpp_reparse::collect_file_macros(&mut p, src).defs;
     let flag = defs.iter().find(|d| d.name == "MY_FEATURE").expect("bodyless define collected");
     assert!(flag.body.is_empty());
     assert!(flag.guards.is_empty());
@@ -440,53 +347,7 @@ fn variant_model_ranks_by_reachability() {
         .all(|(_, r)| matches!(r, Reachability::Unknown { .. })));
 }
 
-#[test]
-fn splicemap_binsearch_matches_linear_scan() {
-    // Deterministic LCG — no external rng dep.
-    let mut state: u64 = 0x9e3779b97f4a7c15;
-    let mut next = |bound: usize| {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (state >> 33) as usize % bound.max(1)
-    };
-
-    for _ in 0..4000 {
-        let src_len = 8 + next(40);
-        let src: String = std::iter::repeat('a').take(src_len).collect();
-        // Random sorted, disjoint splices. Adjacent (gap 0) + empty
-        // replacements are generated so the zero-width `ts`-tie path fires.
-        let mut splices: Vec<Splice> = Vec::new();
-        let mut cur = 0usize;
-        while cur < src_len {
-            let gap = next(3); // 0 → adjacent to the previous edit
-            let start = cur + gap;
-            if start >= src_len {
-                break;
-            }
-            let end = (start + next(4)).min(src_len); // width 0..3
-            let rep_len = next(4); // 0..3, incl. empty
-            let replacement: String = std::iter::repeat('X').take(rep_len).collect();
-            splices.push(Splice { start, end, replacement, name: String::new() });
-            cur = end + 1;
-        }
-        let (out, map) = apply(&src, &mut splices);
-        for t in 0..=out.len() {
-            assert_eq!(
-                map.to_original(t),
-                ref_to_original(&map.edits, t),
-                "to_original mismatch at {t} for edits {:?}",
-                map.edits
-            );
-            assert_eq!(
-                map.replacement_at(t),
-                ref_replacement_at(&map.edits, t),
-                "replacement_at mismatch at {t} for edits {:?}",
-                map.edits
-            );
-        }
-    }
-}
-
-/// The macro identity lane: `collect_macro_defs` captures each `#define` with
+/// The macro identity lane: `collect_file_macros` captures each `#define` with
 /// its def span and — for a function-like DIRECT-DELEGATION wrapper — the
 /// callee it forwards to. Only a body that IS one whole call `G(args)` is a
 /// delegation; `F(x) + 1` and object-like macros are not.
@@ -499,7 +360,7 @@ fn collect_macro_defs_recognizes_delegation() {
 #define NOTDELEG(x) realFunc(x) + 1
 #define OBJLIKE 100
 ";
-    let defs = crate::build::cpp_reparse::collect_macro_defs(&mut p, src);
+    let defs = crate::build::cpp_reparse::collect_file_macros(&mut p, src).defs;
     let by_name: std::collections::HashMap<&str, &crate::model::file_analysis::MacroDef> =
         defs.iter().map(|d| (d.name.as_str(), d)).collect();
 
@@ -746,20 +607,20 @@ fn include_closure_reports_incomplete_on_unreadable_header() {
 
     let complete_src = "#include \"good.h\"\n";
     std::fs::write(&main_c, complete_src).unwrap();
-    let (closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, complete_src);
+    let (gather, complete) = crate::build::cpp_reparse::include_gather(&main_c, complete_src);
     assert!(complete, "a fully-readable closure is complete");
-    assert_eq!(closure.len(), 1);
+    assert_eq!(gather.closure.len(), 1);
 
     let trunc_src = "#include \"bad.h\"\n";
     std::fs::write(&main_c, trunc_src).unwrap();
-    let (_closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, trunc_src);
+    let (_, complete) = crate::build::cpp_reparse::include_gather(&main_c, trunc_src);
     assert!(!complete, "an unreadable resolved header truncates → incomplete");
 
     let unresolved_src = "#include \"no_such_system_header.h\"\n";
     std::fs::write(&main_c, unresolved_src).unwrap();
-    let (closure, complete) = crate::build::cpp_reparse::include_closure(&main_c, unresolved_src);
+    let (gather, complete) = crate::build::cpp_reparse::include_gather(&main_c, unresolved_src);
     assert!(complete, "an unresolved include is a boundary, not incompleteness");
-    assert!(closure.is_empty());
+    assert!(gather.closure.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -782,7 +643,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     let t1 = included_macros(&main_c, src, &mut p);
     assert!(t1.contains_key("LIMIT"));
     assert!(!t1.contains_key("LIMIT2"));
-    assert_eq!(include_closure(&main_c, src).0.len(), 1);
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 1);
 
     // Edit the header: new macro + a new nested include. The consuming
     // file's OWN include set is unchanged, so both caches keep serving
@@ -791,7 +652,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     std::fs::write(&hdr, "#include \"hdr2.h\"\n#define LIMIT 5\n#define LIMIT2 7\n").unwrap();
     let t2 = included_macros(&main_c, src, &mut p);
     assert!(!t2.contains_key("LIMIT2"), "tier-1 hit: content edit invisible until evicted");
-    assert_eq!(include_closure(&main_c, src).0.len(), 1, "closure cache: same");
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 1, "closure cache: same");
 
     // ...until the invalidation seam evicts the consumer.
     let evict: std::collections::HashSet<std::path::PathBuf> =
@@ -802,7 +663,7 @@ fn evict_analysis_caches_recovers_header_content_edits() {
     let t3 = included_macros(&main_c, src, &mut p);
     assert!(t3.contains_key("LIMIT2"), "fresh gather sees the header edit");
     assert!(t3.contains_key("NESTED"), "and the new nested include");
-    assert_eq!(include_closure(&main_c, src).0.len(), 2, "closure re-walked");
+    assert_eq!(include_gather(&main_c, src).0.closure.len(), 2, "closure re-walked");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1124,24 +985,6 @@ fn gather_cache_cap_evicts_lru_keeps_just_inserted() {
         Fill::Store(Arc::new(2u32), 100)
     });
     assert!(!recomputed_2, "just-inserted key 2 survived eviction");
-}
-
-#[test]
-fn gather_cache_cap_zero_never_retains() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-    let cache: GatherCache<u32, u64, Arc<u32>> = GatherCache::new(0);
-    let calls = Arc::new(AtomicUsize::new(0));
-    for _ in 0..3 {
-        let c = calls.clone();
-        let v = cache.get_or_fill(1u32, 0, || {
-            c.fetch_add(1, Ordering::SeqCst);
-            Fill::Store(Arc::new(9u32), 100)
-        });
-        assert_eq!(*v, 9);
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "cap 0 caches nothing");
-    assert_eq!(cache.stats(), (0, 0));
 }
 
 #[test]

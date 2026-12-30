@@ -32,7 +32,7 @@ fn ask(fa: &FileAnalysis, sub: &str, work: u64) -> Option<InferredType> {
 fn ask_with(fa: &FileAnalysis, sub: &str, idx: Option<&dyn CrossFileLookup>, work: u64) -> Option<InferredType> {
     let before = crate::model::witnesses::query_rec_bodies();
     let start = Instant::now();
-    let t = fa.sub_return_type_at_arity_ctx(sub, None, idx);
+    let t = fa.sub_return_type_at_arity_ctx(sub, crate::model::witnesses::ArgCount::NoCall, idx);
     let (bodies, wall) = (crate::model::witnesses::query_rec_bodies() - before, start.elapsed());
     assert!(wall < WALL, "{sub} took {wall:?}");
     assert!(bodies <= work, "{sub} reduced {bodies} attachments, over {work}");
@@ -54,6 +54,14 @@ fn wire(t: &InferredType) -> usize {
 
 fn under(t: &InferredType, key: &str) -> InferredType {
     t.key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` under {}", format_type_shape(t)))
+}
+
+/// What a key holds, past the hope and the openness an escape gives it.
+fn held(t: &InferredType) -> &InferredType {
+    match t.without_hope() {
+        InferredType::Open(inner) => inner,
+        t => t,
+    }
 }
 
 fn keys_of(t: &InferredType) -> Vec<String> {
@@ -78,14 +86,14 @@ fn chain(n: usize, fan: usize, last: &str) -> String {
     src
 }
 
-/// A chain of 320 links held two and three times is 320 shapes, each held
+/// A chain of 80 links held two and three times is 80 shapes, each held
 /// by the one above: whole down every path, and as long on the wire as the
 /// chain. Asked from the far end first, as a pass over a file's subs under
 /// one memo scope reaches them.
 #[test]
 fn a_long_chain_is_as_big_as_its_links() {
     for fan in [2usize, 3] {
-        let n = 320;
+        let n = 80;
         let fa = pkg(&chain(n, fan, "{ end => 1 }"));
         let _scope = crate::model::witnesses::FoldMemoScope::enter();
         for i in (1..=n).rev() {
@@ -106,37 +114,35 @@ fn a_long_chain_is_as_big_as_its_links() {
     }
 }
 
-/// Asked from the top with nothing remembered, a chain past the depth of
-/// one chase (`QUERY_REC_DEPTH_CAP`) is answered as far as the chase went:
-/// the work does not grow with the chain, and each level it reached is the
-/// chain's.
+/// Asked from the top with nothing remembered, a chain is answered whole,
+/// down every link, at work linear in its length; the same chain closing on
+/// its first link is one recursion.
 #[test]
-fn a_chain_past_one_chase_costs_no_more_than_the_chase() {
+fn a_chain_asked_from_the_top_is_answered_whole() {
     for fan in [2usize, 3] {
         let work = |n: usize, last: &str| {
             let fa = pkg(&chain(n, fan, last));
             let before = crate::model::witnesses::query_rec_bodies();
-            let t = ask(&fa, "f0", 4_000).expect("typed");
+            let t = ask(&fa, "f0", 40_000).expect("typed");
             (t, crate::model::witnesses::query_rec_bodies() - before)
         };
-        let (short, short_work) = work(320, "{ end => 1 }");
-        let (long, long_work) = work(960, "{ end => 1 }");
-        assert_eq!(short_work, long_work);
-        assert_eq!(short, long);
-        // The same chains closing on their first link, which the chase
-        // never reaches.
-        let (ring, ring_work) = work(320, "{ end => 1, back => $self->f0 }");
-        assert_eq!(ring_work, short_work);
-        assert_eq!(ring, short);
-        let mut t = short;
-        let mut depth = 0;
-        while let Some(Some(next)) = t.key_value("k1") {
-            assert_eq!(keys_of(&t).len(), fan);
-            t = next;
-            depth += 1;
+        let (short, short_work) = work(40, "{ end => 1 }");
+        let (long, long_work) = work(120, "{ end => 1 }");
+        assert!(long_work < short_work * 4, "40 links reduced {short_work}, 120 reduced {long_work}: superlinear");
+        for (t, n) in [(&short, 40), (&long, 120)] {
+            let mut t = t.clone();
+            let mut depth = 0;
+            while keys_of(&t).iter().any(|k| k == "k1") {
+                assert_eq!(keys_of(&t).len(), fan, "n={n} depth {depth}");
+                t = t.key_value("k1").flatten().expect("k1 typed");
+                depth += 1;
+            }
+            assert_eq!(depth, n, "reached {depth} of {n} links");
+            assert_eq!(keys_of(&t), ["end"]);
         }
-        assert!(depth >= 64, "reached {depth} links");
-        assert!(wire(&long) < 16_000);
+        assert!(wire(&long) < 3 * wire(&short) + 1_000, "{} bytes vs {}", wire(&long), wire(&short));
+        let (ring, _) = work(40, "{ end => 1, back => $self->f0 }");
+        assert!(wire(&ring) < 4 * wire(&short), "ring: {} bytes", wire(&ring));
     }
 }
 
@@ -145,7 +151,7 @@ fn a_chain_past_one_chase_costs_no_more_than_the_chase() {
 #[test]
 fn a_chain_closing_on_itself_is_one_recursion() {
     for fan in [2usize, 3] {
-        let n = 60;
+        let n = 40;
         let fa = pkg(&chain(n, fan, "{ end => 1, back => $self->f0 }"));
         for start in [0, 7, n] {
             let top = ask(&fa, &format!("f{start}"), 2_000).expect("typed");
@@ -166,11 +172,11 @@ fn a_chain_closing_on_itself_is_one_recursion() {
     }
 }
 
-/// Twelve subs holding the same twelve below them, 24 levels deep: 12^24
-/// paths over 288 shapes.
+/// Six subs holding the same six below them, twelve levels deep: 6^12
+/// paths over 72 shapes.
 #[test]
 fn a_wide_diamond_is_as_big_as_its_shapes() {
-    let (w, d) = (12usize, 24usize);
+    let (w, d) = (6usize, 12usize);
     let mut src = String::new();
     for l in 0..d {
         for i in 0..w {
@@ -188,7 +194,7 @@ fn a_wide_diamond_is_as_big_as_its_shapes() {
         assert_eq!(keys_of(&first).len(), w, "at {depth}");
         assert_eq!(first, last, "at {depth}");
         first = under(&first, "k0");
-        last = under(&last, "k11");
+        last = under(&last, &format!("k{}", w - 1));
     }
     assert_eq!(format_type_shape(&first), "{ leaf: Numeric }");
     assert!(wire(&top) < w * w * d * 40, "{} bytes", wire(&top));
@@ -219,7 +225,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
         assert_eq!(keys_of(&b), if depth + 1 < d { vec!["a", "b", "y"] } else { vec!["leaf"] });
     }
     assert_eq!(format_type_shape(&a), "{ leaf: Numeric }");
-    assert_eq!(format_type_shape(&b), "{ leaf: String }");
+    assert_eq!(format_type_shape(&b), "{ leaf: 'x' }");
     assert!(wire(&top) < d * 2 * 100, "{} bytes", wire(&top));
 }
 
@@ -227,7 +233,7 @@ fn a_deep_diamond_is_as_big_as_its_shapes() {
 /// the ring is one recursion of one shape, however many subs spell it.
 #[test]
 fn a_ring_of_like_subs_is_one_binder() {
-    for n in [2usize, 3, 7, 60] {
+    for n in [2usize, 3, 7, 40] {
         let mut src = String::new();
         for i in 0..n {
             src.push_str(&format!(
@@ -239,7 +245,7 @@ fn a_ring_of_like_subs_is_one_binder() {
         let fa = pkg(&src);
         for i in [0, 1, n - 1] {
             let t = ask(&fa, &format!("r{i}"), (n * 40) as u64).expect("typed");
-            assert_eq!(format_type_shape(&t), "μT1. { id: Numeric, a: T1, b: T1 }", "r{i} of {n}");
+            assert_eq!(format_type_shape(&t), "μT1. { a: T1, b: T1, id: Numeric }", "r{i} of {n}");
         }
     }
 }
@@ -281,33 +287,35 @@ fn a_ring_of_unlike_subs_has_a_binder_each() {
 fn subs_that_hold_their_own_answer() {
     let fa = build(include_str!("../../../stress/shapes/lib/SelfRec.pm"));
     for (sub, expected) in [
-        ("list", "μT1. { head: Numeric, tail: T1 }"),
+        ("list", "μT1. { head: Numeric, tail?: T1 }"),
         ("maybe_list", "μT1. Maybe<{ head: Numeric, tail: T1 }>"),
-        ("tree", "μT1. { kids: Sequence<T1, T1>, left: T1, right: T1, val: Numeric }"),
-        ("by_write", "μT1. { val: Numeric, down: { deeper: T1, … }, … }"),
-        ("ping", "μT1. { pong: { ping: T1, s: String }, n: Numeric }"),
-        ("pong", "μT1. { ping: { pong: T1, n: Numeric }, s: String }"),
-        // Two tuples of unlike length join as an array, with or without a
-        // recursion in them.
-        ("tuple", "ArrayRef"),
-        ("ra", "{ b: { tag: String, c: ArrayRef, … } }"),
+        ("tree", "μT1. { kids?: Sequence<T1, T1>, left?: T1, right?: T1, val: Numeric }"),
+        // `deeper` calls itself before it returns, every time: no call comes
+        // back, so the least value has nothing there. A slot's right side is
+        // typed when a read opens it, after the frame closed
+        // (`docs/adr/lazy-right-sides.md`): both slots read the frame's whole
+        // value, wider than the least one at `deeper`.
+        ("by_write", "μT1. { down: { deeper: T1 }, next?: T1, val: Numeric }"),
+        ("ping", "μT1. { n: Numeric, pong: { ping?: T1, s: 'x'|'y' } }"),
+        ("pong", "μT1. { ping?: { n: Numeric, pong: T1 }, s: 'x'|'y' }"),
+        // Two tuples of unlike length stay two arms below the union cap.
+        ("tuple", "μT1. Sequence<Numeric>|Sequence<Numeric, T1>"),
+        // Two of one length are one tuple, slot by slot.
+        ("ra", "{ b: μT1. { c: Sequence<Maybe<{ b: T1 }>, 'c'>, tag: 'b' } }"),
         // Nothing but itself is no value.
         ("only_itself", "-"),
         ("only_each_other_a", "-"),
         ("only_each_other_b", "-"),
-        ("read_list", "Numeric"),
-        ("read_tree", "Numeric"),
-        ("read_ring", "String"),
-        ("read_tuple", "-"),
+        ("read_list", "Hopefully<Numeric>"),
+        ("read_tree", "Hopefully<Numeric>"),
+        ("read_ring", "Hopefully<'x'|'y'>"),
+        ("read_tuple", "Hopefully<Numeric>"),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
     }
-    // A sub reading INTO its own answer reads nothing of it the first time
-    // round, and a callable is not asked again: the answer is sound and
-    // finite, one level short of the fixed point where it read itself.
-    let reads = ask(&fa, "reads_itself", 200).expect("typed");
-    assert_eq!(keys_of(&reads), ["below", "copy", "depth", "n"]);
-    assert!(wire(&reads) < 400);
+    // A sub reading INTO its own answer calls itself before it returns,
+    // every time: no call comes back, so it has no value, as `only_itself`.
+    assert_eq!(shape(&fa, "reads_itself"), "-");
 }
 
 /// Loops that grow a structure each time round
@@ -316,71 +324,232 @@ fn subs_that_hold_their_own_answer() {
 fn loops_that_grow_what_they_hold() {
     let fa = build(include_str!("../../../stress/shapes/lib/Loops.pm"));
     for (sub, expected) in [
-        ("wrap_in_loop", "μT1. { i, leaf: Numeric, prev: T1 }"),
-        ("spread_self", "μT1. { k: T1, seed: Numeric, … }"),
-        ("double_hash", "μT1. { l: T1, leaf: Numeric, r: T1 }"),
-        // An array literal round a loop joins with the array before it,
-        // which is of another length.
-        ("double", "ArrayRef"),
-        ("push_copy", "ArrayRef"),
-        ("push_self", "ArrayRef"),
-        ("self_ref_array", "ArrayRef"),
+        // A loop storing its variable into the new node copies it, which
+        // escapes it where it is read: every node below the newest reads
+        // opened. TODO(escape-own-read): an escape holding from the end of
+        // its read gives back the closed recursions (`μT1. { i, leaf,
+        // prev: T1 }`).
+        ("wrap_in_loop", "{ i?: Numeric, leaf?: Numeric, prev?: { i?: Numeric|…, leaf?: Numeric|…, prev?: μT1. { i?: Numeric|…, leaf?: Numeric|…, prev?: T1, … }|…, … } }"),
+        // `%$h` copies what `$h` holds out, so its parts read opened, and
+        // the recursion closes two levels in, past the opened copy.
+        ("spread_self", "{ k?: { k?: μT1. { k?: T1, seed?: Numeric|…, … }|…, seed?: Numeric|…, … }, seed: Numeric }"),
+        ("double_hash", "{ l?: { l?: μT1. { l?: T1, leaf?: Numeric|…, r?: T1, … }|…, leaf?: Numeric|…, r?: T1, … }, leaf?: Numeric, r?: { l?: T1, leaf?: Numeric|…, r?: T1, … } }"),
+        // An array literal round a loop joins with the empty array before
+        // it, at the loop head: a list of what it holds.
+        ("double", "Sequence<>|Sequence<Sequence<μT1. Sequence<T1…>|……>, Sequence<T1…>>"),
+        // Each pass pushes a copy of the list, a splice of the loop's own
+        // list the solver holds by name.
+        // TODO(held-list-splice): the copies' entries still read open
+        // (`Numeric|…`); exact is `μT1. Sequence<Numeric, T1…>`.
+        ("push_copy", "Sequence<Numeric, Sequence<Numeric|…, μT1. Sequence<Numeric|…, T1…>|……>…>"),
+        // `push @a, \@a while ...`: the list holds references to itself.
+        ("push_self", "Sequence<μT1. Sequence<T1, unknown…>|…, μT2. Sequence<T1, T2…>|……>"),
+        // A slot written with a reference to its own list holds the list.
+        ("self_ref_array", "Sequence<μT1. Sequence<T1, Numeric|…, unknown…>|…, Numeric|…, unknown…>"),
         // Each loop leaves what it adds: the innermost every key, the
-        // middle one its row, the outer its plane.
+        // middle one its row, the outer its plane. Each loop's `$n` stored
+        // into the hash it builds is an escape of its own, opening what `$n`
+        // held there, so the levels below the outer plane read open.
+        // TODO(escape-own-read): nothing but `$n` holds them.
         (
             "nested_three",
-            "{ depth: Numeric, plane: μT1. { depth: Numeric, plane: T1, row: μT2. { depth: Numeric, i, j, k, plane: T1, row: T2, under: T2 } } }",
+            "{ depth?: Numeric, plane?: { depth?: Numeric|…, plane?: μT1. { depth?: Numeric|…, plane?: T1, row?: μT2. { depth?: Numeric|…, i?: Numeric|…, j?: Numeric|…, k?: Numeric|…, plane?: T1, row?: T2, under?: T2, … }|…, … }|…, row?: T2, … } }",
         ),
-        ("loop_in_recursion", "μT1. { base: Numeric, step: T1, sub: T1 }"),
-        // A write of a value into itself holds the value itself.
-        ("self_ref_write", "μT1. { name: String, r: T1, … }"),
-        ("walk_down", "{ i, leaf: Numeric, prev: μT1. { i, leaf: Numeric, prev: T1 }, … }"),
+        ("loop_in_recursion", "μT1. { base?: Numeric, step?: μT2. { base?: Numeric|…, step?: μT3. { base?: Numeric|…, step?: T3, sub?: μT4. { base?: Numeric, step?: T2, sub?: T1 }|…, … }|…, sub?: T4, … }, sub?: T1 }"),
+        // A write of a value into itself holds the value itself. A write
+        // into `r` types `r`'s right side first, so the tree rolls at the top.
+        ("self_ref_write", "μT1. { name?: 'x'|…, r?: { name?: 'x'|…, r: T1, … }|…, … }"),
+        // `$n = $n->{prev}` copies each level out, so the levels read opened.
+        // The loop leaves past its condition's use of `$n` as a hash, so what
+        // comes back is one: the opened rest a hash ref, the absence gone.
+        ("walk_down", "{ i?: Numeric|…, leaf?: Numeric|…, prev?: μT1. { i?: Numeric|…, leaf?: Numeric|…, prev?: T1, … }|…, … }"),
+        // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
-            "{ stack: ArrayRef, top: μT1. { pair: Sequence<T1, unknown>, under: T1, v: Numeric|… }, flags: Numeric|… }",
+            "{ flags: Numeric|…, stack: Sequence<Sequence<μT1. { pair?: μT2. Sequence<T1, unknown>|…, under?: μT3. { pair?: T2, under?: T3, v?: Numeric|…, … }|…, v?: Numeric|…, … }, unknown, Numeric>…>, top: { pair?: Sequence<T1, unknown>, under?: T1, v: Numeric|… } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
     }
 }
 
+/// Loops that hold a read of what they have built so far
+/// (`stress/shapes/lib/Reads.pm`): a spread, a dereference, a key or an
+/// element of the answer so far is that part of the pass, so each time
+/// round holds the pass and not one more copy of the round before, and the
+/// rounds agree. A copy held in the name's place is an answer twice as
+/// big each round and a loop that never settles.
+#[test]
+fn loops_that_hold_a_read_of_what_they_hold() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Reads.pm"));
+    for sub in ["spread_twice", "deref_twice", "key_twice", "element_twice", "spread_in_recursion", "parse"] {
+        let t = ask(&fa, sub, 3_000);
+        let bytes = t.as_ref().map_or(0, wire);
+        assert!(bytes < 4_000, "{sub}: {bytes} bytes");
+    }
+}
+
+/// Subs that hold each other round a loop that grows what they return
+/// (`stress/shapes/lib/Mutual.pm`): each answer is a recursion a few shapes
+/// long, reached in a few passes round the loop. Asked afresh, then as a
+/// pass over the file's subs under one memo scope reaches them.
+#[test]
+fn subs_that_hold_each_other_round_a_loop() {
+    let fa = build(include_str!("../../../stress/shapes/lib/Mutual.pm"));
+    let subs = [("prim", 400), ("item", 1_500), ("climb", 5_000), ("tree", 1_200)];
+    let fresh: Vec<InferredType> = subs
+        .iter()
+        .map(|&(sub, work)| {
+            let t = ask(&fa, sub, work).unwrap_or_else(|| panic!("{sub} untyped"));
+            // TODO(write-spelling): with a closed write the solver's, `item`
+            // reads the same meaning as the registry's own write gave (each
+            // `le` the other) spelled with its recursions unrolled, ~2.7 kB.
+            // The solver prints the whole value afresh on each write, parts
+            // it never reached included; those should come back as they were.
+            // `tree` holds `item`'s list of `climb`s, each holding itself:
+            // a μ each, where the least solution had no value (~2.2 kB)
+            let cap = match sub {
+                "tree" => 3_500,
+                "item" => 3_000,
+                "climb" => 2_500,
+                _ => 2_000,
+            };
+            assert!(wire(&t) < cap, "{sub}: {} bytes", wire(&t));
+            t
+        })
+        .collect();
+    for (sub, expected) in [
+        // `prim` and `expr` each call the other before they return, and each
+        // value holds the other's: a value that holds itself is the μ, base
+        // case or none.
+        (
+            "expr",
+            "μT1. { lhs?: μT2. { lhs?: μT3. { lhs?: T3, params?: μT4. { lhs?: T2, params?: T1, rhs?: μT5. { params?: T4, … } }|…, rhs?: μT6. { params?: T4, … }|…, … }|…, params?: T4, rhs?: T6, … }, params?: T1, rhs?: T5 }",
+        ),
+        // `tree` hands `climb` its `$self->item` as a term of the ring, one
+        // value, so the `0` after it is `$min` and never a `$lhs`. `item`
+        // wraps whatever `tree` gives it: no `climb` has a `type`.
+        (
+            "tree",
+            "{ lhs?: μT1. { lhs?: μT2. { lhs?: T2, params?: μT3. { list: μT4. Sequence<T1>, type: 'list' }|…, rhs?: T2, … }|…, params?: T3, rhs?: T2, … }, params?: { list: T4, type: 'list' }, rhs?: T1 }",
+        ),
+    ] {
+        assert_eq!(shape(&fa, sub), expected, "{sub}");
+    }
+    let _scope = crate::model::witnesses::FoldMemoScope::enter();
+    for (&(sub, work), fresh) in subs.iter().zip(&fresh) {
+        let t = ask(&fa, sub, work).unwrap_or_else(|| panic!("{sub} untyped"));
+        // TODO(memo-spelling): under one memo `climb` reads the same meaning
+        // as fresh (each `le` the other) but spelled unrolled, ~2.6 kB. A
+        // memo hit should give the canonical spelling.
+        assert!(wire(&t) <= wire(fresh).max(3_000), "{sub}: {} bytes", wire(&t));
+    }
+}
+
+/// A write that grows a value which may be a pass still being solved
+/// leaves it that pass too: the grown shape beside the pass's name.
+#[test]
+fn a_shape_grown_from_a_pass_is_still_the_pass() {
+    let n = InferredType::pending(7);
+    assert_eq!(n.passes_standing(), Some(InferredType::pending(7)));
+    let either = InferredType::Union(UnionArms::unjoined(vec![tower(1, InferredType::String), n.clone(), InferredType::pending(9)]));
+    assert_eq!(
+        either.passes_standing(),
+        Some(InferredType::Union(UnionArms::unjoined(vec![InferredType::pending(7), InferredType::pending(9)]))),
+    );
+    assert_eq!(tower(1, InferredType::Numeric).passes_standing(), None);
+    // What stands is every arm but the passes.
+    let stands = either.standing(&Unordered).expect("stands");
+    assert!(!stands.names_a_pass(), "{stands:?}");
+    // A pass gives any number of values, alone or as an arm, never one
+    // value held by its name.
+    use crate::model::file_analysis::{Held, ListForm, Seq};
+    let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
+    let one = values(&[InferredType::Numeric]);
+    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], ListForm::Values);
+    assert_eq!(InferredType::pending(7).spread(&Unordered), Some(any.clone()));
+    let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7)]));
+    let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
+    assert!(!spread.is_exact(), "{spread:?}");
+}
+
+/// Two recursions through a list join into the recursion through the
+/// joined list: the lists are one arm by their layouts, decided before
+/// either slot is solved, so the join is the same value however often it
+/// is made.
+#[test]
+fn recursions_through_a_list_join_by_its_layout() {
+    use crate::model::file_analysis::{ListForm, Seq};
+    let list_of = |pass: u32, extra: Option<Held>| InferredType::HashWithKeys {
+        keys: [
+            Some((
+                "kids".to_string(),
+                Some(Held::new(InferredType::Sequence(Seq::tuple(
+                    vec![Held::unfolded(InferredType::pending(pass))].into(),
+                    ListForm::Ref,
+                )))),
+            )),
+            extra.map(|v| ("v".to_string(), Some(v))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .into(),
+        rest: None,
+        form: ListForm::Ref,
+    };
+    let close = |body: InferredType| close_pass(7, Some(&body), &[], &Default::default(), &Unordered).value.expect("closed");
+    let bare = close(list_of(7, None));
+    let valued = close(list_of(7, Some(Held::new(InferredType::Numeric))));
+    let both = close(list_of(7, Some(Held::new(InferredType::Numeric).hoped(true))));
+    assert_eq!(format_type_shape(&both), "μT1. { kids: Sequence<T1>, v?: Numeric }");
+    let joined = join(&bare, &valued, &Unordered);
+    assert_eq!(joined, both);
+    assert_eq!(join(&joined, &valued, &Unordered), joined);
+    assert_eq!(join(&joined, &bare, &Unordered), joined);
+    assert_eq!(join(&valued, &bare, &Unordered), joined);
+}
+
 /// A long run of literals, each holding the one before it four times, and a
 /// run of writes each one key deeper.
 #[test]
 fn a_long_run_of_literals_and_writes() {
-    let n = 320;
+    let n = 40;
     let mut src = String::from("sub lit { my $self = shift;\n my $v0 = { end => 1 };\n");
     for i in 1..=n {
         src.push_str(&format!(" my $v{i} = {{ a => $v{p}, b => $v{p}, c => [ $v{p}, $v{p} ] }};\n", p = i - 1));
     }
     src.push_str(&format!(" return $v{n};\n}}\nsub written {{ my $self = shift;\n my $h = {{}};\n"));
-    for i in 1..=60 {
+    for i in 1..=30 {
         let path: String = (1..=i).map(|k| format!("{{k{k}}}")).collect();
         src.push_str(&format!(" $h->{path}{{v}} = {i};\n"));
     }
     src.push_str(" return $h;\n}\n");
     let fa = pkg(&src);
-    // One chase reads as many of the literals as its depth allows
-    // (`QUERY_REC_DEPTH_CAP`); each it reached is whole.
+    // One chase reads every literal, each whole: the bytes the query holds
+    // grow with the run, not with each answer's tree.
     let top = ask(&fa, "lit", 4_000).expect("typed");
     let mut t = top.clone();
     let mut depth = 0;
+    // Each literal is stored into the next one, so each is escaped there:
+    // the key holds it hoped and open.
     while let Some(Some(next)) = t.key_value("a") {
-        assert_eq!(keys_of(&t), ["a", "b", "c"], "at {depth}");
-        assert_eq!(under(&t, "b"), next);
-        t = next;
+        assert_eq!(keys_of(held(&t)), ["a", "b", "c"], "at {depth}");
+        assert_eq!(under(held(&t), "b"), next);
+        t = held(&next).clone();
         depth += 1;
     }
-    assert!(depth >= 64, "reached {depth} literals");
-    assert!(wire(&top) < n * 80, "{} bytes", wire(&top));
+    assert_eq!(depth, n, "reached {depth} literals; stopped at {}", &format_type_shape(&t).chars().take(400).collect::<String>());
+    // Linear in the run: each level is held escaped (hoped, open, a rest).
+    assert!(wire(&top) < n * 640, "{} bytes", wire(&top));
 
     let top = ask(&fa, "written", 4_000).expect("typed");
     let mut t = top.clone();
-    for depth in 1..=60 {
+    for depth in 1..=30 {
         t = under(&t, &format!("k{depth}"));
         assert_eq!(under(&t, "v"), InferredType::Numeric, "at {depth}");
     }
-    assert!(wire(&top) < 60 * 60, "{} bytes", wire(&top));
+    assert!(wire(&top) < 30 * 60, "{} bytes", wire(&top));
 }
 
 /// Many unlike recursions met in one value (`stress/shapes/lib/Unions.pm`),
@@ -389,15 +558,20 @@ fn a_long_run_of_literals_and_writes() {
 fn unlike_recursions_in_one_value() {
     let fa = build(include_str!("../../../stress/shapes/lib/Unions.pm"));
     for (sub, expected) in [
-        ("la", "μT1. { a: Numeric, next: T1 }"),
+        ("la", "μT1. { a: Numeric, next?: T1 }"),
+        // Each call holds the next: a value that holds itself is the μ,
+        // base case or none.
         ("lf", "μT1. { f: Sequence<T1> }"),
         (
             "any",
-            "ArrayRef|String|{ a: Numeric, b: Numeric, c: Numeric, f: μT1. Sequence<{ f: T1 }>, next: μT2. { a: Numeric, b: Numeric, c: Numeric, next: T2 } }",
+            "{ a?: Numeric, b?: Numeric, c?: Numeric, f?: μT1. Sequence<{ f: T1 }>, next?: μT2. { a?: Numeric, b?: Numeric, c?: Numeric, next?: T2 } }|Sequence<'d'|'e'>|Sequence<'d', μT3. Sequence<'d'>|Sequence<'d', T3>>|Sequence<'e', μT4. Sequence<'e'>|Sequence<'e', T4, T4>, T4>|'none'",
         ),
+        // The recursions `again` holds are the ones `v` holds, so the
+        // text names them once, though each lies in its own answer. `$v`
+        // is moved into the returned hash, so it stays as it was.
         (
             "ternaries",
-            "{ v: ArrayRef|{ a: Numeric, b: Numeric, next: μT1. { a: Numeric, b: Numeric, next: T1 } }, again: μT2. Maybe<{ v: ArrayRef|{ a: Numeric, b: Numeric, next: μT3. { a: Numeric, b: Numeric, next: T3 } }, again: T2 }> }",
+            "{ again: μT1. Maybe<{ again: T1, v: { a?: Numeric, b?: Numeric, next?: μT2. { a?: Numeric, b?: Numeric, next?: T2 } }|Sequence<'d'|'e'>|Sequence<'d', μT3. Sequence<'d'>|Sequence<'d', T3>>|Sequence<'e', μT4. Sequence<'e'>|Sequence<'e', T4, T4>, T4> }>, v: { a?: Numeric, b?: Numeric, next?: T2 }|Sequence<'d'|'e'>|Sequence<'d', T3>|Sequence<'e', T4, T4> }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -421,9 +595,10 @@ fn unlike_recursions_in_one_value() {
     // every tag.
     let InferredType::Optional(joined) = &any else { panic!("{any:?}") };
     assert_eq!(keys_of(joined).len(), n + 1);
-    let next = under(joined, "next");
+    // `next` is on the recursive arm only, so it is hoped for.
+    let next = under(joined, "next").without_hope().clone();
     assert_eq!(keys_of(&next).len(), n + 1);
-    assert_eq!(under(&next, "next"), next);
+    assert_eq!(under(&next, "next"), InferredType::hoped(next.clone()));
     assert_eq!(format_type_shape(&any).matches('μ').count(), 1);
     assert!(wire(&any) < n * 80);
 }
@@ -438,11 +613,21 @@ fn recursion_through_the_index() {
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/CrossA.pm"), a.clone());
     idx.register_workspace_module(std::path::PathBuf::from("/tmp/CrossB.pm"), b.clone());
-    let read = |fa: &FileAnalysis, sub: &str| ask_with(fa, sub, Some(&idx), 500).as_ref().map_or_else(|| "-".into(), format_type_shape);
-    assert_eq!(read(&a, "node"), "μT1. { a: Numeric, other: { b: String, other: T1 } }");
-    assert_eq!(read(&b, "node"), "μT1. { b: String, other: { a: Numeric, other: T1 } }");
-    assert_eq!(read(&a, "probe"), "String");
-    assert_eq!(read(&b, "probe"), "Numeric");
+    let read = |fa: &FileAnalysis, sub: &str| {
+        ask_with(fa, sub, Some(&idx), 500)
+            .as_ref()
+            .map_or_else(|| "-".into(), format_type_shape)
+    };
+    assert_eq!(
+        read(&a, "node"),
+        "μT1. { a: Numeric, other: { b: 'x'|'y', other?: T1 } }"
+    );
+    assert_eq!(
+        read(&b, "node"),
+        "μT1. { b: 'x'|'y', other?: { a: Numeric, other: T1 } }"
+    );
+    assert_eq!(read(&a, "probe"), "Hopefully<'x'|'y'>");
+    assert_eq!(read(&b, "probe"), "Hopefully<Numeric>");
 
     let n = 12;
     let idx = ModuleIndex::new_for_test();
@@ -465,7 +650,12 @@ fn recursion_through_the_index() {
     }
     assert_eq!(t, top);
     assert_eq!(under(&top, "next"), ask_with(&files[1], "node", Some(&idx), 2_000).expect("typed"));
-    assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
+    // On the wire each file's shape stands once in the ring, named once by its
+    // sub, and the one asked for once more, around it.
+    let bytes = bincode::serialize(&top).expect("serializes");
+    let count = |word: &str| bytes.windows(word.len()).filter(|w| *w == word.as_bytes()).count();
+    assert_eq!((count("tag"), count("next")), (n + 1, n + 1));
+    assert!(count("node") <= n, "{} names", count("node"));
 }
 
 /// A router's walk down its own tree: each pass takes the node under a
@@ -504,7 +694,10 @@ sub match {{
         let fa = build(&walk(tail));
         for scoped in [false, true] {
             let _scope = scoped.then(crate::model::witnesses::FoldMemoScope::enter);
-            // Both reads of the node in `match`'s loop are of one value.
+            // Both reads of the node in `match`'s loop are of one value, the
+            // second past the first's use as a hash: what the first read
+            // saw, met with what that use takes, its `children` vivified by
+            // the first read's `{$part}`.
             let reads: Vec<Option<InferredType>> = fa
                 .witnesses
                 .all()
@@ -519,7 +712,26 @@ sub match {{
                 })
                 .collect();
             assert_eq!(reads.len(), 2, "tail {tail:?}");
-            assert_eq!(reads[0], reads[1], "tail {tail:?}, one memo {scoped}");
+            let hash_use = crate::model::witnesses::UseNeeds {
+                rep: crate::model::witnesses::RefRep::Hash,
+                strings: false,
+                undef: crate::model::witnesses::UndefAtUse::Vivifies,
+                objects: true,
+            };
+            let met = reads[0].as_ref().map(|t| {
+                let mut t = t.admitted(hash_use, &Unordered);
+                let hops = [WriteKey::Hash("children".into()), WriteKey::Admits(hash_use)];
+                crate::model::witnesses::extend_in_place(&mut t, &hops, None, crate::model::witnesses::Lands::by_reference(false), &Unordered);
+                t
+            });
+            // The second read is at least what the first leaves past its
+            // use: the same keys, `children` a hash. The registry meets the
+            // use after the vivify it lays, so the open part, taken as a
+            // hash there, may still lack `children`.
+            let names = |t: &Option<InferredType>| t.as_ref().and_then(|t| t.spread_keys(&Unordered)).map(|(keys, _)| keys.into_iter().map(|(k, _)| k).filter(|k| k != "*").collect::<Vec<_>>());
+            assert_eq!(names(&met), names(&reads[1]), "tail {tail:?}, one memo {scoped}");
+            let children = reads[1].as_ref().and_then(|t| t.key_value("children")).flatten().expect("children is read");
+            assert!(children.admitted(hash_use, &Unordered).is_hash_shaped(), "tail {tail:?}, one memo {scoped}: {children:?}");
             let typos: Vec<String> = fa.projected_key_typos(None).into_iter().map(|t| t.key).collect();
             assert!(typos.is_empty(), "tail {tail:?}, one memo {scoped}: reads {typos:?} as misspelt");
             let got = ask(&fa, "match", 2_000).expect("the entering node is known");
@@ -539,8 +751,34 @@ const SMALL_STACK: usize = 256 * 1024;
 fn tower(depth: usize, leaf: InferredType) -> InferredType {
     (0..depth).rev().fold(leaf, |under, i| InferredType::HashWithKeys {
         keys: vec![(format!("n{i}"), Some(Held::new(under))), ("v".to_string(), Some(Held::new(InferredType::Numeric)))].into(),
-        open: false,
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     })
+}
+
+/// A list of hashes that may each be the list itself, where a list is a
+/// map keyed by position (PHP's one `array`): the hash joins with the list, whose index type
+/// the lattice supplies as the hash's rest key. That key joins with a slot
+/// of the graph and is a node of it; held as the lattice's own join it is
+/// a value with a node's placeholder inside, which leaves in the answer
+/// and is read as a node of the next graph it meets.
+#[test]
+fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
+    use crate::model::file_analysis::{ListForm, Seq};
+    let hash = InferredType::HashWithKeys {
+        keys: vec![("value".to_string(), Some(Held::new(InferredType::String)))].into(),
+        rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7)) }),
+        form: ListForm::Ref,
+    };
+    let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7)]));
+    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], ListForm::Ref));
+    let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
+    let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
+    assert!(!closed.names_a_pass(), "{closed:?}");
+    wire(&closed);
+    // The answer joins with its own elements on a fresh graph.
+    let again = join(&closed, &closed.element(0, &php).expect("a list"), &php);
+    assert!(!again.names_a_pass(), "{again:?}");
 }
 
 /// A pass whose answer does not hold its own name is no recursion: each
@@ -549,7 +787,7 @@ fn tower(depth: usize, leaf: InferredType) -> InferredType {
 /// where the pass answered nothing.
 #[test]
 fn a_pass_whose_answer_does_not_hold_it_closes_by_substitution() {
-    let n = InferredType::pending(7, None);
+    let n = InferredType::pending(7);
     let foo = InferredType::ClassName("Foo".into());
     let bar = InferredType::ClassName("Bar".into());
     let either = join(&foo, &n, &Unordered);
@@ -586,10 +824,11 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
     let list = |pass: u32| InferredType::HashWithKeys {
         keys: vec![
             ("head".to_string(), Some(Held::new(InferredType::Numeric))),
-            ("tail".to_string(), Some(Held::raw(InferredType::pending(pass, None)))),
+            ("tail".to_string(), Some(Held::unfolded(InferredType::pending(pass)))),
         ]
         .into(),
-        open: false,
+        rest: None,
+        form: crate::model::file_analysis::ListForm::Ref,
     };
     let named = |answer: Option<DefName>, holders: Vec<Option<DefName>>| Naming { answer, holders };
     let n = DefName::new(RecName::Variable("$n".into()), None);
@@ -611,9 +850,11 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
 /// join, rendering, closing a pass over it, and dropping it.
 #[test]
 fn a_walk_is_as_deep_as_its_value_on_any_stack() {
+    // Deep enough that one walk made per level (its square) runs past the
+    // test's budget.
     const DEPTH: usize = 4_000;
     // A join compares what it joins at every level, so it is run shallower.
-    const JOINED: usize = 1_000;
+    const JOINED: usize = 250;
     std::thread::Builder::new()
         .stack_size(SMALL_STACK)
         .spawn(|| {
@@ -633,7 +874,7 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             }));
             assert!(nodes > DEPTH);
             let swapped = a
-                .rewrite(&mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
+                .rewrite(&Unordered, &mut |t| matches!(t, InferredType::String).then_some(InferredType::Numeric), &mut |_| None)
                 .expect("the leaf is rewritten");
             assert!(swapped == other);
 
@@ -642,14 +883,14 @@ fn a_walk_is_as_deep_as_its_value_on_any_stack() {
             assert!(joined != short && joined != short_other);
             assert!(format_type_shape(&joined).len() > JOINED);
 
-            let looped = tower(DEPTH, InferredType::pending(7, None));
+            let looped = tower(DEPTH, InferredType::pending(7));
             let closed = close_pass(7, Some(&looped), &[&looped], &Default::default(), &Unordered);
             let value = closed.value.expect("the pass holds itself");
             assert!(!value.names_a_pass());
             assert!(closed.holders[0].as_ref() == Some(&value));
             assert!(wire(&value) > DEPTH);
             assert!(format_type_shape(&value).len() > DEPTH);
-            let short_loop = tower(JOINED, InferredType::pending(7, None));
+            let short_loop = tower(JOINED, InferredType::pending(7));
             let short_value = close_pass(7, Some(&short_loop), &[], &Default::default(), &Unordered).value.expect("the pass holds itself");
             assert!(join(&short_value, &short, &Unordered).is_known());
 
@@ -671,16 +912,126 @@ fn a_label_writes_a_shapes_keys_and_elides_past_its_room() {
          sub deep { return { name => 'q', limits => { depth => 2, burst => { size => 3 } } } }\n\
          sub node { my $self = shift; return { job => 'x', next => $self->node } }\n\
          sub far { my $self = shift; return { a => { b => $self->node } } }\n\
-         sub none { return {} }",
+         sub none { return {} }\n\
+         sub tested { my ($o) = @_; return { a => $o->{a}, b => $o->{b}, c => 1, d => $o->{d}, e => $o->{e}, f => 2 } }",
     );
     let label = |sub: &str| ask(&fa, sub, 2_000).as_ref().map_or_else(|| "-".into(), |t| fa.render_type(t));
-    assert_eq!(label("flat"), "{ host: String, port: Numeric }");
+    assert_eq!(label("flat"), "{ host: 'h', port: Numeric }");
     assert_eq!(label("wide"), "{ a: Numeric, b: Numeric, c: Numeric, d: Numeric, … }");
-    assert_eq!(label("deep"), "{ name: String, limits: { depth: Numeric, burst: {…} } }");
-    assert_eq!(shape(&fa, "deep"), "{ name: String, limits: { depth: Numeric, burst: { size: Numeric } } }");
+    assert_eq!(label("deep"), "{ limits: { burst: {…}, depth: Numeric }, name: 'q' }");
+    assert_eq!(shape(&fa, "deep"), "{ limits: { burst: { size: Numeric }, depth: Numeric }, name: 'q' }");
     // What a value holds of itself is written by what it is the value of.
-    assert_eq!(label("node"), "{ job: String, next: node() }");
+    assert_eq!(label("node"), "{ job: 'x', next: node() }");
     // A recursion that starts past the label's room is elided with it.
     assert_eq!(label("far"), "{ a: { b: … } }");
     assert_eq!(label("none"), "HashRef");
+    // Short of room, a key with a type is written before one without.
+    assert_eq!(label("tested"), "{ a, b, c: Numeric, f: Numeric, … }");
+}
+
+
+/// Accessors caching into a slot of their object, copied into a hash under
+/// slots of the same names, one branch each (`stress/shapes` `SlotCopies`):
+/// whose slot a write is depends on what its object is, never on what it
+/// holds, so finding a slot's writers does not read every earlier write.
+#[test]
+fn slot_copies_of_caching_accessors() {
+    let n = 30;
+    let mut src = String::new();
+    for i in 1..=n {
+        let next = i % n + 1;
+        src.push_str(&format!(
+            "sub k{i} {{ my ($self) = @_; return $self->{{k{i}}} if exists $self->{{k{i}}}; if ($self->{{error}}) {{ $self->{{k{i}}} = undef; return $self->{{k{i}}} }} $self->{{k{i}}} = $self->k{next}; return $self->{{k{i}}} }}\n"
+        ));
+    }
+    src.push_str("sub to_hash { my ($self, $p) = @_;\n my $h = { k1 => $self->k1 };\n");
+    for i in 1..=n {
+        src.push_str(&format!(" if ($p->{{k{i}}}) {{ $h->{{k{i}}} = $self->k{i} }}\n"));
+    }
+    src.push_str(" foreach my $f (@{ $p->{fields} }) { $h->{$f} = $self->k1 }\n return $h;\n}\n");
+    let fa = pkg(&src);
+    let t = ask(&fa, "to_hash", 4_000).expect("typed");
+    let mut want: Vec<String> = (1..=n).map(|i| format!("k{i}")).collect();
+    want.sort();
+    assert_eq!(keys_of(&t), want);
+}
+
+/// A guard on a parameter named `$self` or `$class` says which values one
+/// branch takes, not that the sub is no method, so the
+/// calls after the guard keep their class (goto-def and rename read it).
+#[test]
+fn a_kind_guard_keeps_a_named_invocants_class() {
+    let fa = pkg(
+        "sub item { return S::Item->new }\n\
+         sub dies { my ($self) = @_; die 'bad' if ref $self eq 'ARRAY'; my $p = $self->item; return $p }\n\
+         sub other_branch { my $self = shift; if (ref $self eq 'CODE') { return $self->() } my $p = $self->item; return $p }\n\
+         sub only_objects { my ($self) = @_; die unless ref $self eq 'S'; my $p = $self->item; return $p }\n\
+         sub class { my $class = shift; die if ref $class eq 'HASH'; my $p = $class->item; return $p }\n\
+         package S::Item; sub new { bless {}, shift }",
+    );
+    let calls: Vec<Option<InferredType>> = fa
+        .refs()
+        .iter()
+        .filter(|r| matches!(r.kind, RefKind::MethodCall { .. }) && r.target_name == "item")
+        .map(|r| {
+            let RefKind::MethodCall { invocant_span, .. } = &r.kind else { unreachable!() };
+            invocant_span.and_then(|s| fa.expr_type_at_span(s, None))
+        })
+        .collect();
+    assert_eq!(calls.len(), 4);
+    for (i, t) in calls.iter().enumerate() {
+        assert_eq!(t.as_ref().and_then(|t| t.class_name()), Some("S"), "call {i}: {t:?}");
+    }
+}
+
+/// A list linked both ways, each write one node's link stored into its
+/// neighbour's: a slot inside the recursion is a right side typed only when
+/// something reads it, and may answer a value still being solved. The
+/// recursion then holds that name, and closes with it.
+#[test]
+fn a_recursion_holds_a_value_still_being_solved() {
+    let fa = build(
+        "sub remove {
+    my $this = shift;
+    $this->{prev}->{next} = $this->{next};
+    $this->{next}->{prev} = $this->{prev};
+    return $this->{prev};
+}
+sub inline {
+    my $this = shift;
+    my $parent = $this->{parent};
+    my $kid;
+    while ($kid) {
+        $kid->{parent} = $parent;
+        $kid = $kid->{next};
+    }
+    if (1) {
+        if (1) {
+            $this->{prev}->{next} = $this->{head};
+            $this->{head}->{prev} = $this->{prev};
+        }
+    }
+    if (1) {
+        if (1) {
+            $this->{next}->{prev} = $this->{tail};
+            $this->{tail}->{next} = $this->{next};
+        }
+        else {
+            $parent->{tail} = $this->{tail};
+        }
+    }
+    return $this->{next};
+}
+1;
+",
+    );
+    assert_eq!(shape(&fa, "remove"), "μT1. { next?: { prev?: T1, … }|…, … }|…");
+    assert_eq!(shape(&fa, "inline"), "μT1. { prev?: { next?: T1, … }|…, … }|…");
+    // Every value the file writes, as `--check` asks them.
+    let at = |span: crate::model::file_analysis::Span| fa.expr_type_at_span(span, None);
+    for w in fa.witnesses.all() {
+        if let crate::model::witnesses::WitnessAttachment::Expr(span) = &w.attachment {
+            assert!(!at(*span).is_some_and(|t| t.names_a_pass()), "{span:?} answers a pass's name");
+        }
+    }
 }

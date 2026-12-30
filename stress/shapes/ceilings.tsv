@@ -1,0 +1,24 @@
+# Most work a case may do under a verb, where the amount itself is the
+# fact: the merge curves' equations (limits Veesh set; never raise them), a
+# dependency row never refused, a literal reset a fixed number of times.
+# Growth is growth.tsv's.
+# A callable's frame on a call cycle is its own equation (`name = body`), +108
+# on each merge curve, the same at every size.
+# `@{ $self->{first} } = (…)` is a write to the slot: four of them in `first`
+# and `last`, +370 to +400 on each merge curve.
+# A read off a value the solver holds is an equation of its own: `$x->{items}`
+# asked of each class `$x` may be, `[0]`, `|| 0`. The curves hold 1,300 of
+# them where the engine read 430 and guessed the rest: +600 on merge-2.
+# HeldCaller hands a dependency's methods lists it is still writing, and those
+# methods call methods on their own receiver: every row of theirs is kept
+# (the calls stored by name), so none is refused and decoded per call.
+# case	verb	max_work	counter
+merge-2	--check	3100	solver.system_equations
+merge-4	--check	3300	solver.system_equations
+merge-8	--check	3700	solver.system_equations
+HeldCaller	--check	0	stored.refused
+WideLiteral	--check	4	value_store.reset
+# Names looked at again because their directory became a place to load from:
+# each of the 250 at most once, whichever script names the directory first.
+# How many are filed by then is up to the walk, so no smaller size bounds it.
+LibRoot	--check	250	roots.names_rederived

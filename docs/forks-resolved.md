@@ -70,7 +70,7 @@ when, why), not the contract.
   (DBIC `has_many`/`add_columns` synthesis) can't fire at build for a result
   class whose `isa DBIx::Class` route runs through a cross-file intermediate
   base (rule #1: index-free builder). The build records the emission as a
-  `GatedEmission` and enrichment re-fires it (`class_isa_prefix` +
+  `GatedEmission` and enrichment re-fires it (`class_descends_from` +
   `apply_gated_emissions`). That makes the OPEN focus file + `--dump-package`
   (enriched overlay) correct. The residual: cross-file goto-def / references
   read the TARGET class's *cached* copy via `whole_present`, which doesn't
@@ -546,7 +546,7 @@ vocabulary): `docs/prompt-storage-residuals.md`.
 
 ## Session review round — duplication + structural residency — 2026-07-07 — TRIAGED (veesh, 2026-07-07)
 
-Landed: `evict_axes` / `prepare_pack_parts` / `prepare_workspace_parts` are
+Landed: `evict_axes` / `prepare_pack_parts` / `workspace_parts` are
 the only spellers of the reads-whole-before-evict strip; the warm scans
 share `classify_row_generation` + `write_in_chunks` + a single-callback
 `WarmPayload` API (RefCell dance gone; dead rows rejected pre-decode);
@@ -588,7 +588,7 @@ Landed follow-ups from the round's deferred list:
   `register_symbols_inner` / `register_workspace_residency` now consume a
   `PackRegistrationParts` / `WorkspaceRegistrationParts` token whose fields
   are private and minted only by the choke points in module_index.rs
-  (`prepare_pack_parts` / `prepare_workspace_parts`, plus
+  (`prepare_pack_parts` / `workspace_parts`, plus
   `PackRegistrationParts::whole` for the deliberate whole-copy front door
   and `from_warm_stub` for a persisted token). Constructing the argument is
   the compile-time proof of reads-whole-before-evict; the writer channels

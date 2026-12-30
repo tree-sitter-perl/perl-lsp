@@ -23,7 +23,7 @@ use super::*;
 /// `is_fully_resident`), never adds a flag.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Residency {
-    /// Nothing evicted — open docs, degraded files, `PERL_LSP_NO_EVICT`.
+    /// Nothing evicted — open docs, degraded files.
     Whole,
     /// Witness bag dropped; refs and symbols kept. The @INC tier, whose
     /// copies the MRO existence walks hammer for symbols.
@@ -34,18 +34,17 @@ pub enum Residency {
 }
 
 impl Residency {
-    /// The strip a persisting tier wants: nothing when eviction is off,
-    /// otherwise bag-only until the rows are safely on disk.
+    /// The strip a persisting tier wants: bag-only until the rows are
+    /// safely on disk.
     ///
     /// This is the one place the "rows only once the blob can rehydrate
-    /// them" rule is written. `rows_ok` false with eviction on is exactly
-    /// `RowsOnly` — never the rows-without-bag combination, which the type
-    /// cannot express.
-    pub fn for_strip(eviction_enabled: bool, rows_ok: bool) -> Self {
-        match (eviction_enabled, rows_ok) {
-            (false, _) => Residency::Whole,
-            (true, false) => Residency::RowsOnly,
-            (true, true) => Residency::Skeleton,
+    /// them" rule is written. `rows_ok` false is exactly `RowsOnly` — never
+    /// the rows-without-bag combination, which the type cannot express.
+    pub fn for_strip(rows_ok: bool) -> Self {
+        if rows_ok {
+            Residency::Skeleton
+        } else {
+            Residency::RowsOnly
         }
     }
 }
@@ -63,8 +62,9 @@ impl FileAnalysis {
             ref_delegates,
             fold_ranges,
             unreadable,
+            ignores,
+            prototypes,
             imports,
-            call_bindings,
             packages,
             pack,
             plugin,
@@ -73,33 +73,38 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
+            computed_subs,
+            unread_exports,
+            name_guards,
             type_provenance,
             namespace_ranges,
             mut witnesses,
             provisional_dispatches,
             guard_sites,
+            sub_needs,
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            dbic_source_name,
             column_keyed_verbs,
+            containers,
             dynamic_dispatch_sites,
             loader_config_params,
             flow_edges,
         } = parts;
         witnesses.rebuild_index();
         let mut fa = FileAnalysis {
-            stamped_at: None,
             instance: AnalysisInstance::default(),
             pack,
             plugin,
             scopes,
-            symbols: SymbolTable::from_vec(symbols),
+            symbols,
             refs: RefTable::from_parts(refs, ref_delegates),
             fold_ranges,
             unreadable,
+            ignores,
+            prototypes,
             imports,
-            call_bindings,
             namespace_ranges,
             packages,
             export,
@@ -107,23 +112,30 @@ impl FileAnalysis {
             export_tags,
             reexport_modules,
             lib_roots,
+            file_loads,
+            computed_subs,
+            unread_exports,
+            name_guards,
             origin: None,
             referenced_identities: Vec::new(),
             type_provenance,
             witnesses,
             bag_evicted: false,
             base_witness_count: 0,
+            equations_stamp: None,
             provisional_dispatches,
             guard_sites,
+            sub_needs,
             arrow_deref_sites,
             attr_projections,
             reassigned_vars,
-            dbic_source_name,
             column_keyed_verbs,
+            containers,
             dynamic_dispatch_sites,
             loader_config_params,
             flow_edges,
             unrowed_attachment_names: Vec::new(),
+            writes_unnamed_slots: false,
             degraded: false,
             use_map_pins: Default::default(),
             // Pack drivers re-stamp their id post-construction.
@@ -165,6 +177,7 @@ impl FileAnalysis {
     pub(super) fn evict_witness_bag(&mut self) {
         self.witnesses = crate::model::witnesses::WitnessBag::default();
         self.bag_evicted = true;
+        self.settle_bag(false);
     }
 
     /// True when `evict_witness_bag` stripped this copy's bag: an empty bag
@@ -244,22 +257,14 @@ impl FileAnalysis {
         // Each step is timed on its own (ScopedNs, per-file exclusive time):
         // finalize's cost doesn't track file size, and one aggregate tag
         // can't say which step it is.
-        // Stamp the build-time-resolved dispatch target on MethodCall
-        // refs (local-only here; enrichment re-stamps with the index
-        // for OPEN docs). Mutates existing refs in place, so it must run
-        // before the ref table seals its baseline — the seal counts the
-        // refs, the stamp only sets a field on them.
-        {
-            let _g = crate::util::ghost_stats::ScopedNs::start("finalize::stamp_targets");
-            self.stamp_method_call_targets(None);
-        }
         {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::seal_unrowed");
             self.seal_unrowed_attachment_names();
+            self.writes_unnamed_slots = self.witnesses.touches(&self.scopes, None).any(|t| t.by.is_none());
         }
-        self.base_witness_count = self.witnesses.len();
         self.symbols.seal_baseline();
         self.refs.seal_baseline();
+        self.seal_witness_baseline();
     }
 
     /// Adopt build-time witnesses minted after assembly (a pack's slot
@@ -270,7 +275,78 @@ impl FileAnalysis {
         for w in witnesses {
             self.witnesses.push(w);
         }
+        self.seal_witness_baseline();
+    }
+
+    /// Seal the bag as built: the enrichment baseline and the stamp its
+    /// stored rows carry describe the same witnesses by construction.
+    pub(super) fn seal_witness_baseline(&mut self) {
         self.base_witness_count = self.witnesses.len();
+        self.equations_stamp = Some(self.answers_stamp());
+        self.settle_bag(false);
+    }
+
+    /// A hash of everything an answer reads of this file: its witnesses, and
+    /// what the query context hands out beside them (a question can turn on
+    /// whether a class is declared here, which no witness says).
+    fn answers_stamp(&self) -> u64 {
+        use crate::model::witnesses::{wire_hash, BagContext};
+        // A new field of the context is hashed here or does not compile.
+        let BagContext {
+            file: _, // names a recursion's declarations: presentation
+            scopes,
+            symbols,
+            pack, // only what a dispatch reads of it, below
+            index: _,             // other files' answers, never the row's
+            package_parents: _,   // `packages`, below
+            imports,
+            rails,
+            containers: _, // the plugins', the same for each file
+            plugin_code,
+            stands_in: _,         // only code has one, and this is a file
+            equations: _, // this hash
+            // The language's own, the same for each of its files.
+            lattice: _,
+            member_spaces: _,
+            iteration: _,
+        } = self.bag_context(None);
+        // Order-free: each table is a map.
+        let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
+        let specializes = pack.specializes.every().fold(0u64, |acc, s| acc.wrapping_add(wire_hash(&s)));
+        let templates = pack.template_params.iter().fold(specializes, |acc, t| acc.wrapping_add(wire_hash(&t)));
+        wire_hash(&(self.witnesses.sealed_fingerprint(), scopes, symbols, packages, templates, imports, rails, plugin_code.equations_stamp(), &self.language))
+    }
+
+    /// Name the bag this copy holds (`BagId`): run by whatever last wrote
+    /// it, or put it here. A bag left unnamed is only shared less.
+    /// `enriched` says enrichment ran even where it added nothing; one that
+    /// added something shows in the length, whoever settles it.
+    pub(super) fn settle_bag(&mut self, enriched: bool) {
+        if let Some(sealed) = self.equations_stamp {
+            let enriched = enriched || self.witnesses.len() != self.base_witness_count;
+            self.witnesses.settle(self.origin.as_deref(), sealed, enriched.then_some(self.base_witness_count));
+        }
+    }
+
+    /// Put back the bag this analysis was stored with.
+    pub(crate) fn restore_bag(&mut self, bag: crate::model::witnesses::WitnessBag) {
+        self.witnesses = bag;
+        self.bag_evicted = false;
+        self.settle_bag(false);
+    }
+
+    /// The stamp of what this copy answers from: `None` once enrichment has
+    /// added to it, since what an enriched bag solves to depends on other
+    /// files too (an evicted bag rehydrates sealed).
+    pub fn equations_stamp(&self) -> Option<u64> {
+        self.equations().filter(|e| !e.added_to).map(|e| e.stamp)
+    }
+
+    /// The equations this copy was sealed with, and whether enrichment has
+    /// added to them.
+    pub(super) fn equations(&self) -> Option<crate::model::witnesses::Equations> {
+        let added_to = !self.bag_evicted && self.witnesses.len() != self.base_witness_count;
+        self.equations_stamp.map(|stamp| crate::model::witnesses::Equations { stamp, added_to })
     }
 
     /// Derive `unrowed_attachment_names` from the FINAL bag: every
@@ -287,7 +363,7 @@ impl FileAnalysis {
     fn seal_unrowed_attachment_names(&mut self) {
         use crate::model::witnesses::WitnessAttachment;
         let mut ref_keys: HashSet<String> = HashSet::new();
-        for r in self.refs().iter() {
+        for r in self.refs().every() {
             ref_keys.insert(r.match_key(self.names()));
         }
         // One pass over the symbols, THEN one over the attachments. The
@@ -296,7 +372,7 @@ impl FileAnalysis {
         // file's bridge writeback mints an attachment per entity per
         // bridged class, against the same file's full symbol table).
         let mut sym_names: HashMap<&str, HashSet<String>> = HashMap::new();
-        for s in self.symbols().iter() {
+        for s in self.symbols().every() {
             if let Some(p) = s.package.as_deref() {
                 let names = sym_names.entry(p).or_default();
                 let key = super::name_match_key(&s.name, self.names());
@@ -346,455 +422,74 @@ impl FileAnalysis {
         self.unrowed_attachment_names = out;
     }
 
-    /// Stamp the `Method` binding on every `MethodCall` ref — the NAV
-    /// unification edge (build pipeline phase 6 `PostFold`, then re-stamped
-    /// at enrichment). The invocant class is resolved ONCE here (via the
-    /// bag-routed `resolve_receiver`) and frozen on the ref;
-    /// `refs_to` / `find_definition` / hover read the frozen edge instead of
-    /// re-deriving the class at query time, so they can never diverge.
-    ///
-    /// Contract: if the invocant class does not infer, store `None` (honest
-    /// miss). No name-only fallback — that re-introduces the `->new` flood.
-    /// MEASUREMENT-ONLY: is `class`'s ancestry wholly LOCAL to this file?
-    ///
-    /// The proposed soundness argument for skipping an enrichment re-stamp is
-    /// that the index can only move the answer when the invocant's class has
-    /// cross-file ancestry — if the whole parent chain is declared here,
-    /// `resolve_method_in_ancestors` walks identical edges with or without an
-    /// index. This computes that property so it can be cross-tabulated against
-    /// what the re-stamp ACTUALLY changed. Per class, not per ref, which is the
-    /// granularity the argument turns on.
-    ///
-    /// Conservative in the direction that matters: anything it cannot verify
-    /// as local (class not declared here, dynamic parents, a parent the index
-    /// knows and we do not) answers false, so a `true` is the strong claim.
-    fn ancestry_is_wholly_local(
-        &self,
-        class: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-        memo: &mut std::collections::HashMap<String, bool>,
-    ) -> bool {
-        if let Some(hit) = memo.get(class) {
-            return *hit;
-        }
-        memo.insert(class.to_string(), false); // cycle guard: assume not-local
-        let mut verdict = true;
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut stack = vec![class.to_string()];
-        while let Some(c) = stack.pop() {
-            if !seen.insert(c.clone()) {
-                continue;
-            }
-            if !self.packages.contains_key(&c) || self.has_dynamic_parents(&c) {
-                verdict = false;
-                break;
-            }
-            // A SPLIT package defeats the argument: the class is declared here,
-            // its parents may match, and yet the METHOD can live in another
-            // file's copy of the same package — so the index would resolve
-            // CrossFile where the local walk resolved Local. Require the class
-            // to be declared nowhere else before trusting the local chain.
-            if let Some(idx) = module_index {
-                if idx.visible_def_candidates(&c).len() > 1 {
-                    verdict = false;
-                    break;
-                }
-            }
-            let local: Vec<String> = self.declared_parents(&c).to_vec();
-            if let Some(idx) = module_index {
-                if idx.parents_cached(&c).iter().any(|p| !local.contains(p)) {
-                    verdict = false;
-                    break;
-                }
-            }
-            stack.extend(local);
-        }
-        memo.insert(class.to_string(), verdict);
-        verdict
-    }
-
-    pub(crate) fn stamp_method_call_targets(&mut self, module_index: Option<&dyn CrossFileLookup>) {
-        // Collect resolutions first; `resolve_receiver` /
-        // `resolve_method_in_ancestors` borrow `&self`, so we can't hold a
-        // `&mut self.refs[i]` while calling them.
-        // MEASUREMENT: this pass is the dominant driver of cross-file bag
-        // rehydration (51% of sampled decode misses). Attribute its cache
-        // traffic to itself, and count how much of the ENRICHMENT re-stamp
-        // actually changes an answer the build already froze.
-        let _stamp = crate::util::ghost_stats::ScopedNs::start("stamp.total");
-        let _attrib = crate::util::ghost_stats::Attribute::start("stamp");
-        crate::util::ghost_stats::count(if module_index.is_some() {
-            "stamp.pass_enrichment"
-        } else {
-            "stamp.pass_build"
-        });
-        let stamped = self.stamp_targets(module_index);
-        if crate::model::witnesses::fold_memo_equiv_enabled() {
-            crate::model::witnesses::check_pass_equiv("receiver stamp", &stamped, || self.stamp_targets(module_index));
-        }
-        for (i, target) in stamped {
-            // Monotone: a re-stamp that can't re-derive the invocant class must
-            // not ERASE an authoritative freeze. Witnesses only accrue (finalize
-            // → enrichment adds the index), so a class never legitimately
-            // retracts; the only answer→empty here is a synthesized member ref
-            // whose class was frozen from the field decl (a macro-body
-            // `->field` whose receiver is an untypeable macro parameter). Keep it.
-            let keeps_old = target.targets().is_empty()
-                && self.refs[i].frozen_receiver().is_some_and(|old| !old.targets().is_empty());
-            // With the index, only the single-class dispatch edge goes on the
-            // ref (see `FrozenReceiver`); a union or empty answer is the
-            // session memo's.
-            let edge_only = module_index.is_some() && target.single().is_none();
-            if !keeps_old && !edge_only {
-                // A construction's token names the class it constructs, so
-                // the site is retrieved under the class its receiver's value
-                // settles to (`new $cls` as much as `new Foo`), decided here
-                // where that value is settled. A receiver of several classes
-                // keeps the token's spelling.
-                // TODO(construction-union-retrieval): one key cannot carry a
-                // union, so such a site is retrieved by no constructor.
-                let class = match self.refs[i].constructs() {
-                    true => target.single().map(|t| t.invocant_class().to_string()),
-                    false => None,
-                };
-                self.refs[i].bind_receiver(target);
-                if let Some(class) = class {
-                    self.refs.rekey(i, class, &self.pack.names);
-                }
-            }
-        }
-    }
-
-    /// What the receiver stamp would freeze on each member access, in the
-    /// pass's own memo scope; `stamp_method_call_targets` applies it.
-    fn stamp_targets(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<(usize, FrozenReceiver)> {
-        let mut local_memo: std::collections::HashMap<String, bool> =
-            std::collections::HashMap::new();
-        // Without an index every resolution below reads only `self`, which
-        // the pass borrows immutably until the collect loop ends, so a
-        // receiver chain resolved for one ref is reused by the next.
-        let _pass = super::ResolvePass::open(self, module_index);
+    /// Every member access's receiver, asked in source order inside one memo
+    /// pass: what a reader sweeping the whole file (a diagnostics publish)
+    /// pays, and what a sweep pays once per file it reads a receiver in
+    /// (`SweepReceivers::file_pass`). The cost pins measure it.
+    pub(crate) fn resolve_every_receiver(&self, module_index: Option<&dyn CrossFileLookup>) {
         let _answers = self.query_pass(module_index);
-        let mut stamped: Vec<(usize, FrozenReceiver)> = Vec::new();
-        // A receiver depends on what precedes it: an inner chain hop (same
-        // start, narrower span) and an earlier write of the variable it
-        // reads. Asking in that order keeps every chase one hop past what
-        // the memos already hold. The answer is the same in any order, but
-        // a chase down a long chain hits the depth caps, and a capped answer
-        // is neither complete nor shared. Ties keep ref order (stable sort).
-        let mut order: Vec<usize> = (0..self.refs.len()).collect();
-        order.sort_by_key(|&i| (self.refs[i].span.start, self.refs[i].span.nesting_key()));
-        for (i, r) in order.into_iter().map(|i| (i, &self.refs[i])) {
-            // A plugin-bridged invocant must NEVER freeze as a class:
-            // its resolution needs the index + the owning plugin, absent
-            // at build time. Leaving the edge `None` makes `refs_to` /
-            // goto-def re-consult the plugin at query time (with the
-            // index in hand) instead of trusting a guessed token.
-            let Some(site) = r.member_site() else { continue };
-            if site.invocant.is_bridged() {
-                continue;
-            }
-            crate::util::ghost_stats::count("stamp.methodcall_considered");
-            // Time the resolve and bucket it BY OUTCOME. A failed ancestor walk
-            // may cost more than a successful one (it exhausts the chain rather
-            // than stopping at a hit), so apportioning the pass's cost by ref
-            // COUNT would misattribute it in an unknown direction.
-            let _t0 = std::time::Instant::now();
-            // Every arm is resolved, and an empty answer is an answer. The
-            // shared resolve leaves it in the session's receiver memo for the
-            // readers after this stamp; what goes on the ref is below.
-            let (classes, source) = self.resolve_receiver_shared(r, module_index);
-            let open = classes.is_open();
-            let arms = classes
-                .into_iter()
-                .map(|cn| {
-                    let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
-                    let resolved =
-                        self.resolve_member_key_in_ancestors(&cn, r.member_key(self.names()), module_index, want);
-                    match resolved {
-                        Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
-                            sym_id,
-                            invocant_class: cn,
-                        },
-                        // Method found cross-file, OR the invocant class is
-                        // known but the method isn't found on it locally and
-                        // the class has cross-file parents / a cross-file
-                        // body the index may carry. Either way the invocant
-                        // froze, so keep the edge (CrossFile); the rename
-                        // chain still gates which targets it matches. A class
-                        // with no method and no parents still resolved its
-                        // invocant — the edge records that fact; find_def's
-                        // method-not-found arm returns None honestly.
-                        _ => MethodTarget::CrossFile { invocant_class: cn },
-                    }
-                })
-                .collect();
-            let target = FrozenReceiver::from_receiver_arms(arms, open, source, ReceiverView::of(module_index));
-            if crate::util::ghost_stats::enabled() {
-                let ns = _t0.elapsed().as_nanos();
-                crate::util::ghost_stats::add_ns(
-                    if target.targets().is_empty() { "stamp.resolve_miss" } else { "stamp.resolve_hit" },
-                    ns,
-                );
-            }
-            // The question: does the enrichment re-stamp change what the build
-            // already froze? Same answer = the walk that produced it was work
-            // nobody needed.
-            if module_index.is_some() && crate::util::ghost_stats::enabled() {
-                // The decisive check: does ANY ref whose class is wholly local
-                // get a different answer from the index? A single one falsifies
-                // the soundness argument.
-                let _p0 = std::time::Instant::now();
-                let wholly_local = r
-                    .method_target()
-                    .map(|t| t.invocant_class().to_string())
-                    .map(|cn| self.ancestry_is_wholly_local(&cn, module_index, &mut local_memo))
-                    .unwrap_or(false);
-                crate::util::ghost_stats::add_ns("pred.cost", _p0.elapsed().as_nanos());
-                let changed_now = match (r.method_target(), target.single()) {
-                    (Some(old), Some(new)) => old != new,
-                    (Some(_), None) | (None, Some(_)) => true,
-                    (None, None) => false,
-                };
-                match (wholly_local, changed_now) {
-                    (true, false) => {
-                        crate::util::ghost_stats::count("pred.local_and_stable")
-                    }
-                    (true, true) => {
-                        crate::util::ghost_stats::count("pred.LOCAL_BUT_CHANGED")
-                    }
-                    (false, false) => {
-                        crate::util::ghost_stats::count("pred.crossfile_and_stable")
-                    }
-                    (false, true) => {
-                        crate::util::ghost_stats::count("pred.crossfile_and_changed")
-                    }
-                }
-            }
-            // Hover asks one question twice. `resolve_method_in_ancestors`
-            // climbs to the DEFINING class; `find_method_return_type` then
-            // asks `Member{access_class, name}`, whose reducer climbs
-            // the same ancestry again inside the registry. Two walkers, one
-            // question — and the second is handed the access class even
-            // though the first already named the owner.
-            //
-            // The proposed fix is to route the second query at the owner
-            // (`method_return_type_on` already separates the dispatch class
-            // from the receiver VALUE, so `ReturnExpr::Receiver` still
-            // substitutes the access class). That is only a fix if the two
-            // walkers agree today; if they don't, it changes answers and the
-            // disagreement is the finding. Measured, not assumed.
-            // Option A's blast radius, edge-filtered. "43 names have a
-            // same-named sub somewhere" is a NAME match; the family only
-            // widens if an INHERITS_INV edge actually connects the demander
-            // to the definer. That edge filter is the number nobody measured,
-            // and it is the difference between a Surface field and a code
-            // action that offers to write `requires`.
-            if crate::util::ghost_stats::probe("demands") {
-                if let Some(idx) = module_index {
-                    for cn in self.resolve_receiver(r, module_index).0 {
-                        let name = r.unqualified_target_name(self.names());
-                        // Demanded here and provided by NOBODY up-chain — the
-                        // degenerate-singleton case pass 2 would fire on.
-                        if self
-                            .resolve_method_in_ancestors(&cn, name, module_index)
-                            .is_none()
-                        {
-                            crate::util::ghost_stats::count("demand.unresolved");
-                            crate::util::ghost_stats::count_distinct(
-                                "demand.shapes", &format!("{cn}|{name}"));
-                            let mut widens = false;
-                            let mut reachable = false;
-                            let graph = crate::model::graph::GraphView::new(self, Some(idx));
-                            graph.walk(
-                                crate::model::graph::Node::Class(cn.clone()),
-                                crate::model::graph::EdgeKindMask::INHERITS_INV,
-                                &mut |n| {
-                                    if let crate::model::graph::Node::Class(d) = n {
-                                        let defines = matches!(
-                                            self.resolve_method_in_ancestors(
-                                                d, name, module_index),
-                                            Some(MethodResolution::Local { class: ref c, .. })
-                                            | Some(MethodResolution::CrossFile {
-                                                class: ref c, .. })
-                                            if c == d
-                                        );
-                                        if defines {
-                                            widens = true;
-                                            return crate::model::graph::WalkControl::Stop;
-                                        }
-                                        // The motivating shape is NOT a
-                                        // descendant defining M: role R is
-                                        // demanded by consumer K, and a
-                                        // SIBLING role S composed into K
-                                        // provides it. S is not a descendant
-                                        // of R — it is reachable only THROUGH
-                                        // K. So also count "some descendant
-                                        // can SEE M", which covers it.
-                                        if !reachable
-                                            && self
-                                                .resolve_method_in_ancestors(
-                                                    d, name, module_index)
-                                                .is_some()
-                                        {
-                                            reachable = true;
-                                        }
-                                    }
-                                    crate::model::graph::WalkControl::Continue
-                                },
-                            );
-                            if widens {
-                                crate::util::ghost_stats::count("demand.WIDENS");
-                                crate::util::ghost_stats::count_distinct(
-                                    "demand.widen_shapes", &format!("{cn}|{name}"));
-                            } else {
-                                crate::util::ghost_stats::count("demand.no_descendant_defines");
-                            }
-                            if !widens && reachable {
-                                crate::util::ghost_stats::count("demand.SIBLING_REACHABLE");
-                                crate::util::ghost_stats::count_distinct(
-                                    "demand.sibling_shapes", &format!("{cn}|{name}"));
-                            }
-                        }
-                    }
-                }
-            }
-            if module_index.is_some() && crate::util::ghost_stats::probe("owner") {
-                for cn in self.resolve_receiver(r, module_index).0 {
-                    let name = r.unqualified_target_name(self.names());
-                    let arity = r.arg_count.map(|c| c as usize);
-                    let owner = match self.resolve_method_in_ancestors(&cn, name, module_index) {
-                        Some(MethodResolution::Local { class, .. })
-                        | Some(MethodResolution::CrossFile { class, .. }) => Some(class),
-                        None => None,
-                    };
-                    if let Some(owner) = owner {
-                        crate::util::ghost_stats::count("owner.probe_total");
-                        crate::util::ghost_stats::count(if owner == cn {
-                            "owner.declared_on_access_class"
-                        } else {
-                            "owner.inherited"
-                        });
-                        // Denominators for the disagreement rate. Occurrences
-                        // are not shapes: 43 refs can be one method asked 43
-                        // times, and "0.3% of refs" would then be a claim
-                        // about the corpus rather than about the design.
-                        let shape = format!("{cn}|{owner}|{name}");
-                        crate::util::ghost_stats::count_distinct("owner.all.shapes", &shape);
-                        if owner != cn {
-                            crate::util::ghost_stats::count_distinct(
-                                "owner.inherited.shapes", &shape);
-                        }
-                        let _a0 = std::time::Instant::now();
-                        let a = self.find_method_return_type(&cn, name, module_index, arity);
-                        crate::util::ghost_stats::add_ns(
-                            "owner.ask_access_class", _a0.elapsed().as_nanos());
-                        let recv = InferredType::ClassName(cn.clone());
-                        let _b0 = std::time::Instant::now();
-                        let b =
-                            self.method_return_type_on(&owner, &recv, name, module_index, arity);
-                        crate::util::ghost_stats::add_ns(
-                            "owner.ask_owner_class", _b0.elapsed().as_nanos());
-                        crate::util::ghost_stats::count(match (&a, &b) {
-                            (Some(x), Some(y)) if x == y => "owner.agree_same_type",
-                            (None, None) => "owner.agree_no_type",
-                            (Some(_), Some(_)) => "owner.DISAGREE_type",
-                            (Some(_), None) => "owner.DISAGREE_owner_lost_it",
-                            (None, Some(_)) => "owner.owner_found_it",
-                        });
-                        // Why would anchoring at the owner LOSE an answer the
-                        // access class had? Two candidates, and they imply
-                        // different fixes: the framework fact is read off the
-                        // dispatch class (so anchoring moves it), or the chase
-                        // needs the child-anchored edges (so anchoring skips
-                        // them and no amount of context repair helps).
-                        if a.is_some() && b.is_none() {
-                            // 43 occurrences is a CANDIDATE count. How many
-                            // distinct (access, owner, method) shapes is the
-                            // number that says whether this generalises.
-                            crate::util::ghost_stats::count_distinct(
-                                "owner.lost.shapes",
-                                &format!("{cn}|{owner}|{name}"),
-                            );
-                            // The mechanism to separate: does the access class
-                            // carry its OWN witness for this method, which the
-                            // owner anchor then discards?
-                            let local_att =
-                                crate::model::witnesses::WitnessAttachment::returns_of(cn.clone(), name.to_string());
-                            crate::util::ghost_stats::count(
-                                if self.witnesses.for_attachment(&local_att).is_empty() {
-                                    "owner.lost.no_local_witness_on_access"
-                                } else {
-                                    "owner.lost.local_witness_on_access"
-                                },
-                            );
-                            let fw_access = self.package_framework(&cn);
-                            let fw_owner = self.package_framework(&owner);
-                            crate::util::ghost_stats::count(if fw_access == fw_owner {
-                                "owner.lost.framework_same"
-                            } else {
-                                "owner.lost.framework_differs"
-                            });
-                            crate::util::ghost_stats::count(
-                                if self.packages.contains_key(owner.as_str()) {
-                                    "owner.lost.owner_declared_here"
-                                } else {
-                                    "owner.lost.owner_is_cross_file"
-                                },
-                            );
-                            // Owner anchor + the ACCESS class's framework: does
-                            // restoring that one fact recover the answer?
-                            let att = crate::model::witnesses::WitnessAttachment::returns_of(owner.clone(), name.to_string());
-                            let ctx = self.bag_context(module_index);
-                            let q = crate::model::witnesses::ReducerQuery::new(&att, fw_access.unwrap_or(
-                                    crate::model::witnesses::FrameworkFact::Plain,
-                                ), Some(&ctx))
-                                .with_arity(arity.map(|n| n as u32))
-                                .with_receiver(Some(recv.clone()))
-                                .with_args(crate::model::witnesses::CallArgs::passed(Vec::new()));
-                            let reg = crate::model::witnesses::ReducerRegistry::with_defaults();
-                            crate::util::ghost_stats::count(
-                                match reg.query(&self.witnesses, &q) {
-                                    crate::model::witnesses::ReducedValue::Type(_) => {
-                                        "owner.lost.recovered_by_framework"
-                                    }
-                                    crate::model::witnesses::ReducedValue::FactMap(_) | crate::model::witnesses::ReducedValue::Effects(_)
-                                    | crate::model::witnesses::ReducedValue::None => {
-                                        "owner.lost.still_lost"
-                                    }
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-            if module_index.is_some() {
-                let old = r.frozen_receiver().map(FrozenReceiver::targets).unwrap_or_default();
-                match (old, target.targets()) {
-                    (old, new) if !old.is_empty() && old == new => {
-                        crate::util::ghost_stats::count("stamp.unchanged")
-                    }
-                    ([], []) => crate::util::ghost_stats::count("stamp.still_unresolved"),
-                    ([], _) => crate::util::ghost_stats::count("stamp.newly_resolved"),
-                    (_, []) => crate::util::ghost_stats::count("stamp.would_erase"),
-                    _ => crate::util::ghost_stats::count("stamp.changed"),
-                }
-            }
-            stamped.push((i, target));
+        let mut order: Vec<&Ref> = self.refs.every().filter(|r| r.member_site().is_some()).collect();
+        order.sort_by_key(|r| (r.span.start, r.span.end));
+        for r in order {
+            self.resolve_receiver_shared(r, module_index);
         }
-        stamped
+    }
+
+    /// A member access's receiver, every arm resolved to its dispatch
+    /// target. Goes through the session's receiver memo.
+    pub(crate) fn receiver_of(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> FrozenReceiver {
+        let (classes, source) = self.resolve_receiver_shared(r, module_index);
+        let open = classes.is_open();
+        let arms = classes
+            .anywhere()
+            .map(|cn| {
+                let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
+                let resolved =
+                    self.resolve_member_key_in_ancestors(cn, r.member_key(self.names()), module_index, want);
+                match resolved {
+                    Some(MethodResolution::Local { sym_id, .. }) => MethodTarget::Local {
+                        sym_id,
+                        invocant_class: cn.to_string(),
+                    },
+                    // Method found cross-file, OR the invocant class is
+                    // known but the method isn't found on it locally and
+                    // the class has cross-file parents / a cross-file
+                    // body the index may carry. Either way the invocant
+                    // froze, so keep the edge (CrossFile); the rename
+                    // chain still gates which targets it matches. A class
+                    // with no method and no parents still resolved its
+                    // invocant — the edge records that fact; find_def's
+                    // method-not-found arm returns None honestly.
+                    _ => MethodTarget::CrossFile { invocant_class: cn.to_string() },
+                }
+            })
+            .collect();
+        FrozenReceiver::from_receiver_arms(arms, open, source, ReceiverView::of(module_index))
+    }
+
+    /// The dispatch target of a member access whose receiver is one class:
+    /// the one the extractor froze on a synthesized member ref, else
+    /// resolved here.
+    pub(crate) fn member_target(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<MethodTarget> {
+        match r.frozen_receiver() {
+            Some(f) => f.single().cloned(),
+            None if r.member_site().is_some_and(|site| !site.invocant.is_bridged()) => {
+                self.receiver_of(r, module_index).single().cloned()
+            }
+            None => None,
+        }
     }
 
     /// Link each owner-resolved key ref not yet linked to the `HashKeyDef`
     /// its owner declares under its name.
     pub(super) fn link_hash_key_defs(&mut self) {
-        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.iter()
+        let hashkey_defs: HashMap<(&str, &HashKeyOwner), SymbolId> = self.symbols.every()
             .filter_map(|sym| match &sym.detail {
                 SymbolDetail::HashKeyDef { owner, .. } => Some(((sym.name.as_str(), owner), sym.id)),
                 _ => None,
             })
             .collect();
-        let links: Vec<(usize, SymbolId)> = self.refs.iter().enumerate()
+        let links: Vec<(usize, SymbolId)> = self.refs.every().enumerate()
             .filter(|(_, r)| r.resolved_symbol().is_none())
             .filter_map(|(i, r)| Some((i, *hashkey_defs.get(&(r.target_name.as_str(), r.hash_key_owner()?))?)))
             .collect();
@@ -807,14 +502,14 @@ impl FileAnalysis {
     /// Idempotent: safe to call on a freshly deserialized `FileAnalysis` whose
     /// index fields were zeroed by `#[serde(skip, default)]`.
     pub fn after_deserialize(&mut self) {
+        self.symbols.rebuild_indices();
         // Clear first in case this is called on a populated FileAnalysis.
         self.export_lookup.clear();
         self.build_indices();
+        self.settle_bag(false);
     }
 
     fn build_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         // Link HashKeyAccess refs to their HashKeyDef symbols whenever the
         // owner is already resolved, so `refs_to_symbol(def_id)` returns all
         // accesses in O(1) — what references, rename, and highlights consume.
@@ -832,14 +527,14 @@ impl FileAnalysis {
         // and rely on `refs_to_symbol` walking all stacked defs separately
         // for features like references/rename. A qualified pair reads its
         // qualifier at query time, so only unqualified ones link here.
-        let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.iter()
+        let handler_defs: HashMap<(&str, &HandlerOwner), SymbolId> = self.symbols.every()
             .filter_map(|sym| match &sym.detail {
                 SymbolDetail::Handler { owner, qualifier: None, .. } => Some(((sym.name.as_str(), owner), sym.id)),
                 _ => None,
             })
             .collect();
         let mut handler_resolutions: Vec<(usize, SymbolId)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
+        for (i, r) in self.refs.every().enumerate() {
             if r.resolved_symbol().is_some() { continue; }
             if let Some(key) = r.handler_key().filter(|k| k.qualifier.is_none()) {
                 if let Some(&sid) = handler_defs.get(&(key.name, key.owner)) {
@@ -848,7 +543,7 @@ impl FileAnalysis {
             }
         }
         for (idx, sid) in handler_resolutions {
-            self.refs[idx].link_owned_symbol(sid);
+            self.refs.link_owned_symbol(idx, sid);
         }
 
         self.refs.rebuild_indices(&self.pack.names);
@@ -880,6 +575,7 @@ impl FileAnalysis {
             optional_set: None,
             tags: None,
             all_names: None,
+            unread: self.unread_exports,
         }
     }
 
@@ -893,7 +589,7 @@ impl FileAnalysis {
         &self,
         module: &str,
         module_index: &dyn CrossFileLookup,
-    ) -> Option<(Vec<String>, Vec<String>)> {
+    ) -> Option<(Vec<String>, Vec<String>, UnreadExports)> {
         use crate::model::conventions::IMPORT_SUB;
         // Only a parent edge lends an `import`; most packages (`main`
         // above all) declare none.
@@ -910,31 +606,29 @@ impl FileAnalysis {
         // answers for its own `@ISA` and its own `import`, and FHEM's
         // `main` has hundreds of them.
         let declares_here = |cls: &str| {
-            self.symbols_named(IMPORT_SUB).iter().any(|&sid| {
-                matches!(self.symbol(sid).kind, SymKind::Sub | SymKind::Method) && self.symbol_in_class(sid, cls)
-            })
+            !self.callables_in_class(IMPORT_SUB, cls).is_empty()
         };
         let may_declare = |cls: &str| declares_here(cls) || module_index.module_has_symbol(IMPORT_SUB, cls);
         let declares = |cls: &str| {
             declares_here(cls)
                 || module_index
-                    .visible_def_candidates(cls)
+                    .visible_def_candidates(cls, Acquire::Land)
                     .iter()
                     .any(|c| module_index.symbols_present(c).has_sub_in_package(IMPORT_SUB, cls))
         };
-        let lists_of = |cls: &str| -> Option<(Vec<String>, Vec<String>)> {
+        let lists_of = |cls: &str| -> Option<(Vec<String>, Vec<String>, UnreadExports)> {
             let listing = |fa: &FileAnalysis| {
-                (!fa.export.is_empty() || !fa.export_ok.is_empty()).then(|| (fa.export.clone(), fa.export_ok.clone()))
+                (!fa.export.is_empty() || !fa.export_ok.is_empty()).then(|| (fa.export.clone(), fa.export_ok.clone(), fa.unread_exports))
             };
             if declares_here(cls) || self.find_type_decl(cls).is_some() {
                 return listing(self);
             }
-            module_index.visible_def_candidates(cls).iter().find_map(|c| listing(&c.analysis))
+            module_index.visible_def_candidates(cls, Acquire::Land).iter().find_map(|c| listing(&c.analysis))
         };
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
         let graph = GraphView::new(self, Some(module_index));
         // `Some(answer)` once a class whose `import` runs is reached.
-        let mut answer: Option<Option<(Vec<String>, Vec<String>)>> = None;
+        let mut answer: Option<Option<(Vec<String>, Vec<String>, UnreadExports)>> = None;
         {
             let mut visit = |cls: &str| {
                 if cls == module || !may_declare(cls) {
@@ -977,7 +671,7 @@ impl FileAnalysis {
     /// exporting nothing answers with what the `import` it inherits exports
     /// (`inherited_import_lists`), and every re-exported module's surface
     /// (default ∪ optional ∪ tags) is merged in, walked cross-file via
-    /// `ModuleIndex::for_each_reexport_module` (seen-set for cycles, fan-out
+    /// `walk_reexports` (seen-set for cycles, fan-out
     /// cap). With neither, the result is `export_surface` (own-only, zero
     /// extra storage). `module` is the name the consumer `use`d — the
     /// package whose MRO `use` finds `import` on. The stored analysis is
@@ -1009,24 +703,24 @@ impl FileAnalysis {
 
     fn surface_with_reexports(
         &self,
-        inherited: Option<(Vec<String>, Vec<String>)>,
+        inherited: Option<(Vec<String>, Vec<String>, UnreadExports)>,
         module_index: &dyn CrossFileLookup,
     ) -> ExportSurface<'_> {
         if self.reexport_modules.is_empty() && inherited.is_none() {
             return self.export_surface();
         }
 
-        let (mut default_set, mut optional_set) =
-            inherited.unwrap_or_else(|| (self.export.clone(), self.export_ok.clone()));
+        let (mut default_set, mut optional_set, mut unread) =
+            inherited.unwrap_or_else(|| (self.export.clone(), self.export_ok.clone(), self.unread_exports));
         let mut tags: HashMap<String, Vec<String>> = self.export_tags.clone();
+        unread.add(self.unread_exports);
 
         // Merge every re-exported module's surface, walking the edges through the
         // one shared traversal (cycle-bounded + fan-out-capped). Own surface is
         // already seeded above, so we seed the queue with `reexport_modules`.
-        module_index.for_each_reexport_module(
-            self.reexport_modules.to_vec(),
-            &mut |cached| {
-                let a = &cached.analysis;
+        walk_reexports(module_index, self.reexport_modules.iter().cloned(), &mut |_, files| {
+            for a in files.iter().map(|f| &f.analysis) {
+                unread.add(a.unread_exports);
                 for n in &a.export {
                     if !default_set.contains(n) {
                         default_set.push(n.clone());
@@ -1045,9 +739,12 @@ impl FileAnalysis {
                         }
                     }
                 }
-                std::ops::ControlFlow::Continue(())
-            },
-        );
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+
+        // What it takes from a module nobody has can't be told.
+        unread.default |= self.reexport_modules.iter().any(|m| !module_index.holds_class(m, Acquire::Held));
 
         let mut all_names: HashSet<String> = HashSet::new();
         all_names.extend(default_set.iter().cloned());
@@ -1061,6 +758,7 @@ impl FileAnalysis {
             default_set: Some(default_set),
             optional_set: Some(optional_set),
             tags: Some(tags),
+            unread,
             all_names: Some(all_names),
         }
     }
@@ -1098,7 +796,7 @@ pub struct HeapBreakdown {
     /// The serde-skip reverse indices rebuilt on load (the ref table's
     /// name/target/call lookups, the symbol table's name/scope lookups, … ).
     pub rebuilt_indices: usize,
-    /// `imports` + `call_bindings` + `fold_ranges`.
+    /// `imports` + `fold_ranges`.
     pub bindings: usize,
     /// The pack/cpp flat fact vectors (domain sites, flow edges, macro defs,
     /// guard/deref sites, projections, moved-from, regions, …).
@@ -1170,9 +868,8 @@ impl HeapBreakdown {
 /// WHAT THE NUMBERS MEAN: the composition of the analyses AS HELD at the
 /// call site. Resident index copies are stripped after persist, so on a
 /// default run this reports the stripped residents (small refs/symbols
-/// buckets ARE the finding — eviction working); under `PERL_LSP_NO_EVICT=1`
-/// it reports whole analyses. It is NOT a peak-RSS attribution — pair it
-/// with /usr/bin/time for totals, and say which mode produced it.
+/// buckets ARE the finding — eviction working). It is NOT a peak-RSS
+/// attribution — pair it with /usr/bin/time for totals.
 pub struct HeapJson {
     out: Option<String>,
     agg: HeapBreakdown,
@@ -1181,8 +878,7 @@ pub struct HeapJson {
 
 impl HeapJson {
     pub fn new() -> Self {
-        let requested = std::env::var_os("PERL_LSP_HEAP_JSON").is_some()
-            || std::env::var_os("PERL_LSP_HEAP_JSON_DIR").is_some();
+        let requested = crate::util::json_sink::Sink::Heap.requested();
         HeapJson {
             out: requested.then(|| String::from("{\n  \"files\": [")),
             agg: HeapBreakdown::default(),
@@ -1221,12 +917,7 @@ impl HeapJson {
             out,
             "}},\n  \"path_intern\": {{\"paths\": {paths}, \"bytes\": {bytes}}}\n}}\n"
         );
-        crate::util::json_sink::write_if_requested_any(
-            "PERL_LSP_HEAP_JSON",
-            "PERL_LSP_HEAP_JSON_DIR",
-            "heap",
-            &out,
-        );
+        crate::util::json_sink::write_if_requested(crate::util::json_sink::Sink::Heap, &out);
     }
 }
 
@@ -1294,15 +985,6 @@ impl FileAnalysis {
         // The per-package table: flat entries + key strings + the name
         // vecs each entry owns. The `bool`/`Option` lanes ride the entry
         // struct, already counted by `mcap`.
-        fn pkg_facts(m: &HashMap<String, PackageFacts>) -> usize {
-            let mut b = mcap(m);
-            for (k, f) in m {
-                b += k.capacity()
-                    + (f.parents.capacity() + f.uses.capacity() + f.requires.capacity())
-                        * std::mem::size_of::<String>();
-            }
-            b
-        }
 
         let mut h = HeapBreakdown {
             files: 1,
@@ -1327,7 +1009,7 @@ impl FileAnalysis {
         self.plugin.heap_add(&mut h);
 
         // scopes.
-        h.scopes = vcap(&self.scopes)
+        h.scopes = self.scopes.heap_bytes()
             + self
                 .scopes
                 .iter()
@@ -1342,25 +1024,33 @@ impl FileAnalysis {
 
         // bindings / imports.
         h.bindings = self.imports.heap_bytes()
-            + vcap(&self.call_bindings)
             + vcap(&self.fold_ranges)
-            + vcap(&self.unreadable);
+            + vcap(&self.file_loads)
+            + vcap(&self.computed_subs)
+            + vcap(&self.name_guards)
+            + vcap(&self.unreadable)
+            + vcap(&self.ignores)
+            + self.ignores.iter().map(IgnoreComment::heap_bytes).sum::<usize>();
 
         // flat fact vectors. The pack and plugin lanes add their own.
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
+            + vcap(&self.sub_needs)
+            + self.sub_needs.iter().map(|s| std::mem::size_of_val(&*s.uses) + std::mem::size_of_val(&*s.hands) + s.hands.iter().map(|h| std::mem::size_of_val(&*h.args)).sum::<usize>() + std::mem::size_of_val(&*s.names)).sum::<usize>()
             + vcap(&self.arrow_deref_sites)
-            + vcap(&self.attr_projections)
+            + self.attr_projections.heap_bytes()
             + vcap(&self.flow_edges)
             + vcap(&self.loader_config_params)
-            + vcap(&self.namespace_ranges);
+            + self.namespace_ranges.heap_bytes();
 
         // per-package small maps/sets + export lists.
-        h.misc += pkg_facts(&self.packages)
+        h.misc += self.packages.heap_bytes()
+            + self.prototypes.heap_bytes()
             + map_str_vec(&self.export_tags)
             + mcap(&self.type_provenance)
             + scap(&self.reassigned_vars)
-            + scap(&self.column_keyed_verbs)
+            + vcap(&self.column_keyed_verbs)
+            + vcap(&self.containers)
             + vcap(&self.export)
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)

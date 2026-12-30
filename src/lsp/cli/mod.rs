@@ -70,6 +70,52 @@ pub(crate) fn take_lang_flag(args: Vec<String>) -> Vec<String> {
     out
 }
 
+/// Take `--query-work <n>` / `--query-bytes <n>` (or `=<n>`; `unbounded` for
+/// either) out of `args`, read `PERL_LSP_QUERY_WORK` / `PERL_LSP_QUERY_BYTES`
+/// beneath them, and set the budgets every top-level query runs under —
+/// before anything queries, the server and every CLI mode alike.
+pub(crate) fn take_budget_flags(args: Vec<String>) -> Vec<String> {
+    use crate::util::query_budget::parse_limit;
+    let mut out = Vec::with_capacity(args.len());
+    let (mut work, mut bytes) = (None, None);
+    let limit = |flag: &str, v: Option<String>| -> u64 {
+        let v = v.unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag}` needs a count or `unbounded`");
+            exit_with(2, "exit");
+        });
+        parse_limit(&v).unwrap_or_else(|| {
+            eprintln!("perl-lsp: `{flag} {v}`: not a count or `unbounded`");
+            exit_with(2, "exit");
+        })
+    };
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let mut taken = false;
+        for (flag, slot) in [("--query-work", &mut work), ("--query-bytes", &mut bytes)] {
+            if a == flag {
+                *slot = Some(limit(flag, it.next()));
+                taken = true;
+            } else if let Some(v) = a.strip_prefix(flag).and_then(|v| v.strip_prefix('=')) {
+                *slot = Some(limit(flag, Some(v.to_string())));
+                taken = true;
+            }
+        }
+        if !taken {
+            out.push(a);
+        }
+    }
+    use crate::util::settings::Budget;
+    let work = work.or_else(|| {
+        Budget::QueryWork.spelled().map(|v| limit(Budget::QueryWork.name(), Some(v)))
+    });
+    let bytes = bytes.or_else(|| {
+        Budget::QueryBytes.spelled().map(|v| limit(Budget::QueryBytes.name(), Some(v)))
+    });
+    let budgets = crate::index::cache_policy::query_budgets(work, bytes);
+    crate::util::query_budget::configure(budgets);
+    out
+}
+
 pub(crate) fn cli_languages() {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     // `id` first, maturity as a trailing parenthetical: consumers that parse
@@ -117,9 +163,8 @@ pub(crate) fn cli_lang_analyze(file: &str) {
     // are WARM (macro tables cached), which is where the per-analyze macro-
     // expansion cost shows. Combine with `PERL_LSP_PHASE_TIMING=1` for the
     // gather/expand breakdown. Default 1 (single cold analyze).
-    let iters: usize = std::env::var("PERL_LSP_BENCH_ITERS")
-        .ok()
-        .and_then(|v| v.parse().ok())
+    let iters = crate::util::settings::Budget::BenchIterations
+        .number()
         .filter(|&n| n >= 1)
         .unwrap_or(1);
     let mut fa = driver.analyze_with_path(&src, Some(std::path::Path::new(path)));
@@ -127,7 +172,7 @@ pub(crate) fn cli_lang_analyze(file: &str) {
         fa = driver.analyze_with_path(&src, Some(std::path::Path::new(path)));
     }
     println!("# {file} [{}] — {} symbols", driver.id(), fa.symbols().len());
-    for s in fa.symbols() {
+    for s in fa.symbols().every() {
         let pkg = s.package.as_deref().unwrap_or("");
         let name = crate::model::conventions::join_qualified(pkg, &s.name, fa.names().sep().unwrap_or_default());
         println!(
@@ -164,7 +209,7 @@ pub(crate) fn print_usage() {
     eprintln!("ANALYSIS:");
     eprintln!("  perl-lsp --check [<root>] [--severity error|warning]    Batch diagnostics (CI)");
     eprintln!("                           [--format json|human]");
-    eprintln!("                           [--timings]                    Per-module build-timing report (stderr, slowest-first)");
+    eprintln!("                           [--timings]                    Time per module built, per check and per check input (stderr, slowest first)");
     eprintln!("  perl-lsp --outline <root> <file>                       Document symbol outline");
     eprintln!("  perl-lsp --hover <root> <file> <line> <col>            Type info and docs");
     eprintln!("  perl-lsp --type-at <root> <file> <line> <col>          Single type query");
@@ -183,6 +228,9 @@ pub(crate) fn print_usage() {
     eprintln!();
     eprintln!("REFACTORING:");
     eprintln!("  perl-lsp --rename <root> <file> <line> <col> <new>     Cross-file rename");
+    eprintln!("    [--override-scope hierarchy|dispatch]                rename a method with its overrides");
+    eprintln!("                                                         (default), or only the calls that");
+    eprintln!("                                                         reach the one at the cursor");
     eprintln!("  perl-lsp --workspace-symbol <root> <query>             Search symbols");
     eprintln!("  perl-lsp --batch <root>                                Stream JSONL queries (one startup, many)");
     eprintln!();
@@ -232,6 +280,7 @@ pub(crate) fn print_usage() {
 /// is the message a single-shot verb prints before exiting (`or_exit`) and
 /// `--batch` returns for that row alone.
 fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::FileAnalysis), String> {
+    let file = timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(std::path::Path::new(path)));
     let source = crate::util::text::read_source(path).map_err(|e| format!("Cannot read {}: {}", path, e))?;
     // The served driver, as the LSP server would analyze it. A driver that
     // builds from the caller's tree (no pre-parse transform) analyzes the
@@ -239,34 +288,10 @@ fn parse_file(path: &str) -> Result<(String, tree_sitter::Tree, file_analysis::F
     let driver = lock_for_file(std::path::Path::new(path));
     let mut parser = driver.make_parser();
     let tree = parser.parse(&source, None).ok_or_else(|| format!("Parse failed: {}", path))?;
-    let analysis = match driver.analyze_from_tree(&tree, &source) {
-        Some(mut fa) => {
-            fa.set_origin(Some(std::path::Path::new(path)));
-            fa
-        }
-        None => driver.analyze_with_path(&source, Some(std::path::Path::new(path))),
-    };
+    let analysis = driver
+        .analyze_from_tree(&file, &tree, &source)
+        .unwrap_or_else(|| driver.analyze_with_path(&source, file.path()));
     Ok((source, tree, analysis))
-}
-
-/// A single-shot verb's end on a failed helper: print why, exit 1.
-fn or_exit<T>(r: Result<T, String>) -> T {
-    r.unwrap_or_else(|e| {
-        eprintln!("{}", e);
-        exit_with(1, "exit");
-    })
-}
-
-fn parse_point(line_str: &str, col_str: &str) -> tree_sitter::Point {
-    let line: usize = line_str.parse().unwrap_or_else(|_| {
-        eprintln!("line must be a number");
-        exit_with(1, "exit");
-    });
-    let col: usize = col_str.parse().unwrap_or_else(|_| {
-        eprintln!("col must be a number");
-        exit_with(1, "exit");
-    });
-    tree_sitter::Point::new(line, col)
 }
 
 /// Full CLI workspace setup: index the workspace, then ask the dependency
@@ -290,7 +315,6 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
     // Indexing without the index (bridge-less) is what forced callers to
     // hand-roll their own `index_workspace_with_index`, and they drifted.
     let module_index = module_index::ModuleIndex::new_for_cli();
-    module_index.mark_long_lived_from_env();
     // Wake the headless resolver: it blocks on this channel for the
     // map's name listing + SQLite warm.
     module_index.set_workspace_root(Some(&ws_root));
@@ -310,7 +334,7 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
                 Some(ws_root.cache_key()),
                 &module_index,
                 None,
-                crate::lsp::backend::max_cache_mb_default() as usize * 1024 * 1024,
+                crate::lsp::backend::max_cache_mb_default().saturating_mul(1024 * 1024),
             )
         })
     };
@@ -334,6 +358,9 @@ fn cli_full_startup(root: &str) -> (open_docs::OpenDocs, module_index::ModuleInd
     module_index.for_each_registered_file(&mut |cached| module_index.request_demand_of(&cached.analysis));
     module_index.wait_idle();
     drop(_resolve_phase);
+    // From here a read that reaches a name nobody holds (a class a
+    // dependency returns) asks for it and waits for it to land.
+    module_index.reads_wait_for_landings();
     let (landed, missed) = module_index.asked_counts();
     eprintln!("Modules: {} landed, {} missed", landed, missed);
     if crate::util::ghost_stats::enabled() {
@@ -498,7 +525,6 @@ pub(crate) fn cli_equiv_dump(out: &str, paths: &[String]) {
         .map(|path| {
             // Non-UTF-8 is skipped, as the workspace walk skips it.
             let Ok(src) = crate::util::text::read_source(path) else { return 1 };
-            let _file = timings::current_file_scope(Some(path));
             served.analyze_with_path(&src, Some(path));
             0
         })
@@ -605,4 +631,15 @@ pub(crate) fn cli_parse(path: &str) {
     }
     walk(tree.root_node(), None, 0, color);
     println!();
+}
+
+#[cfg(test)]
+mod budget_flag_tests {
+    /// Only the budget flags themselves are taken: a longer flag that merely
+    /// starts with one's name is left for its own parser.
+    #[test]
+    fn a_flag_that_only_starts_with_a_budget_flag_is_kept() {
+        let args = vec!["--query-workers".to_string(), "--query-bytesize".to_string(), "x".to_string()];
+        assert_eq!(super::take_budget_flags(args.clone()), args);
+    }
 }

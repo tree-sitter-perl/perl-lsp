@@ -39,21 +39,25 @@ A process abort (the scanner-overflow class) is always a hard **CRASH** fail. Ou
 
 | capability | file | gold | xfail | provisional | dropped |
 |------------|------|------|-------|-------------|---------|
-| outline (documentSymbol) | [outline.md](outline.md) | 10 | 0 | 2 | 1 |
-| definition (goto-def) | [definition.md](definition.md) | 18 | 2 | 0 | 0 |
-| references | [references.md](references.md) | 20 | 1 | 0 | 1 |
-| hover | [hover.md](hover.md) | 19 | 1 | 4 | 1 |
-| type-at | [type-at.md](type-at.md) | 12 | 2 | 2 | 5 |
-| rename | [rename.md](rename.md) | 8 | 0 | 1 | 2 |
-| workspace-symbol | [workspace-symbol.md](workspace-symbol.md) | 14 | 0 | 0 | 1 |
-| diagnostics | [diagnostics.md](diagnostics.md) | 3 | 5 | 0 | 9 |
-| completion | [completion.md](completion.md) | 9 | 4 | 0 | 3 |
-| signature-help | [signature-help.md](signature-help.md) | 11 | 2 | 3 | 0 |
+| outline (documentSymbol) | [outline.md](outline.md) | 38 | 2 | 2 | 1 |
+| definition (goto-def) | [definition.md](definition.md) | 143 | 2 | 0 | 0 |
+| references | [references.md](references.md) | 74 | 0 | 0 | 1 |
+| hover | [hover.md](hover.md) | 64 | 1 | 2 | 1 |
+| type-at | [type-at.md](type-at.md) | 37 | 1 | 2 | 5 |
+| rename | [rename.md](rename.md) | 15 | 0 | 1 | 2 |
+| workspace-symbol | [workspace-symbol.md](workspace-symbol.md) | 15 | 0 | 0 | 1 |
+| diagnostics | [diagnostics.md](diagnostics.md) | 36 | 3 | 0 | 9 |
+| completion | [completion.md](completion.md) | 53 | 1 | 0 | 3 |
+| signature-help | [signature-help.md](signature-help.md) | 14 | 0 | 2 | 0 |
 | semantic-tokens | [semantic-tokens.md](semantic-tokens.md) | 13 | 0 | 1 | 2 |
-| document-highlight | [document-highlight.md](document-highlight.md) | 9 | 0 | 1 | 2 |
-| linked-editing | [linked-editing.md](linked-editing.md) | 12 | 0 | 2 | 0 |
-| re-export (definition) | [fixtures/reexport.json](fixtures/reexport.json) | 3 | 0 | 0 | 0 |
-| **total** | | **160** | **17** | **14** | **27** |
+| document-highlight | [document-highlight.md](document-highlight.md) | 10 | 0 | 1 | 2 |
+| linked-editing | [linked-editing.md](linked-editing.md) | 13 | 0 | 1 | 0 |
+| call-hierarchy | `fixtures/*.json` | 5 | 1 | 0 | 0 |
+| document-link | `fixtures/*.json` | 2 | 0 | 0 | 0 |
+| implementations | `fixtures/*.json` | 7 | 0 | 0 | 0 |
+| type-definition | `fixtures/*.json` | 4 | 0 | 0 | 0 |
+| type-hierarchy | `fixtures/*.json` | 4 | 0 | 0 | 0 |
+| **total** | | **547** | **11** | **12** | **27** |
 
 > Counts are the source-of-truth `fixtures/*.json` row counts (run `gold-corpus/run.pl --list` to regenerate). The per-capability `*.md` human views may lag the JSON after a mining sweep; the JSON is authoritative.
 
@@ -74,8 +78,7 @@ array-literal tuples (`Sequence<…>` hover), drill hops through an
 imported literal (`my $db = $config->{db}` hover — the `Projected`
 edge payload), `$row->{name}` → column def (definition + references,
 cross-file), and the closed-shape unknown-key hint (diagnostics: the
-local-literal typo is gold; the cross-file-typed typo is xfail — batch
-diagnostics have no enrichment parity, see KNOWN-GAPS.md; the
+local-literal typo is gold, and so is the cross-file-typed one; the
 mutation-extension rows pin that an unconditional write joins the
 shape — the written key reads back typed, the typo beside it still
 hints; the literal-hash rows pin the `%plain` spelling of both).
@@ -124,9 +127,11 @@ The following capabilities have **no CLI query mode** and are therefore **not** 
 
 Confirmed gaps captured at xfail — the correct assertion does not currently hold, so the runner pins the gap (XPASS the day it's fixed). Full write-up (root cause + fix sketch + difficulty per gap): [`KNOWN-GAPS.md`](KNOWN-GAPS.md).
 
-- **def-16-codegen-type-function** (definition) — `Types::Standard::Any` has no literal `sub`; Type::Library codegen mints it at runtime, so goto-def degrades to the package decl (`Standard.pm:1:1`) instead of the `name => "Any"` declaration at `Standard.pm:215`.
-- **diag-08** (diagnostics) — XS-bootstrapped `bootstrap` at `SSLeay.pm:1023` flagged unresolved-function; should be suppressed (XS-installed sub).
-- **diag-09 / diag-10** (diagnostics) — codegen'd Log4perl accessors `is_warn`/`warn` (`Logger.pm:879/883`) flagged unresolved-method; the typeglob-codegen install isn't recognized as defining them.
-- **completion-typetiny-imported-blessed** (completion) — imported `blessed` (`use Scalar::Util qw(blessed)`) absent from bareword-statement completion; only local subs offered.
-- **sig-uri-check-path-function-noinvocant** (signature-help) — `$path` wrongly elided as invocant on a PLAIN function call `_check_path($rest, $$self)`; signature shows only `($pre)`.
-- **ti-12** (type-at) — **ts-parser-perl 1.1.0 regression.** `my $self = shift->SUPER::new` no longer types `$self` as the enclosing class (`Minion`). Returned `Minion` on 1.0.3, `None` on 1.1.0; the isolated `shift->SUPER::new` CST is byte-identical across versions, so the break is in a subtler cross-file shape change (under investigation by the main agent). Pinned at xfail so it XPASSes the day it's fixed.
+- **def-16-codegen-type-function** (definition): `Types::Standard::Any` has no literal `sub`, so goto-def lands on the package line, not on the `name => "Any"` entry.
+- **ti-10** (type-at): a key written on a hash before `bless \%params` is not a slot of the object.
+- **hover-catalyst-has-private-path-isa** (hover): a Moose attribute with `reader` and no `is` gets no accessor.
+- **ch-incoming-abstract-base-template-method** (call-hierarchy): a base class's call to a method only its child defines is not listed as a caller.
+- **diag-never-runs-fp-app-cmd** (diagnostics): false `never-runs`; the overriding sub is installed at run time.
+- **diag-never-runs-fp-gld** (diagnostics): false `never-runs`; Params::Validate's `validate` types `never`.
+- **diag-minion-admin-c** (diagnostics): a route handler's `$c` is read as the plugin.
+- **cpp-xfail-cross-file-namespace-macro**, **cpp-hitlist-marker-macro-outline** (outline), **cpp-svmacrotag-cross-file-goto-def** (definition), **cpp-svmacrotag-cross-file-completion** (completion): C++ macro gaps.

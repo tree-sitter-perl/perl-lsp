@@ -10,7 +10,7 @@
 //! references, and how visibility axes used to reach one feature and miss
 //! its siblings). See `docs/adr/resolution-candidate-set.md`.
 //!
-//! `refs_to` / `group_refs` / `references_mask_for` are the set's internals
+//! `refs_to` / `SharedWalks` / `references_mask_for` are the set's internals
 //! (still exercised directly by tests); new axes go into CandidateSet
 //! construction, never into a handler.
 
@@ -21,7 +21,7 @@ use crate::util::canonical_path::CanonicalPath;
 use tower_lsp::lsp_types::Url;
 
 use crate::model::file_analysis::{
-    AccessKind, CompletionCandidate, ConstructionKey, CrossFileLookup, FileAnalysis, HandlerOwner, InputSlot, MemberKind, MemberMode,
+    AccessKind, CompletionCandidate, ConstructionKey, CrossFileLookup, FileAnalysis, HandlerOwner, InputSlot, MemberKind,
     ReceiverPolicy, RefKind, Span, SymKind,
 };
 use crate::index::open_docs::{FileKey, OpenDocs};
@@ -50,6 +50,7 @@ mod completion;
 mod hierarchy;
 mod imports;
 mod refs;
+mod sites;
 mod collect;
 pub use target::*;
 pub use identity::*;
@@ -76,7 +77,7 @@ pub struct CandidateSet<'a> {
     origin_key: FileKey,
     point: tree_sitter::Point,
     /// The process's base index. Backward walks (`refs_to`, group walks) take THIS —
-    /// `collect_from_analysis` re-scopes per scanned file.
+    /// the walk re-scopes per scanned file (`sites`).
     module_index: Option<&'a dyn CrossFileLookup>,
     /// The origin's include-closure scope over `module_index`, built once at
     /// construction — the per-origin visibility rule every forward
@@ -166,6 +167,22 @@ pub fn origin_scope<'a>(
         self_path,
         crate::build::language_driver::LanguageRegistry::pack_visibility(&origin.language),
     )
+}
+
+/// The scope the matcher types `scanned`'s sites under. Where class names
+/// are identities by the time they are looked up, what one means is the same
+/// in every file, so a walk's files share one scope and the answers under
+/// it; a file scoped by its include closure or its search path keeps its own.
+pub(super) fn matching_scope<'a>(
+    idx: &'a dyn CrossFileLookup,
+    scanned: &FileAnalysis,
+    path: &crate::util::canonical_path::CanonicalPath,
+) -> crate::model::file_analysis::ScopedLookup<'a> {
+    use crate::model::file_analysis::PackVisibility;
+    match crate::build::language_driver::LanguageRegistry::pack_visibility(&scanned.language) {
+        PackVisibility::NameKeyed => crate::model::file_analysis::ScopedLookup::for_identities(idx, scanned.names()),
+        PackVisibility::Host | PackVisibility::IncludePaths => origin_scope(idx, scanned, Some(path)),
+    }
 }
 
 #[cfg(test)]

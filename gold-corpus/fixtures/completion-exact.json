@@ -10,7 +10,7 @@
       "line": 8,
       "col": 24,
       "expect": { "exact_labels": ["db", "debug"] },
-      "status": "xfail"
+      "status": "gold"
     },
     {
       "id": "completion-hash-key-slot-noise-ceiling",

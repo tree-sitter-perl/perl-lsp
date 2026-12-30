@@ -83,9 +83,9 @@ production paths, untouched, the moment a pack fed real `Scope`/
 Perl's inference ceiling is high because its syntax LEAKS types at
 usage sites: mono-typed operators (`+` numeric, `.`/`eq` string),
 sigils, deref shapes — a variable with an unknowable initializer still
-types from `$x + 1` alone, through the production `FrameworkAwareTypeFold`
-consuming `TypeObservation` witnesses a pack can emit from operator
-patterns. Unannotated Python leaks almost nothing at usage sites (`+` is
+types from `$x + 1` alone, through the scalar-use witnesses
+(`Used { needs: Use::Scalar(..) }`) a pack can emit from operator
+patterns and every read meets. Unannotated Python leaks almost nothing at usage sites (`+` is
 polymorphic), so its unannotated ceiling is genuinely lower — not a
 pack deficiency, a fact about the language. The witness bag is an
 *evidence* framework: each pack harvests whatever its language leaks

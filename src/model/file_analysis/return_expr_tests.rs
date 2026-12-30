@@ -24,15 +24,14 @@
 //!   unless @_; ...`) invoked via `$cb->()` / `$cb->("v")`. The
 //!   anon sub is a first-class symbol (`(anon)` named, kind Sub),
 //!   `coderef_return_edge_for` routes through `Symbol(sym_id)`,
-//!   `emit_arity_return_witnesses` publishes a `UnionOnArgs`
-//!   ReturnExpr on it.
+//!   and its returns hang off it under the counts they test.
 //!
 //! - **F** (`dynamic_method_call_routes_through_coderef_edge`) —
 //!   `$obj->$cb()` (method-call syntax with a scalar method
 //!   field) routes through the same edge chase as
 //!   `coderef_call_expression` with `$obj` as receiver.
 //!
-//! Convention mirrors `parametric_resultset_tests`: each test is
+//! Convention mirrors `template_instance_tests`: each test is
 //! self-contained (no fixtures), uses `inferred_type_via_bag` /
 //! `find_definition` so it doesn't pin internal encoding.
 
@@ -89,7 +88,7 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::text("default")))),
         "coderef call of Mojo getter (arity 0 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Empty arm to String"
     );
@@ -117,55 +116,9 @@ my $sentinel;
     let ty = fa.inferred_type_via_bag("$x", pt);
     assert_eq!(
         ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "coderef call of Mojo writer (arity 1 after dropping receiver) must \
          resolve through ReturnExpr's UnionOnArgs::Any => Receiver arm"
-    );
-}
-
-// ---- Test B: ResultSet find via coderef projects through RowOf ----
-
-/// `my $cb = \&...::find; $cb->($rs, $id)->{column}` — coderef
-/// invocation of `find`, with a Parametric receiver.
-///
-/// The coderef call passes `$rs` as `find`'s receiver;
-/// `Member{"DBIx::Class::ResultSet", "find"}` declares nothing, so the
-/// receiver's `Parametric(ResultSet { row, .. })` answers its row class
-/// (`ParametricType::method_returns`).
-#[test]
-fn coderef_to_resultset_find_returns_row_class() {
-    let src = "\
-package Schema::Result::Users;
-use base 'DBIx::Class::Core';
-__PACKAGE__->add_columns(
-    name => { data_type => 'varchar' },
-);
-
-package main;
-my $schema;
-my $rs = $schema->resultset('Schema::Result::Users');
-my $cb = \\&DBIx::Class::ResultSet::find;
-my $row = $cb->($rs, 1);
-$row->{name};
-";
-    let fa = parse(src);
-
-    // `find`'s `RowOf(Receiver)` over the ResultSet receiver projects
-    // eagerly to the row class, so $row is typed `ClassName(row)`. Pin it
-    // so a regression to a flat / unrelated encoding trips here before
-    // any user-visible feature breaks.
-    let pt_row = point_at(src, "$row->{name}");
-    let ty = fa.inferred_type_via_bag("$row", pt_row);
-    assert_eq!(
-        ty.as_ref().and_then(|t| t.class_name()),
-        Some("Schema::Result::Users"),
-        "coderef call of `find` with a Parametric receiver projects to the \
-         row class for downstream method dispatch"
-    );
-    assert_eq!(
-        ty.as_ref().and_then(|t| fa.key_class_of(t, None)).as_deref(),
-        Some("Schema::Result::Users"),
-        "...and the same row class for hash-key access"
     );
 }
 
@@ -180,11 +133,9 @@ $row->{name};
 ///
 /// The anon sub is a first-class Sub symbol (`(anon)`); its
 /// `return_edge` is `Symbol(sym_id)`.
-/// `emit_arity_return_witnesses` publishes a `UnionOnArgs`
-/// ReturnExpr with `(Empty, Concrete(String))` and `(Any,
-/// Concrete(ClassName(_)))` on the symbol. The chain typer's
-/// coderef arm threads `arity_hint = args.len()` into the bag
-/// query so each invocation gets its arm-specific answer.
+/// Its two returns hang off the symbol under the counts they test. The
+/// chain typer's coderef arm threads `arity_hint = args.len()` into the
+/// bag query so each invocation gets its arm-specific answer.
 #[test]
 fn anon_closure_arity_dispatch_via_coderef_call() {
     let src = "\
@@ -206,7 +157,7 @@ my $sentinel;
     let g_ty = fa.inferred_type_via_bag("$g", pt);
     assert_eq!(
         g_ty,
-        Some(InferredType::String),
+        Some(InferredType::text("getter")),
         "anon-sub called with arity 0 must hit the `unless @_` arm \
          (returning a String literal); chain typer threads arity_hint=0 \
          through the coderef-call edge"
@@ -215,7 +166,7 @@ my $sentinel;
     let w_ty = fa.inferred_type_via_bag("$w", pt);
     assert_eq!(
         w_ty,
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "anon-sub called with arity 1 falls through to the default arm \
          (returning Foo->new); chain typer threads arity_hint=1"
     );

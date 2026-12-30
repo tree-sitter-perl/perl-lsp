@@ -227,7 +227,7 @@ sub speak_loudly { "WOOF" }
             .collect::<Vec<_>>(),
     );
     match ty.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Dog", "$self should be Dog"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Dog", "$self should be Dog"),
         InferredType::FirstParam { package } => {
             assert_eq!(package, "Dog", "$self FirstParam should be Dog")
         }
@@ -261,7 +261,7 @@ sub hiss { "ssss" }
         "$self inside `before` body should have an inferred type",
     );
     match ty.unwrap() {
-        InferredType::ClassName(name) => assert_eq!(name, "Cat"),
+        InferredType::ClassName(name) => assert_eq!(name.class, "Cat"),
         InferredType::FirstParam { package } => assert_eq!(package, "Cat"),
         other => panic!("expected ClassName/FirstParam, got {:?}", other),
     }
@@ -397,7 +397,7 @@ fn sub_exporter_member_refs_local_subs() {
             .filter(|r| {
                 r.target_name == name
                     && matches!(&r.kind, RefKind::FunctionCall)
-                    && r.resolved_package() == Some("My::Exp")
+                    && fa.call_package(r, None).as_deref() == Some("My::Exp")
             })
             .count()
     };
@@ -454,7 +454,7 @@ fn sub_exporter_member_goto_def_and_references() {
             kind: TargetKind::Sub {
                 package: Some("My::Exp".to_string()),
             },
-            method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+            method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
         },
         RoleMask::EDITABLE,
     );
@@ -743,46 +743,51 @@ has 'size' => (is => 'ro', reader => 'get_size');
     }
 }
 
+/// `builder` names a method the class writes: the name leads to the written
+/// sub, and no method is declared for it, however the option spells it.
 #[test]
-fn test_moo_has_builder_shorthand() {
-    // `builder => 1` → method symbol `_build_<attr>` so goto-def
-    // to the user-written sub resolves.
-    let fa = build_fa(
-        "
-package Foo;
-use Moo;
-has 'items' => (is => 'ro', builder => 1);
+fn a_builder_names_the_written_method_and_declares_none() {
+    let src = "package Foo;
+use Moose;
+has size => (is => 'ro', builder => '_mk');
+has items => (is => 'ro', builder => 1);
+has cache => (is => 'ro', lazy_build => 1);
+has late => (is => 'ro', builder => '_in_a_child');
+sub _mk { return 1 }
 sub _build_items { return [] }
-",
-    );
-    let builder_sym: Vec<_> = fa
-        .symbols()
-        .iter()
-        .filter(|s| s.name == "_build_items" && s.kind == SymKind::Method)
-        .collect();
-    // The synthesized placeholder + the real sub definition both exist.
-    // At minimum one symbol with that name must be present.
-    assert!(
-        !builder_sym.is_empty(),
-        "_build_items must exist (synthesized or user-written)"
-    );
+sub _build_cache { return {} }
+";
+    let fa = build_fa(src);
+    let written = |name: &str| fa.symbols().iter().filter(|s| s.name == name).map(|s| s.selection_span.start.row).collect::<Vec<_>>();
+    assert_eq!(written("_mk"), [6]);
+    assert_eq!(written("_build_items"), [7]);
+    assert_eq!(written("_build_cache"), [8]);
+    assert_eq!(written("_in_a_child"), [0usize; 0]);
+    let named = src.lines().nth(2).unwrap().find("_mk").unwrap();
+    assert_eq!(fa.find_definition(Point::new(2, named + 1), None).map(|d| d.start.row), Some(6));
 }
 
+/// Renaming an attribute renames the builder that is named after it, where it
+/// is written and where the option spells it.
 #[test]
-fn test_moo_has_builder_string() {
-    let fa = build_fa(
-        "
-package Foo;
+fn renaming_an_attribute_renames_its_builder() {
+    let src = "package Foo;
 use Moo;
-has 'cache' => (is => 'lazy', builder => '_make_cache');
-",
-    );
-    let builder_sym: Vec<_> = fa
-        .symbols()
-        .iter()
-        .filter(|s| s.name == "_make_cache" && s.kind == SymKind::Method)
-        .collect();
-    assert_eq!(builder_sym.len(), 1, "explicit builder name synthesizes method");
+has size => (is => 'ro', builder => '_build_size');
+has late => (is => 'lazy');
+sub _build_size { return 1 }
+sub _build_late { return 2 }
+";
+    let fa = build_fa(src);
+    let edited = |row: usize| {
+        let edits = fa.rename_at(Point::new(row, 5), "other").expect("the attribute renames");
+        let mut at: Vec<(usize, String)> = edits.into_iter().map(|(span, text)| (span.start.row, text)).collect();
+        at.sort();
+        at
+    };
+    let row = |n: usize, text: &str| (n, text.to_string());
+    assert_eq!(edited(2), [row(2, "_build_other"), row(2, "other"), row(4, "_build_other")]);
+    assert_eq!(edited(3), [row(3, "other"), row(5, "_build_other")]);
 }
 
 #[test]
@@ -833,6 +838,35 @@ has 'secret' => (is => 'bare', predicate => 'has_secret');
         .filter(|s| s.name == "has_secret" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(pred.len(), 1, "predicate synthesized even with is => bare");
+}
+
+#[test]
+fn a_delegated_method_returns_what_the_remote_one_does() {
+    let fa = build_fa("
+package Line; sub new { bless {}, shift }
+package Log; sub new { bless {}, shift } sub write { Line->new }
+package Foo;
+use Moose;
+use Types::Standard qw(InstanceOf Maybe ArrayRef);
+has log => (is => 'ro', isa => InstanceOf['Log'], handles => { put => 'write' });
+has maybe => (is => 'ro', isa => Maybe[InstanceOf['Log']], handles => { try_put => 'write' });
+has names => (traits => ['Array'], is => 'bare', isa => ArrayRef, handles => { names => 'elements' });
+has rows => (traits => ['Array'], is => 'ro', isa => ArrayRef, handles => { all_rows => 'elements' });
+package main;
+my $foo = Foo->new;
+my $line = $foo->put;
+my $tried = $foo->try_put;
+my $names = $foo->names;
+my $rows = $foo->all_rows;
+1;
+");
+    let holds = |var| fa.variable_type_whole(var, crate::model::witnesses::ReadPoint::position(Point::new(16, 0)), None);
+    let line = Some(InferredType::ClassName(ObjectOf::exactly("Line")));
+    assert_eq!(holds("$line"), line);
+    assert_eq!(holds("$tried"), line);
+    // `traits` gives a plain list methods the engine doesn't know.
+    assert_eq!(holds("$names"), None);
+    assert_eq!(holds("$rows"), None);
 }
 
 #[test]
@@ -951,9 +985,9 @@ has 'name' => (is => 'ro', isa => 'Str', default => 'bob', lazy => 1, required =
     assert_eq!(name.len(), 1, "the real `name` accessor must still synthesize");
 }
 
-/// Moose `lazy_build => 1` implies a builder/clearer/predicate trio at runtime.
+/// Moose `lazy_build => 1` makes a clearer and a predicate.
 #[test]
-fn test_moose_has_lazy_build_expands_trio() {
+fn test_moose_has_lazy_build_makes_a_clearer_and_a_predicate() {
     let fa = build_fa(
         "
 package Foo;
@@ -962,7 +996,6 @@ has 'cache' => (is => 'ro', lazy_build => 1);
 ",
     );
     for (name, what) in [
-        ("_build_cache", "builder"),
         ("clear_cache", "clearer"),
         ("has_cache", "predicate"),
     ] {
@@ -1087,7 +1120,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of plain/fat-comma constant `{n}` must get a FunctionCall ref; refs: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),
@@ -1104,7 +1137,7 @@ sub go {
                 names: crate::model::conventions::PERL_SPELLINGS,
                 name: name.to_string(),
                 kind: TargetKind::Sub { package: Some("Foo".to_string()) },
-                method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
             },
             RoleMask::EDITABLE,
         );
@@ -1226,7 +1259,7 @@ sub go {
             fa.refs().iter().any(|r| {
                 r.target_name == n
                     && fa.is_function_call(r, None)
-                    && r.resolved_package() == Some("Foo")
+                    && fa.call_package(r, None).as_deref() == Some("Foo")
             }),
             "usage of `{n}` must get a FunctionCall ref to its def; refs for {n}: {:?}",
             fa.refs().iter().filter(|r| r.target_name == n).collect::<Vec<_>>(),
@@ -1266,7 +1299,7 @@ sub go {
                 names: crate::model::conventions::PERL_SPELLINGS,
                 name: name.to_string(),
                 kind: TargetKind::Sub { package: Some("Foo".to_string()) },
-                method_classes: Vec::new(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+                method_classes: Default::default(), scope: crate::index::resolve::OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
             },
             RoleMask::EDITABLE,
         );
@@ -1320,7 +1353,7 @@ fn shift_invocant_typed_like_at_underscore() {
     let is_class_w = |fa: &FileAnalysis| {
         matches!(
             fa.inferred_type_via_bag("$self", at_point),
-            Some(InferredType::ClassName(ref c)) if c == "W"
+            Some(InferredType::ClassName(ref c)) if c.class == "W"
         )
     };
     let shift_fa =

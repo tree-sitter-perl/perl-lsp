@@ -1,3 +1,4 @@
+use crate::model::file_analysis::Acquire;
 use super::*;
 use crate::build::dependency_map::Ask;
 use crate::build::inc::{discover_inc_paths, map_over};
@@ -246,7 +247,7 @@ fn import_tier_strip_gates_on_persistence() {
 fn a_map_move_wakes_a_parked_drain() {
     use std::sync::mpsc;
 
-    let queue = Arc::new(ResolveQueue::new());
+    let queue = Arc::new(ResolveQueue::new(false));
     let (tx, rx) = mpsc::channel();
     let q = Arc::clone(&queue);
     std::thread::spawn(move || {
@@ -336,7 +337,7 @@ fn a_name_keeps_every_provider_not_just_the_last_inserted() {
         idx.insert_cache("Twin", Some(Arc::clone(m)));
     }
 
-    let cands = idx.def_candidates("Twin");
+    let cands = idx.def_candidates("Twin", Acquire::Land);
     assert_eq!(
         cands.len(),
         2,
@@ -346,14 +347,12 @@ fn a_name_keeps_every_provider_not_just_the_last_inserted() {
 
     // The payoff: a sub that lives ONLY in the shadowed provider still
     // resolves to the file that defines it.
-    let owner = idx
-        .candidate_defining_sub("Twin", "only_in_b")
+    let owner = crate::model::file_analysis::declaration_of(&idx, "Twin", "only_in_b")
         .expect("only_in_b is defined by the shadowed provider");
-    assert_eq!(owner.path, crate::util::canonical_path::CanonicalPath::resolve(b.join("Twin.pm")));
-    let owner_a = idx
-        .candidate_defining_sub("Twin", "only_in_a")
+    assert_eq!(owner.module.path, crate::util::canonical_path::CanonicalPath::resolve(b.join("Twin.pm")));
+    let owner_a = crate::model::file_analysis::declaration_of(&idx, "Twin", "only_in_a")
         .expect("only_in_a is defined by the winning provider");
-    assert_eq!(owner_a.path, crate::util::canonical_path::CanonicalPath::resolve(a.join("Twin.pm")));
+    assert_eq!(owner_a.module.path, crate::util::canonical_path::CanonicalPath::resolve(a.join("Twin.pm")));
 }
 
 #[test]
@@ -377,6 +376,7 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     std::fs::write(&ws_pm, ws_src).unwrap();
 
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[ws.clone(), inc.clone()]);
     let mut parser = create_parser();
     let mut build = |src: &str| {
         let tree = parser.parse(src, None).unwrap();
@@ -389,12 +389,12 @@ fn a_workspace_file_still_shadows_an_inc_provider_of_the_same_name() {
     idx.register_workspace_module(ws_pm.clone(), ws_fa);
 
     assert_eq!(
-        idx.get_cached("Shadowed").map(|c| c.path.to_path_buf()),
+        idx.get_cached("Shadowed", Acquire::Land).map(|c| c.path.to_path_buf()),
         Some(std::fs::canonicalize(&ws_pm).unwrap_or(ws_pm.clone())),
         "the workspace file must hold the name slot",
     );
     // Both remain candidates — shadowing decides the winner, not membership.
-    assert_eq!(idx.def_candidates("Shadowed").len(), 2);
+    assert_eq!(idx.def_candidates("Shadowed", Acquire::Land).len(), 2);
 }
 
 #[test]
@@ -406,6 +406,9 @@ fn use_lib_declares_the_files_own_search_path_roots() {
 use lib 't/lib';
 use lib qw(lib local/lib/perl5);
 use lib "$FindBin::Bin/../lib";
+use lib dirname($RealBin) . '/Kernel/cpan-lib';
+use lib "$Bin/../..", $conf_path;
+no lib 'gone';
 use strict;
 package App;
 1;
@@ -414,13 +417,11 @@ package App;
     let tree = parser.parse(src, None).unwrap();
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     assert_eq!(
-        fa.lib_roots,
-        vec!["t/lib", "lib", "local/lib/perl5", "$FindBin::Bin/../lib"],
-        "both the single-string and qw spellings count; roots are stored as \
-         written, and one that names no directory drops out at resolution",
+        fa.lib_roots.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["t/lib", "lib", "local/lib/perl5", "…/../lib", "…/Kernel/cpan-lib"],
+        "a computed root keeps what the source fixes; one that fixes no \
+         folder's name is none, and neither is `use strict` or `no lib`",
     );
-    // `use strict` is not a search-path declaration.
-    assert!(!fa.lib_roots.iter().any(|r| r == "strict"));
 }
 
 #[test]
@@ -463,7 +464,7 @@ fn two_askers_with_different_use_lib_see_different_providers() {
 
     let resolved_by = |fa: &crate::model::file_analysis::FileAnalysis| {
         let scoped = ScopedLookup::for_origin(&idx, fa, None, crate::model::file_analysis::PackVisibility::Host);
-        scoped.get_cached("Twin").map(|c| c.path.to_path_buf())
+        scoped.get_cached("Twin", Acquire::Land).map(|c| c.path.to_path_buf())
     };
 
     assert_eq!(
@@ -480,6 +481,16 @@ fn two_askers_with_different_use_lib_see_different_providers() {
 }
 
 // ---- The bounded persist queue ----
+
+/// The channel allocates every slot when it opens, so a depth past the bound
+/// is held to it.
+#[test]
+fn the_queue_depth_has_a_ceiling() {
+    std::env::set_var("PERL_LSP_WRITE_QUEUE_DEPTH", usize::MAX.to_string());
+    let depth = write_queue_depth();
+    std::env::remove_var("PERL_LSP_WRITE_QUEUE_DEPTH");
+    assert_eq!(depth, 65_536);
+}
 
 /// The cap has to be a property of the design, not of the corpus: an
 /// unbounded channel parks whatever the walk outruns, which at 138k files is
@@ -580,79 +591,6 @@ fn the_writer_drains_more_entries_than_the_queue_holds() {
     assert_eq!(committed.load(O::SeqCst), 0, "no connection ⇒ drained unregistered");
 }
 
-/// A bulk index marks the consumers of every file whose surface CHANGED.
-///
-/// The gap this pins was a discarded return value. The bulk walk already
-/// RECORDED each file's surface — it called `record_surface` and threw the
-/// verdict away — so the freshness engine's write half ran and its read half
-/// never did. Nothing downstream could notice: the records were correct, the
-/// index was complete, and the only symptom was a re-stamp gate that stayed
-/// inert forever because no bulk ever marked anyone.
-///
-/// Two files, one importing the other. Index once to establish records and
-/// the consumer edge, edit the provider, index again: the consumer must come
-/// back marked, and marked at an epoch strictly newer than a stamp taken
-/// before the second bulk.
-#[test]
-fn a_bulk_index_marks_the_consumers_of_what_changed() {
-    use crate::model::file_analysis::CrossFileLookup;
-
-    let dir = std::env::temp_dir().join(format!("plsp_bulkmark_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let provider = dir.join("BulkProv.pm");
-    let consumer = dir.join("BulkCons.pm");
-    std::fs::write(
-        &provider,
-        "package BulkProv;\nsub build { return bless {}, 'Widget::One' }\n1;\n",
-    )
-    .unwrap();
-    std::fs::write(
-        &consumer,
-        "package BulkCons;\nuse BulkProv;\nsub run { my $w = BulkProv->build; return $w->go }\n1;\n",
-    )
-    .unwrap();
-
-    let idx = crate::index::module_index::ModuleIndex::new_for_cli();
-    index_workspace_with_index(&dir, &idx, None, None);
-
-    let canon_cons = std::fs::canonicalize(&consumer).unwrap();
-    let before = idx.flush_epoch();
-
-    // The provider's surface moves: a different return class.
-    std::fs::write(
-        &provider,
-        "package BulkProv;\nsub build { return bless {}, 'Widget::Two' }\n1;\n",
-    )
-    .unwrap();
-    index_workspace_with_index(&dir, &idx, None, None);
-
-    let after = idx.flush_epoch();
-    assert!(
-        after > before,
-        "the bulk minted a mark epoch; without one the clock never moves"
-    );
-
-    // The DISCRIMINATING assertion, and the reason the obvious one is not.
-    // "a pre-bulk stamp is owed" is satisfied by the gate's fail-open default
-    // — an unmarked path is owed too — so it passes whether or not the bulk
-    // marked anything, and a first draft of this test did exactly that.
-    // Only the positive direction separates them: a stamp at the post-mark
-    // clock is COVERED, which requires a mark to exist at or below it.
-    assert!(
-        !idx.restamp_owed(&canon_cons, Some(after)),
-        "the consumer carries no mark, so the gate is failing open rather \
-         than answering — the bulk never routed its Changed verdict to \
-         dirty_consumers"
-    );
-    assert!(
-        idx.restamp_owed(&canon_cons, Some(before)),
-        "and a stamp predating the bulk is still owed"
-    );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// A store that refuses a write ends the writer with a `PersistFailure`
 /// naming the store and the error, and no entry of the refused chunk
 /// reaches registration: the caller exits rather than strip a copy whose
@@ -721,7 +659,7 @@ fn a_landing_reads_the_files_row_in_place_of_parsing_it() {
     let mut parser = Parse::Hub(create_parser());
 
     let core = IndexCore::new();
-    let (_, stored) = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false);
+    let stored = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false).stored;
     assert!(stored.is_some());
     let canon = crate::util::canonical_path::CanonicalPath::resolve(pm.clone());
     let (key, source): (String, String) = conn
@@ -735,11 +673,11 @@ fn a_landing_reads_the_files_row_in_place_of_parsing_it() {
     std::fs::write(&pm, "package Row::Cached;\nsub bb { 1 }\n1;\n").unwrap();
     std::fs::File::options().write(true).open(&pm).unwrap().set_modified(mtime).unwrap();
     let core = IndexCore::new();
-    let (whole, _) = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false);
+    let whole = land_module(&core, Some(&conn), &inc, 1, "Row::Cached", &mut parser, &mut Prepared::new(), false).whole;
     let names: Vec<String> = whole.unwrap()[0].analysis.symbols().iter().map(|s| s.name.clone()).collect();
     assert!(names.iter().any(|n| n == "aa") && !names.iter().any(|n| n == "bb"), "{names:?}");
 
-    let (_, missed) = land_module(&core, Some(&conn), &inc, 1, "Row::Absent", &mut parser, &mut Prepared::new(), false);
+    let missed = land_module(&core, Some(&conn), &inc, 1, "Row::Absent", &mut parser, &mut Prepared::new(), false).stored;
     assert!(missed.is_none());
     let rows: i64 = conn.query_row("SELECT COUNT(*) FROM modules", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 1, "a miss is never remembered");
@@ -786,7 +724,7 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
         for ask in &batch {
             let Ask::Name(n) = ask else { unreachable!() };
             for m in landing_names(core, &map, n) {
-                let (whole, _) = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false);
+                let whole = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false).whole;
                 for cm in whole.into_iter().flatten() {
                     let mut syms: Vec<String> = cm.analysis.symbols().iter().map(|s| s.name.clone()).collect();
                     syms.sort();
@@ -805,6 +743,32 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
     assert_eq!(prepared.outstanding(), 16, "every located file is prepared once");
     assert_eq!(land_all(&core, &mut prepared), serial, "parsed in the pool");
     assert_eq!(prepared.outstanding(), 0, "every prepared file was landed");
+
+    // What a reader is blocked on goes first once it is parsed, and the
+    // parses it passed over still wait for their own landings.
+    let core = IndexCore::new();
+    let ask = |n: &str| Ask::Name(n.to_string());
+    let four = ["Prep::One", "Twin", "Prep::Two", "Prep::More1"].map(ask);
+    let mut prepared = prepare_batch(&core, &map, 1, &four, driver, None, &reader, stock);
+    prepared.settle();
+    let mut turns = four.into_iter().enumerate();
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::One")));
+    core.queue.ask(["Prep::More2", "Prep::More3"].map(ask));
+    core.queue.ask_and_wait(ask("Prep::More1"));
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::More1")));
+    let more1 = crate::util::canonical_path::CanonicalPath::resolve(a.join("Prep/More1.pm"));
+    assert!(prepared.take(&more1).is_some(), "it was parsed ahead");
+    assert_eq!(prepared.outstanding(), 4, "One, both Twins and Two still wait");
+    let rest: Vec<Ask> = std::iter::from_fn(|| prepared.next(&core, &map, &mut turns)).collect();
+    assert_eq!(rest, ["Twin", "Prep::Two", "Prep::More1"].map(ask), "the batch goes on where it was");
+    // One the batch does not hold, asked for again by a reader: once, and
+    // out of the read-ahead it was queued in.
+    core.queue.ask_and_wait(ask("Prep::More3"));
+    core.queue.ask([ask("Prep::More3")]);
+    assert_eq!(prepared.next(&core, &map, &mut turns), Some(ask("Prep::More3")));
+    assert_eq!(prepared.next(&core, &map, &mut turns), None);
+    assert_eq!(drain_next_batch(&core.queue), [ask("Prep::More2")]);
+    drop(prepared);
 
     // A budget the first finished parse fills holds the parse-ahead back;
     // the landings still get every file, in order.
@@ -844,8 +808,48 @@ fn the_tier_does_not_land_a_project_file() {
     let canon = crate::util::canonical_path::CanonicalPath::resolve(path);
     let copy = Arc::new(CachedModule::new(canon.clone(), analysis));
     idx.insert_cache("Mine::Alias", Some(copy));
-    assert!(idx.get_cached("Mine::Alias").is_none(), "the walk's file is not landed again");
+    assert!(idx.get_cached("Mine::Alias", Acquire::Land).is_none(), "the walk's file is not landed again");
     assert_eq!(idx.file_role(&canon), Some(crate::model::file_analysis::FileRole::Workspace));
+}
+
+/// A warm start knows how another file's subs end as the cold one did: the
+/// warm copy comes without its bag, so it reads them off the surface the
+/// cold run stored, or off the row's own bag where none is stored.
+#[test]
+fn a_warm_start_knows_which_subs_never_come_back() {
+    use crate::model::file_analysis::{CrossFileLookup, MemberEnds};
+    use crate::model::witnesses::Ends;
+    let dir = std::env::temp_dir().join(format!("warm_ends_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("proj/lib")).unwrap();
+    std::fs::write(
+        dir.join("proj/lib/Err.pm"),
+        "package Err;\nour @EXPORT = qw(throw);\nsub throw { die 'x' }\nsub quiet { return 1 }\nsub bump { $_[0] = 1 }\n1;\n",
+    )
+    .unwrap();
+    let root = crate::util::canonical_path::CanonicalPath::resolve(dir.join("proj")).into_path_buf();
+    module_cache::with_test_cache_dir(&dir.join("cache"), std::time::Duration::from_secs(5), || {
+        let starts = |read_off: &str| {
+            let idx = crate::index::module_index::ModuleIndex::new_for_test();
+            idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(&root)));
+            index_workspace_with_index(&root, &idx, None, None);
+            // Nothing is filed for `quiet`, so it may end any way.
+            let bump = Ends::COMPLETES | Ends::WRITES_ARGS;
+            let quiet = Ends::COMPLETES | Ends::UNWINDS | Ends::EXITS;
+            for (name, filed, ends) in [("throw", Some(Ends::UNWINDS), Ends::UNWINDS), ("quiet", None, quiet), ("bump", Some(bump), bump)] {
+                let said = (idx.callable_ends(name), idx.callable_never_completes(name), idx.member_ends("Err", name));
+                assert_eq!(said, (filed, name == "throw", MemberEnds::Declared(ends)), "`{name}`, read off {read_off}");
+            }
+        };
+        starts("the bag, cold");
+        starts("the stored surface");
+        let root_key = crate::util::canonical_path::WorkspaceRoot::resolve(&root);
+        let conn = module_cache::open_cache_db(Some(root_key.cache_key()), "perl").expect("the cold run's store");
+        assert_eq!(conn.execute("DELETE FROM surfaces", []).unwrap(), 1, "the cold run stored one surface");
+        drop(conn);
+        starts("the row's bag");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Carton's `local/` is the dependency map's tier root: the walk leaves it
@@ -918,9 +922,9 @@ fn a_vendor_class_lands_through_the_pack_door_from_composer_s_map() {
     assert!(stored.is_some(), "Acme\\Base lands");
     let base = canon("vendor/acme/base/src/Base.php");
     assert_eq!(idx.file_role(&base), Some(FileRole::Dependency));
-    assert_eq!(idx.get_cached("Acme\\Base").map(|m| m.path.clone()), Some(base));
+    assert_eq!(idx.get_cached("Acme\\Base", Acquire::Land).map(|m| m.path.clone()), Some(base));
     assert!(
-        idx.direct_children_of("Acme\\Root").iter().any(|(child, _)| child == "Acme\\Base"),
+        idx.direct_children_of("Acme\\Root").iter().any(|child| child == "Acme\\Base"),
         "a landed class's parent edge is published"
     );
     assert!(idx.land_pack_module(&map, "App\\User", php).1.is_none(), "the project's own class is the walk's");
@@ -974,7 +978,7 @@ fn a_composer_files_entry_lands_under_every_name_it_declares() {
     assert_eq!(idx.file_role(&helpers), Some(FileRole::Dependency));
     for name in ["env", "Acme\\tap"] {
         assert_eq!(
-            idx.def_candidates(name).iter().map(|m| m.path.clone()).collect::<Vec<_>>(),
+            idx.def_candidates(name, Acquire::Land).iter().map(|m| m.path.clone()).collect::<Vec<_>>(),
             [helpers.clone()],
             "{name} answers from the files entry"
         );
@@ -1016,7 +1020,7 @@ fn a_php_import_path_completes_to_classes_not_what_they_declare() {
     assert!(idx.land_pack_module(&map, "Acme\\Base", php).1.is_some(), "Acme\\Base lands");
     let helpers = crate::util::canonical_path::CanonicalPath::resolve(dir.join("vendor/acme/base/helpers.php"));
     assert!(idx.land_pack_file(&map, &helpers, php).1.is_some(), "the files entry lands");
-    assert!(!idx.def_candidates("Acme\\tap").is_empty(), "the function is held, by name");
+    assert!(!idx.def_candidates("Acme\\tap", Acquire::Land).is_empty(), "the function is held, by name");
 
     let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
@@ -1053,7 +1057,7 @@ fn a_python_import_path_completes_to_modules_not_their_members() {
     index_pack_language(python, &dir, None, &idx, None, 0);
     let map = idx.dependency_map().expect("the walk read python's map");
     assert!(idx.land_pack_module(&map, "acme.models", python).1.is_some(), "acme.models lands");
-    assert!(!idx.def_candidates("acme.models.Base").is_empty(), "its class is placed with it");
+    assert!(!idx.def_candidates("acme.models.Base", Acquire::Land).is_empty(), "its class is placed with it");
 
     let mut indexed: Vec<String> = idx.complete_module_names("").into_iter().filter(|(_, role)| role.is_some()).map(|(n, _)| n).collect();
     indexed.sort();
@@ -1140,11 +1144,11 @@ fn a_site_packages_module_lands_named_from_its_search_root() {
     // names (`acme.models.Base`, a parent) is declared by something indexed
     let models = canon(&format!("{SITE}/acme/models.py"));
     for class in ["acme.models.Base", "acme.models.Root"] {
-        assert_eq!(idx.def_candidates(class).iter().map(|m| m.path.clone()).collect::<Vec<_>>(), [models.clone()], "{class}");
-        assert_eq!(idx.get_cached(class).map(|m| m.path.clone()), Some(models.clone()), "{class}");
+        assert_eq!(idx.def_candidates(class, Acquire::Land).iter().map(|m| m.path.clone()).collect::<Vec<_>>(), [models.clone()], "{class}");
+        assert_eq!(idx.get_cached(class, Acquire::Land).map(|m| m.path.clone()), Some(models.clone()), "{class}");
     }
     assert_eq!(module_of("six").as_deref(), Some("six"), "named from site-packages, not the workspace root");
-    assert_eq!(idx.get_cached("six").map(|m| m.path.clone()), Some(canon(&format!("{SITE}/six.py"))));
+    assert_eq!(idx.get_cached("six", Acquire::Land).map(|m| m.path.clone()), Some(canon(&format!("{SITE}/six.py"))));
     assert!(idx.land_pack_module(&map, "app.user", python).1.is_none(), "the project's own module is the walk's");
     let _ = std::fs::remove_dir_all(&dir);
 }

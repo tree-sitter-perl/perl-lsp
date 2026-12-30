@@ -8,9 +8,14 @@
 //! next query's `--at`. The fixtures deliberately put a call site after a
 //! unicode string literal so byte≠char is exercised on the multibyte line.
 
+#[path = "../src/util/nextest_only.rs"]
+mod nextest_only;
+
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_perl-lsp");
+/// Stand-in Mojolicious: these tests need its class names, not its answers.
+const MOJO_STUB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mojo-stub/lib");
 
 /// Line layout (1-based display lines) shared by these tests:
 ///   1: package Greeter;
@@ -245,6 +250,7 @@ fn mojo_helper_callback_first_param_is_controller() {
         .args(["--dump-package", dir.to_str().unwrap(), "MyApp"])
         .current_dir(&dir)
         .env("XDG_CACHE_HOME", &cache)
+        .env("PERL5LIB", MOJO_STUB)
         .output()
         .expect("run perl-lsp --dump-package");
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
@@ -303,6 +309,7 @@ fn mojo_helper_named_sub_first_param_is_controller() {
         .args(["--dump-package", dir.to_str().unwrap(), "MyApp"])
         .current_dir(&dir)
         .env("XDG_CACHE_HOME", &cache)
+        .env("PERL5LIB", MOJO_STUB)
         .output()
         .expect("run perl-lsp --dump-package");
     let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
@@ -359,4 +366,26 @@ fn positional_definition_renders_engine_coordinates() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const FAMILY: &str = "package Base;\nsub run { 1 }\npackage Kid;\nour @ISA = ('Base');\nsub run { 2 }\npackage main;\nBase->run;\nKid->run;\n";
+
+/// `--override-scope` reaches the rename. How it is spelled and what a
+/// `--batch` request does with it are `override_scope_tests` in the CLI.
+#[test]
+fn rename_takes_the_editors_override_scope() {
+    let dir = write_fixture("rename-scope");
+    std::fs::write(dir.join("family.pl"), FAMILY).unwrap();
+    let out = Command::new(BIN)
+        .args(["--rename", "--override-scope", "dispatch", dir.to_str().unwrap(), "family.pl", "1", "4", "go"])
+        .current_dir(&dir)
+        .env("XDG_CACHE_HOME", dir.join(".test-cache"))
+        .output()
+        .expect("run perl-lsp --rename");
+    assert!(out.status.success(), "{out:?}");
+    let edits: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let mut rows: Vec<u64> =
+        edits.as_object().unwrap().values().flat_map(|f| f.as_array().unwrap()).map(|e| e["line"].as_u64().unwrap()).collect();
+    rows.sort();
+    assert_eq!(rows, [1, 6], "Base's definition and its call, never Kid's");
 }

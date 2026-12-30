@@ -14,10 +14,10 @@ The short verdict:
   floor for any FA that skipped enrichment.
 
 - **Plugin EMISSION gated on the class's ancestry** — both axes now landed.
-  `param_types` `in_role` rides a `WhereIsa` witness opened per query;
+  `param_types` `in_role` rides a `Where` witness opened per query;
   the **`ClassIsa` trigger** axis (H7-5) rides the `GatedEmission` deferral:
   the build records the syntactically-matched-but-ungated emission and
-  enrichment re-fires it once `class_isa_prefix` resolves the ancestry
+  enrichment re-fires it once `class_descends_from` resolves the ancestry
   cross-file (plus the index's view seam, `ModuleIndex::gated_view`, so
   cross-file readers see it through every `*_present` view). See "The `ClassIsa` trigger axis"
   below and `docs/forks-resolved.md` (Cross-file gated-emission visibility).
@@ -43,7 +43,7 @@ cross-file/isa-based already, or (iii) BROKEN.
 | `dispatch_verbs()` | RECEIVER-isa at QUERY time (`FileAnalysis::applicable_dispatches`). Each candidate rides the cache as `ReceiverGated<DispatchCandidate>`; `resolve_for` walks the single `class_isa` seam (local `package_parents` ∪ `module_index.parents_cached`). | **(ii) correct, all files.** The emit-hook path (`EmitAction::DispatchCall`) covers files that `use Minion`; the manifest path covers cross-file/subclass receivers and now resolves lazily at the query, so non-open workspace/dependency files surface identically. See `docs/adr/receiver-gated-dispatch.md`. |
 | `type_constraint_names()` / `type_constraint_inner()` | Syntactic gate on constraint-constructor call names where the `has`/`isa` appears. | **(i) correctly local.** The constraint vocabulary applies where the constructor expression is written. Not an inheritance question. |
 | `param_types()` | `in_role` gate on the enclosing package, checked CROSS-FILE at QUERY time. The builder asserts the param's type as a `WitnessPayload::WhereIsa` witness; the registry opens it per query through `BagContext::isa`. | **(ii) correct, all files.** A controller whose `in_role` ancestor is reachable only through a cross-file intermediate types its param (the catalyst `$c` case), and calls on the param read it like any typed variable. Resolution shares the single `class_isa` seam (`docs/adr/receiver-gated-dispatch.md`). |
-| `app_surface_consumers()` | Trigger-INDEPENDENT bake (`builder.rs:254`) onto `FileAnalysis.plugin.app_surface_consumers`; consumed by `parents_of` as the synthetic `APP_SURFACE_CLASS` edge. | **(ii) correct.** `parents_of` is the single seam; the `PackageSymbol` walk + ancestor walks all route through it, so the surface resolves cross-file from every consumer. |
+| `rails()` | Trigger-INDEPENDENT bake (`builder.rs:254`) onto `FileAnalysis.plugin.rails`; consumed by `parents_of` as the class's rails. | **(ii) correct.** `parents_of` is the single seam; the `PackageSymbol` walk + ancestor walks all route through it, so a rail resolves cross-file from every class that reaches it. |
 
 ### The `ClassIsa` trigger axis (not a manifest member, same root cause)
 
@@ -67,10 +67,10 @@ TIME inside `build()`, index-free (rule #1) — so a pattern whose `ClassIsa`
 trigger doesn't fire against LOCAL `transitive_parents` no longer drops its
 `on_match` output. The build runs `on_match` anyway, translates the
 symbol/ref emissions to file-analysis-native `GatedSymbol`/`GatedRef`, and
-records a `GatedEmission` tagged with the unfired `ClassIsa` prefixes
+records a `GatedEmission` tagged with the unfired class tests
 (`file_analysis::GatedEmission`; recorded in `builder/pattern_dispatch.rs`).
 Two index-aware consumers re-fire it, both idempotent (truncate-to-baseline
-/ dedup) and deterministic (gate = `class_isa_prefix`, the single MRO seam):
+/ dedup) and deterministic (gate = `class_descends_from`, the single MRO seam):
 
 - `enrich_imported_types_with_keys` (`apply_gated_emissions`) — OPEN docs +
   the `--dump-package` / diagnostics enriched overlay.
@@ -105,7 +105,7 @@ the MCB→bag bridge `emit_method_call_binding_edges`) is called ONLY for:
 and **workspace-index files** (`index_workspace_with_index:655`) are built
 via `crate::builder::build(...)` which ends at `finalize_post_walk()` —
 they NEVER get `enrich_imported_types_with_keys`. The resolver refresh
-callback re-enriches only open docs (`refresh_open_diagnostics` →
+callback re-enriches only open docs (`DiagCtx::refresh_open` →
 `OpenDocs::enrich_open`).
 
 What this means per enrichment pass:
@@ -142,7 +142,7 @@ payload unreadable without the isa filter (`docs/adr/receiver-gated-dispatch.md`
 
 ## What is correct-by-design vs broken vs latent hazard
 
-- **Correct by design:** `overrides`, `app_surface_consumers`,
+- **Correct by design:** `overrides`, `rails`,
   `type_constraint_names`, and all return-type/method resolution through
   inheritance + cross-file bridges (the `parents_of` seam + `PackageSymbol`
   walk). The structural `query_rec` fallback is the deliberate floor for

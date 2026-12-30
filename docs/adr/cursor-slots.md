@@ -34,7 +34,7 @@ enum Slot {
     /// use Foo qw(|  /  #include "|  — wants: the named surface / headers
     Import { module: Option<String> },
     /// use |  /  Foo::| drill — wants: complete_modules() / sub-packages
-    ModulePath { prefix: String },
+    ModulePath { prefix: String, typed: String },
     /// FOO x; — a type is expected here
     TypePosition { prefix: String },
     /// f(a, |) and `x == |` — wants: sig-help AND (future) type-constrained
@@ -49,6 +49,15 @@ enum Slot {
   detectors live BEHIND both (Perl's = today's `cursor_context` logic,
   pack's = today's `cursor_sentinel` logic — re-expressed outputs, NOT
   rewritten internals). Consumers switch on `Slot`, never on language.
+- **A call with no closer goes on after its last token.** The space in
+  `shop_total 1, |` belongs to no node, so the Perl detector starts from the
+  last token written before the cursor, comments skipped, and a call written
+  without parentheses holds the cursor on that line, or on any after a comma
+  (`cursor_context::Cursor`). Which parameter the argument fills is
+  `parameter_filled`, for signature help, a handler's arguments and
+  `expected_type` alike. A block or handle written ahead of the arguments
+  with no comma (`first { … } @a`, `print {$fh} @a`) is the first argument.
+  Inside such a block the cursor writes statements, not arguments.
 - **A pack identity is a `ModulePath` on the `UseModule` arm** when the
   cursor sits in a capture that spells one (`Capture::identity_spelling`):
   an import (`use Vendor\Pa|`, `import os.pa|`), or a class reference
@@ -67,11 +76,13 @@ enum Slot {
   The slot picks the question; the seams answer it. No slot ever
   enumerates names itself.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
-  `ArgPosition` (param type at index) and comparison-shaped slots
-  (`op_type == |` → the field's DOMAIN) return the expected
-  `InferredType`; everything else `None`. Consumed by completion ranking
-  at both the backend and symbols call sites, which reorder candidates by
-  matching type.
+  `ArgPosition` (what the parameter at the index takes, whichever file
+  declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots
+  (`op_type == |` → the field's DOMAIN) return the expected type;
+  everything else `None`. Completion lifts each candidate whose value
+  `suits` it: every defined arm fits, a subclass under its class included.
+  That is a ranking, not a proof, so an undef arm or an open value's `…`
+  is passed over where a warning would stop.
 
 ## Loose-coupling / undo story (per the standing forks convention)
 

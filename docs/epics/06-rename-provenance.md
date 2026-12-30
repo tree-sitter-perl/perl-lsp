@@ -1,7 +1,8 @@
 # Epic 6 — Rename provenance: the residual
 
 > **Status:** Phases A and B open; Phase C's mechanism is landed and
-> only its negative pin is owed (audited 2026-11-19). The headline
+> only its negative pin is owed (audited 2026-12-27: no test renames
+> `Animal::speak` beside an `Unrelated::speak`). The headline
 > phase (`folded_from`) landed before this epic was cut.
 > **Design owner-doc:** `docs/prompt-ref-provenance.md` §"What's still
 > missing" (three items; the doc has already been trimmed to them).
@@ -62,13 +63,11 @@ computed new path.
 - Only when the file exists and the new path does not.
 - Never move a file whose path did NOT agree with the old name —
   out-of-convention layouts stay untouched.
-- **Only when the package has exactly one provider.** Epic 1 makes this
-  question answerable: a reopened package declared in several files has
+- **Only when the package has exactly one provider.** A reopened package declared in several files has
   no single "defining file" to rename, and moving one of them is a
   confident wrong action on a user's disk. Ask
   `visible_def_candidates`; if it returns more than one, refuse the
-  file operation and rename the symbol only. This is the interlock that
-  makes Epic 1 a soft prerequisite.
+  file operation and rename the symbol only.
 
 **Acceptance:** an e2e test if the nvim harness supports
 `documentChanges`; if it does not, assert the `WorkspaceEdit` JSON shape
@@ -157,7 +156,7 @@ Obligations:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold, including a rename row authored
+`cargo nextest run` (both feature sets) · gold, including a rename row authored
 with `--emit rename` · `./e2e/run.sh` · substrate audit at parity.
 
 **Rename is the highest-blast-radius verb: every phase lands with its

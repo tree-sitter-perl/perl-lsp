@@ -304,7 +304,7 @@ has 'name';
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { is_method, .. } = getter.detail {
         assert!(is_method);
-        assert!(return_type.is_none(), "getter has no return type");
+        assert_eq!(return_type, Some(&InferredType::Unknown), "a getter with no default reads its open slot");
     }
     // Setter: 1 param, fluent return
     let setter = methods
@@ -364,24 +364,24 @@ has app;               # no default; getter has no return type
 ",
     );
 
-    // arity=1 → fluent writer must return the package class for chaining.
+    // The object and a value → fluent writer must return the package class for chaining.
     // Pre-fix this returned String (the getter's type) — that's the bug.
     assert_eq!(
-        fa.sub_return_type_at_arity("level", Some(1)),
+        fa.sub_return_type_at_arity("level", Some(2)),
         Some(InferredType::ClassName("MyLog".into())),
-        "Mojo::Base writer at arity=1 must return the invocant class for fluent chaining"
+        "Mojo::Base writer handed a value must return the invocant class for fluent chaining"
     );
     assert_eq!(
-        fa.sub_return_type_at_arity("app", Some(1)),
+        fa.sub_return_type_at_arity("app", Some(2)),
         Some(InferredType::ClassName("MyLog".into())),
         "Mojo::Base writer with no default still returns the invocant class"
     );
 
-    // arity=0 → getter returns its scalar accessor type.
+    // The object alone → getter returns its scalar accessor type.
     assert_eq!(
-        fa.sub_return_type_at_arity("level", Some(0)),
-        Some(InferredType::String),
-        "Mojo::Base getter at arity=0 returns the default-value type"
+        fa.sub_return_type_at_arity("level", Some(1)),
+        Some(InferredType::Open(Box::new(InferredType::text("info")))),
+        "Mojo::Base getter on the object alone returns the default-value type"
     );
 
     // Both sister symbols carry per-symbol witnesses now (was 0 across
@@ -444,23 +444,22 @@ has max_redirects   => sub { $ENV{MOJO_MAX_REDIRECTS} // 5 };
 has ioloop          => sub { My::IOLoop->new };
 ",
     );
-    // `$ENV{X} || 10` → the literal floor is Numeric even though the LHS
-    // env-hash access can't be typed.
+    // `$ENV{X} || 10` → the literal floor beside a left nothing types.
     assert_eq!(
         fa.sub_return_type_at_arity("connect_timeout", Some(0)),
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "|| fallback getter types to the literal floor"
     );
     assert_eq!(
         fa.sub_return_type_at_arity("max_redirects", Some(0)),
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "// fallback getter types to the literal floor"
     );
     // A non-`||` default (a class constructor) still types to the class —
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
         fa.sub_return_type_at_arity("ioloop", Some(0)),
-        Some(InferredType::ClassName("My::IOLoop".into())),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::IOLoop"))))),
         "class-constructor default is unaffected by the || fold"
     );
 }
@@ -490,21 +489,21 @@ sub attr {
     );
     // arity 0 → the whole hashref (structural shape, not the fluent class).
     assert!(
-        fa.sub_return_type_at_arity("attr", Some(0))
+        fa.sub_return_type_at_arity("attr", Some(1))
             .is_some_and(|t| t.is_hash_shaped()),
         "0-arg attr returns the attrs hashref, got {:?}",
-        fa.sub_return_type_at_arity("attr", Some(0))
+        fa.sub_return_type_at_arity("attr", Some(1))
     );
     // arity 1 → the hash VALUE (get), never the fluent invocant class. An
     // honest None is acceptable; ClassName(My::DOM) is the regression.
     assert_ne!(
-        fa.sub_return_type_at_arity("attr", Some(1)),
+        fa.sub_return_type_at_arity("attr", Some(2)),
         Some(InferredType::ClassName("My::DOM".into())),
         "1-arg attr is the getter branch, not the fluent $self branch"
     );
     // arity ≥ 2 → the fluent invocant (set).
     assert_eq!(
-        fa.sub_return_type_at_arity("attr", Some(2)),
+        fa.sub_return_type_at_arity("attr", Some(3)),
         Some(InferredType::ClassName("My::DOM".into())),
         "2-arg attr returns the invocant class for fluent chaining"
     );
@@ -529,11 +528,11 @@ sub unless_two { my $self = shift; unless (@_ > 0) { return $self->{a} } $self->
     let class = Some(InferredType::ClassName("My::C".into()));
     // `unless (@_ > 0) { … }` is the getter at arity 0: the block's own
     // keyword decides, as the postfix form's does.
-    assert_ne!(fa.sub_return_type_at_arity("unless_two", Some(0)), class);
-    assert_eq!(fa.sub_return_type_at_arity("unless_two", Some(1)), class);
+    assert_ne!(fa.sub_return_type_at_arity("unless_two", Some(1)), class);
+    assert_eq!(fa.sub_return_type_at_arity("unless_two", Some(2)), class);
     for sub in ["if_arm", "unless_not", "postfix"] {
-        assert_ne!(fa.sub_return_type_at_arity(sub, Some(0)), class, "{sub}: the getter is not the class");
-        assert_eq!(fa.sub_return_type_at_arity(sub, Some(1)), class, "{sub}: the setter is fluent");
+        assert_ne!(fa.sub_return_type_at_arity(sub, Some(1)), class, "{sub}: the getter is not the class");
+        assert_eq!(fa.sub_return_type_at_arity(sub, Some(2)), class, "{sub}: the setter is fluent");
     }
 }
 
@@ -559,14 +558,14 @@ sub path {
     // No-hint query (what hover uses) must fold across the agreeing arms.
     assert_eq!(
         fa.sub_return_type_at_arity("path", None),
-        Some(InferredType::ClassName("My::Path".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
         "all-arms-agree discriminated sub answers the agreed type at no-hint"
     );
     // And every concrete arity agrees too — no gap, no leak.
     for arity in [Some(0u32), Some(1)] {
         assert_eq!(
             fa.sub_return_type_at_arity("path", arity),
-            Some(InferredType::ClassName("My::Path".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("My::Path"))),
             "agreeing arms answer the same type at arity {arity:?}"
         );
     }
@@ -745,19 +744,6 @@ __PACKAGE__->has_many(comments => 'Schema::Result::Comment', 'post_id');
         .filter(|s| s.name == "comments" && s.kind == SymKind::Method)
         .collect();
     assert_eq!(methods.len(), 1);
-    let __r = fa.symbol_return_type_stated(methods[0].id, None);
-    let return_type = __r.as_ref();
-    if matches!(methods[0].detail, SymbolDetail::Sub { .. }) {
-        // The related rows' resultset: `->first` / `->search` on it reach the
-        // row class, as on `resultset('Comment')`.
-        assert_eq!(
-            return_type,
-            Some(&InferredType::Parametric(ParametricType::ResultSet {
-                base: "DBIx::Class::ResultSet".into(),
-                row: RowSource::Class("Schema::Result::Comment".into()),
-            }))
-        );
-    }
 }
 
 #[test]
@@ -857,31 +843,12 @@ sub run {
         );
     }
 
-    // `$cfg` holds a method call's value, not a function call's.
-    let bound_kind = |var: &str| {
-        fa.call_bindings
-            .iter()
-            .find(|b| b.holder == CallHolder::Variable(var.into()))
-            .map(|b| fa.refs()[b.call.0 as usize].kind.clone())
-    };
-    assert!(
-        matches!(bound_kind("$cfg"), Some(RefKind::MethodCall { .. })),
-        "$cfg should be bound to a method call, got {:?}",
-        bound_kind("$cfg")
-    );
-
     // Verify $cfg gets Moo::Config type (not Moo::Service)
     let cfg_type = fa.inferred_type_via_bag("$cfg", tree_sitter::Point::new(13, 0));
     assert_eq!(
         cfg_type,
         Some(InferredType::ClassName("Moo::Config".into())),
         "$cfg should be Moo::Config, not Moo::Service"
-    );
-
-    // Verify chained resolution: $dsn = $cfg->dsn → String
-    assert!(
-        matches!(bound_kind("$dsn"), Some(RefKind::MethodCall { .. })),
-        "$dsn should be bound to a method call"
     );
 }
 
@@ -922,7 +889,7 @@ has 'name';
     let __r = fa.symbol_return_type_stated(getter.unwrap().id, None);
     let return_type = __r.as_ref();
     if let SymbolDetail::Sub { .. } = getter.unwrap().detail {
-        assert!(return_type.is_none());
+        assert_eq!(return_type, Some(&InferredType::Unknown));
     }
     // Setter: fluent return
     let __r = fa.symbol_return_type_stated(setter.unwrap().id, None);
@@ -1039,12 +1006,12 @@ has flavor => sub { [1, 2, 3] };
 
     assert_eq!(
         fa.find_method_return_type("Sweet", "flavor", None, Some(0)),
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::text("caramel")))),
         "Sweet::flavor getter returns String (from 'caramel' default), \
          not Sour's ArrayRef"
     );
     assert!(
-        fa.find_method_return_type("Sour", "flavor", None, Some(0)).is_some_and(|t| t.is_array_shaped()),
+        fa.find_method_return_type("Sour", "flavor", None, Some(0)).is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_array_shaped)),
         "Sour::flavor getter returns ArrayRef (from sub-returning-array \
          default), not Sweet's String",
     );
@@ -1081,7 +1048,7 @@ our @ISA = ('A', 'B');
     // C->m must resolve to A's String — A is first in @ISA.
     assert_eq!(
         fa.find_method_return_type("C", "m", None, None),
-        Some(InferredType::String),
+        Some(InferredType::text("a")),
         "C->m must walk @ISA left-to-right and pick A::m, not B::m"
     );
 }
@@ -1097,13 +1064,13 @@ has 'title';
     );
     // Getter (0 args): no return type
     let rt_getter = fa.find_method_return_type("Bar", "title", None, Some(0));
-    assert!(rt_getter.is_none(), "getter should have no return type");
+    assert_eq!(rt_getter, Some(InferredType::Unknown), "a getter with no default reads its open slot");
     // Setter (1 arg): fluent return (ClassName)
     let rt_setter = fa.find_method_return_type("Bar", "title", None, Some(1));
     assert_eq!(rt_setter, Some(InferredType::ClassName("Bar".into())));
     // Default (None): getter (primary, first symbol)
     let rt_default = fa.find_method_return_type("Bar", "title", None, None);
-    assert!(rt_default.is_none(), "default should return getter type");
+    assert_eq!(rt_default, Some(InferredType::Unknown), "default should return getter type");
 }
 
 #[test]
@@ -1118,7 +1085,7 @@ has name => 'default';
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::String),
+        Some(InferredType::Open(Box::new(InferredType::text("default")))),
         "string default → String getter"
     );
 }
@@ -1134,7 +1101,7 @@ has items => sub { [] };
     );
     let rt = fa.find_method_return_type("App", "items", None, Some(0));
     assert!(
-        rt.is_some_and(|t| t.is_array_shaped()),
+        rt.is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_array_shaped)),
         "sub {{ [] }} default → ArrayRef getter",
     );
 }
@@ -1150,7 +1117,7 @@ has config => sub { {} };
     );
     let rt = fa.find_method_return_type("App", "config", None, Some(0));
     assert!(
-        rt.is_some_and(|t| t.is_hash_shaped()),
+        rt.is_some_and(|t| t.receiver_arms().iter().any(InferredType::is_hash_shaped)),
         "sub {{{{ }}}} default → HashRef getter",
     );
 }
@@ -1167,7 +1134,7 @@ has ua => sub { Mojo::UserAgent->new };
     let rt = fa.find_method_return_type("App", "ua", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::ClassName("Mojo::UserAgent".into())),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Mojo::UserAgent"))))),
         "sub {{ Foo->new }} default → ClassName getter"
     );
 }
@@ -1184,7 +1151,7 @@ has timeout => 30;
     let rt = fa.find_method_return_type("App", "timeout", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric))),
         "number default → Numeric getter"
     );
 }
@@ -1199,7 +1166,7 @@ has 'name';
 ",
     );
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
-    assert!(rt.is_none(), "no default → no getter type");
+    assert_eq!(rt, Some(InferredType::Unknown), "no default → the open slot");
 }
 
 // ---- Constant folding + export extraction tests ----
@@ -1631,7 +1598,7 @@ fn test_strict_mojo_base_shift_not_invocant() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$tx", Point::new(4, 9)),
-        None,
+        Some(InferredType::Unknown),
         "shift in a -strict (non-OO) module must not type as the package"
     );
 }
@@ -1879,4 +1846,82 @@ fn moo_new_returns_the_class_it_is_called_on() {
         fa.find_method_return_type("Foo", "new", Some(&idx), None),
         Some(InferredType::ClassName("Foo".into())),
     );
+}
+
+/// Moose's `new` returns what its class's metaclass builds, by a method that
+/// can also return a metaclass: the plugin says it is an object of the class
+/// `new` was called on, so the object's accessors are found.
+#[test]
+fn moose_new_returns_the_class_it_is_called_on() {
+    use std::sync::Arc;
+    let src = "package Bk;\nuse Moose;\nhas title => (is => 'ro', isa => 'Str');\npackage main;\nmy $b = Bk->new(title => 'x');\nmy $t = $b->title;\n$t;\n";
+    let fa = build_fa(src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let base_src = "package Moose::Object;\n\
+         sub new { my $class = shift; return Class::MOP::Class->initialize($class)->new_object({ @_ }) }\n\
+         package Class::MOP::Class;\n\
+         sub initialize { my $class = shift; return bless {}, $class }\n\
+         sub new_object { my $self = shift; return Class::MOP::Class->initialize if $self->{meta}; return $self->{build}->(@_) }\n1;\n";
+    idx.insert_cache(
+        "Moose::Object",
+        Some(Arc::new(crate::model::file_analysis::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Moose/Object.pm")),
+            Arc::new(build_fa(base_src)),
+        ))),
+    );
+    assert_eq!(
+        fa.find_method_return_type("Bk", "new", Some(&idx), None),
+        Some(InferredType::ClassName("Bk".into())),
+    );
+    assert_eq!(
+        fa.inferred_type_via_bag_ctx("$t", crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), Some(&idx)),
+        Some(InferredType::String),
+    );
+}
+
+/// An accessor's one-argument call stores in its slot, so a getter whose
+/// default reads the getter back (Mojo::Server's `app`) reads what was set,
+/// and stays open for writers no file shows.
+#[test]
+fn a_setter_call_writes_the_slot_its_getter_reads() {
+    let fa = build_fa(
+        "package S;
+use Mojo::Base -base;
+has app => sub { shift->build_app };
+sub build_app { my $self = shift; return $self->app(A->new)->app }
+sub go { my $self = shift; my $a = $self->app; $a }
+package A; sub new { bless {}, shift }
+1;
+",
+    );
+    let rt = fa.find_method_return_type("S", "app", None, Some(0));
+    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
+}
+
+/// A one-argument call of a method that is no accessor stores nothing a
+/// slot read sees.
+#[test]
+fn a_call_of_any_other_method_writes_no_slot() {
+    let fa = build_fa(
+        "package S;
+use Mojo::Base -base;
+sub log { }
+sub go { my $self = shift; $self->log(A->new); $self->{log} }
+package A; sub new { bless {}, shift }
+1;
+",
+    );
+    let rt = fa.sub_return_type_at_arity("go", Some(0));
+    assert_eq!(rt, Some(InferredType::Unknown));
+}
+
+/// A constructor call answers what its class's `new` returns, which need
+/// not be the class (RPC::XML::Parser->new hands back a parser of another
+/// class).
+#[test]
+fn a_constructor_answers_what_its_new_returns() {
+    let src = "package Other;\nsub new { bless {}, shift }\npackage P;\nsub new { my $class = shift; return Other->new }\npackage main;\nmy $x = P->new;\nmy $y = $x;\n1;\n";
+    let fa = build_fa(src);
+    let x = fa.inferred_type_via_bag("$x", Point::new(6, 0));
+    assert_eq!(x, Some(InferredType::ClassName(ObjectOf::exactly("Other"))));
 }

@@ -2,210 +2,54 @@
 //! agreement folding across arms, and return-delegation chain helpers.
 
 use super::*;
+use crate::model::file_analysis::Lengths;
 
-/// Inspect the `return_expression`'s parent. If it's a
-/// `postfix_conditional_expression` with `@_` as the condition, we
-/// look at the connector keyword (`if` vs `unless`) to decide. If
-/// it's a bare expression_statement, this is a default branch.
-///
-/// The condition classifies through `classify_arity_condition`, the same
-/// as an `if (COND) { return X }` arm: `return X unless @_;` → Zero,
-/// `return X if @_;` → AtLeast(1), a bare `return X;` → Default.
-pub(super) fn classify_arity_branch<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    return_node: tree_sitter::Node<'t>,
-    source: &[u8],
-) -> Option<ArityBranch> {
-    let Some(parent) = syn.parent(return_node) else { return None };
-    match parent.kind_of() {
-        Kind::ExpressionStatement => classify_bare_return_or_if_arm(syn, parent, source),
-        Kind::PostfixConditionalExpression => {
-            let cond = parent.field(Field::Condition)?;
-            let keyword = connector_keyword_between(return_node, cond, source)?;
-            classify_arity_condition(cond, source, &keyword)
-        }
-        _ => None,
-    }
-}
-
-/// `expression_statement` parent → either a bare `return X` at sub
-/// body level (Default), OR inside an `if (@_ == N) { return X }` arm
-/// where the conditional_statement's condition is an arity test (Exact).
-pub(super) fn classify_bare_return_or_if_arm<'t>(
-    syn: &crate::cst::SyntaxForest<'t>,
-    expr_stmt: tree_sitter::Node<'t>,
-    source: &[u8],
-) -> Option<ArityBranch> {
-    let Some(block) = syn.parent(expr_stmt) else { return None };
-    if !block.is(Kind::Block) {
-        return None;
-    }
-    let Some(outer) = syn.parent(block) else { return None };
-    match outer.kind_of() {
-        Kind::SubroutineDeclarationStatement
-        | Kind::MethodDeclarationStatement
-        | Kind::AnonymousSubroutineExpression => Some(ArityBranch::Default),
-        Kind::ConditionalStatement => {
-            // `if (condition) { return X }` — classify by condition.
-            // Arity-gated condition → Zero / Exact. Anything else
-            // (regular boolean predicate) is still a contributor to
-            // the default return shape: the arm runs whenever the
-            // condition holds, regardless of arity. Classify as
-            // Default so `emit_arity_return_witnesses` folds it into
-            // the union's `Any` arm.
-            // `unless (COND) { return X }` fires when COND fails, so the
-            // statement's own keyword decides, as for the postfix form.
-            let lead = super::control::branch_chain(source, outer).into_iter().next()?;
-            let keyword = if lead.enter { "if" } else { "unless" };
-            classify_arity_condition(lead.cond?, source, keyword).or(Some(ArityBranch::Default))
-        }
-        _ => None,
-    }
-}
-
-/// Classify an arity condition node. `keyword` is "if" or "unless".
-pub(super) fn classify_arity_condition(
-    cond: tree_sitter::Node,
-    source: &[u8],
-    keyword: &str,
-) -> Option<ArityBranch> {
-    // Shape 1: bare `@_`.
-    if cond.is(Kind::Array) {
-        if crate::cst::names_arg_array(cond, source) {
-            return match keyword {
-                "unless" => Some(ArityBranch::Zero),
-                _ => Some(ArityBranch::AtLeast(1)),
-            };
-        }
-        return None;
-    }
-    // Shape 2: `!@_` → unary_expression with operand @_.
-    if cond.is(Kind::UnaryExpression) {
-        let op_text = raw_leading_op(cond, source);
-        if op_text == "!" {
-            if let Some(operand) = cond.field(Field::Operand) {
-                if operand.is(Kind::Array) {
-                    if crate::cst::names_arg_array(operand, source) {
-                        return match keyword {
-                            "if" => Some(ArityBranch::Zero),
-                            _ => Some(ArityBranch::AtLeast(1)),
-                        };
-                    }
-                }
-            }
-        }
-        return None;
-    }
-    // Shape 3: `@_ == N` / `scalar(@_) == N` → equality_expression.
-    if cond.is(Kind::EqualityExpression) {
-        let op = raw_mid_op(cond, source);
-        if op != "==" && op != "!=" {
-            return None;
-        }
-        let left = cond.field(Field::Left)?;
-        let right = cond.field(Field::Right)?;
-        let n = extract_numeric(right, source)?;
-        let counts_args = node_is_arity_magnitude(left, source);
-        if !counts_args {
-            return None;
-        }
-        return match (keyword, op.as_str()) {
-            ("if", "==") => Some(ArityBranch::Exact(n)),
-            ("unless", "!=") => Some(ArityBranch::Exact(n)),
-            _ => None, // != / >= / etc. — not a single Exact fact.
-        };
-    }
-    // Shape 4: `@_ > N` / `@_ < N` / `@_ >= N` / `@_ <= N` → relational.
-    if cond.is(Kind::RelationalExpression) {
-        return classify_relational_arity(cond, source, keyword);
-    }
-    // Shape 5: compound `A || B` / `A && B` — one side is an arity test, the
-    // other an unrelated predicate. Keep ONLY the sound constraint:
-    //   - `unless (A || B)` fires ⟺ `!A && !B` ⇒ `!A` (arity side classified
-    //     under `unless`) is necessary — `!B` only narrows further.
-    //   - `if (A && B)` fires ⟺ `A && B` ⇒ the arity conjunct under `if` is
-    //     necessary.
-    // The other two (`if (A||B)`, `unless (A&&B)`) can fire via the non-arity
-    // term at any arity, so no sound arity constraint — punt.
-    if cond.is(Kind::BinaryExpression) {
-        let op = raw_mid_op(cond, source);
-        let sound = matches!(
-            (keyword, op.as_str()),
-            ("unless", "||") | ("unless", "or") | ("if", "&&") | ("if", "and")
-        );
-        if !sound {
-            return None;
-        }
-        let left = cond.field(Field::Left)?;
-        let right = cond.field(Field::Right)?;
-        // Either operand may carry the arity test; the other is the
-        // unrelated predicate. First sound classification wins.
-        return classify_arity_condition(left, source, keyword)
-            .or_else(|| classify_arity_condition(right, source, keyword));
-    }
-    None
-}
-
-/// Classify `@_ CMP N` (relational). Arity magnitude must be the LEFT
-/// operand, a literal the right. `if @_ > 1` fires at arity ≥ 2
-/// (`AtLeast(2)`); `unless @_ > 1` fires at arity ≤ 1 (`AtMost(1)`), the
-/// Mojo `attr`-style getter guard.
-pub(super) fn classify_relational_arity(
-    cond: tree_sitter::Node,
-    source: &[u8],
-    keyword: &str,
-) -> Option<ArityBranch> {
+/// A comparison of an array's length with a number, on either side of it:
+/// the array, and the lengths `holds` leaves it.
+pub(super) fn compared_length<'t>(cond: Node<'t>, holds: bool, source: &[u8]) -> Option<(Node<'t>, Lengths)> {
+    let (left, right) = (cond.field(Field::Left)?, cond.field(Field::Right)?);
     let op = raw_mid_op(cond, source);
-    let left = cond.field(Field::Left)?;
-    let right = cond.field(Field::Right)?;
-    if !node_is_arity_magnitude(left, source) {
-        return None;
-    }
-    let n = extract_numeric(right, source)?;
-    // `keyword`-fires semantics: `if COND` fires when COND holds; `unless
-    // COND` fires when it doesn't. Map each to the arity band it guarantees.
-    match (keyword, op.as_str()) {
-        // @_ > N: if → ≥ N+1; unless → ≤ N
-        ("if", ">") => n.checked_add(1).map(ArityBranch::AtLeast),
-        ("unless", ">") => Some(ArityBranch::AtMost(n)),
-        // @_ >= N: if → ≥ N; unless → ≤ N-1
-        ("if", ">=") => Some(ArityBranch::AtLeast(n)),
-        ("unless", ">=") => n.checked_sub(1).map(ArityBranch::AtMost),
-        // @_ < N: if → ≤ N-1; unless → ≥ N
-        ("if", "<") => n.checked_sub(1).map(ArityBranch::AtMost),
-        ("unless", "<") => Some(ArityBranch::AtLeast(n)),
-        // @_ <= N: if → ≤ N; unless → ≥ N+1
-        ("if", "<=") => Some(ArityBranch::AtMost(n)),
-        ("unless", "<=") => n.checked_add(1).map(ArityBranch::AtLeast),
-        _ => None,
-    }
+    let (array, op, n) = match (counted_array(left, source), extract_numeric(right, source)) {
+        (Some(a), Some(n)) => (a, op.as_str(), n),
+        _ => {
+            let mirrored = match op.as_str() {
+                "<" => ">",
+                ">" => "<",
+                "<=" => ">=",
+                ">=" => "<=",
+                op => op,
+            };
+            (counted_array(right, source)?, mirrored, extract_numeric(left, source)?)
+        }
+    };
+    let (from, upto) = (Lengths::AtLeast, Lengths::AtMost);
+    Some((array, match (op, holds) {
+        ("==", true) | ("!=", false) => Lengths::Exactly(n),
+        ("==", false) | ("!=", true) => Lengths::Except(n),
+        (">", true) | ("<=", false) => from(n.checked_add(1)?),
+        (">=", true) | ("<", false) => from(n),
+        ("<", true) | (">=", false) => upto(n.checked_sub(1)?),
+        ("<=", true) | (">", false) => upto(n),
+        _ => return None,
+    }))
 }
 
-/// True if `node` evaluates to the length of `@_` — either `@_`
-/// itself (scalar context in an equality) or `scalar(@_)`.
-pub(super) fn node_is_arity_magnitude(node: tree_sitter::Node, source: &[u8]) -> bool {
-    if node.is(Kind::Array) {
-        return crate::cst::names_arg_array(node, source);
+/// The array whose length `node` is where a number or a truth is read:
+/// `@x`, `scalar(@x)`.
+pub(super) fn counted_array<'t>(node: Node<'t>, source: &[u8]) -> Option<Node<'t>> {
+    let is_array = |n: Node<'t>| matches!(n.kind_of(), Kind::Array | Kind::ArrayDerefExpression);
+    if is_array(node) {
+        return Some(node);
     }
-    if node.is(Kind::Func1opCallExpression) {
-        let Some(kw) = node.child(0) else { return false };
-        let Ok(name) = kw.utf8_text(source) else { return false };
-        if name != "scalar" {
-            return false;
-        }
-        for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
-                if c.is(Kind::Array) {
-                    return crate::cst::names_arg_array(c, source);
-                }
-            }
-        }
+    crate::cst::callee_word(node, source).filter(|w| crate::model::builtins::gives_operand_as_one_value(w))?;
+    match crate::cst::call_args(node)[..] {
+        [a] if is_array(a) => Some(a),
+        _ => None,
     }
-    false
 }
 
 /// Extract a small unsigned numeric literal from a `number` node.
-pub(super) fn extract_numeric(node: tree_sitter::Node, source: &[u8]) -> Option<u32> {
+fn extract_numeric(node: tree_sitter::Node, source: &[u8]) -> Option<u32> {
     if !node.is(Kind::Number) {
         return None;
     }
@@ -268,16 +112,17 @@ pub(super) fn raw_mid_op(node: tree_sitter::Node, source: &[u8]) -> String {
         .to_string()
 }
 
-pub(super) fn point_lt(a: tree_sitter::Point, b: tree_sitter::Point) -> bool {
-    (a.row, a.column) < (b.row, b.column)
-}
-
 
 /// Strip a `Pkg::Sub::` prefix from a sub-name identifier, returning the bare
 /// trailing component. `"Foo::Bar::baz"` → `"baz"`; `"baz"` → `"baz"`. Pure
 /// string op — does not consult the symbol table or package state.
 pub(super) fn bare_name(s: &str) -> &str {
     crate::model::file_analysis::split_qualified(s, &crate::model::conventions::PERL_SPELLINGS).1
+}
+
+/// The package a name spells itself (`Foo::Bar::baz` → `Foo::Bar`).
+pub(super) fn qualifier_of(name: &str) -> Option<String> {
+    crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS).0.map(str::to_string)
 }
 
 /// Find the `varname` child of a variable node (`scalar`/`array`/`hash`/etc.).
@@ -379,7 +224,7 @@ pub(super) fn extract_data_section_params(sub_node: Node, source: &[u8]) -> Vec<
                     name: text.to_string(),
                     default: None,
                     pass: super::visit_decl::slurpy_pass(p),
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                 });
             }

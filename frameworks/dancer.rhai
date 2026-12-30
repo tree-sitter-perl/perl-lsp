@@ -38,6 +38,7 @@
 fn id() { "dancer" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
@@ -123,50 +124,50 @@ fn all_keywords() {
 }
 
 // Keywords for which we synthesize typed stubs. Each entry is
-// [name, return_type_map, doc]. The return_type_map is an InferredType
-// dynamic map — `#{ ClassName: "..." }` or `#{ HashRef: () }` etc.
+// [name, what it returns as Perl, doc].
 fn typed_keywords() {
     [
-        ["request",          #{ ClassName: "Dancer2::Core::Request" },
+        ["request",          "Dancer2::Core::Request->new",
                              "The current HTTP request object."],
-        ["response",         #{ ClassName: "Dancer2::Core::Response" },
+        ["response",         "Dancer2::Core::Response->new",
                              "The current HTTP response object."],
-        ["app",              #{ ClassName: "Dancer2::Core::App" },
+        ["app",              "Dancer2::Core::App->new",
                              "The current Dancer2 app instance."],
-        ["dancer_app",       #{ ClassName: "Dancer2::Core::App" },
+        ["dancer_app",       "Dancer2::Core::App->new",
                              "The current Dancer2 app instance (alias for app)."],
-        ["dsl",              #{ ClassName: "Dancer2::Core::DSL" },
+        ["dsl",              "Dancer2::Core::DSL->new",
                              "The DSL object — provides access to every DSL method."],
-        ["session",          #{ ClassName: "Dancer2::Core::Session" },
+        ["session",          "Dancer2::Core::Session->new",
                              "The session object for the current request."],
-        ["config",           #{ HashRef: () },
+        ["config",           "\\%Dancer2::settings",
                              "The application configuration as a plain hash snapshot."],
-        ["setting",          #{ HashRef: () },
+        ["setting",          "\\%Dancer2::settings",
                              "Alias for config — returns the application settings hash."],
-        ["params",           #{ HashRef: () },
+        ["params",           "\\%Dancer2::settings",
                              "Merged request parameters (route + query + body) as a hashref."],
-        ["body_parameters",  #{ ClassName: "Hash::MultiValue" },
+        ["body_parameters",  "Hash::MultiValue->new",
                              "POST body parameters as a Hash::MultiValue object."],
-        ["query_parameters", #{ ClassName: "Hash::MultiValue" },
+        ["query_parameters", "Hash::MultiValue->new",
                              "Query-string parameters as a Hash::MultiValue object."],
-        ["route_parameters", #{ ClassName: "Hash::MultiValue" },
+        ["route_parameters", "Hash::MultiValue->new",
                              "Named route captures as a Hash::MultiValue object."],
-        ["cookies",          #{ HashRef: () },
+        ["cookies",          "\\%Dancer2::settings",
                              "All cookies for the current request as a hashref of Cookie objects."],
-        ["upload",           #{ ClassName: "Dancer2::Core::Request::Upload" },
+        ["upload",           "Dancer2::Core::Request::Upload->new",
                              "The file-upload object for the named field."],
-        ["engine",           #{ ClassName: "Dancer2::Core::Factory::Engine" },
+        ["engine",           "Dancer2::Core::Factory::Engine->new",
                              "Returns the named engine (template, session, logger, serializer)."],
         // uri_for_route returns a full URL string, like uri_for but keyed by route name.
-        ["uri_for_route",    #{ String: () },
+        // `"$_[0]"` is some string; a quoted one (`'x'`) would be that very string.
+        ["uri_for_route",    `"$_[0]"`,
                              "Returns the URL for the named route."],
         // JSON encode/decode: encode → String, decode → unblessed HashRef (typical use).
-        ["encode_json",      #{ String: () },
+        ["encode_json",      `"$_[0]"`,
                              "Serializes a Perl data structure to a JSON string."],
-        ["decode_json",      #{ HashRef: () },
+        ["decode_json",      "\\%Dancer2::settings",
                              "Deserializes a JSON string to a Perl data structure (typically a hashref)."],
         // runner is the Dancer2::Core::Runner singleton — needed for startup / server hooks.
-        ["runner",           #{ ClassName: "Dancer2::Core::Runner" },
+        ["runner",           "Dancer2::Core::Runner->new",
                              "The Dancer2 runner singleton (server state and lifecycle)."],
     ]
 }

@@ -6,7 +6,7 @@
 //! pre-scanning.
 //!
 //! The cache stores the full `FileAnalysis` (not a lossy summary), so
-//! cross-file refs, type constraints, call bindings, and framework context
+//! cross-file refs, type constraints, and framework context
 //! all survive the module boundary.
 //!
 //! See also:
@@ -33,8 +33,6 @@ use crate::index::module_resolver;
 // index consumers keep one import site.
 pub use crate::model::file_analysis::{CachedModule, SubInfo};
 
-type InferredTypeOwned = crate::model::file_analysis::InferredType;
-
 /// Rehydration misses on evicted copies this process served degraded
 /// (`rehydrate_or_resident`'s invariant-break arm). Process-global: the
 /// residency story spans every tier, and the flake
@@ -58,7 +56,7 @@ pub fn rehydration_miss_count() -> usize {
 pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut index: std::collections::HashMap<std::borrow::Cow<'_, str>, usize> = std::collections::HashMap::new();
     let mut feed: Vec<(String, bool)> = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         // The C-linkage surface (`FileAnalysis::is_linkage_visible`) —
         // the same predicate completion gathering uses, so every name
         // registered here is also offerable and vice versa.
@@ -82,7 +80,7 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
     // Class rank is visibility-INDEPENDENT (the old occupant scan matched
     // any Class symbol): a non-linkage-visible Class sharing a visible
     // value's name still ranks the file as declaring that Class.
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Class) {
             if let Some(&i) = index.get(sym.name.as_str()) {
                 feed[i].1 = true;
@@ -137,10 +135,10 @@ fn best_candidate<'c>(
 // ---- Internal sync primitives (pub(crate) for resolver thread) ----
 
 /// What the resolver thread has been asked and not yet taken, plus the
-/// state "is it idle" reads. One lane: every asker queues here, and the
-/// memo (`IndexCore::asked`) — not a queue position — says what is settled.
+/// state "is it idle" reads. Every asker queues here, and the memo
+/// (`IndexCore::asked`) — not a queue position — says what is settled.
 pub(crate) struct ResolveQueue {
-    pub pending: Mutex<Vec<crate::build::dependency_map::Ask>>,
+    pub pending: Mutex<Asks>,
     pub condvar: Condvar,
     /// A new map was published: the thread re-asks its memo against it and
     /// sweeps what the new map no longer places. A flag, so the drain hands
@@ -155,15 +153,42 @@ pub(crate) struct ResolveQueue {
     /// The thread has read its map and run the store's gates; before that
     /// an empty queue is not idle.
     pub started: std::sync::atomic::AtomicBool,
+    /// The files prototypes make the thread read again, once nothing is asked.
+    pub rereads: rereads::Rereads,
     /// A resolver thread serves this queue. Without one nothing would ever
     /// drain it, so `wait_idle` has nothing to wait for.
     pub served: std::sync::atomic::AtomicBool,
 }
 
+/// The asks the thread has not taken. A reader is blocked on each `waited`
+/// one, and one queued behind the read-ahead would hold that reader for the
+/// whole backlog, so the two are taken apart (`Prepared::next` orders them).
+#[derive(Default)]
+pub(crate) struct Asks {
+    /// What a reader is blocked on, in the order the readers came.
+    waited: std::collections::VecDeque<crate::build::dependency_map::Ask>,
+    /// Everything else: read before a reader needs it.
+    ahead: Vec<crate::build::dependency_map::Ask>,
+}
+
+impl Asks {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waited.is_empty() && self.ahead.is_empty()
+    }
+
+    /// The read-ahead, to be landed as one batch. What is waited for stays:
+    /// whichever batch is under way takes it as it comes.
+    pub(crate) fn take_batch(&mut self) -> Vec<crate::build::dependency_map::Ask> {
+        std::mem::take(&mut self.ahead)
+    }
+}
+
 impl ResolveQueue {
-    pub(crate) fn new() -> Self {
+    /// `has_prototypes`: whether the served language's calls read by them.
+    pub(crate) fn new(has_prototypes: bool) -> Self {
         ResolveQueue {
-            pending: Mutex::new(Vec::new()),
+            rereads: rereads::Rereads::new(has_prototypes),
+            pending: Default::default(),
             condvar: Condvar::new(),
             map_moved: Default::default(),
             map_inputs_moved: Default::default(),
@@ -179,17 +204,55 @@ impl ResolveQueue {
     pub(crate) fn ask(&self, asks: impl IntoIterator<Item = crate::build::dependency_map::Ask>) {
         let mut pending = self.pending.lock().unwrap();
         for a in asks {
-            if !pending.contains(&a) {
-                pending.push(a);
+            if !pending.ahead.contains(&a) && !pending.waited.contains(&a) {
+                pending.ahead.push(a);
             }
         }
         self.condvar.notify_one();
+    }
+
+    /// Queue what the calling reader is about to block on.
+    pub(crate) fn ask_and_wait(&self, ask: crate::build::dependency_map::Ask) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.ahead.retain(|a| a != &ask);
+        if !pending.waited.contains(&ask) {
+            pending.waited.push_back(ask);
+        }
+        self.condvar.notify_one();
+    }
+
+    /// What readers have come to be blocked on since the last call.
+    pub(crate) fn waited(&self) -> std::collections::VecDeque<crate::build::dependency_map::Ask> {
+        std::mem::take(&mut self.pending.lock().unwrap().waited)
+    }
+
+    /// The copy of a held file at `path` was replaced, or removed (`gone`).
+    pub(crate) fn file_moved(&self, path: &crate::util::canonical_path::CanonicalPath, gone: bool) {
+        if self.rereads.note(path, gone) {
+            self.wake();
+        }
+    }
+
+    /// Hold off reading files again until the walk that takes this is over.
+    pub(crate) fn walking(self: &Arc<Self>) -> Walking {
+        self.rereads.walk_started();
+        Walking(Arc::clone(self))
     }
 
     /// Wake the drain for a flag set outside `pending`.
     pub(crate) fn wake(&self) {
         let _pending = self.pending.lock().unwrap();
         self.condvar.notify_one();
+    }
+}
+
+/// A bulk walk under way (`ResolveQueue::walking`).
+pub(crate) struct Walking(Arc<ResolveQueue>);
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        self.0.rereads.walk_ended();
+        self.0.wake();
     }
 }
 
@@ -209,13 +272,23 @@ mod parts;
 pub use parts::*;
 
 mod index_core;
-pub(crate) use index_core::{FrontDoor, IndexCore, Outcome, Surfaces};
+pub(crate) use index_core::{FrontDoor, IndexCore, Outcome, Surfaces, ON_RESOLVER};
 #[cfg(test)]
 pub(crate) use index_core::{load_kept_map, read_and_keep};
 #[cfg(test)]
 pub(crate) use index_core::strip_import_copy_one;
 
 mod file_records;
+mod known_roots;
+mod package_fill;
+pub(crate) mod rereads;
+mod shared_imports;
+pub(crate) mod joined_packages;
+mod load_graph;
+#[cfg(test)]
+mod stale_tests;
+#[cfg(test)]
+mod openers_tests;
 pub(crate) use file_records::{FileRecords, PlacedAs};
 mod gated_views;
 mod lookup;
@@ -232,6 +305,18 @@ pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepP
 /// Never empty when present.
 pub type Providers = Vec<Arc<CachedModule>>;
 
+/// What one name puts on the enrichment key of every file that reaches it.
+struct KeyShare {
+    epoch: u64,
+    hash: u64,
+    /// The names a walk goes on to from here.
+    reads: Box<[String]>,
+    /// The name's files, whose own reads a walk goes on to, once per file:
+    /// written out here, each name of a file of N packages would hold the
+    /// reads of all N.
+    files: Box<[crate::util::canonical_path::CanonicalPath]>,
+}
+
 pub struct ModuleIndex {
     /// The shared organs (`IndexCore`): cache, edge indexes, resolve
     /// queue/notify, generation counters, loader shapes, bag-cache cell.
@@ -239,22 +324,6 @@ pub struct ModuleIndex {
     /// operate through the one method set — an operation's side-effect set
     /// cannot diverge per entry path.
     core: Arc<IndexCore>,
-    /// Modules imported (literally or via SyntheticUse) by ANY
-    /// workspace file, entrypoint scripts included. Powers the
-    /// entrypoint-scan helper lint's "does anything load M" question.
-    /// Fed by `register_workspace_module` only — the workspace scan
-    /// re-runs every startup, so no warm-rebuild feed is needed.
-    loaded_modules: Arc<DashMap<String, ()>>,
-    /// Primary package names of workspace-registered files. The lint
-    /// fires only for WORKSPACE plugin modules (in-project plugins you
-    /// forgot to load); installed CPAN plugins keep the generous
-    /// "downloaded = intended" resolution.
-    workspace_modules: Arc<DashMap<String, ()>>,
-    /// Closedness certificates, byte-bounded (`docs/prompt-enrichment-
-    /// alternatives.md` §6j). Derived state that decides nothing on its own:
-    /// every hit is validated against the live index before it is trusted, so
-    /// a stale entry costs a failed validation and a decode.
-    closedness: Arc<crate::index::closedness_store::ClosednessStore>,
     /// The enrichment overlay (R4): derived enriched copies keyed by the
     /// surface fingerprints of the file + its providers. Bounded FIFO —
     /// `enriched_order` is the eviction queue.
@@ -279,6 +348,17 @@ pub struct ModuleIndex {
     /// (epoch, key) pairs overwrite in place, never accumulate — so the
     /// ceiling is the registered-file count × ~100 bytes.
     enrichment_key_memo: Arc<DashMap<crate::util::canonical_path::CanonicalPath, (u64, u64)>>,
+    /// module → what it exports, each with the `enrichment_epoch` it was
+    /// read under: every call of an imported name asks. One entry per module
+    /// asked about, overwritten when the epoch moves.
+    exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
+    /// What subs need, solved: whole under one `enrichment_epoch`, a new one
+    /// taking its place when the epoch moves.
+    needs_memo: Arc<std::sync::RwLock<(u64, Arc<crate::index::sub_needs::NeedsMemo>)>>,
+    /// Each name's share of those keys (`ModuleIndex::key_share`), under the
+    /// same epoch. One entry per name some walk reached, overwritten in
+    /// place.
+    key_shares: Arc<DashMap<String, Arc<KeyShare>>>,
     /// Read-connection opener for the relational ref index
     /// (`docs/adr/relational-ref-index.md`) — set once per index onto the
     /// served language's DB (`modules.db` for Perl, `modules-{lang}.db`
@@ -313,7 +393,7 @@ pub struct ModuleIndex {
 pub fn package_names(analysis: &FileAnalysis) -> Vec<(String, bool)> {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
-    for sym in analysis.symbols() {
+    for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Package | SymKind::Class)
             && seen.insert(sym.name.as_str())
         {

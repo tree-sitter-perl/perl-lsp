@@ -1,8 +1,12 @@
 # Epic 7 — The diagnostic framework: PL-codes, config, suppressions, SARIF
 
-> **Status:** not started (audited 2026-11-19: diagnostics carry string
-> codes only; no registry, `.perl-lsp.json` config, suppression comments or
-> SARIF). The CI-readiness gate.
+> **Status:** Phase C landed; half of Phase A (audited 2026-12-27).
+> `perl-lsp: ignore(check-name)` comments work in every language
+> (`docs/adr/ignore-comments.md`), and every diagnostic is a `Finding` made
+> from a row of the `Check` enum (`src/model/checks.rs`), so an unregistered
+> check does not compile. Open: PL codes, a check's languages and default
+> severity in that table, the `.perl-lsp.json` config (B) and SARIF (D).
+> The CI-readiness gate.
 > **Design owner-docs:** `docs/prompt-cli-tools.md` §"Diagnostic
 > framework" (codes table, config JSON, suppression comments, SARIF) and
 > `docs/prompt-config-schema.md` (whose "forcing function" section says
@@ -86,9 +90,8 @@ are LAST.
 
 ### Phase A — the registry + codes for existing diagnostics
 
-1. New `src/lsp/diagnostics.rs` (add it to `src/layering_tests.rs`'
-   layer map — an `.rs` outside a layer directory fails the walk, so
-   placing the file places it in the architecture). A static registry:
+1. The registry exists: `Check` in `src/model/checks.rs`, one row per
+   check with its name. What it lacks is the rest of the row:
    ```rust
    struct DiagnosticCode {
        pl: &'static str, name: &'static str,
@@ -127,21 +130,7 @@ are LAST.
 
 ### Phase C — comment suppressions
 
-1. Grammar: `# perl-lsp: ignore(PL001)`, `ignore-next-line(PL001)`,
-   `ignore-file(PL004)` (file-form only in the first 10 lines). Accept
-   descriptive names in the parens too.
-2. Rule #1: comments are scanned during build — collect
-   `FileAnalysis` suppressions in the builder's comment handling
-   (serde; `EXTRACT_VERSION` bump; the field goes in its lane, and
-   `surface_feed` will not compile until its Surface fate is decided —
-   suppressions are file-local, not cross-file-visible, so discard with
-   a reason). The builder stores the raw code string; registry
-   lookup/validation happens at DIAGNOSTIC time, and an unknown code
-   gets its own `unknown-suppression` hint from the framework
-   (self-hosting).
-3. `collect_diagnostics` filters through suppressions before emitting.
-4. **Acceptance:** unit tests per form + the unknown-code hint; a gold
-   diagnostics row exercising `ignore-next-line`.
+Landed: `perl-lsp: ignore(check-name) reason`, `docs/adr/ignore-comments.md`.
 
 ### Phase D — SARIF 2.1.0 (`--check --format sarif`)
 
@@ -273,7 +262,7 @@ constraint:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit at **exact parity** for Phases A–D (pure packaging),
 per-lint audited deltas in Phase E · Koha `--check` wall + peak RSS,
 three runs, dated, for D and E · the promotion states from

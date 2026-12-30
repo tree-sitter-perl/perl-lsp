@@ -102,13 +102,27 @@ separate, more refined layer than plain expand-if-harmless — see
 **Perl prototypes are production, in the builder's pre-walk
 (`src/build/builder/prototypes.rs`).** A parenless call of a named unary
 operator (`sub f($)`, `sub f :prototype($)`, or a sub a module generates at
-import, declared by a plugin's `prototypes()` table: Type::Library's
+import or writes in C, declared in a plugin's `stubs()`: Type::Library's
 `ArrayRef (;$)`, Scalar::Util's XS `blessed ($)`) takes one argument, where the grammar reads the whole list
 to its right. The pass that screens the tree before the walk collects the
 prototypes in force and every parenless call, plans `(` after the callee and
 `)` after its one argument, and parses the text with them in, incrementally
 from the first tree. The corrected tree is kept only if it has no more
 ERROR+MISSING nodes than the first.
+
+A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
+past it. A `try` a module provides (Try::Tiny's, off its source; Error's, in
+`frameworks/try-blocks.rhai`) is such a callee, though the grammar reads it as Perl's own `try`
+statement: `::` before the word makes it a name, so `try { … } catch { … };`
+reads as `::try sub { … }, catch sub { … };`. Each block then has its own
+`@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
+the language's, module or not.
+
+A by-reference slot (`\@`, `\$`, `\&`, `\[$@%]`, and `+` for a whole array or
+hash) gets `\` before its argument, so `kept(@l)` of `sub kept(\@)` reads as
+`kept(\@l)`. The `\` has no width once edited out, which leaves the reference
+and its operand at one span; the argument there is the reference, and the
+operand's value is filed at the point it starts at (`Builder::witness_span`).
 
 **It needs no span map.** Each insertion is then edited back out of the tree
 (`Tree::edit`, last first), so every node reports the bytes and points it has
@@ -130,10 +144,65 @@ pass that already runs. A file with sites pays about 40 µs per site, up to
 one more parse of the file when every statement has one. Over 2,168 CPAN and
 core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
 
-Limits, each a later slice of the same phase: a prototype declared in another
-file's source (`TODO(cross-file-prototypes)`: it rides the dependency's Surface,
-the fact fixpoint above, and waits for the whole-program engine; 2 sites in 1
-of 2,984 CPAN and core files read differently with it, 2026-11-30).
+**An indirect-object call that a comma follows is closed the same way.**
+`f(new Foo, $x)` is `f(Foo->new, $x)`, and the grammar gives the whole list to
+`new`. Where the file names the package `Foo` above the call and has no sub
+`Foo`, the plan writes `new(Foo), $x`. The parentheses read back at zero width,
+which is how the walk knows the call is still the parenless spelling
+(`cst::indirect_object_call`). A class only another file names keeps the
+grammar's reading (`TODO(indirect-list-unnamed-class)`).
+
+**A prototype another file declares arrives through the index, by reading the
+file again.** A build says three things of prototypes
+(`FileAnalysis::prototypes`): the ones its subs declare, the calls another
+file's could change, and the imported ones it was read with. The first two are
+off the text as written, before any reparse, so neither turns on what the file
+was read with, and the order files arrive in cannot change where they settle.
+Nothing runs ahead of the builder: a file is first read with what is in it,
+and `FileAnalysis::owed_prototypes` asks the index, by the same binding that
+resolves the call (the later `use` wins), whether that was enough.
+
+- *Held files.* `HeldFiles` tells `Rereads` of every copy that comes, goes or
+  changes, and the surface record says whether it now tells other files
+  something else. The resolver thread, once nothing is asked and no walk is
+  under way, checks the files such a move can reach (those that call a name
+  some file gives a prototype), reads the ones that owe it again
+  (`module_resolver::reread`), saves them, and swaps each in only over the
+  copy it was found on. `wait_idle` covers this, so a one-shot run reports the
+  final reading.
+- *Open documents.* `OpenDocs::enrich_open` asks the same question before it
+  enriches. A document can publish once before its module is indexed; the
+  landing's refresh corrects it.
+- *Stored rows* carry `read_with`, so a warm start holds the final reading.
+
+The file's own sub comes first, then a plugin's `stubs()`, then another
+file's source. A plugin's word is for what that last step cannot reach, and a
+prototype it can reach is not repeated in one: XS subs (Scalar::Util), subs
+built at import (Type::Library), a sub of a package no installed file is named
+for (`AE::cv`), and exports no list in the source holds (Error's `:try`,
+Mouse, MooseX::Types).
+
+A sub's prototype is its package's: a file of two packages that both declare
+`on` keeps two. A typeglob assignment gives a name one too: `*on = sub (&) {
+… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, and a ternary whose
+arms are any of these, where either one's prototype counts. perl reads a call
+by the prototype in force when it compiles the call, so the file's own calls
+are read with it only where a `BEGIN` block above them did the assigning.
+Other files are told of every one, because the file has run by the time they
+compile. Two shapes are missed: a name worked out in a loop
+(`TODO(glob-prototype-computed-name)`), and a glob given an imported sub, which
+the file's own calls are read with but other files are not told of.
+
+Cost (2026-12-27, 6,832 CPAN and core files plus 3,292 they use): 208 files
+read again in 2.4 to 2.9 s of a 45 s cold index, 0.3 s of it asking, and none
+on a warm start. `--check` wall and peak memory do not differ from the commit
+before it over three runs (199 s against 204 s, 3.8 GB both).
+
+A file read again makes no other file owe a reading, so the step ends. The gap
+this leaves: where a misread call had hidden a `sub` or an export list from
+the build, files that need that sub's prototype find it only when something
+else moves.
+
 Whether `sub f($)` is a prototype or a one-placeholder signature is the
 grammar's reading: `signatures` mostly arrives through a re-importing module,
 so no in-file check can answer it.

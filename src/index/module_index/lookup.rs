@@ -1,11 +1,12 @@
 //! Bridged-entity enumeration, descendant walks, blocking resolution, and the
 //! `CrossFileLookup` trait impl.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl ModuleIndex {
     /// Every cached module that declares at least one `PluginNamespace`
-    /// whose `bridges` list includes `Bridge::Class(class_name)`.
+    /// whose `bridges` list includes `Home::Class(class_name)`.
     /// Callers then pull the namespace's entities from the module's
     /// `FileAnalysis` and iterate. Explicit bridges rather than
     /// symbol-package inference.
@@ -23,7 +24,7 @@ impl ModuleIndex {
         use crate::model::{conventions::PERL_SPELLINGS, file_analysis::split_qualified};
         let tail = split_qualified(module, &PERL_SPELLINGS).1;
         let names = |n: &str| n == module || split_qualified(n, &PERL_SPELLINGS).1 == tail;
-        if self.loaded_modules.contains_key(module) || self.loaded_modules.iter().any(|e| names(e.key())) {
+        if self.core.loaded_modules.contains_key(module) || self.core.loaded_modules.iter().any(|e| names(e.key())) {
             return true;
         }
         let loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
@@ -46,7 +47,7 @@ impl ModuleIndex {
 
     /// Was `module` registered from the workspace tree (vs @INC)?
     pub fn is_workspace_module(&self, module: &str) -> bool {
-        self.workspace_modules.contains_key(module)
+        self.core.workspace_modules.contains_key(module)
     }
 
     /// Modules with a sub/method ATTRIBUTED to `package` — the class-keyed
@@ -55,9 +56,7 @@ impl ModuleIndex {
     pub fn modules_providing_package(&self, package: &str) -> Vec<String> {
         match self.core.edges.providers.get(package) {
             Some(bucket) => {
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
+                bucket.to_vec()
             }
             None => Vec::new(),
         }
@@ -72,7 +71,7 @@ impl ModuleIndex {
         let mut result: Vec<String> = keys
             .iter()
             .filter_map(|key| self.core.edges.bridges.get(*key))
-            .flat_map(|bucket| bucket.as_slice().to_vec())
+            .flat_map(|bucket| bucket.to_vec())
             .collect();
         result.sort();
         result.dedup();
@@ -87,11 +86,7 @@ impl ModuleIndex {
     pub fn modules_with_parent(&self, class_name: &str) -> Vec<String> {
         match self.core.edges.children.get(class_name) {
             Some(bucket) => {
-                // The bucket is unique by construction; sort only, so the
-                // order is stable across runs.
-                let mut result = bucket.as_slice().to_vec();
-                result.sort();
-                result
+                bucket.to_vec()
             }
             None => Vec::new(),
         }
@@ -127,13 +122,10 @@ impl ModuleIndex {
             for module_name in self.modules_with_parent(&current) {
                 // Every candidate file of the name — the parent edge may
                 // live in a losing candidate (packages lane, never evicted).
-                for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module_name) {
+                for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module_name, Acquire::Land) {
                 // A module can hold several packages; only the ones
                 // actually listing `current` as a parent are children.
-                for (pkg, parents) in cached.analysis.package_parent_edges() {
-                    if !parents.iter().any(|p| p == &current) {
-                        continue;
-                    }
+                for pkg in cached.analysis.packages.children_of(&current) {
                     if seen.contains(pkg) {
                         continue;
                     }
@@ -148,7 +140,7 @@ impl ModuleIndex {
     }
 
     /// Run a closure on every `Symbol` reachable from `class_name`
-    /// through a plugin bridge. The namespace-wide `Bridge::Class(X)`
+    /// through a plugin bridge. The namespace-wide `Home::Class(X)`
     /// identifies which namespaces to walk; per-entity `package`
     /// narrows to "this entity is bound on class X specifically".
     /// Lets one namespace span multiple classes (Mojo helpers on
@@ -213,7 +205,7 @@ impl ModuleIndex {
         for mod_name in self.bridging_modules(keys) {
             // Every candidate file of the name — the bridging namespace may
             // live in a losing candidate.
-            for cached in CrossFileLookup::def_candidates(self, &mod_name) {
+            for cached in CrossFileLookup::def_candidates(self, &mod_name, Acquire::Land) {
             if let Some(name) = name_hint {
                 if !self.candidate_may_name(&cached, name) {
                     crate::util::ghost_stats::count("bridged.candidate_prefiltered");
@@ -246,12 +238,6 @@ impl ModuleIndex {
     /// absence skips.
     pub(super) fn candidate_may_name(&self, cached: &Arc<CachedModule>, name: &str) -> bool {
         if !cached.analysis.symbols_are_evicted() {
-            return true;
-        }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
             return true;
         }
         let rows = self.memo_row_probe(
@@ -345,7 +331,7 @@ impl ModuleIndex {
             gates: if cached.analysis.plugin.gated_emissions.is_empty() {
                 Vec::new()
             } else {
-                self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+                self.settled_gates(cached, generation)
             },
             receivers: match (settle, cached.analysis.plugin.receiver_owners.is_empty()) {
                 (false, _) => None,
@@ -379,6 +365,15 @@ impl ModuleIndex {
         self.gated_view(cached, view, settle)
     }
 
+    /// `cached`'s gate verdicts at `generation`, settled once per index
+    /// epoch like its receivers: deciding a gate types its receiver, a
+    /// cross-file query, and every view of the file reads the verdicts.
+    fn settled_gates(&self, cached: &Arc<CachedModule>, generation: u64) -> Vec<crate::model::file_analysis::GateVerdict> {
+        self.gated_views.gates.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
+            self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self))
+        })
+    }
+
     /// `cached` as a decide that reads the bag needs it (`reads_bag`): a
     /// stripped copy would answer "untyped", so such a decide reads the
     /// whole one.
@@ -395,7 +390,7 @@ impl ModuleIndex {
     fn view_verdicts_of(&self, cached: &Arc<CachedModule>) -> crate::model::file_analysis::ViewVerdicts {
         let generation = self.registration_gen_of(&cached.path);
         crate::model::file_analysis::ViewVerdicts {
-            gates: self.bag_copy_for(cached, |fa| fa.gates_read_the_bag()).gate_verdicts(Some(self)),
+            gates: self.settled_gates(cached, generation),
             receivers: Some(self.gated_views.receivers.get_or_settle(&cached.path, generation, || self.enrichment_epoch(), || {
                 self.bag_copy_for(cached, |_| true).receiver_owner_classes(Some(self))
             })),
@@ -420,19 +415,37 @@ impl ModuleIndex {
     }
 }
 
+impl ModuleIndex {
+    /// The files whose loads the load graph is over.
+    pub(super) fn is_project_file(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
+    }
+
+    pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
+        load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
+    }
+}
+
+impl ModuleIndex {
+    /// The held files at `paths`, in that order.
+    fn files_at(&self, paths: Vec<std::path::PathBuf>) -> Vec<Arc<CachedModule>> {
+        let held = |path| self.core.all_files.get(&crate::util::canonical_path::CanonicalPath::from_stored(path)).map(|f| f.clone());
+        paths.into_iter().filter_map(held).collect()
+    }
+}
+
 impl CrossFileLookup for ModuleIndex {
     crate::model::file_analysis::lookup_defaults!(
         identity,
+        ancestry_identity,
         visible_def_candidates,
+        visible_declarers,
+        by_program,
         visible_def_candidates_widening,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
-        prefetch_refs,
         parents_cached,
         is_scoped,
-        visibility_scope,
+        include_scope,
         flat_scope,
-        defs_with_prefix,
     );
     fn resolution_epoch(&self) -> u64 {
         // The same additive counter the enrichment-key memo validates
@@ -442,56 +455,33 @@ impl CrossFileLookup for ModuleIndex {
         self.enrichment_epoch()
     }
 
-    fn flush_epoch(&self) -> u64 {
-        self.core.flush_epoch.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     fn callable_ends(&self, name: &str) -> Option<crate::model::witnesses::Ends> {
         self.core.edges.callable_ends(name)
+    }
+
+    fn callable_never_completes(&self, name: &str) -> bool {
+        self.core.edges.callable_never_completes(name)
+    }
+
+    fn callable_declared(&self, name: &str) -> bool {
+        self.core.edges.declared(name)
     }
 
     fn member_ends(&self, class: &str, name: &str) -> crate::model::file_analysis::MemberEnds {
         self.core.edges.member_ends(class, name)
     }
 
-    fn restamp_owed(&self, path: &std::path::Path, stamped_at: Option<u64>) -> bool {
-        // Never stamped: owed, unconditionally. Every rehydrated copy reads
-        // `None` (the field is `serde(skip)`), so this is the arm that keeps a
-        // cold process behaving exactly as it did before the gate existed.
-        let Some(stamped_at) = stamped_at else {
-            crate::util::ghost_stats::count("restamp.owed_never_stamped");
-            return true;
-        };
-        match self.core.provider_diff_gen.get(path) {
-            Some(mark) if stamped_at >= *mark => {
-                crate::util::ghost_stats::count("restamp.skipped");
-                false
-            }
-            Some(_) => {
-                crate::util::ghost_stats::count("restamp.owed_provider_moved");
-                true
-            }
-            // No mark at all. Not "no provider moved" — "no wave has ever
-            // spoken about this file", which is also what a lost mark, a
-            // never-flushed session and an uncovered freshness edge all look
-            // like. Fail open; the gate is worth only what it can prove.
-            None => {
-                crate::util::ghost_stats::count("restamp.owed_no_mark");
-                true
-            }
-        }
-    }
-
-    fn get_cached(&self, module_name: &str) -> Option<Arc<CachedModule>> {
-        self.get_cached(module_name)
+    fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
+        self.get_cached(module_name, acquire)
     }
 
     fn get_cached_scoped(
         &self,
         module_name: &str,
         visible: &std::collections::HashSet<String>,
+        acquire: Acquire,
     ) -> Option<Arc<CachedModule>> {
-        self.get_cached_scoped(module_name, visible)
+        self.get_cached_scoped(module_name, visible, acquire)
     }
 
 
@@ -532,7 +522,7 @@ impl CrossFileLookup for ModuleIndex {
         &self,
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
-    ) -> Option<Arc<crate::model::witnesses::ReducedValue>> {
+    ) -> Option<(Arc<crate::model::witnesses::ReducedValue>, crate::model::witnesses::Binders, crate::util::query_budget::Charge)> {
         let guard = super::registration::sweep_answers_read()?;
         let sa = guard.as_ref()?;
         let stamp = self.core.shape_bumps.load(std::sync::atomic::Ordering::Relaxed);
@@ -557,14 +547,19 @@ impl CrossFileLookup for ModuleIndex {
         path: &std::path::Path,
         key: &crate::model::witnesses::ConsultVerdictKey,
         value: &crate::model::witnesses::ReducedValue,
+        read: crate::model::witnesses::Binders,
+        cost: crate::util::query_budget::Charge,
     ) {
         if let Some(guard) = super::registration::sweep_answers_read() {
             if let Some(sa) = guard.as_ref() {
                 let stamp =
                     self.core.shape_bumps.load(std::sync::atomic::Ordering::Relaxed);
                 if sa.stamp_load() == stamp {
-                    sa.insert(path, key, value);
-                    crate::util::ghost_stats::count("sweepans.store");
+                    crate::util::ghost_stats::count(if sa.insert(path, key, value, read, cost) {
+                        "sweepans.store"
+                    } else {
+                        "sweepans.full"
+                    });
                 }
             }
         }
@@ -583,12 +578,6 @@ impl CrossFileLookup for ModuleIndex {
         // at least as fresh as the copy — the freshness argument the skip
         // leans on.
         if !cached.analysis.symbols_are_evicted() {
-            return true;
-        }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_MEMBER_PREFILTER").is_some())
-        {
             return true;
         }
         let rows = self.memo_row_probe(
@@ -623,12 +612,6 @@ impl CrossFileLookup for ModuleIndex {
         // copy registered AFTER its chunk commit is provably no fresher
         // than its rows. Whole and RowsOnly (@INC-tier) copies fail open.
         if !cached.analysis.symbols_are_evicted() {
-            return true;
-        }
-        static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *DISABLED
-            .get_or_init(|| std::env::var_os("PERL_LSP_NO_CONSULT_PREFILTER").is_some())
-        {
             return true;
         }
         let path = cached.path.to_string_lossy();
@@ -699,108 +682,33 @@ impl CrossFileLookup for ModuleIndex {
         // `enriched_present` is `bag_present` — never distinct.
         self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed)
     }
-    fn class_is_bridged_to(&self, class: &str) -> bool {
-        // Bucket NON-EMPTY, not key-present: `purge_module` can leave an empty
-        // bucket behind, and a key-exists test would then report a bridge that
-        // no longer exists — permanently pessimising a class that used to be
-        // bridged.
-        self.core
-            .edges
-            .bridges
-            .get(class)
-            .is_some_and(|b| !b.is_empty())
-    }
 
-    fn surface_fingerprint_of(&self, path: &std::path::Path) -> Option<u64> {
-        self.core.freshness.fingerprint_of(path)
-    }
 
-    fn closedness_certificate(
-        &self,
-        class: &str,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ClosednessCertificate>> {
-        self.closedness.get(class)
-    }
 
-    fn store_closedness_certificate(
-        &self,
-        class: &str,
-        cert: std::sync::Arc<crate::model::witnesses::ClosednessCertificate>,
-    ) {
-        self.closedness.put(class, cert);
-    }
 
-    fn conclusions_for(
+    fn stored_row(
         &self,
         path: &std::path::Path,
-    ) -> Option<std::sync::Arc<crate::model::witnesses::ConclusionMap>> {
-        use crate::index::conclusion_cache::Cached;
-        // The Arc, not a clone of what it holds. Handing back an owned map
-        // deep-copies a ~72-entry HashMap per consult, and the consult path
-        // runs this tens of thousands of times per check — measured at a
-        // 6.7% REGRESSION against no conclusions at all, which is the whole
-        // saving spent on copying the thing that produced it.
-        let Cached::Map(m, stamp) = self.conclusion_cache_ref()?.get(path) else {
-            return None;
-        };
-        // THE validity decision, and the only one. A row asserts the surface
-        // fingerprint of the analysis it was baked from; the index knows what
-        // that path's surface fingerprints to NOW. Equal means the map still
-        // describes what a consumer can see of this file.
-        //
-        // Never re-hash here. The fingerprint is looked UP, not computed —
-        // consults run tens of thousands of times per check, and hashing a
-        // projected surface on that path would cost more than the chase this
-        // layer exists to avoid.
-        //
-        // One compare, three failure modes: an ORPHANED row whose `modules`
-        // row was erased, a STALE row for an edited file, and a row from an
-        // INTERRUPTED write all fail it identically and read as absent, which
-        // falls back to the live chase. Correctness therefore stops depending
-        // on any caller remembering an eraser — `invalidate_derived_copies`
-        // survives for space and hygiene, not for truth.
-        //
-        // No freshness record means absent, not valid: a path the index has
-        // never recorded is one we cannot vouch for, and the fail-open
-        // direction here is "decode", never "trust".
-        match self.core.freshness.fingerprint_of(path) {
-            Some(fp) if fp == stamp.source_fingerprint => {
-                // The fingerprint is the WHOLE decision, generation included.
-                // A flush can publish a round while this walk is in flight,
-                // but a row passes the compare only against the world the
-                // index currently believes, and the bake is deterministic —
-                // so two rows that both pass carry the same content whichever
-                // generation published them. Reading one from N and one from
-                // N+1 is not a torn read; it is the same answer twice.
-                //
-                // Refusing the second generation was the earlier design and
-                // it was worse than the problem: the walk went blind for the
-                // rest of the corpus, and WHICH rows it lost depended on the
-                // order consults happened to arrive in.
-                crate::model::witnesses::ResolutionSession::note_conclusion_generation(
-                    self,
-                    stamp.flush_generation.0,
-                );
-                crate::util::ghost_stats::count("conclrow.valid");
-                Some(m)
-            }
-            Some(_) => {
-                crate::util::ghost_stats::count("conclrow.stale");
-                // Push half of the repair lane. This site is the only one
-                // that KNOWS the row is wrong rather than missing — the
-                // frontier query sees absence, and a fingerprint join would
-                // turn a check we just performed into an O(corpus) scan. One
-                // entry per path: a stale row rejected ten thousand times in
-                // a sweep is still one repair.
-                self.core.repair_pushed.insert(path.to_path_buf(), ());
-                None
-            }
-            None => {
-                crate::util::ghost_stats::count("conclrow.unrecorded");
-                None
-            }
-        }
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+    ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
+        self.stored_rows().get(path, key, stamp)
     }
+
+    fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
+        self.stored_rows().reserve(path, key, stamp)
+    }
+
+    fn record_stored_row(
+        &self,
+        path: &std::path::Path,
+        stamp: u64,
+        key: &crate::model::witnesses::solver::stored::StoredKey,
+        row: crate::model::witnesses::solver::stored::StoredRow,
+    ) {
+        self.stored_rows().record(path, key, stamp, row);
+    }
+
 
     fn bag_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         // Never-evicted copy (open docs, degraded files kept whole): a cheap
@@ -842,31 +750,87 @@ impl CrossFileLookup for ModuleIndex {
         self.find_exporters(func_name)
     }
 
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<Arc<CachedModule>> {
-        self.defining_module_cached(entry, name)
-    }
-
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.module_declaring_method_in_package(name, class)
-    }
-
     fn for_each_cached(&self, f: &mut dyn FnMut(&str, &Arc<CachedModule>)) {
         self.for_each_cached(f)
     }
 
-    fn def_candidates(&self, name: &str) -> Vec<Arc<CachedModule>> {
-        match self.core.all_defs.get(name) {
-            Some(cands) if !cands.is_empty() => {
-                let mut cands = cands.to_vec();
+    fn def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
+        let (mut alternatives, additions) = self.def_candidates_split(name, acquire);
+        alternatives.extend(additions);
+        alternatives
+    }
+
+    fn exports_of(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {
+        self.exports_memoized(module)
+    }
+
+    fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.files_at(self.core.edges.declaring(package, name))
+    }
+
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.files_at(self.core.edges.declaring_bodiless(package, name))
+    }
+
+    fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        let project = graph.computing_subs(package).filter_map(|path| self.core.all_files.get(path).map(|f| Arc::clone(&f)));
+        let installed = self.def_candidates(package, Acquire::Held).into_iter().filter(|f| {
+            !self.is_project_file(&f.path) && f.analysis.computed_subs.iter().any(|s| s.fills() == package)
+        });
+        project.chain(installed).collect()
+    }
+
+    fn project_file_at(&self, module: &str) -> bool {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
+    }
+
+    fn imported_elsewhere(&self, package: &str, name: &str) -> Option<crate::model::file_analysis::SharedImport> {
+        // Which files share a `main` is a program's to say.
+        if package == crate::model::conventions::PERL_ROOT_PACKAGE {
+            return None;
+        }
+        let graph = self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots());
+        graph
+            .brought_to(package, name, self, |_| true)
+            .or_else(|| crate::model::file_analysis::imported_by_installed(self, package, name))
+    }
+    fn program_of(
+        &self,
+        origin: &FileAnalysis,
+        path: &crate::util::canonical_path::CanonicalPath,
+    ) -> Option<Arc<dyn crate::model::file_analysis::Program>> {
+        if self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Dependency) {
+            return None;
+        }
+        let graph = self.core.all_files.graph_with(path, origin, |p| self.is_project_file(p), &self.load_roots());
+        Some(Arc::new(load_graph::ProgramOf { graph, file: path.clone() }))
+    }
+
+    fn def_candidates_split(&self, name: &str, acquire: Acquire) -> crate::model::file_analysis::SplitCandidates {
+        if acquire == Acquire::Land && self.owes_landing(name) {
+            self.get_cached(name, acquire);
+        }
+        // Copied out before the fallback: a guard held into `get_cached`
+        // would block the landing it may wait for.
+        let held = self.core.all_defs.get(name).map(|cands| (cands.to_vec(), cands.may_have_copies()));
+        match held {
+            Some((mut cands, may_have_copies)) if !cands.is_empty() => {
                 cands.retain(|c| self.core.placed_now(&c.path, name));
-                cands
+                if !may_have_copies {
+                    return (Vec::new(), cands);
+                }
+                let (found, rest): (Vec<_>, Vec<_>) = cands.into_iter().partition(|c| self.core.loadable(c, name));
+                if !found.is_empty() {
+                    return (found, rest);
+                }
+                // A copy under a root nobody names is still likelier what a
+                // load meant than a file that only opens the package.
+                rest.into_iter().partition(|c| c.loads_as(name))
             }
-            // No workspace candidates: fall back to the name-slot winner.
-            // The @INC tier lands here — single-provider by CURRENT
-            // construction (one resolve per name), not by Perl semantics:
-            // @INC is per-entrypoint, so the honest shape there is the same
-            // candidate relation scoped by the asker's @INC.
-            _ => self.get_cached(name).into_iter().collect(),
+            // No candidate held: what the name slot answers, the ask above
+            // included, is all there is.
+            _ => (self.get_cached(name, acquire).into_iter().collect(), Vec::new()),
         }
     }
 
@@ -876,7 +840,7 @@ impl CrossFileLookup for ModuleIndex {
 
     fn module_member_target(&self, member: &str) -> Option<String> {
         let mut paths: Vec<String> =
-            self.core.edges.members.get(member).map(|b| b.as_slice().to_vec()).unwrap_or_default();
+            self.core.edges.members.get(member).map(|b| b.to_vec()).unwrap_or_default();
         // Smallest path first, so two files binding one member answer the
         // same on every run.
         paths.sort();
@@ -896,17 +860,11 @@ impl CrossFileLookup for ModuleIndex {
         // The path home holds every file once, whatever its role — a file
         // that lost every name tie or declares nothing registrable included,
         // which the name-keyed views cannot reach.
-        for entry in self.core.all_files.iter() {
-            f(entry.value());
+        // A snapshot, as `for_each_registered_file`'s.
+        let files: Vec<Arc<CachedModule>> = self.core.all_files.iter().map(|e| Arc::clone(e.value())).collect();
+        for file in &files {
+            f(file);
         }
-    }
-
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.for_each_reexport_module(start, visit)
     }
 
     fn for_each_entity_bridged_to(
@@ -946,15 +904,15 @@ impl CrossFileLookup for ModuleIndex {
         self.bridged_walk(class_name, None, true, f)
     }
 
-    fn direct_children_of(&self, class: &str) -> Vec<(String, String)> {
+    fn direct_children_of(&self, class: &str) -> Vec<String> {
         let mut out = Vec::new();
+        // Many children may be written in one file, and a child's edge may
+        // live in a losing candidate (packages lane): each file is read once.
+        let mut read = std::collections::HashSet::new();
         for module in self.modules_with_parent(class) {
-            // The child edge may live in a losing candidate (packages lane).
-            for cached in CrossFileLookup::def_candidates(self, &module) {
-                for (pkg, parents) in cached.analysis.package_parent_edges() {
-                    if parents.iter().any(|p| p == class) {
-                        out.push((pkg.clone(), module.clone()));
-                    }
+            for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
+                if read.insert(cached.path.clone()) {
+                    out.extend_from_slice(cached.analysis.packages.children_of(class));
                 }
             }
         }
@@ -969,7 +927,7 @@ impl CrossFileLookup for ModuleIndex {
             .edges
             .includers
             .get(header)
-            .map(|b| b.as_slice().to_vec())
+            .map(|b| b.to_vec())
             .unwrap_or_default();
         members
             .iter()
@@ -990,17 +948,13 @@ impl CrossFileLookup for ModuleIndex {
             .edges
             .specs
             .get(primary)
-            .map(|b| b.as_slice().to_vec())
+            .map(|b| b.to_vec())
             .unwrap_or_default();
         for module in modules {
             // The specialization edge may live in a losing candidate
             // (pack lane, never evicted).
-            for cached in CrossFileLookup::def_candidates(self, &module) {
-                for (spec, prim) in &cached.analysis.pack.specializes {
-                    if prim == primary {
-                        out.push((spec.clone(), module.clone()));
-                    }
-                }
+            for cached in CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
+                out.extend(cached.analysis.pack.specializes.of(primary).iter().map(|spec| (spec.clone(), module.clone())));
             }
         }
         out.sort();
@@ -1008,16 +962,22 @@ impl CrossFileLookup for ModuleIndex {
         out
     }
 
-    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType)) {
+    fn for_each_loader_shape(&self, f: &mut dyn FnMut(&str, &crate::model::file_analysis::ConfigSlot, &crate::model::file_analysis::InferredType)) {
         let mut loaders: Vec<_> = self.core.load_contributors.iter().map(|e| e.key().clone()).collect();
         loaders.sort();
         for path in &loaders {
             for l in self.settled_loads_of(path) {
-                if let Some(t) = &l.config {
-                    f(&l.name, t);
+                if let Some((slot, t)) = &l.config {
+                    f(&l.name, slot, t);
                 }
             }
         }
+    }
+
+    fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
+        // Copied out: `f` runs with no shard of the table held.
+        let held: Vec<String> = self.core.all_defs.iter().map(|e| e.key().clone()).collect();
+        held.iter().chain(self.core.available_names().iter()).for_each(|n| f(n));
     }
 
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
@@ -1079,9 +1039,9 @@ pub(crate) fn member_prefilter_may_declare(rows: Option<Option<bool>>) -> bool {
 mod member_prefilter_tests {
     use super::member_prefilter_may_declare;
 
-    /// Every unknown fails OPEN — to a decode, never away from one. The
-    /// same discipline as `restamp_owed`: the skip needs positive evidence,
-    /// and a wrong skip is a silently missing method, not an error.
+    /// Every unknown fails OPEN — to a decode, never away from one: the
+    /// skip needs positive evidence, and a wrong skip is a silently missing
+    /// method, not an error.
     #[test]
     fn only_proven_absence_skips() {
         assert!(

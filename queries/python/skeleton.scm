@@ -75,15 +75,16 @@
 ; The constructor is declared at the class's name, which writes it.
 ; TODO(dataclass-framework-family): attrs (`@attr.s`, `@define`) and
 ; pydantic (`BaseModel`) build the same constructor; they are frameworks,
-; so their vocabulary is a plugin's data document once pack plugins land
-; (owner: frameworks epic, after 0.11).
+; so their vocabulary is a plugin's data document once pack plugins land.
 ((decorated_definition
    (decorator [(identifier) @_gen
                (attribute attribute: (identifier) @_gen)
-               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])
+               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])) @tag.dataclass
+ (#eq? @_gen "dataclass"))
+((decorated_definition
    definition: (class_definition
-     name: (identifier) @def.method @def.method.anchor @mark.constructor))
- (#eq? @_gen "dataclass")
+     name: (identifier) @def.method @def.method.anchor @mark.constructor)) @_decorated
+ (#tagged? @_decorated "dataclass")
  (#set! def.name "__init__"))
 ((class_definition
    name: (identifier) @def.method @def.method.anchor @mark.constructor
@@ -102,16 +103,12 @@
 ; TODO(dataclass-inherited-fields): a dataclass subclass's `__init__` also
 ; takes each dataclass ancestor's fields, ancestors first; a construction's
 ; owners should include every ancestor's generated constructor input.
-; Owner: Python pack follow-up.
 ((decorated_definition
-   (decorator [(identifier) @_gen
-               (attribute attribute: (identifier) @_gen)
-               (call function: [(identifier) @_gen (attribute attribute: (identifier) @_gen)])])
    definition: (class_definition
      body: (block
        (expression_statement
-         (assignment left: (identifier) @def.input.name type: (type) @_ty) @def.input @def.pair))))
- (#eq? @_gen "dataclass")
+         (assignment left: (identifier) @def.input.name type: (type) @_ty) @def.input @def.pair)))) @_decorated
+ (#tagged? @_decorated "dataclass")
  (#not-match? @_ty "^(typing[.])?ClassVar"))
 ((class_definition
    superclasses: (argument_list [(identifier) @_gen (attribute attribute: (identifier) @_gen)])
@@ -134,9 +131,11 @@
 ; `for` that binds it), and never the names of the code around it.
 [(list_comprehension) (set_comprehension) (dictionary_comprehension) (generator_expression)] @scope.sub
 (for_in_clause
-  left: (identifier) @flow.rebind @flow.assign)
+  left: (identifier) @flow.rebind
+  right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
+  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.unpack
+  right: (_) @flow.element_or_key)
 (for_in_clause
   left: [(identifier) @def.assigned.name @def.assigned
          (pattern_list (identifier) @def.assigned.name @def.assigned)
@@ -186,17 +185,18 @@
 
 ; An augmented assignment and a `del` leave what they name without the
 ; value a guard proved, whatever it is: a name rebinds to the operator's
-; result, or a `del` unbinds it; a member or element is written.
+; result, or a `del` unbinds it; a member is written, and an element taken
+; out of its container.
 (augmented_assignment
   left: [(identifier) @flow.rebind (attribute) @flow.place (subscript) @flow.place])
-(delete_statement [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place])
+(delete_statement [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place @flow.remove])
 (delete_statement
-  (expression_list [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place]))
+  (expression_list [(identifier) @flow.unbind (attribute) @flow.place (subscript) @flow.place @flow.remove]))
 
 ; `except E as e` binds an instance of what it catches, and unbinds the
 ; name once its handler ends.
 ; TODO(except-tuple-binds): `except (E, F) as e` binds an `E | F`; today
-; the name is bound to nothing typed. Owner: Python pack follow-up.
+; the name is bound to nothing typed.
 (except_clause
   value: (as_pattern . [(identifier) (attribute)] @type.annot
     alias: (as_pattern_target (identifier) @flow.target)))
@@ -235,12 +235,8 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
-(parameters
-  [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
+(parameters (positional_separator) @arity.by_place)
 
 ; A lambda's parameter list is a `def`'s, written without parentheses.
 (lambda
@@ -258,17 +254,17 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (lambda_parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (lambda_parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
-(lambda_parameters
-  [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))]
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_name)
-(lambda_parameters
-  [(identifier) (typed_parameter . (identifier)) (default_parameter) (typed_default_parameter)] @arity.by_place
-  (positional_separator))
+(lambda_parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
+(lambda_parameters (positional_separator) @arity.by_place)
 
 ; An annotated parameter holds a value of its annotation, as an annotated
 ; assignment's target does.
 (typed_parameter . (identifier) @flow.target type: (type) @type.annot)
 (typed_default_parameter name: (identifier) @flow.target type: (type) @type.annot)
+; A starred parameter's annotation is each value it collects: `*args: int`
+; holds a list of them, `**kw: int` a map from their keys.
+(typed_parameter . (list_splat_pattern (identifier) @flow.target) type: (type) @type.annot.places)
+(typed_parameter . (dictionary_splat_pattern (identifier) @flow.target) type: (type) @type.annot.names)
 
 ; An annotation names a class: a dotted one by its whole spelling,
 ; rewriting only its last name.
@@ -283,14 +279,15 @@
     (function_definition
       parameters: (parameters
         . [(identifier) @receiver (typed_parameter . (identifier) @receiver)]))))
+((decorated_definition (decorator) @_decorator) @tag.no_receiver
+ (#eq? @_decorator "@staticmethod"))
 ((class_definition
   body: (block
     (decorated_definition
-      (decorator)+ @_decorators
       definition: (function_definition
         parameters: (parameters
-          . [(identifier) @receiver (typed_parameter . (identifier) @receiver)])))))
- (#not-match? @_decorators "^@staticmethod$"))
+          . [(identifier) @receiver (typed_parameter . (identifier) @receiver)]))) @_decorated))
+ (#not-tagged? @_decorated "no_receiver"))
 
 ; ---- imports: the module a statement loads, and the names it binds ----
 (import_statement
@@ -348,13 +345,17 @@
   type: (type) @type.annot
   !right)
 
-; `for x in items:` — the loop var rebinds per element (a Rebind, no inflowing
-; type yet): each pass replaces what it held, so the narrowing cutoff ends a
-; region at the loop and nothing a pass wrote reaches the next.
+; `for x in items:` — the loop var rebinds per element: each pass replaces
+; what it held with an element of `items` (a key, where `items` is a dict),
+; so the narrowing cutoff ends a region at the loop and nothing a pass wrote
+; reaches the next.
 (for_statement
-  left: (identifier) @flow.rebind @flow.assign)
+  left: (identifier) @flow.rebind @flow.assign
+  right: (_) @flow.element_or_key)
+; `for k, v in pairs:` — each name holds its slot of the element.
 (for_statement
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign)
+  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign @flow.unpack
+  right: (_) @flow.element_or_key)
 
 ; ---- calls: a call's value is an Invoke of its callee on its arguments. The
 ; argument list rides the callee's match, its arguments are the @arity.arg
@@ -366,7 +367,11 @@
 ; every argument of every list, the list tagged too so a list nested in an
 ; argument holds its own
 (argument_list (_) @arity.arg) @arity.args
-(argument_list [(list_splat) (dictionary_splat)] @arity.spread)
+(argument_list (list_splat) @arity.spread)
+(argument_list (dictionary_splat) @arity.spread_names)
+; A starred argument and one passed by name hold the value written in them.
+(argument_list [(list_splat (_) @expr.wrapper.inner) (dictionary_splat (_) @expr.wrapper.inner)] @expr.wrapper)
+(argument_list (keyword_argument value: (_) @expr.wrapper.inner) @expr.wrapper)
 (call
   function: (attribute attribute: (identifier) @ref.method))
 
@@ -410,12 +415,119 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; `a = b = f()` gives every target the one value, and `(m := f())` is the
+; value it binds.
+((assignment right: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
+(named_expression value: (_) @expr.wrapper.inner) @expr.wrapper
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number
-(list) @expr.lit.arrayref
-(dictionary) @expr.lit.hashref
 (none) @expr.lit.null
+
+; ---- container literals: one match per entry (`@expr.shape.*`) ----
+; A list or tuple's entries are positions; `*xs` splices its values in.
+[(list) (tuple)] @expr.shape.list
+([(list (_) @shape.element) (tuple (_) @shape.element)] @expr.shape.list
+ (#not-is-kind? @shape.element list_splat comment))
+[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
+; A dict's string keys are its keys; any other key is computed, and `**d`
+; merges keys the literal can't name.
+(dictionary) @expr.shape.map
+(dictionary
+  (pair
+    key: (string . (string_start) . (string_content) @shape.key . (string_end) .)
+    value: (_) @shape.value)) @expr.shape.map
+(dictionary (pair value: (_) @shape.value)) @expr.shape.map
+(dictionary (dictionary_splat (_) @shape.value) @shape.merge) @expr.shape.map
+; A comprehension makes any number of entries, each like its body.
+(list_comprehension body: (_) @shape.each) @expr.shape.list
+(dictionary_comprehension body: (pair key: (_) @shape.each_key value: (_) @shape.each)) @expr.shape.map
+
+; ---- subscript reads: a literal key or index drills ----
+(subscript
+  value: (_) @drill.base
+  subscript: (string . (string_start) . (string_content) @drill.key . (string_end) .)) @expr.drill
+(subscript
+  value: (_) @drill.base
+  subscript: [(integer) @drill.index (unary_operator operator: "-" argument: (integer)) @drill.index]) @expr.drill
+; Any other key or index reads by its value; written, it may be any
+; entry. A slice is no entry.
+((subscript value: (_) @drill.base subscript: (_) @drill.computed) @expr.drill
+ (#not-is-kind? @drill.computed string integer unary_operator slice))
+
+; ---- list edits at an end: `xs.append(v)`, `xs.pop()`, `xs.pop(0)` ----
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.append
+ (#eq? @_m "append"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list) @_args) @edit.pop
+ (#eq? @_m "pop")
+ (#eq? @_args "()"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (integer) @_i .)) @edit.shift
+ (#eq? @_m "pop")
+ (#eq? @_i "0"))
+; `extend` adds a list's values at the end, `insert` a value at a position
+; it computes, a `pop` at any other index takes one out there; `clear`
+; empties a list or a dict, `update` merges a dict's keys, `setdefault` gives
+; a key a value where it has none, `sort` and `reverse` reorder. A `pop` of a
+; literal key takes it out, as `del` does.
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.extend
+ (#eq? @_m "extend"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.at . (_) @edit.value .)) @edit.insert
+ (#eq? @_m "insert"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (integer) @edit.at .)) @edit.insert
+ (#eq? @_m "pop")
+ (#not-eq? @edit.at "0"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list) @_args) @edit.clear
+ (#eq? @_m "clear")
+ (#eq? @_args "()"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (_) @edit.value .)) @edit.merge
+ (#eq? @_m "update"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) . (_) @edit.value .)) @edit.default
+ (#eq? @_m "setdefault"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) .)) @edit.remove
+ (#eq? @_m "pop"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list . (string . (string_start) . (string_content) @edit.key . (string_end) .) . (_) .)) @edit.remove
+ (#eq? @_m "pop"))
+((call
+   function: (attribute object: (_) @edit.list attribute: (identifier) @_m)
+   arguments: (argument_list)) @edit.reorder
+ (#any-of? @_m "sort" "reverse"))
+
+; ---- escapes: a value is handed on by reference wherever it is passed,
+; aliased, stored or returned. A returned local is moved (its frame ends,
+; nothing is left to write it), but a returned global or closure name is a
+; copy: TODO(pack-returned-moves), the escape stays until the extractor can
+; tell the two apart. TODO(python-container-escape): a name written in a list,
+; tuple or set is shared too, but an escape opens the value at the name, so
+; `return (n, 2)` would hand back an open `n`. ----
+(argument_list (identifier) @flow.escape)
+(keyword_argument value: (identifier) @flow.escape)
+(assignment right: (identifier) @flow.escape)
+(return_statement (identifier) @flow.escape)
+(yield (identifier) @flow.escape)
+(pair value: (identifier) @flow.escape)
 
 ; Guard narrowing. An atom states what a test proves of its subject, a
 ; name or a member (`self.x`): `isinstance(x, Foo)` that it is the class
@@ -447,18 +559,14 @@
 (boolean_operator operator: "or") @narrow.or
 (parenthesized_expression) @narrow.group
 ; Where a condition decides what runs: an `if` or `elif` body runs where it
-; holds, every later clause of the chain where it fails; a conditional
+; holds, the rest of its chain where it fails (each later clause is captured
+; alone, as `@ctl.branch.later`); a conditional
 ; expression yields its first value or its last; the right of `and` runs
 ; where the left holds, of `or` where it fails. An `else` arm is its body;
 ; the `else` of a `try` is no arm of a condition.
 (if_statement condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
-(if_statement
-  condition: (_) @ctl.cond
-  alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)]) @ctl.branch
-(elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
-(if_statement
-  alternative: (elif_clause condition: (_) @ctl.cond) @ctl.branch
-  alternative: [(elif_clause) @ctl.else (else_clause body: (_) @ctl.else)])
+(elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later
+(if_statement (else_clause body: (_) @ctl.else) @ctl.branch.later)
 ; TODO(walrus-evaluation-order): `c` runs before `a` in `a if c else b`;
 ; once `:=` is a write, a read in `c` must skip `a` (`EvaluatedBefore`).
 (conditional_expression
@@ -479,8 +587,19 @@
 (for_statement body: (_) @ctl.loop.body) @ctl.loop
 ; A `for` tests for a next item as it binds it.
 (for_statement left: (_) @ctl.cond) @ctl.loop
+(for_statement right: (_) @ctl.loop.list) @ctl.loop
 (while_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
 (for_statement alternative: (else_clause body: (_) @ctl.else)) @ctl.loop
+; A comprehension runs its element once per item, past what its first `for`
+; iterates; no jump is written in one.
+[(list_comprehension body: (_) @ctl.loop.body)
+ (set_comprehension body: (_) @ctl.loop.body)
+ (dictionary_comprehension body: (_) @ctl.loop.body)
+ (generator_expression body: (_) @ctl.loop.body)] @ctl.loop.through
+[(list_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (set_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (dictionary_comprehension body: (_) . (for_in_clause right: (_) @ctl.loop.list))
+ (generator_expression body: (_) . (for_in_clause right: (_) @ctl.loop.list))] @ctl.loop.through
 ; A try runs its body; where the body unwinds, an except; where it
 ; completes, its else; past them all, its finally.
 (try_statement body: (_) @ctl.try.body) @ctl.try

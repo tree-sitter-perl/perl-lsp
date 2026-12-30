@@ -3,6 +3,32 @@
 //! predicates.
 
 use super::*;
+use crate::model::witnesses::ArgCount;
+
+/// One class a member access looks in, and the value its member runs on.
+pub type DispatchTarget = crate::solver::value::questions::receivers::DispatchTarget<EngineKinds>;
+
+thread_local! {
+    static WARMING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// This thread is warming a chain (`warm_chain_prefix`), whose own links must
+/// not warm again: `None` for one of them.
+fn warming() -> Option<crate::util::hold::Held<bool>> {
+    (!WARMING.get()).then(|| crate::util::hold::hold(&WARMING, true))
+}
+
+#[cfg(test)]
+#[test]
+fn a_panic_while_warming_leaves_the_thread_able_to_warm() {
+    let caught = std::panic::catch_unwind(|| {
+        let _warming = warming().expect("not warming yet");
+        assert!(warming().is_none(), "a chain's own links do not warm again");
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(caught.is_err());
+    assert!(warming().is_some());
+}
 
 impl FileAnalysis {
     // ---- Internal resolution helpers ----
@@ -29,9 +55,7 @@ impl FileAnalysis {
                 RefKind::FunctionCall | RefKind::ImportedName => {
                     // Qualified calls carry the full path in `target_name`;
                     // symbols are keyed by bare name + the `Function` binding.
-                    if let Some(sid) = self
-                        .package_scoped_callable(r.unqualified_target_name(self.names()), r.resolved_package())
-                    {
+                    if let Some(sid) = self.called_here(r, module_index) {
                         return Some((sid, true));
                     }
                 }
@@ -47,7 +71,7 @@ impl FileAnalysis {
                     // Inheritance-aware resolution first, on each class the
                     // receiver may be; the first arm with a local anchor
                     // answers (the CandidateSet groups the arms cross-file).
-                    for cn in classes.iter() {
+                    for cn in classes.anywhere() {
                         if let Some(MethodResolution::Local { sym_id, .. }) =
                             self.resolve_method_in_ancestors(cn, method, module_index)
                         {
@@ -56,12 +80,8 @@ impl FileAnalysis {
                         // Cross-file, or no definer: match a local symbol
                         // only when its package equals the resolved class —
                         // no same-name cross-class latching.
-                        for &sid in self.symbols_named(method) {
-                            let sym = self.symbol(sid);
-                            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) { continue; }
-                            if sym.package.as_deref() == Some(cn) {
-                                return Some((sid, true));
-                            }
+                        if let Some(sym) = self.symbols.callables_in(method, Some(cn)).next() {
+                            return Some((sym.id, true));
                         }
                     }
                     // Class known but not defined locally — no local symbol
@@ -75,17 +95,15 @@ impl FileAnalysis {
                     // last-resort name match. Only reaches here for
                     // refs the builder AND the runtime resolver both
                     // failed on (rare: ERROR-recovered invocants).
-                    for &sid in self.symbols_named(method) {
-                        if matches!(self.symbol(sid).kind, SymKind::Sub | SymKind::Method) {
-                            return Some((sid, true));
-                        }
+                    if let Some(sym) = self.symbols.callables_named(method).next() {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::FieldAccess { .. } => {
                     // The value walk only, and no name-match fallback: an
                     // unpinned receiver is an honest miss for a field.
                     let field = r.unqualified_target_name(self.names());
-                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).iter().find_map(|cn| {
+                    return self.receiver_classes(r, module_index, ReceiverPolicy::Navigate).anywhere().find_map(|cn| {
                         match self.resolve_field_in_ancestors(cn, field, module_index) {
                             Some(MethodResolution::Local { sym_id, .. }) => Some((sym_id, true)),
                             _ => None,
@@ -93,10 +111,9 @@ impl FileAnalysis {
                     });
                 }
                 RefKind::PackageRef => {
-                    for &sid in self.symbols_named(&r.target_name) {
-                        if matches!(self.symbol(sid).kind, SymKind::Package | SymKind::Class | SymKind::Module) {
-                            return Some((sid, true));
-                        }
+                    let package = |s: &&Symbol| matches!(s.kind, SymKind::Package | SymKind::Class | SymKind::Module);
+                    if let Some(sym) = self.symbols_named(&r.target_name).find(package) {
+                        return Some((sym.id, true));
                     }
                 }
                 RefKind::HashKeyAccess { .. } => {
@@ -111,10 +128,7 @@ impl FileAnalysis {
                     // variable, so resolve the variable — not the event. Mirrors
                     // the `rename_kind_at` guard so references/highlight/rename
                     // agree (the event's literal sites still resolve from there).
-                    if let Some(var) = self.refs.iter().find(|o| {
-                        matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)
-                            && contains_point(&o.span, point)
-                    }) {
+                    if let Some(var) = self.refs.around(point).find(|o| matches!(o.kind, RefKind::Variable | RefKind::ContainerAccess)) {
                         if let Some(sym_id) = var
                             .resolved_symbol()
                             .or_else(|| self.resolve_variable(&var.target_name, point).map(|s| s.id))
@@ -122,7 +136,7 @@ impl FileAnalysis {
                             return Some((sym_id, true));
                         }
                     }
-                    if let Some(sym) = self.symbols.iter().find(|s| self.handler_answers(s, key, module_index)) {
+                    if let Some(sym) = self.handler_for(key, module_index) {
                         return Some((sym.id, true));
                     }
                 }
@@ -143,173 +157,71 @@ impl FileAnalysis {
         None
     }
 
-    /// The class a value's MEMBER ACCESS dispatches against, index-aware.
-    /// `class_name_lenient()` plus one refinement the pure projection
-    /// can't make: a template `Instance` whose EXACT canonical spelling
-    /// names an existing class (a per-spec Class — `template<> struct
-    /// formatter<int>`) dispatches there; otherwise the base primary.
-    /// Exact-spelling-or-primary only — no partial-pattern specificity
-    /// ladder (that selection tier is deferred; fork #4 in
-    /// `docs/adr/cpp-templates.md`). Non-Instance types are unchanged
-    /// by construction (`exact_spelling()` answers `None`).
-    pub fn dispatch_class_of(
-        &self,
-        t: &InferredType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<String> {
-        self.dispatch_of(t, module_index).map(|(class, _)| class)
+    /// The declarations a value's dispatch reads, here and through `module_index`.
+    pub(crate) fn classes_in_reach<'a>(&'a self, module_index: Option<&'a dyn CrossFileLookup>) -> impl ClassTable + 'a {
+        self.bag_context(module_index)
     }
 
-    /// The class whose keys a value's `->{key}` reads and whose columns
-    /// its verb arguments name: a ResultSet's row class, a row's result
-    /// class (a moniker through the index, never its bare spelling), else
-    /// the class the value names.
-    pub fn key_class_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        match t.as_parametric() {
-            Some(p @ ParametricType::ResultSet { .. }) => self.dispatch_class_of(&p.column_row()?.row_type(), module_index),
-            Some(ParametricType::Row { .. }) => self.dispatch_class_of(t, module_index),
-            _ => t.class_name().map(str::to_string),
+    /// The classes whose columns the arguments of a value's verbs name: of
+    /// what is in it for a container, else its own.
+    pub fn column_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let table = self.classes_in_reach(module_index);
+        let mut classes: Vec<String> = Vec::new();
+        for arm in t.each_object() {
+            let class = self.contained_in(arm, module_index).as_ref().unwrap_or(arm).dispatch_class(&table);
+            classes.extend(class.filter(|c| !classes.contains(c)));
         }
+        classes
     }
 
-    /// `dispatch_class_of` plus the EFFECTIVE RECEIVER member queries on
-    /// that class should carry: for the exact/primary rungs the value
-    /// itself; for a partial-spec match, the value REBOUND into the spec's
-    /// own param space (`formatter<vector<int>>` dispatching to
-    /// `formatter<vector<T>>` hands members `Instance { args: [int] }`,
-    /// so `ParamOf(0)` / field substitution read the PATTERN's bindings,
-    /// not the primary's positional args).
-    pub fn dispatch_of(
-        &self,
-        t: &InferredType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<(String, InferredType)> {
-        self.dispatch_ladder_of(t, module_index).into_iter().next()
+    /// What the object `t` is known to hold as a container (`containers`);
+    /// `None` for any other value.
+    pub fn contained_in(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let InferredType::HashWithKeys { keys, .. } = t.inside()?.term() else { return None };
+        let class = t.class_name()?;
+        let of = self.containers.iter().find(|c| self.class_isa(class, &c.class, module_index))?;
+        Some(keys.held(&of.holds)?.as_ref()?.term().clone()).filter(InferredType::is_known)
     }
 
-    /// The full specificity ladder for a value's member dispatch, ranked:
-    /// exact-spelling spec > partial-pattern specs (most literal structure
-    /// first) > base primary. `dispatch_of` takes the head; the goto-def
-    /// family projection walks the whole ladder so a use resolving against
-    /// a spec still OFFERS the primary's def (ranked, never pruned).
-    /// Non-Instance types get their single `class_name()` rung.
-    pub fn dispatch_ladder_of(
-        &self,
-        t: &InferredType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<(String, InferredType)> {
-        let Some(t) = t.defined_part() else { return Vec::new() };
-        let mut out: Vec<(String, InferredType)> = Vec::new();
-        // A source moniker names a class only through the index: the
-        // result class that registers it, scoped to the schema when known.
-        if let Some(ParametricType::Row { moniker, schema }) = t.as_parametric() {
-            out.extend(self.resolve_dbic_source_moniker(moniker.clone(), schema.as_deref(), module_index).map(|class| (class, t.clone())));
-            return out;
-        }
-        if let Some(p) = t.as_parametric() {
-            if let Some(spelling) = p.exact_spelling() {
-                if self.class_exists(&spelling, module_index) {
-                    out.push((spelling, t.clone()));
-                }
-                // Partial-pattern rung: every spec of the base whose
-                // pattern matches, most-specific first. The rebound
-                // receiver carries the pattern's bindings.
-                for (spec, bindings, _score) in self.matching_partial_specs(p, module_index) {
-                    if out.iter().any(|(c, _)| *c == spec) {
-                        continue;
-                    }
-                    let recv = InferredType::Parametric(ParametricType::Instance {
-                        base: spec.clone(),
-                        args: bindings,
-                    });
-                    out.push((spec, recv));
-                }
+    /// The classes of what is in the receiver of the method call `r`, a
+    /// container of one of the classes `on`.
+    pub(super) fn contained_column_classes(&self, r: &Ref, on: &[&str], module_index: Option<&dyn CrossFileLookup>) -> Vec<String> {
+        let table = self.classes_in_reach(module_index);
+        let mut classes: Vec<String> = Vec::new();
+        for container in &self.containers {
+            let slot = [WriteKey::Hash(container.holds.clone())];
+            let reads = crate::model::witnesses::Reads::Under(&slot);
+            let Some(t) = self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, reads) else { continue };
+            for arm in t.each_object() {
+                let keyed = arm.class_name().is_some_and(|class| on.iter().any(|c| self.class_isa(class, c, module_index)));
+                let class = keyed.then(|| self.contained_in(arm, module_index)).flatten().and_then(|held| held.dispatch_class(&table));
+                classes.extend(class.filter(|c| !classes.contains(c)));
             }
         }
-        if let Some(cn) = t.dispatch_name() {
-            if !out.iter().any(|(c, _)| c == cn) {
-                out.push((cn.to_string(), t.clone()));
-            }
-        }
-        out
+        classes
     }
 
-    /// Partial specializations of `concrete`'s base whose pattern matches
-    /// it, with bindings in spec-param order — sorted most-specific first
-    /// (score desc, then spelling asc for determinism). Candidates come
-    /// from the local `specializes` edges ∪ the index's spec map; each
-    /// spec's param names ride `template_params` in its defining file.
-    fn matching_partial_specs(
-        &self,
-        concrete: &ParametricType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<(String, Vec<InferredType>, u32)> {
-        let Some(base) = concrete.class_name() else { return Vec::new() };
-        // (spec spelling, params) candidates, local first.
-        let mut cands: Vec<(String, Vec<String>)> = Vec::new();
-        let push_cand = |spec: &str, params: Option<&Vec<String>>, cands: &mut Vec<(String, Vec<String>)>| {
-            let Some(params) = params else { return };
-            if params.is_empty() || cands.iter().any(|(s, _)| s == spec) {
-                return; // a full spec is the exact rung's business
-            }
-            cands.push((spec.to_string(), params.clone()));
-        };
-        for (spec, primary) in &self.pack.specializes {
-            if primary == base {
-                push_cand(spec, self.pack.template_params.get(spec), &mut cands);
-            }
-        }
-        if let Some(idx) = module_index {
-            for (spec, module) in idx.direct_specializations_of(base) {
-                // The spec's params live in whichever candidate file
-                // declares it (pack lane — never evicted).
-                let params = idx
-                    .visible_def_candidates(&module)
-                    .iter()
-                    .find_map(|c| c.analysis.pack.template_params.get(&spec).cloned());
-                push_cand(&spec, params.as_ref(), &mut cands);
-            }
-        }
-        let mut out: Vec<(String, Vec<InferredType>, u32)> = Vec::new();
-        for (spec, params) in cands {
-            let Some(pattern) = ParametricType::instance_from_spelling(&spec) else { continue };
-            if let Some((bindings, score)) = match_template_pattern(&pattern, &params, concrete) {
-                out.push((spec, bindings, score));
-            }
-        }
-        out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-        out
+    /// The value `t` is where a call on it runs in `class` (`Value::arm_in`).
+    pub fn receiver_in_class(&self, t: &InferredType, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        t.arm_in(class, &self.classes_in_reach(module_index))
     }
 
-    /// The declaration-order template parameter names of `class` — local
-    /// `template_params`, else the class's own cached file. Empty for
-    /// non-template classes and full specs.
-    fn class_template_params(
-        &self,
-        class: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Vec<String> {
-        if let Some(p) = self.pack.template_params.get(class) {
-            return p.clone();
-        }
-        if let Some(idx) = module_index {
-            // Any candidate file declaring `class` may carry its template
-            // params (pack lane — never evicted).
-            if let Some(p) = idx
-                .visible_def_candidates(class)
-                .iter()
-                .find_map(|c| c.analysis.pack.template_params.get(class).cloned())
-            {
-                return p;
-            }
-        }
-        Vec::new()
+    /// Every class a member access on one value looks in, in order. A use
+    /// that resolves against a specialization still OFFERS the primary's
+    /// definition: ranked, never pruned.
+    pub fn dispatch_ladder_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<DispatchTarget> {
+        t.dispatch_ladder(&self.classes_in_reach(module_index))
+    }
+
+    /// `dispatch_ladder_of` for the template instance `spelling` writes.
+    pub fn dispatch_ladder_spelled(&self, spelling: &str, module_index: Option<&dyn CrossFileLookup>) -> Vec<DispatchTarget> {
+        InferredType::instance_spelled(spelling).map(|t| self.dispatch_ladder_of(&t, module_index)).unwrap_or_default()
     }
 
     /// A member's VALUE on a receiver when the asker does not know the
     /// member's kind — the sentinel's receiver typing mid-keystroke, member
     /// hover before a ref exists. Dispatch runs the specificity ladder
-    /// (`dispatch_of`); a method's return threads the (rebound) receiver
+    /// ([`DispatchTarget`]); a method's return threads the (rebound) receiver
     /// into the `Member` query so `ReturnExpr::ParamOf` substitutes,
     /// and a data field answers only when no callable carries the name. A
     /// consumer holding the ref asks by kind instead: a `MethodCall`
@@ -319,22 +231,19 @@ impl FileAnalysis {
         receiver: &InferredType,
         member: &str,
         module_index: Option<&dyn CrossFileLookup>,
-        arg_count: Option<usize>,
+        arg_count: ArgCount,
     ) -> Option<InferredType> {
         receiver.join_over_arms(&self.type_order(module_index), |arm| {
-            // The whole `dispatch_ladder_of`, most-specific first: a member
-            // the winning spec doesn't define falls through to the next
-            // rung (ultimately the primary).
-            for (class, recv) in self.dispatch_ladder_of(arm, module_index) {
-                if let Some(t) =
-                    self.method_return_type_on(&class, &recv, member, module_index, arg_count)
-                {
+            // Most specific first: a member the winning specialization does
+            // not define falls through to the next class, ultimately the
+            // primary.
+            for on in self.dispatch_ladder_of(arm, module_index) {
+                if let Some(t) = self.method_return_type_on(&on, member, module_index, arg_count) {
                     return Some(t);
                 }
-                let Some(raw) = self.field_type_on_class(&class, member, module_index, MemberKind::CALLABLE) else {
-                    continue;
-                };
-                return Some(self.substitute_member_type(raw, &class, &recv, module_index));
+                if let Some(t) = self.stored_member_on(&on, member, module_index, MemberKind::CALLABLE) {
+                    return Some(t);
+                }
             }
             None
         })
@@ -352,64 +261,27 @@ impl FileAnalysis {
         want: MemberKind,
     ) -> Option<InferredType> {
         receiver.join_over_arms(&self.type_order(module_index), |arm| {
-            self.dispatch_ladder_of(arm, module_index).into_iter().find_map(|(class, recv)| {
-                let raw = self.field_type_on_class(&class, member, module_index, want)?;
-                Some(self.substitute_member_type(raw, &class, &recv, module_index))
-            })
+            self.dispatch_ladder_of(arm, module_index).iter().find_map(|on| self.stored_member_on(on, member, module_index, want))
         })
     }
 
-    /// A field's declared type with the class's template params substituted
-    /// against the receiver's instance args.
-    fn substitute_member_type(
+    /// The stored member `member` of the class `on` looks in, read on the
+    /// receiver `on` carries.
+    fn stored_member_on(
         &self,
-        raw: InferredType,
-        class: &str,
-        recv: &InferredType,
+        on: &DispatchTarget,
+        member: &str,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> InferredType {
-        let params = self.class_template_params(class, module_index);
-        if params.is_empty() {
-            return raw;
-        }
-        let InferredType::Parametric(ParametricType::Instance { args, .. }) = recv else {
-            return raw;
-        };
-        substitute_type_params(&raw, &params, args)
+        want: MemberKind,
+    ) -> Option<InferredType> {
+        let declared = self.field_type_on_class(&on.class, member, module_index, want)?;
+        Some(on.member_value(declared, &self.classes_in_reach(module_index)))
     }
 
-    /// `dispatch_class_of`'s type-to-type twin for consumers that hand a
-    /// receiver TYPE onward (the sentinel completion context, whose
-    /// downstream projects `class_name()` without an index): an
-    /// `Instance` with an existing exact-spelling class collapses to
-    /// `ClassName(spelling)`; everything else passes through untouched.
-    pub fn refine_instance_dispatch(
-        &self,
-        t: InferredType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> InferredType {
-        if t.as_parametric().is_some() {
-            if let Some((class, _)) = self.dispatch_of(&t, module_index) {
-                // Collapse ONLY when the ladder picked a spec class (exact
-                // or partial-pattern) — a primary dispatch already projects
-                // the base via `class_name()`, and keeping the Instance
-                // preserves its args for downstream typing.
-                if t.class_name() != Some(class.as_str()) {
-                    return InferredType::ClassName(class);
-                }
-            }
-        }
-        t
-    }
-
-    /// Does a class by this exact name exist — locally (a Class/Package
-    /// symbol) or as a cached module? The existence gate behind the
-    /// exact-spelling dispatch refinement.
-    fn class_exists(&self, name: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        self.symbols
-            .iter()
-            .any(|s| matches!(s.kind, SymKind::Class | SymKind::Package) && s.name == name)
-            || module_index.is_some_and(|mi| mi.get_cached(name).is_some())
+    /// `t` for a consumer that asks its class by name with no index
+    /// (`Value::named_by_dispatch`).
+    pub fn named_by_dispatch(&self, t: InferredType, module_index: Option<&dyn CrossFileLookup>) -> InferredType {
+        t.named_by_dispatch(&self.classes_in_reach(module_index))
     }
 
     /// The classes a member access dispatches on under `policy` — one per
@@ -439,6 +311,39 @@ impl FileAnalysis {
         }
     }
 
+    /// The classes of its receiver a member access may run in: of each value
+    /// the receiver may be, those that have the member, and all of its
+    /// classes where none does. An object that is several classes at once
+    /// runs a method of the one that has it, which says nothing of the rest.
+    pub fn classes_answering<'c>(&self, r: &Ref, classes: &'c ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> Vec<&'c str> {
+        let want = MemberKind::of_ref(&r.kind).unwrap_or(MemberKind::CALLABLE);
+        let has = |class: &&String| self.resolve_member_key_in_ancestors(class, r.member_key(self.names()), module_index, want).is_some();
+        let mut out: Vec<&str> = Vec::new();
+        for value in classes.each_value() {
+            let having: Vec<&String> = match value {
+                [_] => Vec::new(),
+                several => several.iter().filter(has).collect(),
+            };
+            let of = if having.is_empty() { value.iter().collect() } else { having };
+            for class in of {
+                if !out.contains(&class.as_str()) {
+                    out.push(class);
+                }
+            }
+        }
+        out
+    }
+
+    /// The one class a member access may run in ([`Self::classes_answering`]),
+    /// where it is one.
+    pub fn class_answering(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>, policy: ReceiverPolicy) -> Option<String> {
+        let classes = self.receiver_classes(r, module_index, policy);
+        match self.classes_answering(r, &classes, module_index).as_slice() {
+            [class] => Some(class.to_string()),
+            _ => None,
+        }
+    }
+
     /// `resolve_receiver`, answered once per analysis copy, ref and lookup
     /// within a resolution session that has the receiver memo on — so the
     /// stamp and every lint after it in one publish share one resolution.
@@ -453,12 +358,52 @@ impl FileAnalysis {
             if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
                 return hit;
             }
+            crate::model::witnesses::SweepReceivers::file_pass(idx, self.instance.id(), || {
+                self.resolve_every_receiver(module_index)
+            });
+            if let Some(hit) = ResolutionSession::receiver_answer(idx, self.instance.id(), i) {
+                return hit;
+            }
         }
-        let answer = self.resolve_receiver(r, module_index);
-        if let Some((idx, i)) = key {
-            ResolutionSession::remember_receiver(idx, self.instance.id(), i, &answer);
+        let began = module_index.map(crate::model::witnesses::AsOf::now);
+        let cuts = crate::model::witnesses::query_rec_truncations();
+        let mut answer = self.resolve_receiver(r, module_index);
+        // Cut short asked cold: ask again with the chain before it answered.
+        if crate::model::witnesses::query_rec_truncations() != cuts {
+            if let Some(_warmed) = self.warm_chain_prefix(r, module_index) {
+                answer = self.resolve_receiver(r, module_index);
+            }
+        }
+        if let Some(((idx, i), began)) = key.zip(began) {
+            ResolutionSession::remember_receiver(idx, self.instance.id(), i, began, &answer);
         }
         answer
+    }
+
+    /// Resolve every member access before `r` in source order inside one memo
+    /// pass, so each link of a long chain is one hop past an answer the pass
+    /// holds; asked cold, a late link chases the whole chain and stops at the
+    /// query's work budget. The returned scope keeps that pass open while
+    /// the caller asks `r` again.
+    /// TODO(chain-depth-cap): the solver answering a chain at any depth makes
+    /// this warm-up unnecessary.
+    fn warm_chain_prefix<'a>(
+        &'a self,
+        r: &Ref,
+        module_index: Option<&'a dyn CrossFileLookup>,
+    ) -> Option<crate::model::witnesses::FoldMemoScope<'a>> {
+        let _warming = warming()?;
+        let answers = self.query_pass(module_index);
+        let mut prefix: Vec<&Ref> = self
+            .refs
+            .every()
+            .filter(|p| p.member_site().is_some() && p.span.start < r.span.start)
+            .collect();
+        prefix.sort_by_key(|p| (p.span.start, p.span.end));
+        for p in prefix {
+            self.resolve_receiver_shared(p, module_index);
+        }
+        Some(answers)
     }
 
     /// The classes a member access's lookup STARTS at, resolved fresh, and
@@ -466,8 +411,8 @@ impl FileAnalysis {
     /// ladder. A qualified method token (`Foo::m` / `::m` / `SUPER::m`)
     /// overrides where lookup starts without changing what the receiver
     /// IS, so the token arm lives here in the projection, not in the value
-    /// ladder (Parametric arg-claiming on `$rs->SUPER::search` still sees
-    /// the resultset). Every other shape projects the ladder's type through
+    /// ladder (`$rs->SUPER::search({ … })` still names the columns of what
+    /// `$rs` holds). Every other shape projects the ladder's type through
     /// `dispatch_classes_of`. Read
     /// through `resolve_receiver_shared`.
     pub(crate) fn resolve_receiver(
@@ -480,21 +425,14 @@ impl FileAnalysis {
         // Perl ignores the invocant's class for the lookup, so the token
         // wins ahead of invocant resolution. (A plugin-bridged token is
         // never method-qualified; the ladder's bridged arm owns it.)
-        if matches!(
-            site.invocant,
-            crate::model::conventions::Invocant::Name(_) | crate::model::conventions::Invocant::Place { .. }
-        ) {
+        if !site.invocant.is_bridged() {
             use crate::model::conventions::MethodToken;
             match MethodToken::parse(&r.target_name) {
                 MethodToken::Super(name) => {
                     // SUPER searches the enclosing package's parents' MRO;
                     // the dispatch class is whichever ancestor actually
-                    // defines it (multi-parent safe). Empty when the index
-                    // isn't available yet (build-time stamp of a dependency
-                    // file, cross-file parent) — every query-time consumer
-                    // re-resolves with the index: open docs via the
-                    // enrichment re-stamp, goto-def via the cross-file path,
-                    // references/rename via `refs_to`'s SUPER arm.
+                    // defines it (multi-parent safe). Empty without the
+                    // index when the parent is cross-file.
                     let class = self
                         .enclosing_class_for_scope(r.scope)
                         .and_then(|encl| self.resolve_super_method(&encl, name, module_index))
@@ -509,95 +447,18 @@ impl FileAnalysis {
             }
         }
         let mut source = ReceiverSource::Stated;
-        let Some(t) = self.invocant_type_sourced(r, module_index, &mut source) else {
+        // Dispatch reads the receiver's classes alone, so the right sides
+        // its slots hold are never typed for it.
+        let Some(t) = self.invocant_type_sourced(r, module_index, &mut source, crate::model::witnesses::Reads::Top) else {
             return (ReceiverClasses::default(), source);
         };
         (self.dispatch_classes_of(&t, module_index), source)
     }
 
-    /// The class each value a type may be dispatches against
-    /// (`receiver_arms` through `dispatch_class_of`), deduplicated in arm
-    /// order. Empty when no arm is an object.
-    pub fn dispatch_classes_of(
-        &self,
-        t: &InferredType,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> ReceiverClasses {
-        let mut classes: ReceiverClasses =
-            t.receiver_arms().iter().filter_map(|arm| self.dispatch_class_of(arm, module_index)).collect();
-        if t.is_open() {
-            classes.mark_open();
-        }
-        classes
-    }
-
-    /// Resolve a DBIC source moniker (`Artist`) to the FQ result class
-    /// (`DBICTest::Schema::Artist`). DBIC's `$schema->resultset('Artist')`
-    /// names a row by its registered SOURCE moniker — by convention the
-    /// basename of a result class registered under a schema
-    /// (`load_classes`/`load_namespaces`), or its `source_name` override.
-    /// The row projection (`->find`/`->first`/`->create`) types the value
-    /// as `ClassName(moniker)`, which is not a real class; this maps it
-    /// back so downstream method/column resolution works.
-    ///
-    /// The convention (moniker = last `::` segment / source_name) is DBIC
-    /// knowledge, resolved GENERICALLY here via the cross-file index: a
-    /// candidate is any indexed class that (a) is a DBIC result class
-    /// (transitively isa `DBIx::Class`) and (b) whose basename or declared
-    /// `source_name` equals the moniker. When several match, `schema_hint`
-    /// (the receiver's concrete schema class, when known) scopes to sources
-    /// under it; otherwise the largest source family wins (the workspace's
-    /// primary schema), lexicographic tie-break. The residual — picking a
-    /// source when the `$schema` value is untyped — is the value-provenance
-    /// fork logged in `docs/open-forks.md`.
-    ///
-    /// `cn` passes through unchanged unless it is a single-segment name
-    /// that names no known class (the only moniker shape), so ordinary
-    /// receivers pay only a `class_exists` check.
-    pub(crate) fn resolve_dbic_source_moniker(
-        &self,
-        cn: String,
-        schema_hint: Option<&str>,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<String> {
-        dbic_row_class(cn, schema_hint, self.names(), &|name| self.class_exists(name, None), module_index?)
-    }
-
-    /// Is `class` a DBIC result class — transitively `isa DBIx::Class`
-    /// (through the cross-file parent graph) but NOT itself a schema or
-    /// resultset base? Visit-budgeted tighter than the isa walkers. Used to gate
-    /// source-moniker resolution so a stray same-basename non-DBIC class
-    /// can't be mistaken for a row source.
-    fn class_is_dbic_result(class: &str, mi: &dyn CrossFileLookup) -> bool {
-        // A result class descends from DBIx::Class::Core / ::Row (the
-        // row-behavior roots), never from ::Schema or ::ResultSet. The
-        // Core/Row `Hit` is captured (not short-circuited) because a later
-        // ::Schema/::ResultSet ancestor must still be able to disqualify;
-        // `Reject` short-circuits that negative, and `rejected` distinguishes
-        // it from plain exhaustion. Deliberately cross-file-only (no local
-        // `package_parents` seam), visit-budgeted tighter than the isa walkers.
-        let mut isa_dbic = false;
-        let mut rejected = false;
-        walk_ancestry(
-            class,
-            crate::model::graph::WalkBound {
-                max_visits: 40,
-                ..crate::model::graph::WalkBound::ISA
-            },
-            |c| mi.parents_cached(c),
-            |c| {
-                if c == "DBIx::Class::Core" || c == "DBIx::Class::Row" {
-                    isa_dbic = true;
-                    WalkVerdict::Miss
-                } else if c == "DBIx::Class::Schema" || c == "DBIx::Class::ResultSet" {
-                    rejected = true;
-                    WalkVerdict::Reject
-                } else {
-                    WalkVerdict::Miss
-                }
-            },
-        );
-        isa_dbic && !rejected
+    /// The classes a member access on `t` may dispatch to, one per value it
+    /// may be (`Value::classes`). Empty when no arm is an object.
+    pub fn dispatch_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
+        t.classes(&self.classes_in_reach(module_index))
     }
 
     /// Resolve a plugin-bridged invocant *class key* to the workspace class
@@ -629,10 +490,11 @@ impl FileAnalysis {
                     || class.strip_suffix(key).is_some_and(|p| self.names().sep().is_some_and(|sep| p.ends_with(sep)))
             }
         };
+        let leaf = crate::model::conventions::name_match_key(key, self.names());
         let mut candidates: Vec<String> = self
             .symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class) && matches(&s.name))
+            .types_with_leaf(&leaf, self.names())
+            .filter(|s| s.kind != SymKind::Module && matches(&s.name))
             .map(|s| s.name.clone())
             .collect();
         if let Some(idx) = module_index {
@@ -676,9 +538,9 @@ impl FileAnalysis {
     /// see the receiver's value here.
     ///
     /// A rung answers only when its type carries a dispatch class
-    /// (`dispatch_class_of`); a classless answer (bare `HashRef`, `Str`)
-    /// falls through so a deeper rung — ultimately the cross-file chain
-    /// fallback or the bareword rule — can still resolve. The one
+    /// (`Value::dispatch_class`); a classless answer (bare `HashRef`, `Str`)
+    /// falls through so a deeper rung — ultimately the
+    /// bareword rule — can still resolve. The one
     /// exception is the variable rung, which returns its bag type
     /// unprojected (a classless variable receiver has no deeper rung to
     /// reach, and the flavor is still informative).
@@ -693,16 +555,11 @@ impl FileAnalysis {
     ///     the narrowing witness at the use-site point, ahead of the
     ///     functional chase (docs/adr/flow-narrowing.md); `is_element_
     ///     place` tells a real place from a scalar deref.
-    ///   * any recorded expression → `expr_type_at_span` (scalar/array/
+    ///   * any recorded expression → `expr_type_whole` (scalar/array/
     ///     hash reads, baked literals, and call and chain receivers, each
-    ///     an `Expr` at its whole span — its
-    ///     exact-span call-ref arm keeps Parametric flavors intact, so
-    ///     DBIC row-class narrowing survives the hop).
-    ///   * cross-file chain receiver → re-resolve the receiver's class
-    ///     fresh with the index and chase `Member` through
-    ///     `find_method_return_type` (the one structure-from-refs step
-    ///     the build-time bag can't pre-record).
-    ///   * `$var` / `@var` / `%var` → `inferred_type_via_bag_ctx` (so
+    ///     an `Expr` at its whole span, with the class and any flavor a
+    ///     variable holding the same value would have).
+    ///   * `$var` / `@var` / `%var` → `variable_type_whole` (so
     ///     cross-file enrichment's variable types compose), with the
     ///     conventional-invocant enclosing-class fallback.
     ///   * bareword → a zero-arg ClassName-returning sub's class, else
@@ -712,16 +569,35 @@ impl FileAnalysis {
     /// the bag; this never re-derives. `module_index` lets chain
     /// receivers whose return type lives in another package resolve —
     /// pass `None` only for CLI debug / isolated tests.
+    #[cfg(test)]
     pub fn method_call_invocant_type(
         &self,
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated)
+        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
     }
 
-    /// The invocant as a plugin spelled it: its text, or for a marked
-    /// invocant the mark its route value carries at query time.
+    /// The top of the invocant's value (`invocant_type_sourced`).
+    pub fn method_call_invocant_top(&self, r: &Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.invocant_type_sourced(r, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Top).map(Top::of)
+    }
+
+    /// What a message calls the receiver of `r`: its name, or the call it is
+    /// the result of. The reference holds no text for an expression.
+    pub fn receiver_label(&self, r: &Ref) -> String {
+        let site = r.member_site();
+        if let Some(name) = site.and_then(|s| s.invocant.as_name()) {
+            return name.to_string();
+        }
+        let is_call = |c: &&Ref| matches!(c.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. });
+        let call = site.and_then(|s| s.invocant_span).and_then(|at| self.refs.starting_at(at.start).filter(is_call).find(|c| c.span == at));
+        call.map_or_else(|| "the receiver".to_string(), |c| format!("the result of '{}'", c.target_name))
+    }
+
+    /// The invocant's token: the name written or the one a plugin gave, or
+    /// for a marked invocant the mark its route value carries at query time.
+    /// An expression has none.
     pub fn invocant_token(
         &self,
         invocant: &crate::model::conventions::Invocant,
@@ -731,114 +607,138 @@ impl FileAnalysis {
             crate::model::conventions::Invocant::Marked(mark) => {
                 self.mark_at(mark.value, &mark.plugin, &mark.key, module_index)
             }
-            other => Some(other.text().to_string()),
+            crate::model::conventions::Invocant::Bridged { token, .. } => Some(token.clone()),
+            named => named.as_name().map(|n| n.to_string()),
         }
     }
 
     /// `method_call_invocant_type`, setting `source` to `EnclosingClass`
-    /// when the answer is the enclosing-class guess for an untyped receiver.
+    /// when the answer is the enclosing-class guess for an untyped receiver,
+    /// for a reader that reads `reads` of it. The value as a receiver: a
+    /// string naming classes is those classes (`into_invocant`).
     fn invocant_type_sourced(
         &self,
         r: &Ref,
         module_index: Option<&dyn CrossFileLookup>,
         source: &mut ReceiverSource,
+        reads: crate::model::witnesses::Reads,
     ) -> Option<InferredType> {
         let site = r.member_site()?;
-        let (invocant, invocant_span) = (site.invocant, &site.invocant_span);
+        let site = super::ReceiverSite {
+            invocant: site.invocant,
+            span: site.invocant_span,
+            scope: r.scope,
+            read_point: r.read_point(),
+            member: r.unqualified_target_name(self.names()),
+        };
+        // A chain asks its receiver from here, once per call before it.
+        crate::util::stack::with_stack_headroom(|| self.receiver_value(&site, module_index, source, reads)).map(|t| t.into_invocant())
+    }
+
+    /// The type of the receiver written at the cursor, for a member access
+    /// that has no `Ref`: the answer its `Ref` would give.
+    pub fn written_receiver_type(
+        &self,
+        receiver: &WrittenReceiver,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<InferredType> {
+        let site = super::ReceiverSite {
+            invocant: &receiver.invocant,
+            span: Some(receiver.span),
+            scope: self.scope_at(receiver.span.start).unwrap_or(ScopeId(0)),
+            read_point: self.read_at(receiver.span).unwrap_or(crate::model::witnesses::ReadPoint::position(receiver.span.start)),
+            member: "",
+        };
+        self.receiver_value(&site, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
+            .map(|t| t.into_invocant())
+    }
+
+    /// The classes `written_receiver_type` dispatches to, one per value the
+    /// receiver may be.
+    pub fn written_receiver_classes(
+        &self,
+        receiver: Option<&WrittenReceiver>,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> ReceiverClasses {
+        receiver
+            .and_then(|r| self.written_receiver_type(r, module_index))
+            .map(|t| self.dispatch_classes_of(&t, module_index))
+            .unwrap_or_default()
+    }
+
+    fn receiver_value(
+        &self,
+        site: &super::ReceiverSite<'_>,
+        module_index: Option<&dyn CrossFileLookup>,
+        source: &mut ReceiverSource,
+        reads: crate::model::witnesses::Reads,
+    ) -> Option<InferredType> {
+        let (invocant, invocant_span) = (site.invocant, &site.span);
         let receiver_place = site.invocant.place();
         let invocant = match invocant {
             crate::model::conventions::Invocant::Bridged { match_mode, .. } => {
                 let token = self.invocant_token(invocant, module_index)?;
                 return self
-                    .resolve_bridged_class(&token, *match_mode, r.unqualified_target_name(self.names()), module_index)
-                    .map(InferredType::ClassName);
+                    .resolve_bridged_class(&token, *match_mode, site.member, module_index)
+                    .map(object_of);
             }
             crate::model::conventions::Invocant::Marked(mark) => {
                 let token = self.invocant_token(invocant, module_index)?;
                 return self
-                    .resolve_bridged_class(&token, mark.match_mode, r.unqualified_target_name(self.names()), module_index)
-                    .map(InferredType::ClassName);
+                    .resolve_bridged_class(&token, mark.match_mode, site.member, module_index)
+                    .map(object_of);
             }
+            crate::model::conventions::Invocant::Class(c) => return Some(object_of(c.identity.clone())),
+            crate::model::conventions::Invocant::Expr => None,
             crate::model::conventions::Invocant::Name(n)
-            | crate::model::conventions::Invocant::Expr(n)
-            | crate::model::conventions::Invocant::Place { name: n, .. } => n,
+            | crate::model::conventions::Invocant::Place { name: n, .. } => Some(n),
         };
         let spelled_class_possible = matches!(site.invocant, crate::model::conventions::Invocant::Name(_));
-        if invocant.is_empty() {
+        if invocant.is_some_and(|n| n.is_empty()) {
             return None;
         }
 
         use crate::model::conventions::InvocantText;
-        if matches!(
-            invocant.classify(),
-            InvocantText::PositionalReceiver | InvocantText::CurrentPackage
-        ) {
-            return self.enclosing_class_for_scope(r.scope).map(InferredType::ClassName);
+        let written = invocant.map(|n| n.classify());
+        let point = invocant_span.map(|s| s.start).unwrap_or(site.read_point.at);
+        // The package in force there: a `package X;` opens no scope.
+        if matches!(written, Some(InvocantText::CurrentPackage)) {
+            return self.package_at(point).map(object_of);
         }
 
-        // A narrowed place receiver.
+        // A narrowed place receiver: what a guard proves of it, no class
+        // included.
         if let (Some(place), Some(_)) = (receiver_place, invocant_span) {
-            if let Some(t) = self.place_type_at(place, r.read_point(), module_index) {
-                if !self.dispatch_classes_of(&t, module_index).is_empty() {
+            if let Some(t) = self.place_type_reading(place, site.read_point, module_index, reads) {
+                if !t.leaves_class_unsaid(&self.classes_in_reach(module_index)) {
                     return Some(t);
                 }
             }
         }
 
-        // The invocant's type, resolved tree-free from the bag at its
-        // exact span. Covers every recorded shape: scalar/array/hash
-        // reads, baked literals, and chain receivers — the exact-span
-        // call-ref arm inside `expr_type_at_span` reads the receiver
-        // call's bag return with Parametric flavors intact, so DBIC
-        // row-class narrowing survives the hop.
-        if let Some(span) = invocant_span {
-            if let Some(t) = self.expr_type_at_span(*span, module_index) {
-                if !self.dispatch_classes_of(&t, module_index).is_empty() {
-                    return Some(t);
-                }
-            }
+        // The value of the expression at the invocant's span.
+        let read = invocant_span.and_then(|span| self.expr_type_reading(span, module_index, reads));
+        if read.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, module_index).is_empty()) {
+            return read;
         }
 
-        // Cross-file chain-receiver fallback. When the inner receiver's
-        // class is only knowable once other modules load (`$c->minion->
-        // enqueue` at enrichment), the build-time `Expr(span)` witness
-        // is absent and `method_call_return_type_via_bag` has no edge to
-        // chase. Re-resolve the receiver's own invocant class fresh with
-        // the index, then chase `Member{package, method}` through
-        // `find_method_return_type` (ancestors + cross-file bridges via
-        // the registry). This is the one structure-from-refs step the
-        // bag can't pre-record, so it lives here, not in the builder.
-        // The receiver is the call spanning exactly the invocant — never
-        // a call that merely opens it, which under `$x->a->b->c` is an
-        // earlier hop, and never this call itself (a plugin's ref on a
-        // class string names the string as its own invocant).
-        if let Some(span) = invocant_span {
-            if let Some(recv_idx) = self.refs.call_spanning(*span).filter(|&i| !std::ptr::eq(&self.refs[i], r)) {
-                if let RefKind::MethodCall { .. } = &self.refs[recv_idx].kind {
-                    let recv = &self.refs[recv_idx];
-                    let recv_method = recv.unqualified_target_name(self.names());
-                    let answers: Vec<InferredType> = self
-                        .receiver_classes(recv, module_index, ReceiverPolicy::Navigate)
-                        .into_iter()
-                        .filter_map(|recv_class| {
-                            if crate::model::conventions::is_constructor_name(recv_method) {
-                                return Some(InferredType::ClassName(recv_class));
-                            }
-                            self.find_method_return_type(&recv_class, recv_method, module_index, None)
-                        })
-                        .collect();
-                    if let Some(t) = join_all(&answers, &self.type_order(module_index)) {
-                        return Some(t);
-                    }
-                    // A chain receiver's invocant text is the whole
-                    // receiver expression, never a variable or
-                    // bareword — the trailing rungs cannot answer it.
-                    return None;
-                }
+        // `shift->m`, `$_[0]->m`: the first argument, spelled where the
+        // sub reads it. Untyped there, it is the object the sub is called on
+        // only while that is still what stands first.
+        if matches!(written, Some(InvocantText::PositionalReceiver)) {
+            let unsaid = read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index)));
+            let at = crate::model::witnesses::ReadPoint::position(point);
+            if let Some(front) = unsaid.then(|| self.object_in_front(site.scope, at, module_index)).flatten() {
+                *source = ReceiverSource::EnclosingClass;
+                return Some(front);
             }
+            return read;
         }
 
-        // Variable invocant. `expr_type_at_span` above only answers when
+        // An expression is the bag's to type, and it was asked above.
+        let Some(invocant) = invocant else { return read };
+
+        // Variable invocant. `expr_type_whole` above only answers when
         // the builder pre-recorded an `Expr(span)` — which it can't for a
         // variable whose type flows from a cross-file source resolved
         // only at enrichment (`my $x = $c->helper`, `$$x` re-typed once
@@ -846,48 +746,25 @@ impl FileAnalysis {
         // name + position, threading the index so the chase follows the
         // cross-file Variable edge. Same single bag query everything else
         // uses; only the var name (which lives on the ref, not the span)
-        // brings us here instead of `expr_type_at_span`.
-        let point = invocant_span.map(|s| s.start).unwrap_or(r.span.start);
-        let first = invocant.as_bytes()[0];
-        if first == b'$' || first == b'@' || first == b'%' {
-            if let Some(t) = self.inferred_type_via_bag_ctx(invocant, r.read_point(), module_index) {
-                // A receiver (`$self`/`$class`/...) whose bag
-                // type carries no dispatch class still dispatches on the
-                // enclosing class — identity outranks a classless value
-                // type (`$self->{count}++` observations must not demote
-                // `$self` to a plain hashref).
-                if self.dispatch_classes_of(&t, module_index).is_empty() && self.is_receiver_at(invocant, point) {
-                    *source = ReceiverSource::EnclosingClass;
-                    return self.enclosing_class_for_scope(r.scope).map(InferredType::ClassName);
-                }
-                return Some(t);
-            }
-            // Enclosing-class fallback for an untyped receiver. Other untyped variable invocants stay None —
-            // better than poisoning them with the surrounding package.
-            if self.is_receiver_at(invocant, point) {
+        // brings us here instead of `expr_type_whole`.
+        if matches!(written, Some(InvocantText::Scalar(_) | InvocantText::NonScalar(_))) {
+            let read = self.variable_type_reading(invocant, site.read_point, module_index, reads).or(read);
+            if self.is_receiver_at(invocant, point) && read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
                 *source = ReceiverSource::EnclosingClass;
-                return self.enclosing_class_for_scope(r.scope).map(InferredType::ClassName);
+                return self.enclosing_class_for_scope(site.scope).map(object_of);
             }
-            return None;
+            return read;
         }
 
-        // Bareword invocant. Could be a zero-arg sub returning ClassName
-        // (`app->routes` where `app` is plugin-emitted); promote that.
-        // Otherwise the bareword text *is* the class (`Foo->method`) — but
-        // ONLY for a written name shaped like a class token. A receiver
-        // EXPRESSION (`Invocant::Expr`) is the bag's to type, however its
-        // text reads (`self.x`): minting it as a ClassName poisons the
-        // build-time freeze (the garbage edge then reads as a baked
-        // verdict, so the references matcher never re-resolves with the
-        // index) — answer None and leave the site to the rungs above.
+        // Bareword invocant: a call of the sub it names, else the class it
+        // spells — but ONLY for a written name shaped like a class token.
+        // Minting any other text as a ClassName poisons the build-time
+        // freeze (the garbage edge then reads as a baked verdict, so the
+        // references matcher never re-resolves with the index).
         if !spelled_class_possible || !crate::model::conventions::is_bareword_class_name(invocant, self.names()) {
-            return None;
+            return read;
         }
-        let bare = split_qualified(invocant, self.names()).1;
-        if let Some(InferredType::ClassName(c)) = self.sub_return_type_at_arity_ctx(bare, Some(0), module_index) {
-            return Some(InferredType::ClassName(c));
-        }
-        Some(InferredType::ClassName(self.class_spelling_identity(invocant, point)))
+        Some(self.bareword_invocant(invocant, point, module_index))
     }
 
     /// Walk the scope chain to find the enclosing class or package.
@@ -902,6 +779,17 @@ impl FileAnalysis {
             }
         }
         None
+    }
+
+    /// The object of the enclosing class, where the sub around `scope` still
+    /// has it as its first argument at `at`: what `shift` or `$_[0]` there
+    /// gives when the sub is called on one. Outside every sub `shift` takes
+    /// from `@ARGV`, which holds none.
+    fn object_in_front(&self, scope: ScopeId, at: crate::model::witnesses::ReadPoint, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        let object = object_of(self.enclosing_class_for_scope(scope)?);
+        let args = unbound_variable(&self.scopes, crate::model::conventions::ARGUMENT_ARRAY, "main", scope).0;
+        let front = crate::model::witnesses::query_front_argument(&self.witnesses, &self.bag_context(idx), &args, object, at)?;
+        (!front.leaves_class_unsaid(&self.classes_in_reach(idx))).then_some(front)
     }
 
     /// The class a bare name at `point` reads its members from: `None`
@@ -937,87 +825,64 @@ impl FileAnalysis {
             .any(|s| matches!(s.kind, SymKind::Variable) && s.name == name)
     }
 
-    /// Test-only wrapper over the private `invocant_classes_in_scope`.
-    #[cfg(test)]
-    pub(crate) fn resolve_invocant_class_test(
-        &self,
-        invocant: &str,
-        scope: ScopeId,
-        point: Point,
-    ) -> Option<String> {
-        self.invocant_classes_in_scope(invocant, scope, point, None).single().map(str::to_string)
+    /// What the bareword invocant `word` calls (`app->routes`): the value of
+    /// the sub it names, when that value says a class to dispatch on. `None`
+    /// where the word is a class spelling. The word names a sub of the
+    /// package it is qualified by, else of the one it is written in, and of
+    /// no other: `Foo::Bar->new` is no call of a `Bar` declared here.
+    fn bareword_call(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        // Only a language with a root package calls a sub by its bare name.
+        let root = self.names().root_package.as_deref()?;
+        let (qualifier, name) = split_qualified(word, self.names());
+        let package = qualifier.unwrap_or_else(|| self.import_scope_at(point).package());
+        let package = if package.is_empty() { root } else { package };
+        let ctx = self.bag_context(idx);
+        let returned = crate::model::witnesses::query_package_sub(&self.witnesses, package, name, ArgCount::Exactly(0), &ctx);
+        returned.filter(|t| !self.dispatch_classes_of(t, idx).is_empty())
     }
 
-    /// The value the invocant written `text` (the token left of `->`)
-    /// holds at `point`, for consumers with text but no `Ref`; the
-    /// ref-aware `receiver_classes` is preferred wherever a `&Ref` is in
-    /// hand.
-    ///
-    /// A scalar asks the bag first; a receiver whose value names no class
-    /// falls back to the enclosing class, other scalars do not (an untyped
-    /// `$r->to(...)` must not pretend `to` is the enclosing package's). A
-    /// bareword naming a sub whose zero-argument call returns a class is
-    /// that call, as Perl reads it; any other bareword is a class spelling.
-    pub fn invocant_text_type(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        self.invocant_text_type_in(text, self.scope_at(point).unwrap_or(ScopeId(0)), point, idx)
+    /// Whether `r`'s receiver is a class the source spells out (`Foo->x`),
+    /// so typing it reads nothing of this file's bag. A bareword a sub of
+    /// this file also answers to may be that sub's call (`app->routes`),
+    /// which does.
+    pub(crate) fn receiver_is_spelled(&self, r: &Ref) -> bool {
+        use crate::model::conventions::Invocant;
+        let Some(site) = r.member_site() else { return false };
+        let (written, span) = match (site.invocant, site.invocant_span) {
+            (Invocant::Class(_), _) => return true,
+            (Invocant::Name(written), Some(span)) => (written, span),
+            _ => return false,
+        };
+        crate::model::conventions::is_bareword_class_name(written, self.names())
+            && self.refs.starting_at(span.start).any(|c| c.span == span && matches!(c.kind, RefKind::PackageRef))
+            && self.symbols.callables_named(name_match_key(written, self.names()).as_ref()).next().is_none()
     }
 
-    pub(super) fn invocant_text_type_in(&self, text: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        use crate::model::conventions::InvocantText;
-        let enclosing = || self.enclosing_class_for_scope(scope).map(InferredType::ClassName);
-        match InvocantText::parse(text) {
-            InvocantText::CurrentPackage | InvocantText::PositionalReceiver => enclosing(),
-            InvocantText::NonScalar(_) => None,
-            InvocantText::Scalar(_) => {
-                let bag = self.inferred_type_via_bag_ctx(text, crate::model::witnesses::ReadPoint::position(point), idx);
-                if bag.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, idx).is_empty()) {
-                    return bag;
-                }
-                self.is_receiver_at(text, point).then(enclosing).flatten().or(bag)
-            }
-            InvocantText::Bareword(b) => {
-                let bare = split_qualified(b, self.names()).1;
-                match self.sub_return_type_at_arity_ctx(bare, Some(0), idx) {
-                    Some(t @ InferredType::ClassName(_)) => Some(t),
-                    _ => Some(InferredType::ClassName(self.class_spelling_identity(b, point))),
-                }
-            }
-        }
+    /// The value of a bareword invocant: what it calls, else the class it
+    /// spells.
+    fn bareword_invocant(&self, word: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> InferredType {
+        self.bareword_call(word, point, idx).unwrap_or_else(|| object_of(self.class_spelling_identity(word, point)))
     }
 
-    /// Whether the invocant written as `text` at `point` is a class itself,
-    /// not an instance of one — the question `invocant_text_type_in`'s
-    /// `ClassName` leaves open. A class name (unless it is a call returning
-    /// a class: `app->`), `__PACKAGE__`, and the receiver of a method called
-    /// on the class (`$class->`, `shift->` in a `STATIC` sub) are.
-    pub fn invocant_names_class(&self, text: &str, point: Point, idx: Option<&dyn CrossFileLookup>) -> bool {
-        use crate::model::conventions::InvocantText;
-        let in_class_method = || self.enclosing_callable_at(point).is_some_and(|s| s.flags.contains(SymbolFlags::STATIC));
-        match InvocantText::parse(text) {
+    /// Whether the receiver written at `point` is a class itself, not an
+    /// instance of one — the question `written_receiver_type`'s `ClassName`
+    /// leaves open. A class name (unless it is a call returning a class:
+    /// `app->`), `__PACKAGE__`, and the receiver of a method called on the
+    /// class (`$class->`, `shift->` in a `STATIC` sub) are.
+    pub fn written_receiver_names_class(&self, receiver: &WrittenReceiver, idx: Option<&dyn CrossFileLookup>) -> bool {
+        use crate::model::conventions::{Invocant, InvocantText};
+        let in_class_method = || self.enclosing_callable_at(receiver.span.start).is_some_and(|s| s.flags.contains(SymbolFlags::STATIC));
+        let Invocant::Name(name) = &receiver.invocant else { return false };
+        match name.classify() {
             InvocantText::CurrentPackage => true,
-            InvocantText::PositionalReceiver => in_class_method(),
-            InvocantText::Scalar(_) => self.is_receiver_at(text, point) && in_class_method(),
+            InvocantText::PositionalReceiver => in_class_method() && self.written_receiver_type(receiver, idx).is_some(),
+            InvocantText::Scalar(_) => self.is_receiver_at(name, receiver.span.start) && in_class_method(),
             InvocantText::NonScalar(_) => false,
-            InvocantText::Bareword(b) => !matches!(
-                self.sub_return_type_at_arity_ctx(split_qualified(b, self.names()).1, Some(0), idx),
-                Some(InferredType::ClassName(_)),
-            ),
+            // An expression's text (`Foo->new`) spells no class.
+            InvocantText::Bareword(b) => {
+                crate::model::conventions::is_bareword_class_name(b, self.names()) && self.bareword_call(b, receiver.span.start, idx).is_none()
+            }
         }
-    }
-
-    /// The classes `invocant_text_type` dispatches to, one per value the
-    /// invocant may be.
-    pub fn invocant_text_classes(&self, invocant: Option<&str>, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
-        invocant
-            .and_then(|text| self.invocant_text_type(text, point, idx))
-            .map(|t| self.dispatch_classes_of(&t, idx))
-            .unwrap_or_default()
-    }
-
-    pub(super) fn invocant_classes_in_scope(&self, invocant: &str, scope: ScopeId, point: Point, idx: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
-        self.invocant_text_type_in(invocant, scope, point, idx)
-            .map(|t| self.dispatch_classes_of(&t, idx))
-            .unwrap_or_default()
     }
 
     /// Find a method definition within a class/package.
@@ -1059,21 +924,28 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<String> {
         let res = self.resolve_method_in_ancestors(class, name, module_index)?;
-        let MethodResolution::CrossFile { class: on_class, def_module: Some(module), .. } = res
-        else {
+        let MethodResolution::CrossFile { class: on_class, at: Some(at), .. } = res else {
             return None;
         };
-        // CrossFile{def_module: Some} covers typeglob installs too —
-        // bridge-classify by the providing module's own declaration. The
-        // provider may be a losing candidate of its own name slot — pick
-        // the candidate that defines the sub.
+        // An inherited method, a typeglob install and a rail's method are
+        // found the same way and are no bridges: the providing file says
+        // which it is. Its namespaces are never evicted, so a file with none
+        // on the class, as nearly every one is, is not read again.
         let idx = module_index?;
-        let cached = idx
-            .candidate_defining_sub_in_package(&module, &on_class, &name)
-            .or_else(|| idx.get_cached(&module))?;
-        let whole = idx.whole_present(&cached);
-        let is_bridge = whole.bridges_callable(&on_class, &name);
-        is_bridge.then_some(module)
+        if !at.module.analysis.namespaces_bridge_to(&on_class)
+            || !idx.symbols_present(&at.module).bridges_callable(&on_class, name)
+        {
+            return None;
+        }
+        let mut provider = None;
+        idx.for_each_entity_bridged_to_named(&on_class, name, &mut |module, cached, sym| {
+            if cached.path != at.module.path || sym.selection_span != at.span || sym.name != name {
+                return std::ops::ControlFlow::Continue(());
+            }
+            provider = Some(module.to_string());
+            std::ops::ControlFlow::Break(())
+        });
+        provider
     }
 
     /// Is `pkg` a role? Single source of the property — consumers ask
@@ -1085,11 +957,17 @@ impl FileAnalysis {
         self.packages.get(pkg).is_some_and(|f| f.is_role)
     }
 
-    /// Does `verb` take a column-keyed first hashref arg (DBIC `search`/`create`
-    /// /…)? Plugin-declared (`column_keyed_verbs()`), baked at build time — the
-    /// gate that links call-arg keys to the receiver class's columns.
-    pub fn is_column_keyed_verb(&self, verb: &str) -> bool {
-        self.column_keyed_verbs.contains(verb)
+    /// The classes on which `verb` takes a hash keyed by the receiver's
+    /// columns as the argument the key at `place` sits in (`None`: a key
+    /// passed by name). Plugin-declared, baked at build time.
+    pub fn column_keyed_on<'s>(&'s self, verb: &'s str, place: Option<u32>) -> impl Iterator<Item = &'s str> + 's {
+        self.column_keyed_verbs
+            .iter()
+            .filter(move |v| {
+                let at = ArgPlace { from_start: Some(place.unwrap_or(0)), from_end: None, as_one: Box::default() };
+                v.place.admits(&at) && v.verbs.iter().any(|name| name == verb)
+            })
+            .map(|v| v.class.as_str())
     }
 
     /// The composer-mismatch check (docs/adr/role-contracts.md): for
@@ -1128,7 +1006,7 @@ impl FileAnalysis {
             // declaration rides the symbols axis (a resident copy is
             // stripped), so the identity check reads that axis.
             let idx = module_index?;
-            let candidates = idx.visible_def_candidates(c);
+            let candidates = idx.visible_def_candidates(c, Acquire::Land);
             if self.identity_namespace(c).is_some() {
                 // the declaration of that identity decides, role or not;
                 // none visible is not a guess
@@ -1146,8 +1024,12 @@ impl FileAnalysis {
                 .map(|cached| cached.analysis.role_requires(c).to_vec())
         };
 
+        // Whether a file defines a name anywhere is asked again by every
+        // package that takes a role requiring it, and reads each marker of
+        // that name.
+        let mut anywhere: HashMap<(crate::util::canonical_path::CanonicalPath, String), bool> = HashMap::new();
         let mut out: Vec<UnfulfilledRequire> = Vec::new();
-        let mut composers: Vec<&String> = self.packages.keys().collect();
+        let mut composers: Vec<&String> = self.packages.every().map(|(p, _)| p).collect();
         composers.sort();
         for pkg in composers {
             if self.is_role_package(pkg) {
@@ -1155,8 +1037,7 @@ impl FileAnalysis {
             }
             // Gather (name, declaring role, direct parent) over the
             // role-only reachable set from each direct parent: the
-            // INHERITS walk (app-surface edge excluded — the synthetic
-            // parent is never a role), pruned at every non-role node.
+            // INHERITS walk (a rail is never a role), pruned at every non-role node.
             // `walk` excludes its origin, so the direct parent's own
             // verdict is taken here.
             let graph = crate::model::graph::GraphView::new(self, module_index);
@@ -1186,12 +1067,6 @@ impl FileAnalysis {
                 );
             }
 
-            // Ancestry completeness is a cross-file walk; most packages
-            // compose no requiring role, so it is only paid for those that do.
-            if required.is_empty() || self.class_has_unresolved_ancestor(pkg, module_index) {
-                continue;
-            }
-
             let mut checked: HashSet<String> = HashSet::new();
             for (name, role, via_parent) in required {
                 if !checked.insert(name.clone()) {
@@ -1205,12 +1080,14 @@ impl FileAnalysis {
                 self.for_each_ancestor_class(pkg, module_index, |a| {
                     let here = self.class_provides_method(a, &name)
                         || module_index.is_some_and(|idx| {
-                            idx.visible_def_candidates(a).iter().any(|c| {
+                            idx.visible_def_candidates(a, Acquire::Land).iter().any(|c| {
                                 let whole = idx.whole_present(c);
                                 if package_bound {
                                     whole.provides_method_in_package(&name, a)
                                 } else {
-                                    whole.provides_method_anywhere(&name)
+                                    *anywhere
+                                        .entry((c.path.clone(), name.clone()))
+                                        .or_insert_with(|| whole.provides_method_anywhere(&name))
                                 }
                             })
                         })
@@ -1222,14 +1099,9 @@ impl FileAnalysis {
                             // re-check the home module package-attributed
                             // and contract-excluded, or every requires
                             // satisfies itself.
-                            idx.module_declaring_method_in_package(&name, a)
-                                .is_some_and(|home| {
-                                    // The definer may be a losing candidate
-                                    // of its own name slot.
-                                    idx.visible_def_candidates(&home).iter().any(|c| {
-                                        idx.whole_present(c).provides_method_in_package(&name, a)
-                                    })
-                                }) || {
+                            idx.declaring_files(a, &name)
+                                .iter()
+                                .any(|c| idx.symbols_present(c).provides_method_in_package(&name, a)) || {
                                 let mut hit = false;
                                 idx.for_each_entity_bridged_to_named(a, &name, &mut |_m, _c, sym| {
                                     if matches!(sym.kind, SymKind::Sub | SymKind::Method)
@@ -1250,6 +1122,7 @@ impl FileAnalysis {
                         std::ops::ControlFlow::Continue(())
                     }
                 });
+                provided |= self.can_may_find(pkg, &name, module_index).is_some();
                 if !provided {
                     out.push(UnfulfilledRequire {
                         package: pkg.clone(),
@@ -1270,16 +1143,8 @@ impl FileAnalysis {
     /// `method_resolution_on_class` stays marker-inclusive on purpose
     /// (in-role `$self->name` dispatch lands on the contract).
     fn class_provides_method(&self, cls: &str, name: &str) -> bool {
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if matches!(sym.kind, SymKind::Sub | SymKind::Method)
-                && self.symbol_in_class(sid, cls)
-                && !sym.flags.contains(SymbolFlags::CONTRACT)
-            {
-                return true;
-            }
-        }
-        self.bridges_callable(cls, name)
+        self.callables_in_class(name, cls).iter().any(|s| !s.flags.contains(SymbolFlags::CONTRACT))
+            || self.bridges_callable(cls, name)
     }
 
     /// Any non-contract Sub/Method named `name` in this file,
@@ -1289,10 +1154,8 @@ impl FileAnalysis {
     /// pattern: a role that both requires AND defines a name must
     /// count as providing it.
     pub fn provides_method_anywhere(&self, name: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && !s.flags.contains(SymbolFlags::CONTRACT)
+        self.symbols.callables_named(name).any(|s| {
+            !s.flags.contains(SymbolFlags::CONTRACT)
         })
     }
 
@@ -1300,11 +1163,8 @@ impl FileAnalysis {
     /// `package` — the contract-excluded sibling of
     /// `has_sub_in_package`, for the typeglob-install provision arm.
     pub fn provides_method_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.iter().any(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && s.package.as_deref() == Some(package)
-                && !s.flags.contains(SymbolFlags::CONTRACT)
+        self.symbols.callables_in(name, Some(package)).any(|s| {
+            !s.flags.contains(SymbolFlags::CONTRACT)
         })
     }
 
@@ -1467,13 +1327,9 @@ impl FileAnalysis {
         // scope walk below still excludes a sub-body local that merely carries
         // the enclosing namespace as sticky package.
         let Some(class_span) = self
-            .symbols_named(pkg)
-            .iter()
-            .map(|&sid| self.symbol(sid))
-            .filter(|c| {
-                matches!(c.kind, SymKind::Class | SymKind::Package)
-                    && contains(&c.span, &sym.span)
-            })
+            .symbols
+            .types_named(pkg)
+            .filter(|c| contains(&c.span, &sym.span))
             .map(|c| c.span)
             .next()
         else {
@@ -1534,9 +1390,8 @@ impl FileAnalysis {
             (o.start.row, o.start.column) <= (i.start.row, i.start.column)
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
         };
-        self.symbols_named(pkg)
-            .iter()
-            .map(|&sid| self.symbol(sid))
+        self.symbols
+            .types_named(pkg)
             .any(|c| {
                 matches!(c.kind, SymKind::Class)
                     && contains(&c.span, &sym.span)
@@ -1571,11 +1426,7 @@ impl FileAnalysis {
                 && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
                 && !(o.start == i.start && o.end == i.end)
         };
-        self.symbols
-            .iter()
-            .filter(|s| matches!(s.kind, SymKind::Package) && contains(&s.span, span))
-            .max_by_key(|s| (s.span.start.row, s.span.start.column))
-            .map(|s| s.name.clone())
+        self.symbols.packages_spanning(span.start).find(|s| contains(&s.span, span)).map(|s| s.name.clone())
     }
 
     /// Is `sym` a file-scope value a bare name reaches from anywhere — a C
@@ -1609,84 +1460,110 @@ impl FileAnalysis {
 
 }
 
-/// The result class a DBIC source moniker names, when the file or the
-/// index holds it (`FileAnalysis::resolve_dbic_source_moniker`), for a
-/// reader holding only the file's spellings and what it declares: the
-/// dispatch ladder and the registry's receiver lookup ask the same
-/// question and get the same class.
-pub(crate) fn dbic_row_class(
-    cn: String,
-    schema_hint: Option<&str>,
-    names: &NameSpellings,
-    declared_here: &dyn Fn(&str) -> bool,
-    mi: &dyn CrossFileLookup,
-) -> Option<String> {
-    let class = dbic_source_spelling(cn, schema_hint, names, declared_here, mi);
-    (declared_here(&class) || mi.get_cached(&class).is_some()).then_some(class)
+// ---- A sub's receiver ----
+
+impl FileAnalysis {
+    /// `sym`'s parameters as a reader with no call in hand takes them: a
+    /// guessed head is the invocant. A call binds a guessed head by what
+    /// it passes (`ParamInfo::is_invocant`).
+    pub fn params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        match &self.body_of(sym).detail {
+            SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
+            _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// The parameters signature help shows for `sym`: those its own file
+    /// reads (`params_of`), else its prototype's slots.
+    pub fn signature_params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        let params = self.params_of(sym);
+        match sym.prototype() {
+            Some(proto) if params.is_empty() => std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto)),
+            _ => params,
+        }
+    }
+
+    /// `sym`'s declared arity, a guessed head read as the invocant.
+    pub fn param_arity(&self, sym: &Symbol) -> Option<ParamArity> {
+        let params = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| self.params_of(sym));
+        sym.param_arity_with(params.as_deref())
+    }
+
+    /// Whether `sym` is a callable's receiver: the variable an invocant
+    /// parameter binds, stated (`SymbolFlags::RECEIVER`) or guessed.
+    pub fn is_receiver(&self, sym: &Symbol) -> bool {
+        if sym.flags.contains(SymbolFlags::RECEIVER) {
+            return true;
+        }
+        if !matches!(sym.kind, SymKind::Variable) {
+            return false;
+        }
+        let Some(sub) = self.scopes.get(sym.scope.0 as usize).and_then(|s| s.owner) else { return false };
+        let SymbolDetail::Sub { params, .. } = &self.symbol(sub).detail else { return false };
+        params.first().is_some_and(|p| {
+            p.invocant == Invocant::Guessed
+                && p.name == sym.name
+                && p.binding_site.is_some_and(|at| sym.span.start <= at && at <= sym.span.end)
+        })
+    }
 }
 
-fn dbic_source_spelling(
-    cn: String,
-    schema_hint: Option<&str>,
-    names: &NameSpellings,
-    declared_here: &dyn Fn(&str) -> bool,
-    mi: &dyn CrossFileLookup,
-) -> String {
-    if split_qualified(&cn, names).0.is_some() {
-        return cn;
+/// `params` with a guessed head stated (`FileAnalysis::params_of`).
+fn settle_params(params: &[ParamInfo]) -> std::borrow::Cow<'_, [ParamInfo]> {
+    if !params.iter().any(|p| p.invocant == Invocant::Guessed) {
+        return std::borrow::Cow::Borrowed(params);
     }
-    if declared_here(&cn) || mi.get_cached(&cn).is_some() {
-        return cn;
+    let mut settled = params.to_vec();
+    for p in settled.iter_mut().filter(|p| p.invocant == Invocant::Guessed) {
+        p.invocant = Invocant::Stated;
     }
-    // Gather candidate result classes by basename / source_name match.
-    let mut candidates: Vec<String> = Vec::new();
-    mi.for_each_cached(&mut |name, cached| {
-        let basename = split_qualified(name, names).1;
-        let hits = basename == cn
-            || cached.analysis.dbic_source_name.as_deref() == Some(cn.as_str());
-        if hits && FileAnalysis::class_is_dbic_result(name, mi) {
-            candidates.push(name.to_string());
+    std::borrow::Cow::Owned(settled)
+}
+
+/// The declarations a dispatch reads: this file's, and the index's where
+/// one is in hand. The query context holds both, so a receiver a query
+/// types and one a navigation reads look in the same classes.
+impl ClassTable for crate::model::witnesses::BagContext<'_> {
+    fn declares(&self, class: &str) -> bool {
+        self.symbols.types_named(class).next().is_some()
+            || self.index.lookup().is_some_and(|mi| mi.holds_class(class, Acquire::Land))
+    }
+
+    /// This file's `specializes` edges, then the index's spec map. A
+    /// specialization with no parameters of its own is a full one, which
+    /// its exact spelling finds.
+    fn partial_specs(&self, base: &str) -> Vec<(String, Vec<String>)> {
+        let mut specs: Vec<(String, Vec<String>)> = Vec::new();
+        let mut add = |spec: String, params: Option<Vec<String>>| {
+            if let Some(params) = params.filter(|p| !p.is_empty()) {
+                if specs.iter().all(|(s, _)| *s != spec) {
+                    specs.push((spec, params));
+                }
+            }
+        };
+        for spec in self.pack.specializes.of(base) {
+            add(spec.clone(), self.pack.template_params.get(spec).cloned());
         }
-    });
-    if candidates.is_empty() {
-        return cn;
-    }
-    // Scope to the receiver's schema when it is a concrete schema whose
-    // namespace actually contains matches.
-    if let Some(sch) = schema_hint {
-        let scoped: Vec<String> = candidates
-            .iter()
-            .filter(|c| c.starts_with(&format!("{sch}::")))
-            .cloned()
-            .collect();
-        if !scoped.is_empty() {
-            candidates = scoped;
-        }
-    }
-    if candidates.len() == 1 {
-        return candidates.into_iter().next().unwrap();
-    }
-    // Ambiguous: prefer the candidate in the largest source family
-    // (the parent namespace shared by the most indexed classes — a
-    // proxy for the workspace's primary schema), lexicographic tie.
-    // Family sizes precomputed in ONE index sweep before the sort —
-    // the comparator otherwise called `for_each_cached` per comparison.
-    let prefixes: Vec<(String, String)> = candidates
-        .iter()
-        .map(|c| {
-            let parent = split_qualified(c, names).0.unwrap_or(c);
-            (c.clone(), format!("{parent}{}", names.sep().unwrap_or_default()))
-        })
-        .collect();
-    let mut fam_size: HashMap<String, usize> =
-        candidates.iter().map(|c| (c.clone(), 0usize)).collect();
-    mi.for_each_cached(&mut |name, _| {
-        for (cand, prefix) in &prefixes {
-            if name.starts_with(prefix) {
-                *fam_size.get_mut(cand).unwrap() += 1;
+        if let Some(idx) = self.index.lookup() {
+            for (spec, module) in idx.direct_specializations_of(base) {
+                let params = indexed_template_params(idx, &module, &spec);
+                add(spec, params);
             }
         }
-    });
-    candidates.sort_by(|a, b| fam_size[b].cmp(&fam_size[a]).then_with(|| a.cmp(b)));
-    candidates.into_iter().next().unwrap()
+        specs
+    }
+
+    fn template_params(&self, class: &str) -> Vec<String> {
+        let here = self.pack.template_params.get(class).cloned();
+        here.or_else(|| indexed_template_params(self.index.lookup()?, class, class)).unwrap_or_default()
+    }
+
+}
+
+/// The parameters `class` declares, from whichever file providing `module`
+/// declares it (a pack fact, on every resident copy).
+fn indexed_template_params(idx: &dyn CrossFileLookup, module: &str, class: &str) -> Option<Vec<String>> {
+    idx.visible_def_candidates(module, Acquire::Land)
+        .iter()
+        .find_map(|c| c.analysis.pack.template_params.get(class).cloned())
 }

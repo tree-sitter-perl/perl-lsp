@@ -3,6 +3,8 @@
 //! the per-feature policy those types carry (rename scope/options, group
 //! member rename rules).
 use super::*;
+use crate::model::file_analysis::ClassSet;
+use std::sync::Arc;
 
 /// How a method that participates in an inheritance hierarchy is scoped for
 /// references + rename — `initializationOptions.rename.overrideScope`.
@@ -13,7 +15,7 @@ use super::*;
 /// * `Dispatch` — precise: only the cursor's own definition + the call sites
 ///   that dispatch to *that* definition (incl. `SUPER::` calls targeting it),
 ///   leaving sibling overrides untouched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverrideScope {
     #[default]
@@ -21,15 +23,12 @@ pub enum OverrideScope {
     Dispatch,
 }
 
-impl OverrideScope {
-    /// Parse the override-scope string for the CLI (`--rename … <scope>`);
-    /// anything unrecognized (or absent) is the default `Hierarchy`. The LSP
-    /// path deserializes `RenameOptions` straight from JSON instead.
-    pub fn from_option(s: &str) -> Self {
-        match s {
-            "dispatch" => OverrideScope::Dispatch,
-            _ => OverrideScope::Hierarchy,
-        }
+impl std::str::FromStr for OverrideScope {
+    type Err = serde::de::value::Error;
+
+    /// The spelling `overrideScope` takes in `initializationOptions`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        serde::Deserialize::deserialize(serde::de::IntoDeserializer::into_deserializer(s))
     }
 }
 
@@ -43,23 +42,23 @@ pub struct RenameOptions {
 }
 
 /// Identifies what we're collecting references to.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetRef {
     pub name: String,
     /// The ORIGIN file's name spellings — what its keys are computed with.
     pub names: crate::model::file_analysis::NameSpellings,
     pub kind: TargetKind,
     /// Override-fan-out scope for callable (`Sub`/`Method`) targets — read by
-    /// `collect_from_analysis` to pick family-membership (Hierarchy) vs
+    /// `sites` to pick family-membership (Hierarchy) vs
     /// dispatch-chain (Dispatch) matching. Irrelevant for other kinds.
     pub scope: OverrideScope,
     /// For a `Method` target, the inheritance rename-chain
     /// `[cursor_class, ..., defining_class]` computed ONCE from the
     /// originating analysis (the only file that knows the cursor class's
     /// parents). A `sub NAME` declaration in ANY class on this set is a
-    /// declaration of the same callable — see `symbol_defines_target`.
+    /// declaration of the same callable (`sites::Declared::declares`).
     /// Empty for non-Method kinds (their decl match is the strict scope).
-    pub method_classes: Vec<String>,
+    pub method_classes: ClassSet,
     /// Whether the target's defining symbol is an enum-constant shape — a
     /// name C hoists into the enclosing scope, so BARE unresolved reads
     /// (`case OP_SCOPE:`) are legitimate uses. False for receiver-reached
@@ -80,18 +79,71 @@ pub struct TargetRef {
     /// that define this target AS THE ORIGIN FILE SEES IT (the origin itself,
     /// candidates in its include closure, and candidates whose closure reaches
     /// back to the origin — the header-decl ↔ TU-def link). The backward match
-    /// side (`collect_from_analysis`) accepts a name match in a scanned file
+    /// side (`refs::Gate`) accepts a name match in a scanned file
     /// only when that file can see one of these — the same include-closure
     /// visibility forward resolution (`ScopedLookup`) applies, so gd and gr
     /// stay mirrored on the SAME key: name + visibility. Empty = no gate
     /// (every Perl target: Perl identity is package/sigil, not closure).
-    pub def_paths: Vec<String>,
+    pub def_paths: Arc<Vec<String>>,
     /// For a constructor target, the classes whose constructions may run
     /// it: the class declaring it and its descendants. A construction's
     /// reference is keyed by the class it spells, never by the constructor
     /// (`RefKind::MethodCall::constructs`), so these are where its sites
     /// are retrieved. Empty for every other target.
-    pub constructed_classes: Vec<String>,
+    pub constructed_classes: ClassSet,
+    /// Whose `main` the target is in, for a target of `main`
+    /// (`CandidateSet::in_program`). `None` = a package with a name of its
+    /// own, one package wherever it is written.
+    pub main_of: Option<MainOf>,
+}
+
+/// The `main` one file runs in. Every package-less script fills `main`, so
+/// a name there is the same name only across files some program runs
+/// together.
+#[derive(Clone)]
+pub struct MainOf {
+    pub(super) file: FileKey,
+    /// `None` when nothing knows what runs with `file`: it is alone.
+    pub(super) program: Option<std::sync::Arc<dyn crate::model::file_analysis::Program>>,
+}
+
+impl std::fmt::Debug for MainOf {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MainOf").field(&self.file).finish()
+    }
+}
+
+/// One file's `main` is one `main`: its program is the file's to say.
+impl PartialEq for MainOf {
+    fn eq(&self, other: &Self) -> bool {
+        file_key_eq(&self.file, &other.file)
+    }
+}
+
+impl Eq for MainOf {}
+
+impl std::hash::Hash for MainOf {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        key_for_sort(&self.file).hash(state);
+    }
+}
+
+impl MainOf {
+    /// `sites` less the ones in another program's `main`. A name written in
+    /// a file two programs share is one name in both, so the sites reached
+    /// are every one tied to this file by a run of such files: a rename that
+    /// stopped sooner would leave one of the programs calling the old name.
+    pub(super) fn narrow(&self, sites: &mut Vec<RefLocation>) {
+        let path = |s: &RefLocation| s.key.canonical_path().cloned();
+        let tied = match &self.program {
+            Some(program) => {
+                let holding: std::collections::HashSet<CanonicalPath> = sites.iter().filter_map(path).collect();
+                program.tied(&holding.into_iter().collect::<Vec<_>>())
+            }
+            None => Default::default(),
+        };
+        sites.retain(|s| file_key_eq(&s.key, &self.file) || path(s).is_some_and(|p| tied.contains(&p)));
+    }
 }
 
 impl TargetRef {
@@ -115,19 +167,14 @@ impl TargetRef {
         // Where a construction is keyed by the class it spells, a
         // constructor's sites sit under its class and every descendant
         // that may inherit it, never under its own name.
-        let mut constructed_classes = Vec::new();
+        let mut constructed_classes = ClassSet::default();
         if crate::model::conventions::conventions_of(&origin.language).construction == ConstructionKey::Class {
             let constructor = origin
                 .constructor_of(&class, module_index)
                 .filter(|(_, ctor)| *ctor == name)
                 .map(|(defining, _)| defining);
             if let Some(defining) = constructor {
-                constructed_classes = origin.owned_accessor_family(&defining, module_index);
-                for c in &method_classes {
-                    if !constructed_classes.contains(c) {
-                        constructed_classes.push(c.clone());
-                    }
-                }
+                constructed_classes = origin.owned_accessor_family(&defining, module_index).union(&method_classes);
             }
         }
         TargetRef {
@@ -136,10 +183,11 @@ impl TargetRef {
             kind: TargetKind::Method { class },
             method_classes,
             scope,
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind,
             constructed_classes,
+            main_of: None,
         }
     }
 
@@ -156,7 +204,28 @@ impl TargetRef {
         };
         add(&self.name);
         self.constructed_classes.iter().for_each(|c| add(c));
+        if !self.constructed_classes.is_empty() {
+            add(crate::model::conventions::CONSTRUCTED_BY_VALUE);
+        }
         keys
+    }
+
+    /// This target spelled as every member of its override family spells it:
+    /// under Hierarchy the family is what a site is judged by, and a class in
+    /// it adds nothing. A sub's own package still does where a file can hold
+    /// it unattributed (`sites::Space::Relative`), which takes a closure.
+    pub(super) fn as_family(&self) -> TargetRef {
+        let mut family = self.clone();
+        if self.scope == OverrideScope::Hierarchy {
+            if let Some(any) = self.method_classes.iter().next() {
+                match &mut family.kind {
+                    TargetKind::Method { class } if self.method_classes.contains(class) => *class = any.clone(),
+                    TargetKind::Sub { package: Some(p) } if self.def_paths.is_empty() && self.method_classes.contains(p) => *p = any.clone(),
+                    _ => {}
+                }
+            }
+        }
+        family
     }
 
     /// Build a `Method` target for a class-OWNED synthesized accessor (a Moo
@@ -182,10 +251,11 @@ impl TargetRef {
             kind: TargetKind::Method { class },
             method_classes,
             scope: OverrideScope::Hierarchy,
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind: Some(member_kind),
-            constructed_classes: Vec::new(),
+            constructed_classes: ClassSet::default(),
+            main_of: None,
         }
     }
 
@@ -206,12 +276,13 @@ impl TargetRef {
             name,
             names: names.clone(),
             kind,
-            method_classes: Vec::new(),
+            method_classes: ClassSet::default(),
             scope: OverrideScope::default(),
-            def_paths: Vec::new(),
+            def_paths: Arc::default(),
             bare_constant: false,
             member_kind: None,
-            constructed_classes: Vec::new(),
+            constructed_classes: ClassSet::default(),
+            main_of: None,
         }
     }
 
@@ -232,6 +303,7 @@ impl TargetRef {
                 | TargetKind::HashKeyOfSub { .. }
                 | TargetKind::HashKeyOfInput { .. }
                 | TargetKind::HashKeyOfHandler { .. }
+                | TargetKind::HashKeyOfHeld(_)
                 | TargetKind::Handler { .. }
                 | TargetKind::PackageVar { .. }
                 | TargetKind::FileScopeValue
@@ -267,7 +339,7 @@ impl TargetRef {
                         module_index,
                         scope,
                     ),
-                    None => Vec::new(),
+                    None => ClassSet::default(),
                 };
                 // Function targets keep empty def_paths HERE: a Sub cursor
                 // is language-neutral (Perl subs mint the same RenameKind)
@@ -283,10 +355,11 @@ impl TargetRef {
                     kind: TargetKind::Sub { package },
                     method_classes,
                     scope,
-                    def_paths: Vec::new(),
+                    def_paths: Arc::default(),
                     bare_constant: false,
                     member_kind: Some(MemberKind::CALLABLE),
-                    constructed_classes: Vec::new(),
+                    constructed_classes: ClassSet::default(),
+                    main_of: None,
                 }
             }
             RenameKind::Method { name, class, member } => {
@@ -364,7 +437,7 @@ impl MemberRename {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     /// An `our` (package-global) variable. `package` is the declaring
     /// package; `target.name` is the sigil-bearing name (`$debug`). Unlike a
@@ -400,6 +473,10 @@ pub enum TargetKind {
     HashKeyOfHandler { owner: HandlerOwner, name: String, slot: InputSlot },
     /// A hash key owned by a class (Moo `has` slots, DBIC columns on a Result class).
     HashKeyOfBridged(String),
+    /// A key of the hash held under a key of an owner another file can
+    /// reach (`return { db => { host => 1 } }`'s `host`). Carries the whole
+    /// `HashKeyOwner::Held`, matched by `found_by`.
+    HashKeyOfHeld(crate::model::file_analysis::HashKeyOwner),
     /// An attr's internal hash slot (`$self->{attr}` — or any
     /// `$obj->{attr}` poke; Perl culture is promiscuous about reaching
     /// into the hashref). STRICT `HashKeyOwner::Class` matching, never
@@ -434,6 +511,39 @@ pub enum TargetKind {
     /// (`FileAnalysis::free_name_declared`) — never a same-leaf constant
     /// of another namespace, nor a function or variable of its name.
     Constant { package: Option<String> },
+}
+
+impl TargetKind {
+    /// The package or class the target belongs to: the one whose file set is
+    /// where it can be written.
+    pub fn package(&self) -> Option<&str> {
+        use crate::model::file_analysis::HashKeyOwner;
+        fn handler(owner: &HandlerOwner) -> Option<&str> {
+            match owner {
+                HandlerOwner::Class(c) => Some(c),
+                HandlerOwner::Rail(_) | HandlerOwner::Receiver(_) => None,
+            }
+        }
+        match self {
+            TargetKind::PackageVar { package } => Some(package),
+            TargetKind::Sub { package }
+            | TargetKind::HashKeyOfSub { package, .. }
+            | TargetKind::HashKeyOfInput { package, .. }
+            | TargetKind::Constant { package } => package.as_deref(),
+            TargetKind::Method { class } | TargetKind::InternalHashKey { class } | TargetKind::HashKeyOfBridged(class) => {
+                Some(class)
+            }
+            TargetKind::HashKeyOfHandler { owner, .. } | TargetKind::Handler { owner, .. } => handler(owner),
+            TargetKind::HashKeyOfHeld(owner) => match owner.root() {
+                HashKeyOwner::Class(class) | HashKeyOwner::Bridged { class } => Some(class),
+                HashKeyOwner::Sub { package, .. } => package.as_deref(),
+                HashKeyOwner::Input { package, .. } => package.as_deref(),
+                HashKeyOwner::Handler { owner, .. } => handler(owner),
+                HashKeyOwner::Variable { .. } | HashKeyOwner::AnonInput { .. } | HashKeyOwner::Held { .. } => None,
+            },
+            TargetKind::Package | TargetKind::FileScopeValue => None,
+        }
+    }
 }
 
 /// A located reference in some file.

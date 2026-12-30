@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::index::module_index::{ModuleIndex, SweepProbeGuard};
+use crate::index::module_index::{ModuleIndex, SweepAnswerGuard, SweepProbeGuard};
 use crate::index::resolve::RetrievalMemoGuard;
 use crate::model::file_analysis::{CrossFileLookup, FileAnalysis};
 use crate::util::canonical_path::CanonicalPath;
 
-/// One whole-index batch sweep (`--heatmap`, `--refs-parity`). Opening it
-/// sizes the rehydration cache to the corpus and opens the sweep memos; the
+/// One whole-index batch sweep (`--heatmap`). Opening it
+/// sizes the rehydration cache to the corpus and opens the sweep memos
+/// (retrieval, cross-file answers, probes, receivers, class families); the
 /// corpus itself is only reachable through it, so no sweep can decode a file
 /// before the cache is big enough to keep it. Decoding first left the stock
 /// cap to evict every copy, which the sweep then decoded a second time while
@@ -18,7 +19,10 @@ pub struct CorpusSweep<'a> {
     idx: &'a ModuleIndex,
     cache_cap: Option<usize>,
     _retrieval: RetrievalMemoGuard,
+    _answers: SweepAnswerGuard,
     _probes: SweepProbeGuard,
+    _receivers: crate::model::witnesses::SweepReceivers,
+    _families: crate::model::file_analysis::SweepFamilies,
 }
 
 impl<'a> CorpusSweep<'a> {
@@ -28,7 +32,10 @@ impl<'a> CorpusSweep<'a> {
             idx,
             cache_cap,
             _retrieval: RetrievalMemoGuard::open(),
+            _answers: SweepAnswerGuard::open(),
             _probes: SweepProbeGuard::open(),
+            _receivers: crate::model::witnesses::SweepReceivers::open(),
+            _families: crate::model::file_analysis::SweepFamilies::open(),
         }
     }
 
@@ -49,3 +56,7 @@ impl<'a> CorpusSweep<'a> {
         entries
     }
 }
+
+#[cfg(test)]
+#[path = "sweep_tests.rs"]
+mod tests;

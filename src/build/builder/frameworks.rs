@@ -19,7 +19,7 @@ impl<'a> Builder<'a> {
         let names = self.extract_string_list(args);
         for (name, span) in &names {
             let sid = self.add_symbol(
-                name.clone(),
+                name.to_string(),
                 SymKind::Method,
                 *span,
                 *span,
@@ -33,15 +33,16 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                 },
             );
-            self.symbols[sid.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::CONTRACT;
+            self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
         }
         self.role_requires
             .entry(pkg.to_string())
             .or_default()
-            .extend(names.into_iter().map(|(n, _)| n));
+            .extend(names.into_iter().map(|(n, _)| n.into()));
     }
 
     pub(super) fn visit_extends_call(&mut self, node: Node<'a>, pkg: &str) {
@@ -49,12 +50,7 @@ impl<'a> Builder<'a> {
             Some(a) => a,
             None => return,
         };
-        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| {
-            let Ok(text) = n.utf8_text(self.source) else { return vec![] };
-            let Some(values) = self.resolve_constant_strings(text, n) else { return vec![] };
-            let span = node_to_span(n);
-            values.into_iter().map(|v| (v, span)).collect()
-        });
+        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
         // A parent we couldn't fold (`with ReportProxy(type => ...)` —
         // a runtime-generated role) makes this package's ancestry
         // incomplete: record the fact so `class_has_unresolved_ancestor`
@@ -62,7 +58,7 @@ impl<'a> Builder<'a> {
         if residue {
             self.package_parents.mark_dynamic(pkg.to_string());
         }
-        let parents: Vec<String> = named.into_iter().map(|(s, _)| s).collect();
+        let parents: Vec<String> = named.into_iter().map(|(s, _)| s.into()).collect();
         if !parents.is_empty() {
             let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
             self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
@@ -126,8 +122,8 @@ impl<'a> Builder<'a> {
     /// dispatch routes through one class-keyed declaration instead of
     /// whichever sym the "primary" rule picked first. A name with
     /// multiple syms (Mojo/Moo getter `name()` + writer `name($v)`)
-    /// shares `(class, name)`; the writer's `Some(1)` and getter's
-    /// `Some(0)` both attach here and the reducer picks by `arity_hint`
+    /// shares `(class, name)`; the writer's arm (`ArgGuard::WRITER`) and the
+    /// getter's (`READER`) both attach here and the reducer picks by the count
     /// (without this, `level(1)` returns the getter's `String` instead
     /// of the writer's invocant type). Class-keyed so `Sweet::flavor` /
     /// `Sour::flavor` stay independent. A call's `Invoke` (direct,
@@ -141,37 +137,42 @@ impl<'a> Builder<'a> {
     /// The per-Symbol answer + provenance is published separately by
     /// `record_framework_accessor_witness`. No-op when `current_package`
     /// is unset (file-scoped accessors have no class slot).
+    ///
+    /// Held until every declaration of the name is known
+    /// (`publish_accessor_unions`): a `has` another declaration replaced says
+    /// nothing of the class's member.
     pub(super) fn publish_class_accessor_union(
         &mut self,
-        name: &str,
+        getter: SymbolId,
         branches: Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>,
     ) {
-        if branches.is_empty() {
-            return;
+        if !branches.is_empty() {
+            self.accessor_unions.push((getter, branches));
         }
-        let Some(class) = self.current_package.clone() else { return };
-        let zero = Span {
-            start: Point { row: 0, column: 0 },
-            end: Point { row: 0, column: 0 },
-        };
-        self.push_witness(crate::model::witnesses::Witness {
-            attachment: crate::model::witnesses::WitnessAttachment::returns_of(class, name.to_string()),
-            source: crate::model::witnesses::WitnessSource::Builder(
-                "framework_accessor_returnexpr".into(),
-            ),
-            payload: crate::model::witnesses::WitnessPayload::ReturnExpr(
-                crate::model::witnesses::ReturnExpr::UnionOnArgs { branches },
-            ),
-            span: zero,
-        });
+    }
+
+    pub(super) fn publish_accessor_unions(&mut self) {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let zero = Span { start: Point { row: 0, column: 0 }, end: Point { row: 0, column: 0 } };
+        for (getter, branches) in std::mem::take(&mut self.accessor_unions) {
+            let getter = &self.symbols[getter.0 as usize];
+            let Some(class) = getter.package.clone().filter(|_| !getter.flags.stands_behind()) else { continue };
+            let member = WitnessAttachment::returns_of(class, getter.name.clone());
+            self.push_witness(Witness {
+                attachment: member,
+                source: WitnessSource::Builder("framework_accessor_returnexpr".into()),
+                payload: WitnessPayload::ReturnExpr(ReturnExpr::UnionOnArgs { branches }),
+                span: zero,
+            });
+        }
     }
 
     /// Record a framework-synthesized accessor's per-Symbol answer
     /// in the bag and stamp its provenance. `return_expr` is the
     /// arity-gated return for THIS specific symbol (a getter sym
-    /// answers `(Empty, Concrete(getter_type))`; a fluent writer
-    /// sym answers `(AtLeast(1), Receiver)`; a Moo rw writer
-    /// answers `(AtLeast(1), Concrete(isa_type))`). When the
+    /// answers `(READER, Concrete(getter_type))`; a fluent writer
+    /// sym answers `(WRITER, Receiver)`; a Moo rw writer
+    /// answers `(WRITER, Concrete(isa_type))`). When the
     /// caller has no meaningful return to declare (Mojo `has 'name'`
     /// getter with no default), pass `None` — the function still
     /// records `TypeProvenance::FrameworkSynthesis` so dump-package
@@ -229,6 +230,84 @@ impl<'a> Builder<'a> {
         let _ = name;
     }
 
+    /// A `has` getter's return: what its slot holds, read as a stored
+    /// place (`ReturnExpr::StoredDefault`), with `default` (its value and
+    /// the default's span) what the slot starts as, else what the method
+    /// `built` returns, beside every write to it.
+    /// `set_by`: the methods that change the slot of an object already made.
+    fn slot_getter_return(
+        &mut self,
+        name: &str,
+        declared: Span,
+        default: Option<(crate::model::witnesses::WitnessAttachment, Span)>,
+        built: Option<String>,
+        set_by: &[String],
+    ) -> Option<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)> {
+        use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let class = self.current_package.clone()?;
+        let owner = class.clone();
+        let holds = WitnessAttachment::holds_of(class.clone(), crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
+        // A setter's one-argument calls (`$o->name($x)`) store in the slot:
+        // their writes, filed under the callable, are an arm of it.
+        for setter in set_by {
+            self.push_witness(Witness {
+                attachment: holds.clone(),
+                source: WitnessSource::Builder("slot_setter".into()),
+                payload: WitnessPayload::Edge(WitnessAttachment::holds_of(class.clone(), crate::model::file_analysis::NamespaceId::CALLABLES, setter.clone())),
+                span: declared,
+            });
+        }
+        let starts = default.map(|(from, span)| (from, false, span)).or_else(|| Some((WitnessAttachment::returns_of(owner, built?), true, declared)));
+        if let Some((from, called, span)) = starts {
+            self.push_witness(Witness {
+                attachment: holds.clone(),
+                source: WitnessSource::Builder("slot_default".into()),
+                payload: WitnessPayload::Starts { from, called },
+                span,
+            });
+        }
+        Some((
+            crate::model::witnesses::ArgGuard::READER,
+            ReturnExpr::StoredDefault(Box::new(ReturnExpr::Of(holds))),
+        ))
+    }
+
+    /// The value a `has` default gives, and where it is written: a callable is
+    /// one the framework calls, so it gives what it returns. `undef` gives
+    /// none.
+    fn default_value(&mut self, n: Node<'a>) -> Option<(crate::model::witnesses::WitnessAttachment, Span)> {
+        self.emit_expr_witness(n);
+        let value = match self.passed_callable(n) {
+            Some(callable) => self.coderef_return_edge_for(callable)?,
+            None if n.is(Kind::UndefExpression) => return None,
+            None => crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n)),
+        };
+        Some((value, node_to_span(n)))
+    }
+
+    /// The names a keyword's first argument gives it (`has x => …`,
+    /// `around ['a', 'b'] => …`): a word, or an arrayref of them.
+    pub(super) fn named_first(&self, first: Node<'a>) -> Vec<(KnownText, Span)> {
+        match first.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_value(first, self.source).into_iter().collect(),
+            Kind::Bareword | Kind::AutoquotedBareword => KnownText::word(first, self.source).map(|word| (word, node_to_span(first))).into_iter().collect(),
+            // Literal arrayref (`has ['a','b']`) or a ref to a constant
+            // array (`has \@attrs` where `my @attrs = qw/.../`) flatten
+            // through the constant-fold seam: `extract_array_attr_names`
+            // → `string_list` resolves `\@attrs` against the constant table.
+            // NOT a bare `has @attrs` — that SPLATS the array into the call
+            // (`has 'a', 'b', is => …`), a different declaration entirely,
+            // so the `array` node is intentionally excluded. A non-constant
+            // arrayref folds to nothing and stays unclaimed.
+            Kind::AnonymousArrayExpression | Kind::RefgenExpression => {
+                let mut names = Vec::new();
+                self.extract_array_attr_names(first, &mut names);
+                names
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn visit_has_call(&mut self, node: Node<'a>, mode: FrameworkMode) {
         // Extract attribute names and options from the `has` call arguments.
         // CST: ambiguous_function_call_expression
@@ -237,9 +316,9 @@ impl<'a> Builder<'a> {
         //     [0] string_literal 'name' | anonymous_array_expression [qw(a b)]
         //     [1] list_expression (is => 'ro', isa => 'Str')   -- options (Moo/Moose)
         //          OR absent (Mojo::Base: has 'name' or has 'name' => 'default')
-        let mut attr_names: Vec<(String, Span)> = Vec::new();
-        let mut is_value: Option<String> = None;
-        let mut isa_value: Option<String> = None;
+        let mut attr_names: Vec<(KnownText, Span)> = Vec::new();
+        let mut is_value: Option<KnownText> = None;
+        let mut isa_value: Option<KnownText> = None;
         // The `isa` value NODE — for a parametric constraint
         // (`InstanceOf['Foo']`) `extract_node_string` drops the value
         // (it isn't a bareword/string), so the node is the only handle.
@@ -249,6 +328,15 @@ impl<'a> Builder<'a> {
         // The constructor key's own spelling, when the framework's option
         // gives one: `Some(None)` is `undef`, no key at all.
         let mut ctor_key: Option<Option<(String, Span)>> = None;
+        let fill_options = self.current_package.as_ref().and_then(|p| self.fill_options.get(p)).cloned();
+        // What the constructor puts in the slot where the call leaves the
+        // attribute out, and whether what it puts there stands.
+        let mut default_node: Option<Node<'a>> = None;
+        let mut builder: Option<String> = None;
+        let mut kept = fill_options.is_some();
+        let mut set_by: Vec<String> = Vec::new();
+        // The attributes of a parent respelled in part (`has '+x'`).
+        let mut changed: Vec<String> = Vec::new();
         let ctor_key_option = self.current_package.as_ref().and_then(|p| self.ctor_key_options.get(p)).cloned();
 
         // Get the arguments node
@@ -269,35 +357,27 @@ impl<'a> Builder<'a> {
         for (idx, child) in args_children.iter().enumerate() {
             if !child.is_named() { continue; }
             first_named_idx = Some(idx);
-            match child.kind_of() {
-                Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                    if let Some((text, span)) = crate::cst::string_value(*child, self.source) {
-                        if !text.starts_with('+') {
-                            attr_names.push((text, span));
-                        }
-                    }
+            for (text, span) in self.named_first(*child) {
+                match text.strip_prefix('+') {
+                    Some(parents) => changed.push(parents.to_string()),
+                    None => attr_names.push((text, span)),
                 }
-                Kind::Bareword | Kind::AutoquotedBareword => {
-                    if let Ok(text) = child.utf8_text(self.source) {
-                        attr_names.push((text.to_string(), node_to_span(*child)));
-                    }
-                }
-                // Literal arrayref (`has ['a','b']`) or a ref to a constant
-                // array (`has \@attrs` where `my @attrs = qw/.../`) flatten
-                // through the constant-fold seam: `extract_array_attr_names`
-                // → `string_list` resolves `\@attrs` against the constant table.
-                // NOT a bare `has @attrs` — that SPLATS the array into the call
-                // (`has 'a', 'b', is => …`), a different declaration entirely,
-                // so the `array` node is intentionally excluded. A non-constant
-                // arrayref folds to nothing and stays unclaimed.
-                Kind::AnonymousArrayExpression | Kind::RefgenExpression => {
-                    self.extract_array_attr_names(*child, &mut attr_names);
-                }
-                _ => {}
             }
             break;
         }
 
+        // What the child's options make of the parent's slot is not read, so
+        // its class answers for it.
+        // TODO(changed-attributes): `has '+x' => (default => …)` keeps the
+        // parent's other options. Rule: a fill that names only what it changes,
+        // merged over the parent's where the constructor reads both.
+        if let (Some(class), true) = (self.current_package.clone(), kept) {
+            self.declared_fills.extend(changed.into_iter().map(|slot| super::constructors::DeclaredFill {
+                class: class.clone(),
+                fill: crate::model::witnesses::Fill { slot, key: None, otherwise: None },
+                field: None,
+            }));
+        }
         if attr_names.is_empty() { return; }
         // The accessor each attr name minted, paired with its constructor
         // key below (`Symbol::declared_with`).
@@ -314,15 +394,47 @@ impl<'a> Builder<'a> {
         } else {
             for (key, value) in self.has_option_pairs(&rest) {
                 let key = self.extract_element_string(&key);
-                if ctor_key.is_none() && key.is_some() && key == ctor_key_option {
+                if ctor_key.is_none() && key.is_some() && key.as_deref() == ctor_key_option.as_deref() {
                     ctor_key = Some(match &value {
                         crate::cst::Element::Node(n) if n.is(Kind::UndefExpression) => None,
                         crate::cst::Element::Node(n) => {
-                            self.extract_node_string(*n).map(|k| (k, crate::cst::string_content_span(*n)))
+                            self.extract_node_string(*n).map(|k| (k.into(), crate::cst::string_content_span(*n)))
                         }
-                        crate::cst::Element::Word { text, span, .. } => Some((text.clone(), *span)),
+                        crate::cst::Element::Word { text, span, .. } => Some((text.to_string(), *span)),
                     });
                     continue;
+                }
+                if let Some(options) = &fill_options {
+                    let named = key.as_deref();
+                    kept &= !options.unkept.iter().any(|o| Some(o.as_str()) == named);
+                    if named.is_some_and(|k| options.set_by.iter().any(|o| o == k)) {
+                        // One spelled `1` is named by the framework.
+                        set_by.push(self.extract_element_string(&value).map(Into::into).unwrap_or_default());
+                    }
+                    if let crate::cst::Element::Node(n) = &value {
+                        if named == Some(options.default.as_str()) {
+                            default_node = Some(*n);
+                        } else if named == Some(options.builder.as_str()) {
+                            builder = match self.passed_callable(*n) {
+                                Some(_) => {
+                                    default_node = Some(*n);
+                                    None
+                                }
+                                None if n.is(Kind::Number) => Some(String::new()),
+                                None => {
+                                    // The option names a method and declares
+                                    // none: the class, a child or the class a
+                                    // role goes into writes it.
+                                    if let (Some((name, at)), Some(class)) = (crate::cst::string_value(*n, self.source), self.current_package.clone()) {
+                                        self.push_method_named(name.into(), Self::receiver_at_node(class), at, true);
+                                    }
+                                    self.extract_node_string(*n).map(Into::into)
+                                }
+                            };
+                        } else if named.is_some_and(|k| options.built_by.iter().any(|o| o == k)) && builder.is_none() {
+                            builder = Some(String::new());
+                        }
+                    }
                 }
                 match key.as_deref() {
                     Some("is") => {
@@ -343,7 +455,28 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Map isa value to InferredType
+        if let (Some(options), None, None) = (&fill_options, &builder, default_node) {
+            if options.built.is_some() && options.built.as_deref() == is_value.as_deref() {
+                builder = Some(String::new());
+            }
+        }
+        let builder_of = |attr: &str| {
+            let named = builder.as_ref()?;
+            Some(match (named.is_empty(), &fill_options) {
+                (true, Some(options)) => format!("{}{}", options.builder_prefix, attr),
+                _ => named.clone(),
+            })
+        };
+        // A builder named after its attribute is renamed with it.
+        if let Some(class) = &self.current_package {
+            for (attr, _) in &attr_names {
+                if let Some(method) = builder_of(attr) {
+                    self.attr_projections.push(crate::model::file_analysis::AttrProjection::accessor(class.clone(), attr.to_string(), method));
+                }
+            }
+        }
+
+        // The type the isa value states
         let return_type = match mode {
             FrameworkMode::Moo | FrameworkMode::Moose => {
                 // A spelling (`'Str'`, `'My::Class'`, `InstanceOf['Foo']`)
@@ -353,14 +486,14 @@ impl<'a> Builder<'a> {
                     crate::cst::Element::Node(n) => self.isa_type_of(n, mode),
                     crate::cst::Element::Word { text, .. } => self
                         .isa_type_of_string(&text, mode)
-                        .map(crate::model::witnesses::ReturnExpr::Concrete),
+                        .map(crate::model::witnesses::ReturnExpr::from),
                 })
             }
             FrameworkMode::MojoBase => {
                 // Fluent return: ClassName(current_package)
                 self.current_package
                     .as_ref()
-                    .map(|pkg| crate::model::witnesses::ReturnExpr::Concrete(InferredType::ClassName(pkg.clone())))
+                    .map(|pkg| StatedType::class(pkg.as_str()).into())
             }
         };
 
@@ -375,6 +508,7 @@ impl<'a> Builder<'a> {
                 }
                 let is_rw = matches!(is, Some("rw"));
                 let is_rwp = matches!(is, Some("rwp"));
+                let default_value = default_node.filter(|_| kept).and_then(|n| self.default_value(n));
 
                 let framework = match mode {
                     FrameworkMode::Moo => "Moo",
@@ -384,7 +518,7 @@ impl<'a> Builder<'a> {
                 for (name, sel_span) in &attr_names {
                     // Getter (always present for ro/rw/lazy/rwp)
                     let getter_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -396,18 +530,50 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                         },
                     );
-                    accessor_ids.push((name.clone(), getter_id));
+                    accessor_ids.push((name.to_string(), getter_id));
                     if return_type.is_some() {
-                        self.symbols[getter_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                        self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                     }
-                    // Moo/Moose getter: arity 0 → isa-derived type
+                    // Moo/Moose getter: the object alone → isa-derived type
                     // (when known). When `isa` doesn't pin a type
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
-                    let getter_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::Empty, t));
+                    // A getter with no `isa` returns what the slot holds.
+                    let mut set_by = set_by.clone();
+                    if is_rw {
+                        set_by.push(name.to_string());
+                    } else if is_rwp {
+                        set_by.push(format!("_set_{}", name));
+                    }
+                    let built = builder_of(name).filter(|_| kept);
+                    let class = self.current_package.clone();
+                    if let (Some(class), true) = (class, fill_options.is_some()) {
+                        use crate::model::witnesses::{Fill, FillFrom, FillsOver, Otherwise};
+                        let own = || match &ctor_key {
+                            None => Some(name.to_string()),
+                            Some(spelled) => spelled.as_ref().map(|(key, _)| key.clone()),
+                        };
+                        let from = default_value.as_ref().map(|(value, _)| FillFrom::Value(value.clone())).or(built.clone().map(FillFrom::Method));
+                        self.declared_fills.push(super::constructors::DeclaredFill {
+                            class,
+                            fill: Fill {
+                                slot: name.to_string(),
+                                key: kept.then(own).flatten(),
+                                // One that starts alike in every object and
+                                // may be set since is the class's to tell.
+                                otherwise: from.filter(|_| set_by.is_empty()).map(|from| Otherwise { from, over: FillsOver::Absent }),
+                            },
+                            field: None,
+                        });
+                    }
+                    let getter_arm = match return_type.clone() {
+                        Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
+                        None => self.slot_getter_return(name, *sel_span, default_value.clone(), built, &set_by),
+                    };
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
@@ -420,7 +586,7 @@ impl<'a> Builder<'a> {
                     // the invocant).
                     if is_rw {
                         let writer_id = self.add_symbol(
-                            name.clone(),
+                            name.to_string(),
                             SymKind::Method,
                             node_to_span(node),
                             *sel_span,
@@ -429,7 +595,7 @@ impl<'a> Builder<'a> {
                                     name: "$val".into(),
                                     default: None,
                                     pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                                 }],
                                 is_method: true,
@@ -438,17 +604,18 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
                         // shows one entry per `has` attribute, not a
                         // reader+writer pair.
-                        self.presentation_mut(writer_id).hide_in_outline = true;
+                        self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                         if return_type.is_some() {
-                            self.symbols[writer_id.0 as usize].flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN;
+                            self.symbols.edit(writer_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
                         }
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             name,
@@ -471,7 +638,7 @@ impl<'a> Builder<'a> {
                                     name: "$val".into(),
                                     default: None,
                                     pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                                 }],
                                 is_method: true,
@@ -480,10 +647,11 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                             },
                         );
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::AtLeast(1), t));
+                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
                         self.record_framework_accessor_witness(
                             writer_id,
                             &writer_name,
@@ -506,7 +674,7 @@ impl<'a> Builder<'a> {
                     // class-scoped union (its name doesn't collide
                     // with the getter's).
                     if let Some(t) = return_type.clone() {
-                        self.publish_class_accessor_union(name, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
+                        self.publish_class_accessor_union(getter_id, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
                     }
                 }
             }
@@ -518,30 +686,22 @@ impl<'a> Builder<'a> {
                 // CONTRACT becomes a lie the moment anyone sets it (D1 would
                 // then flag every `$self->parent->…` as a guaranteed die),
                 // so the getter reads the default's DEFINED value.
-                let getter_type = mojo_default_node.and_then(|n| {
-                    self.emit_expr_witness(n);
-                    // A callable default is a builder Mojo calls: the
-                    // getter returns what it returns.
-                    let value = if let Some(callable) = self.passed_callable(n) {
-                        self.coderef_return_edge_for(callable)?
-                    } else {
-                        crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n))
-                    };
-                    Some(crate::model::witnesses::ReturnExpr::Defined(Box::new(
-                        crate::model::witnesses::ReturnExpr::Of(value),
-                    )))
-                });
+                //
+                // The default is the slot's first value, so it is an arm of
+                // what the slot holds, beside every write to it; the getter
+                // reads the slot.
+                let default_value = mojo_default_node.and_then(|n| self.default_value(n));
                 let fluent_type = self
                     .current_package
                     .as_ref()
-                    .map(|pkg| InferredType::ClassName(pkg.clone()));
+                    .map(|pkg| StatedType::class(pkg.as_str()));
                 let framework = "Mojo::Base";
 
                 // Mojo::Base `has` produces getter + setter (two symbols)
                 for (name, sel_span) in &attr_names {
                     // Getter: no params, return type from default value (or None)
                     let getter_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -553,21 +713,29 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                         },
                     );
-                    accessor_ids.push((name.clone(), getter_id));
-                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
+                    accessor_ids.push((name.to_string(), getter_id));
+                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone(), None, &[name.to_string()]);
+                    // The default is put there by the first read, not by
+                    // `new`, so it is the class's to tell.
+                    if let Some(class) = self.current_package.clone() {
+                        let slot = name.to_string();
+                        let fill = crate::model::witnesses::Fill { key: Some(slot.clone()), slot, otherwise: None };
+                        self.declared_fills.push(super::constructors::DeclaredFill { class, fill, field: None });
+                    }
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
-                        getter_arm,
+                        getter_arm.clone(),
                         framework,
                         format!("Mojo::Base `has '{}'` getter (default-value type)", name),
                     );
                     // Setter: fluent, returns $self for chaining
                     let writer_id = self.add_symbol(
-                        name.clone(),
+                        name.to_string(),
                         SymKind::Method,
                         node_to_span(node),
                         *sel_span,
@@ -576,7 +744,7 @@ impl<'a> Builder<'a> {
                                 name: "$val".into(),
                                 default: None,
                                 pass: ParamPass::Positional,
-                    key: None, is_invocant: false,
+                    key: None, invocant: crate::model::file_analysis::Invocant::No,
                     binding_site: None,
                             }],
                             is_method: true,
@@ -585,13 +753,14 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                         },
                     );
                     // Same name+span as the getter — hide so the outline
                     // shows one entry per `has` attribute, not a
                     // reader+writer pair.
-                    self.presentation_mut(writer_id).hide_in_outline = true;
+                    self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
                     // Mojo writer: arity ≥ 1 → fluent return
                     // (the invocant). Encode as `Receiver` so the
                     // value-side substitution evaluates to the
@@ -601,7 +770,7 @@ impl<'a> Builder<'a> {
                     // dynamic-method `$obj->$cb(1)` uniformly.
                     let _ = fluent_type; // retained as documentation
                     let writer_arm = Some((
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     ));
                     self.record_framework_accessor_witness(
@@ -616,13 +785,12 @@ impl<'a> Builder<'a> {
                     // dispatch. A call's `Member{package, name}` chase
                     // substitutes `q.receiver` for `Receiver`, evaluating
                     // to the call's invocant class for fluent return.
-                    let getter_arm = getter_type.clone().map(|re| (crate::model::witnesses::ArgGuard::Empty, re));
                     let writer_arm = (
-                        crate::model::witnesses::ArgGuard::AtLeast(1),
+                        crate::model::witnesses::ArgGuard::WRITER,
                         crate::model::witnesses::ReturnExpr::Receiver,
                     );
                     self.publish_class_accessor_union(
-                        name,
+                        getter_id,
                         getter_arm.into_iter().chain(std::iter::once(writer_arm)).collect(),
                     );
                 }
@@ -648,7 +816,7 @@ impl<'a> Builder<'a> {
                 for kind in kinds.iter().cloned() {
                     self.attr_projections.push(crate::model::file_analysis::AttrProjection {
                         class: pkg.clone(),
-                        attr: name.clone(),
+                        attr: name.to_string(),
                         kind,
                     });
                 }
@@ -663,7 +831,7 @@ impl<'a> Builder<'a> {
             }
             for (name, sel_span) in &attr_names {
                 let key_id = self.add_symbol(
-                    name.clone(),
+                    name.to_string(),
                     SymKind::HashKeyDef,
                     node_to_span(node),
                     *sel_span,
@@ -672,46 +840,11 @@ impl<'a> Builder<'a> {
                         is_dynamic: false,
                     },
                 );
-                if let Some((_, getter_id)) = accessor_ids.iter().find(|(n, _)| n == name) {
+                if let Some((_, getter_id)) = accessor_ids.iter().find(|(n, _)| **n == **name) {
                     self.pair_co_declared(*getter_id, key_id);
                 }
             }
         }
-    }
-
-    /// The `isa` option's resolved type in a `has`-style option tail
-    /// (the `isa` projection): the string-vocabulary + constraint-fold
-    /// resolution over the option pairs, taking the ARGUMENTS node
-    /// directly so the pattern dispatcher can project it per matched
-    /// capture. Falls back to `Moo` when the match-site
-    /// package has no recorded framework mode (a `Dancer2::Plugin` /
-    /// `MooX::Options` package whose `has` is still Moo-backed).
-    pub(crate) fn isa_type_in_option_tail(&mut self, args_node: Node<'a>) -> Option<InferredType> {
-        let mode = self
-            .current_package
-            .as_ref()
-            .and_then(|p| self.framework_modes.get(p))
-            .copied()
-            .unwrap_or(FrameworkMode::Moo);
-        if mode == FrameworkMode::MojoBase {
-            return None;
-        }
-        let args_children: Vec<Node<'a>> = if crate::cst::is_list_literal(args_node) {
-            crate::cst::children_without_trivia(args_node)
-        } else {
-            vec![args_node]
-        };
-        let first = args_children.iter().position(|c| c.is_named())?;
-        for (key, value) in self.has_option_pairs(&args_children[first + 1..]) {
-            if self.extract_element_string(&key).as_deref() != Some("isa") {
-                continue;
-            }
-            return match value {
-                crate::cst::Element::Node(n) => self.isa_spelled(n, mode),
-                crate::cst::Element::Word { text, .. } => self.isa_type_of_string(&text, mode),
-            };
-        }
-        None
     }
 
     /// Collect a call's option-tail pairs, regardless of surface form —
@@ -739,16 +872,17 @@ impl<'a> Builder<'a> {
     /// — no DSL vocabulary, just the syntactic shape. The plugin maps
     /// `(keyword, shape)` to behavior.
     pub(super) fn classify_value_shape(&self, node: Node<'a>) -> plugin::ValueShape {
+        let other = || plugin::ValueShape::Other(node.kind().to_string());
         match node.kind_of() {
             Kind::Number => plugin::ValueShape::Num(
                 node.utf8_text(self.source).unwrap_or("").to_string(),
             ),
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                plugin::ValueShape::Str(crate::cst::string_content_text(node, self.source).unwrap_or_default())
-            }
-            Kind::Bareword | Kind::AutoquotedBareword => {
-                plugin::ValueShape::Str(node.utf8_text(self.source).unwrap_or("").to_string())
-            }
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral | Kind::AutoquotedBareword => match self.arg_text(node) {
+                Some(text) => plugin::ValueShape::Str(text),
+                None => other(),
+            },
+            Kind::Bareword => KnownText::word(node, self.source)
+                .map_or_else(other, plugin::ValueShape::Str),
             Kind::AnonymousHashExpression => {
                 // Pair-walk by POSITION (`cst::pairs` — separator-
                 // agnostic, per the fat-comma rule). Flattening to a token
@@ -783,22 +917,21 @@ impl<'a> Builder<'a> {
                     self.extract_string_list(node).into_iter().map(|(s, _)| s).collect(),
                 )
             }
-            _ => plugin::ValueShape::Other(node.kind().to_string()),
+            _ => other(),
         }
     }
 
     /// Extract a string from a bareword or string-literal node.
-    pub(super) fn extract_node_string(&self, node: Node<'a>) -> Option<String> {
+    pub(super) fn extract_node_string(&self, node: Node<'a>) -> Option<KnownText> {
         match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword => node.utf8_text(self.source).ok().map(|s| s.to_string()),
-            Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_content_text(node, self.source),
-            _ => None,
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => self.arg_text(node).filter(|t| !t.is_empty()),
+            _ => KnownText::word(node, self.source),
         }
     }
 
     /// A pair element's string: a `qw` word's text, or what
     /// [`Self::extract_node_string`] reads from a node.
-    pub(super) fn extract_element_string(&self, element: &crate::cst::Element<'a>) -> Option<String> {
+    pub(super) fn extract_element_string(&self, element: &crate::cst::Element<'a>) -> Option<KnownText> {
         match element {
             crate::cst::Element::Node(n) => self.extract_node_string(*n),
             crate::cst::Element::Word { text, .. } => Some(text.clone()),
@@ -810,7 +943,7 @@ impl<'a> Builder<'a> {
     pub(super) fn extract_element_names(&self, element: &crate::cst::Element<'a>) -> Vec<String> {
         match element {
             crate::cst::Element::Node(n) => self.extract_string_names(*n),
-            crate::cst::Element::Word { text, .. } => vec![text.clone()],
+            crate::cst::Element::Word { text, .. } => vec![text.to_string()],
         }
     }
 
@@ -822,6 +955,7 @@ impl<'a> Builder<'a> {
     /// the keywords it installs: `(module, package, keywords)`.
     pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, parents: Vec<String>, node: Option<Node<'a>>) -> (String, String, Vec<String>) {
         self.framework_modes.insert(pkg.clone(), FrameworkMode::MojoBase);
+        self.constructor_runners.insert(pkg.clone(), "Mojo::Base".to_string());
         let installed = ("Mojo::Base".to_string(), pkg.clone(), vec!["has".to_string()]);
         if parents.is_empty() { return installed; }
         if let Some(node) = node {
@@ -839,22 +973,25 @@ impl<'a> Builder<'a> {
     /// constants read the same as a lone flag. The module itself is a
     /// `package` node, which the walk never strings.
     pub(super) fn extract_mojo_base_args(&self, node: Node<'a>) -> Vec<String> {
-        let args: Vec<String> = self.extract_arg_name_list(node).into_iter().map(|(s, _)| s).collect();
+        let Some(list) = crate::cst::argument_list(node) else { return vec![] };
+        let args: Vec<String> = self.extract_arg_name_list(list).into_iter().map(|(s, _)| s.into()).collect();
         if args.is_empty() {
             // Fallback to standard extraction
             let (standard, _) = self.extract_use_import_list(node);
-            return standard.into_iter().map(|(text, _)| text).collect();
+            return standard.into_iter().map(|(text, _)| text.into()).collect();
         }
         args
     }
 
-    pub(super) fn extract_array_attr_names(&self, node: Node<'a>, names: &mut Vec<(String, Span)>) {
+    pub(super) fn extract_array_attr_names(&self, node: Node<'a>, names: &mut Vec<(KnownText, Span)>) {
         // Handle bare qw() node directly (e.g. as method arg)
         if node.is(Kind::QuotedWordList) {
             self.extract_qw_word_spans(node, names);
             return;
         }
-        names.extend(self.extract_string_list(node));
+        // `has \@attrs` names what the array holds.
+        let array = node.is(Kind::RefgenExpression).then(|| crate::cst::nth_element(node, 0)).flatten();
+        names.extend(self.extract_string_list(array.unwrap_or(node)));
     }
 
     // ---- Runtime exporter modeling ----
@@ -960,12 +1097,12 @@ impl<'a> Builder<'a> {
 
     /// Feed Sub::Exporter member `(name, span)` pairs into the export surface
     /// (`export_ok`) and queue per-member sites for the ref pass.
-    pub(super) fn record_sub_exporter_members(&mut self, members: Vec<(String, Span)>) {
+    pub(super) fn record_sub_exporter_members(&mut self, members: Vec<(KnownText, Span)>) {
         let pkg = self.current_package.clone();
-        let names: Vec<String> = members.iter().map(|(n, _)| n.clone()).collect();
+        let names: Vec<String> = members.iter().map(|(n, _)| n.to_string()).collect();
         self.record_runtime_exports(names);
         for (name, span) in members {
-            self.export_member_sites.push((name, span, pkg.clone()));
+            self.note_export_member(name.into(), span, pkg.clone());
         }
     }
 
@@ -979,13 +1116,13 @@ impl<'a> Builder<'a> {
     /// bare is a literal name, not a folded constant). Fat-comma generator
     /// values (`\&gen`, `sub {...}`, `undef`) are skipped: only their keys are
     /// exports. Recurses into nested list/array nodes.
-    pub(super) fn sub_exporter_member_sites(&self, node: Node<'a>) -> Vec<(String, Span)> {
+    pub(super) fn sub_exporter_member_sites(&self, node: Node<'a>) -> Vec<(KnownText, Span)> {
         let mut out = Vec::new();
         self.collect_sub_exporter_members(node, &mut out);
         out
     }
 
-    pub(super) fn collect_sub_exporter_members(&self, node: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_members(&self, node: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         match (crate::cst::literal_shape(node), node.kind_of()) {
             (Some(LiteralShape::Qw), _) => self.extract_qw_word_spans(node, out),
             (Some(LiteralShape::Str), _) => {
@@ -994,9 +1131,7 @@ impl<'a> Builder<'a> {
                 }
             }
             (None, Kind::Bareword | Kind::AutoquotedBareword) => {
-                if let Ok(text) = node.utf8_text(self.source) {
-                    out.push((text.to_string(), node_to_span(node)));
-                }
+                out.extend(KnownText::word(node, self.source).map(|word| (word, node_to_span(node))));
             }
             (Some(LiteralShape::HashRef), _) => {
                 // Generator hashref: keys are export names, values opaque.
@@ -1011,7 +1146,7 @@ impl<'a> Builder<'a> {
 
     /// Generator-hashref keys (`{ name => \&gen }`) → `(name, key-span)`. The
     /// key token carries the right span for a member ref; the value is opaque.
-    pub(super) fn collect_sub_exporter_hash_keys(&self, node: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_hash_keys(&self, node: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         let mut children: Vec<Node<'a>> = Vec::new();
         crate::cst::flatten_list(crate::cst::literal_body(node), &mut children);
         let mut i = 0;
@@ -1038,7 +1173,7 @@ impl<'a> Builder<'a> {
     /// Walk a Sub::Exporter array/list, treating `name => <opaque>` fat-comma
     /// pairs by keeping the key and skipping the value, and bare `qw()` /
     /// string / bareword entries as standalone names.
-    pub(super) fn collect_sub_exporter_list_members(&self, list: Node<'a>, out: &mut Vec<(String, Span)>) {
+    pub(super) fn collect_sub_exporter_list_members(&self, list: Node<'a>, out: &mut Vec<(KnownText, Span)>) {
         let children = crate::cst::children_without_trivia(list);
         let mut i = 0;
         while i < children.len() {
@@ -1092,12 +1227,9 @@ impl<'a> Builder<'a> {
     /// A standalone export-name token (bareword / autoquoted bareword / string
     /// literal) → its literal name + span. Barewords are NOT constant-folded:
     /// an export name written bare is a literal name.
-    pub(super) fn sub_exporter_name_token(&self, node: Node<'a>) -> Option<(String, Span)> {
+    pub(super) fn sub_exporter_name_token(&self, node: Node<'a>) -> Option<(KnownText, Span)> {
         match node.kind_of() {
-            Kind::Bareword | Kind::AutoquotedBareword => node
-                .utf8_text(self.source)
-                .ok()
-                .map(|t| (t.to_string(), node_to_span(node))),
+            Kind::Bareword | Kind::AutoquotedBareword => KnownText::word(node, self.source).map(|word| (word, node_to_span(node))),
             Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_value(node, self.source),
             _ => None,
         }
@@ -1171,27 +1303,41 @@ impl<'a> Builder<'a> {
 fn constraint_param_nodes<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
     let mut out = Vec::new();
     let Some(args) = call_node.field(Field::Arguments) else { return out };
-    for child in args.elements() {
-        if child.is(Kind::AnonymousArrayExpression) {
-            out.extend(child.elements());
-        } else {
-            out.push(child);
-        }
+    // `Name[A, B]` passes one array of its params; a list of them is
+    // spliced wherever it sits.
+    let mut push = |n: Node<'a>| match n.is(Kind::ListExpression) {
+        true => out.extend(n.elements()),
+        false => out.push(n),
+    };
+    match args.is(Kind::AnonymousArrayExpression) {
+        true => args.elements().for_each(&mut push),
+        false => args.elements().for_each(|child| match child.is(Kind::AnonymousArrayExpression) {
+            true => child.elements().for_each(&mut push),
+            false => push(child),
+        }),
     }
     out
 }
 
-/// First constructor call in a re-parsed constraint tree.
-fn find_constraint_call<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    if matches!(node.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression) {
-        return Some(node);
-    }
-    for i in 0..node.named_child_count() {
-        if let Some(found) = node.named_child(i).and_then(find_constraint_call) {
-            return Some(found);
+/// The constructor a re-parsed constraint string is: `Name[…]` and nothing
+/// beside it. A union (`HashRef[X]|ArrayRef[X]`) parses as one call whose
+/// argument is the rest of the string, and is no one constructor's.
+fn constraint_call(root: Node<'_>) -> Option<Node<'_>> {
+    let mut n = root;
+    loop {
+        match n.kind_of() {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression => {
+                return n.field(Field::Arguments).is_some_and(|a| a.is(Kind::AnonymousArrayExpression)).then_some(n);
+            }
+            _ => {
+                let mut inner = n.elements();
+                n = inner.next()?;
+                if inner.next().is_some() {
+                    return None;
+                }
+            }
         }
     }
-    None
 }
 
 /// Where a constraint spelling came from.
@@ -1233,7 +1379,7 @@ impl<'a> Builder<'a> {
     ) -> Option<crate::model::witnesses::ReturnExpr> {
         use crate::model::witnesses::{ReturnExpr, WitnessAttachment};
         if let Some(t) = self.isa_spelled(node, mode) {
-            return Some(ReturnExpr::Concrete(t));
+            return Some(t.into());
         }
         if self.extract_node_string(node).is_some() || self.fold_constraint(node, self.source, Spelled::Written).is_some() {
             // The vocabulary owns it and it constrains nothing expressible.
@@ -1250,7 +1396,7 @@ impl<'a> Builder<'a> {
     /// string in Moose's type grammar, or a constraint constructor written
     /// in the file. Nothing is typed; a value that is not a spelling has no
     /// answer here.
-    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<InferredType> {
+    pub(super) fn isa_spelled(&mut self, node: Node<'a>, mode: FrameworkMode) -> Option<StatedType> {
         // A string is Moose's type grammar, which is Perl-parsable — so parse
         // it rather than pattern-matching brackets. `Maybe[Int]`,
         // `InstanceOf['Foo']` and `ArrayRef[Str]` all yield the shapes the
@@ -1258,16 +1404,16 @@ impl<'a> Builder<'a> {
         if let Some(text) = self.extract_node_string(node) {
             return self.isa_type_of_string(&text, mode);
         }
-        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner().cloned()
+        self.fold_constraint(node, self.source, Spelled::Written)?.constrained_inner()
     }
 
-    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<InferredType> {
+    fn isa_type_of_string(&mut self, text: &str, mode: FrameworkMode) -> Option<StatedType> {
         let tree = super::with_fragment_parser(|p| p.parse(text, None))?;
         let src = text.as_bytes();
         let root = tree.root_node();
 
         if let Some(c) = self.fold_constraint(root, src, Spelled::InString) {
-            return c.constrained_inner().cloned();
+            return c.constrained_inner();
         }
 
         // The vocabulary declined. Moose reads an unknown type string as a
@@ -1278,7 +1424,7 @@ impl<'a> Builder<'a> {
         // or a parameterized spelling now declines instead of becoming a
         // class called `Str|Undef`.
         if mode.unknown_isa_string_names_class() && bare_identifier_text(root, src).is_some() {
-            return Some(InferredType::ClassName(text.to_string()));
+            return Some(StatedType::class(text));
         }
         None
     }
@@ -1289,13 +1435,13 @@ impl<'a> Builder<'a> {
     /// variable holding a constraint, a method call) folds to nothing, so the
     /// plugin reads that param as unknown. `None` means the vocabulary does
     /// not own the name — which is what lets Moose read it as a class.
-    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<InferredType> {
+    pub(super) fn fold_constraint(&mut self, node: Node<'_>, src: &[u8], from: Spelled) -> Option<StatedType> {
         if let Some(name) = bare_identifier_text(node, src) {
             let name = self.owned_constraint_name(name, node.start_position(), from)?;
             return self.plugins.type_constraint_inner(&name, &[]);
         }
         let call = match from {
-            Spelled::InString => find_constraint_call(node)?,
+            Spelled::InString => constraint_call(node)?,
             Spelled::Written => Some(node)
                 .filter(|n| matches!(n.kind_of(), Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression))?,
         };
@@ -1303,7 +1449,7 @@ impl<'a> Builder<'a> {
         let name = self.owned_constraint_name(name, call.start_position(), from)?;
         let params: Vec<plugin::ConstraintParam> = constraint_param_nodes(call)
             .into_iter()
-            .map(|el| match crate::cst::string_content_text(el, src) {
+            .map(|el| match crate::cst::string_content_text(el, src).or_else(|| KnownText::word(el, src).filter(|_| el.is(Kind::AutoquotedBareword))) {
                 Some(string) => plugin::ConstraintParam { string: Some(string), ty: None },
                 None => plugin::ConstraintParam { string: None, ty: self.fold_constraint(el, src, from) },
             })

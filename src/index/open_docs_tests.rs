@@ -73,14 +73,15 @@ my $b = make_b();
         .unwrap()
         .baseline_surface
         .clone()
-        .expect("a perl doc retains its build-time surface");
+        .expect("a perl doc retains its build-time surface")
+        .read();
     assert_eq!(
         baseline,
-        crate::model::surface::Surface::project(&base),
+        (crate::model::surface::Surface::project(&base), crate::model::surface::edge_digest(&base)),
         "baseline is the pristine build's projection"
     );
 
-    let enriched = store.enrich_open(&url, &idx).expect("doc is open");
+    let enriched = store.enrich_open(&url, &idx).expect("doc is open").analysis;
     assert!(
         !Arc::ptr_eq(&enriched, &base),
         "enrichment derives a fresh artifact, never mutates the stored one"
@@ -89,21 +90,64 @@ my $b = make_b();
         Arc::ptr_eq(&store.get_open(&url).unwrap().analysis, &enriched),
         "the derived copy is swapped in for query handlers"
     );
-    let b_type = enriched.inferred_type_via_bag(
+    let b_type = enriched.inferred_type_via_bag_ctx(
         "$b",
-        tree_sitter::Point { row: 2, column: 0 },
+        crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }),
+        Some(&idx),
     );
     assert_eq!(
         b_type.as_ref().and_then(|t| t.class_name()),
         Some("B"),
-        "cross-file enrichment landed in the derived copy; got {:?}",
+        "the derived copy answers across files; got {:?}",
         b_type,
     );
     assert_eq!(
-        store.get_open(&url).unwrap().baseline_surface.as_ref(),
-        Some(&baseline),
+        store.get_open(&url).unwrap().baseline_surface.as_ref().map(|s| s.read()),
+        Some(baseline),
         "the freshness source is untouched by enrichment"
     );
+}
+
+/// A document is opened before anyone looked at its modules, so its publish
+/// reads it again with the prototypes they give, and an edit keeps them.
+#[test]
+fn enrich_open_reads_a_document_with_its_modules_prototypes() {
+    use crate::index::module_index::ModuleIndex;
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package Lib;\nuse Exporter 'import';\nour @EXPORT = qw(once);\nsub once(&;$) { $_[0]->() }\n1;\n";
+    idx.register_workspace_module(std::path::PathBuf::from("/tmp/enrich_open_proto_lib.pm"), Arc::new(parse(lib)));
+    let store = OpenDocs::new();
+    let url = Url::parse("file:///tmp/enrich_open_proto_app.pm").unwrap();
+    let app = "package App;\nuse Lib;\nmy $c;\nonce { $c = App->new } 'made';\n$c->go;\nsub new { bless {}, shift }\n1;\n";
+    assert!(store.open(url.clone(), app.to_string()));
+
+    let c_at = |fa: &crate::model::file_analysis::FileAnalysis, row| {
+        let c = fa.inferred_type_via_bag("$c", tree_sitter::Point::new(row, 0));
+        c.as_ref().map(crate::model::file_analysis::format_type_shape)
+    };
+    let first = store.enrich_open(&url, &idx).expect("doc is open");
+    assert!(first.read_again);
+    assert_eq!(c_at(&first.analysis, 4).as_deref(), Some("Maybe<App>"));
+
+    store.get_open_mut(&url).unwrap().update(app.replace("my $c;\n", "my $c;\n\n"));
+    assert_eq!(c_at(&store.get_open(&url).unwrap().analysis, 5).as_deref(), Some("Maybe<App>"));
+    assert!(!store.enrich_open(&url, &idx).expect("doc is open").read_again);
+}
+
+/// An edit answers its own file's verbs before the surface other files compare
+/// is worked out: the build leaves it to the first reader, and it then says
+/// what that build shows.
+#[test]
+fn an_edit_leaves_its_surface_to_the_record() {
+    let mut doc = crate::index::document::Document::new("package P;\nsub f { return 1 }\n1;\n".to_string(), None).unwrap();
+    doc.update("package P;\nsub f { return P->new }\nsub new { bless {}, shift }\n1;\n".to_string());
+    let built = doc.baseline_surface.clone().expect("a perl doc has one");
+    assert!(!built.is_projected(), "the edit did not wait for it");
+    assert_eq!(
+        built.read(),
+        (crate::model::surface::Surface::project(&doc.analysis), crate::model::surface::edge_digest(&doc.analysis))
+    );
+    assert!(built.is_projected(), "worked out once, and the build let go");
 }
 
 #[cfg(feature = "cpp")]
@@ -116,7 +160,7 @@ fn enrich_open_leaves_pack_docs_untouched() {
     assert!(store.open(url.clone(), "class Box { public: int width; };\n".to_string()));
     let base = Arc::clone(&store.get_open(&url).unwrap().analysis);
     let idx = ModuleIndex::new_for_test();
-    let out = store.enrich_open(&url, &idx).expect("doc is open");
+    let out = store.enrich_open(&url, &idx).expect("doc is open").analysis;
     assert!(Arc::ptr_eq(&out, &base), "pack analyses have no import enrichment");
     assert!(store.get_open(&url).unwrap().baseline_surface.is_none());
 }

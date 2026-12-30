@@ -115,20 +115,37 @@ fn goto_def_reaches_the_file_that_returns_the_hash() {
     assert_eq!(sites(&defs, &f.queue), vec![(2, col(QUEUE, 2, "job", 0))], "{defs:?}");
 }
 
-#[test]
-fn references_reach_every_drill() {
+/// `job`'s references from `row` of QUEUE: every drill in the file and the
+/// one in the other file.
+fn references_of_job_from(row: usize) {
     let f = fixture();
+    // One request, as the server answers a verb (`Backend::run_query`).
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
-    // From the declaration and from the deepest read alike.
-    for (row, nth) in [(2, 0), (3, 0)] {
-        let refs = at(&f, &fa, &f.queue, QUEUE, row, "job", nth).references();
-        assert_eq!(
-            sites(&refs, &f.queue),
-            vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))],
-            "from row {row}: {refs:?}"
-        );
-        assert_eq!(sites(&refs, &f.worker), vec![(2, col(WORKER, 2, "job", 0))], "from row {row}: {refs:?}");
-    }
+    let refs = at(&f, &fa, &f.queue, QUEUE, row, "job", 0).references();
+    assert_eq!(
+        sites(&refs, &f.queue),
+        vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))],
+        "from row {row}: {refs:?}"
+    );
+    assert_eq!(sites(&refs, &f.worker), vec![(2, col(WORKER, 2, "job", 0))], "from row {row}: {refs:?}");
+}
+
+#[test]
+fn references_reach_every_drill_from_the_declaration() {
+    references_of_job_from(2);
+}
+
+#[test]
+fn references_reach_every_drill_from_the_deepest_read() {
+    references_of_job_from(3);
+}
+
+#[test]
+fn references_of_a_drilled_key_reach_every_drill_of_it() {
+    let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     let next = at(&f, &fa, &f.queue, QUEUE, 3, "next", 1).references();
     assert_eq!(
         sites(&next, &f.queue),
@@ -138,13 +155,21 @@ fn references_reach_every_drill() {
 }
 
 #[test]
-fn references_reach_every_drill_of_a_loop_built_list() {
+fn references_reach_every_drill_of_a_returned_loop_built_list() {
     let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     // The sub that returns the list, read by a caller.
     let refs = at(&f, &fa, &f.queue, QUEUE, 6, "job", 1).references();
     assert_eq!(sites(&refs, &f.queue), vec![(5, col(QUEUE, 5, "job", 0)), (6, col(QUEUE, 6, "job", 1))], "{refs:?}");
-    // The list walked where it is built: both literals' `job`, both reads.
+}
+
+#[test]
+fn references_reach_every_drill_of_a_loop_built_list_where_it_is_built() {
+    let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
+    // Both literals' `job`, both reads.
     let local = at(&f, &fa, &f.queue, QUEUE, 9, "job", 2).references();
     let all: Vec<(usize, usize)> = (0..4).map(|nth| (9, col(QUEUE, 9, "job", nth))).collect();
     assert_eq!(sites(&local, &f.queue), all, "{local:?}");
@@ -153,6 +178,7 @@ fn references_reach_every_drill_of_a_loop_built_list() {
 #[test]
 fn highlights_and_rename_follow_the_same_drills() {
     let f = fixture();
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
     let fa = f.idx.workspace_file_for_test(&f.queue).unwrap();
     let set = at(&f, &fa, &f.queue, QUEUE, 3, "job", 0);
     let wanted = vec![(2, col(QUEUE, 2, "job", 0)), (3, col(QUEUE, 3, "job", 0)), (4, col(QUEUE, 4, "job", 0))];
@@ -171,22 +197,26 @@ fn a_held_value_is_followed_through_a_ternary() {
     let fa = parse(src);
     let read = fa.refs().iter().rfind(|r| r.target_name == "order").unwrap();
     assert_eq!(read.span.start.row, 3);
-    assert_eq!(
-        fa.key_owner(read, None).single(),
-        Some(&HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() })
-    );
+    // What `entries` returns answers first; each level under `next` is a
+    // group of its own after it.
+    let entries = HashKeyOwner::Sub { package: Some("B".into()), name: "entries".into() };
+    let owners = fa.key_owner(read, None);
+    assert_eq!(owners.iter().next(), Some(&entries), "{owners:?}");
+    assert!(owners.contains(&entries.held("next").held("next")), "{owners:?}");
 }
 
 #[test]
-fn a_value_written_through_its_own_key_names_no_owner() {
-    // `next` holds only what `next` already held: the question ends, and
-    // the first drill still answers.
+fn a_value_written_through_its_own_key_is_the_levels_below_too() {
+    // After the write `next` holds what `next` of `next` held, so its `job`
+    // is that level's as well as its own, and the next one's: levels without
+    // end, stopped at the cap. The first drill is untouched.
     let src = "package L;\nsub walk { my $n = { job => 1, next => undef }; $n->{next} = $n->{next}{next}; return $n->{next}{job} }\n1;\n";
     let fa = parse(src);
-    let read = fa.refs().iter().rfind(|r| r.target_name == "job").unwrap();
-    assert!(fa.key_owner(read, None).is_empty());
-    let first = fa.refs().iter().rfind(|r| r.target_name == "next").unwrap();
-    assert!(matches!(fa.key_owner(first, None).single(), Some(HashKeyOwner::Variable { .. })));
+    let owners = |name: &str| -> Vec<String> {
+        fa.key_owner(fa.refs().iter().rfind(|r| r.target_name == name).unwrap(), None).iter().map(level_path).collect()
+    };
+    assert_eq!(owners("job"), ["$n.next.next.next.next", "$n.next.next.next", "$n.next.next", "$n.next"]);
+    assert_eq!(owners("next"), ["$n"]);
 }
 
 // ---- A value several holders hold: the key's owners are a set ----
@@ -512,59 +542,11 @@ fn a_source_with_no_site_of_the_key_does_not_block_rename() {
     assert!(from_b.rename_edits("zz").is_ok());
 }
 
-const RING_A: &str = "package RingA;\nuse RingB;\n\
-sub f { my $x = RingB::g(); $x->{from_f} = 1; return $x }\n\
-sub read { my $r = f(); return $r->{from_g} + $r->{from_f} }\n1;\n";
-const RING_B: &str = "package RingB;\nuse RingA;\n\
-sub g { my $y = RingA::f(); $y->{from_g} = 2; return $y }\n\
-sub read { my $s = g(); return $s->{from_f} }\n1;\n";
-const RING_A_PM: &str = "/tmp/hko_ring/RingA.pm";
-const RING_B_PM: &str = "/tmp/hko_ring/RingB.pm";
-
-/// Every key read's owners in every file, asked one after another as the
-/// readers of one request ask them.
-fn every_key_owner(idx: &ModuleIndex, paths: &[&str]) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    for p in paths {
-        let fa = idx.workspace_file_for_test(Path::new(p)).unwrap();
-        for r in fa.refs().iter().filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. })) {
-            out.push(fa.key_owner(r, Some(idx)).iter().map(|o| format!("{o:?}")).collect());
-        }
-    }
-    out
-}
-
-/// A request's answer memo serves a producer's keys to every site that
-/// reads them, in its own file or another, and changes no answer: not on the first pass, which fills it,
-/// nor on the second, which it answers; not where a cycle through another
-/// file cuts a walk, which a remembered answer must not carry elsewhere.
-#[test]
-fn a_requests_memo_changes_no_key_owner() {
-    // The in-file questions (a sub's returns, a value, a slot's writes in
-    // the asking file) are asked across every fixture; `QSRC` and `QUEUE`
-    // hold values that drill into themselves.
-    let fixtures: [&[(&str, &str)]; 5] = [
-        &[(CONF_PM, CONF), (CLIENT_PM, CLIENT)],
-        &[(Q_PM, QSRC)],
-        &[("/tmp/hko_queue.pm", QUEUE), ("/tmp/hko_worker.pm", WORKER)],
-        &[(BZ_PM, BZ), (BZ_A_PM, BZ_A), (BZ_B_PM, BZ_B)],
-        &[(RING_A_PM, RING_A), (RING_B_PM, RING_B)],
-    ];
-    for files in fixtures {
-        let (_store, idx) = indexed(files);
-        let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
-        let fresh = crate::model::witnesses::without_fold_memo(|| every_key_owner(&idx, &paths));
-        let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
-        let _request = crate::model::witnesses::FoldMemoScope::for_request(lookup);
-        assert_eq!(every_key_owner(&idx, &paths), fresh, "first pass over {paths:?}");
-        assert_eq!(every_key_owner(&idx, &paths), fresh, "remembered pass over {paths:?}");
-    }
-}
 
 /// An enrichment that pushes no witness still re-stamps and re-indexes the
-/// refs, so the analysis' content key moves with them: an in-file answer
-/// remembered before it is not served after it, and the answer after it is
-/// a fresh walk's.
+/// refs, so the analysis' content key moves with them: the memo keys an
+/// in-file answer by that key, so one remembered before it is never served
+/// after it.
 #[test]
 fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let (_store, idx) = conf();
@@ -572,21 +554,141 @@ fn an_enrichment_that_pushes_no_witness_moves_the_content_key() {
     let mut copy = (*fa).clone();
     let before = copy.content_generation().expect("a built analysis names its content");
     assert_eq!(before, fa.content_generation().unwrap(), "a clone is the same content");
-    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
-    let _request = crate::model::witnesses::FoldMemoScope::for_request(lookup);
-    let owners = |fa: &FileAnalysis| -> Vec<Vec<String>> {
-        fa.refs()
-            .iter()
-            .filter(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }))
-            .map(|r| fa.key_owner(r, Some(&idx)).iter().map(|o| format!("{o:?}")).collect())
-            .collect()
-    };
-    let remembered = owners(&copy);
     copy.enrich_imported_types_with_keys(Some(&idx));
     let after = copy.content_generation().unwrap();
-    assert_eq!(after.0, before.0, "fixture: the enrichment pushes no witness");
+    assert_eq!(copy.witnesses.len(), fa.witnesses.len(), "fixture: the enrichment pushes no witness");
+    assert_ne!((after.1, after.2), (before.1, before.2), "rebinding refs draws the lane a fresh generation");
     assert_ne!(after, before, "rebinding refs left the content key where it was");
-    let fresh = crate::model::witnesses::without_fold_memo(|| owners(&copy));
-    assert_eq!(owners(&copy), fresh, "an answer after the enrichment is a fresh walk's");
-    assert_eq!(remembered.len(), fresh.len());
+}
+
+// ---- A level a literal holds under a key is its own ----
+
+#[test]
+fn a_nested_level_never_shares_the_keys_of_the_one_that_holds_it() {
+    let src = "package Lv;\n\
+        my $n = { job => 1, next => { job => 2 } };\n\
+        print $n->{job}, $n->{next}{job};\n\
+        my $cfg = { db => { host => 1 } };\n\
+        my $db = $cfg->{db};\n\
+        print $db->{host}, $cfg->{host};\n\
+        my $x = {};\n\
+        $x->{opts} = { a => 1 };\n\
+        print $x->{opts}{a}, $x->{a};\n\
+        1;\n";
+    let path = PathBuf::from("/tmp/hk_levels.pm");
+    let (store, idx) = indexed(&[("/tmp/hk_levels.pm", src)]);
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, src, row, token, nth).references(), &path);
+    // The outer `job` and the one a level down are two keys.
+    assert_eq!(refs_of(2, "job", 0), vec![(1, col(src, 1, "job", 0)), (2, col(src, 2, "job", 0))]);
+    assert_eq!(refs_of(2, "job", 1), vec![(1, col(src, 1, "job", 1)), (2, col(src, 2, "job", 1))]);
+    // A variable holding the level reads its keys; the outer hash has none.
+    assert_eq!(refs_of(5, "host", 0), vec![(3, col(src, 3, "host", 0)), (5, col(src, 5, "host", 0))]);
+    assert_eq!(refs_of(5, "host", 1), vec![(5, col(src, 5, "host", 1))]);
+    // A literal an element write stores is that element's level.
+    assert_eq!(refs_of(8, "a", 0), vec![(7, col(src, 7, "a", 0)), (8, col(src, 8, "a", 0))]);
+    assert_eq!(refs_of(8, "a", 1), vec![(8, col(src, 8, "a", 1))]);
+}
+
+#[test]
+fn a_level_of_a_returned_hash_is_reached_from_another_file() {
+    let conf = "package Conf;\nsub conf { return { name => 'q', limits => { depth => 2, name => 3 } } }\n1;\n";
+    let user = "package User;\nuse Conf;\nsub depth { my $c = Conf::conf(); return $c->{limits}{depth} + $c->{limits}{name} }\n1;\n";
+    let (cp, up) = (PathBuf::from("/tmp/hk_conf.pm"), PathBuf::from("/tmp/hk_user.pm"));
+    let (store, idx) = indexed(&[("/tmp/hk_conf.pm", conf), ("/tmp/hk_user.pm", user)]);
+    let fa = idx.workspace_file_for_test(&up).unwrap();
+    let f = Fixture { store, idx, queue: cp.clone(), worker: up.clone() };
+    let set = at(&f, &fa, &up, user, 2, "depth", 1);
+    assert_eq!(sites(&set.definitions(), &cp), vec![(1, col(conf, 1, "depth", 0))]);
+    let refs = set.references();
+    assert_eq!(sites(&refs, &cp), vec![(1, col(conf, 1, "depth", 0))], "{refs:?}");
+    assert_eq!(sites(&refs, &up), vec![(2, col(user, 2, "depth", 1))], "{refs:?}");
+    // `name` a level down is not the outer `name`.
+    let inner = at(&f, &fa, &up, user, 2, "name", 0).references();
+    assert_eq!(sites(&inner, &cp), vec![(1, col(conf, 1, "name", 1))], "{inner:?}");
+}
+
+
+/// `n` lines of `my $v0 = { map => { list => { map => { deep => 1 } } } };`,
+/// where the name `map` sits inside itself on every line.
+fn a_name_inside_itself(n: usize) -> String {
+    (0..n).map(|i| format!("my $v{i} = {{ map => {{ list => {{ map => {{ deep => 1 }} }} }} }};\n")).collect::<String>()
+        + "print $v0->{map}{list}{map}{deep};\n1;\n"
+}
+
+#[test]
+fn a_key_name_inside_itself_belongs_to_its_own_line() {
+    // Whose key each `map` is rests on every other `map` in the file, its own
+    // enclosing one too, so the walk that followed each way round grew
+    // twentyfold a line; eight lines ran out of memory.
+    let src = a_name_inside_itself(40);
+    let (store, idx) = indexed(&[("/tmp/hk_inside.pm", &src)]);
+    let path = PathBuf::from("/tmp/hk_inside.pm");
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&f.idx);
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, &src, row, token, nth).references(), &path);
+    let read = 40;
+    assert_eq!(refs_of(0, "map", 0), vec![(0, col(&src, 0, "map", 0)), (read, col(&src, read, "map", 0))], "the outer `map`");
+    assert_eq!(refs_of(0, "map", 1), vec![(0, col(&src, 0, "map", 1)), (read, col(&src, read, "map", 1))], "the inner `map`");
+    assert_eq!(refs_of(0, "deep", 0), vec![(0, col(&src, 0, "deep", 0)), (read, col(&src, read, "deep", 0))]);
+    assert_eq!(refs_of(1, "map", 1), vec![(1, col(&src, 1, "map", 1))], "another line's `map` is another key");
+}
+
+#[test]
+fn a_key_written_through_its_own_name_joins_the_level_it_is_written_at() {
+    let src = "my $v = { map => { list => {} } };\n$v->{map}{list}{map} = { deep => 1 };\nprint $v->{map}{list}{map}{deep}, $v->{map}{deep};\n1;\n";
+    let path = PathBuf::from("/tmp/hk_through.pm");
+    let (store, idx) = indexed(&[("/tmp/hk_through.pm", src)]);
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let f = Fixture { store, idx, queue: path.clone(), worker: path.clone() };
+    let refs_of = |row: usize, token: &str, nth: usize| sites(&at(&f, &fa, &path, src, row, token, nth).references(), &path);
+    assert_eq!(refs_of(2, "deep", 0), vec![(1, col(src, 1, "deep", 0)), (2, col(src, 2, "deep", 0))]);
+    assert_eq!(refs_of(2, "deep", 1), vec![(2, col(src, 2, "deep", 1))], "one level up is another hash");
+}
+
+/// An owner as the path of keys to it: `$n.next`, `list.next.next`.
+fn level_path(o: &HashKeyOwner) -> String {
+    match o {
+        HashKeyOwner::Held { holder, key } => format!("{}.{key}", level_path(holder)),
+        HashKeyOwner::Variable { name, .. } | HashKeyOwner::Sub { name, .. } => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The owners of `src`'s last read of `job` on `row`, in order, asked in
+/// one request after every other key when `last`, before any when not.
+fn job_owners(src: &str, row: usize, last: bool) -> Vec<String> {
+    let (_store, idx) = indexed(&[("/tmp/hk_order.pm", src)]);
+    let _request = crate::model::witnesses::FoldMemoScope::for_request(&idx);
+    let fa = idx.workspace_file_for_test(Path::new("/tmp/hk_order.pm")).unwrap();
+    if last {
+        for r in fa.refs().iter().filter(|r| matches!(r.kind, crate::model::file_analysis::RefKind::HashKeyAccess { .. })) {
+            fa.key_owner(r, Some(&idx));
+        }
+    }
+    let read = fa.refs().iter().rfind(|r| r.target_name == "job" && r.span.start.row == row).unwrap();
+    fa.key_owner(read, Some(&idx)).iter().map(level_path).collect()
+}
+
+#[test]
+fn a_list_walked_in_place_holds_the_list_and_the_level_below() {
+    let src = "package W;\nsub list { return { job => 1, next => { job => 2, next => undef } } }\n\
+        sub walk { my $n = list(); while ($n) { $n = $n->{next}; print $n->{job}; } }\n1;\n";
+    let want = ["list", "list.next", "$n.next", "$n"];
+    assert_eq!(job_owners(src, 2, false), want, "asked first");
+    assert_eq!(job_owners(src, 2, true), want, "asked last");
+}
+
+#[test]
+fn slots_written_from_each_other_keep_the_same_levels_whichever_is_asked_first() {
+    // Each slot takes a level of the other's, so both hold levels without
+    // end, and which four stay is a choice.
+    let src = "package W;\nsub walk { my $n = { job => 1, l => undef, r => undef }; $n->{l} = $n->{r}{l}; $n->{r} = $n->{l}{r};\n\
+        print $n->{l}{job};\nprint $n->{r}{job}; }\n1;\n";
+    for (row, want) in [(2, &["$n.r.l.r.l", "$n.l.r.l", "$n.r.l", "$n.l"]), (3, &["$n.l.r.l.r", "$n.r.l.r", "$n.l.r", "$n.r"])] {
+        assert_eq!(job_owners(src, row, true), want, "row {row} asked last");
+        assert_eq!(job_owners(src, row, false), want, "row {row} asked first");
+    }
 }

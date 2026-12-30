@@ -24,13 +24,14 @@
 // integer → Int, …) and relationship target classes are a deliberate
 // follow-up — the accessor existing is the load-bearing 80%.
 //
-// PORTED to the query-declared capture seam (docs/prompt-plugin-queries.md):
+// PORTED to the query-declared capture seam (docs/adr/plugin-system.md):
 // the verb set lives in the pattern's #any-of?, and the name arg is the
 // @name capture with a `str` projection — no positional arg digging.
 
 fn id() { "dbic-resultddl" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     // Fire only where the DSL is actually in scope. In a plain DBIC
@@ -63,9 +64,9 @@ fn patterns() {
 ]
 (#any-of? @verb "col" "has_many" "belongs_to" "has_one" "might_have" "many_to_many"))
 `,
-            bind_args: #{ of: "args", names: ["name"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 } } },
             projections: #{
-                name: ["str"],
+                name: ["strs"],
             },
             expect: [
                 #{ src: "col text => text;", matches: 1, captures: #{ name: "text" } },
@@ -82,12 +83,14 @@ fn patterns() {
 
 fn on_match(pattern, m) {
     let out = [];
-    let verb = m.captures.verb.text;
     let name_cap = m.captures.name;
     if name_cap == () { return out; }
+    for name in name_cap.strs { out += accessor(m.captures.verb.text, name_cap, name); }
+    out
+}
 
-    let name = name_cap.str;
-    if name == () { return out; }   // dynamic name — can't synthesize
+fn accessor(verb, name_cap, name) {
+    let out = [];
 
     // Columns read as fields of the row (the table's structure);
     // relationships read as methods. The distinction only affects the
@@ -103,7 +106,7 @@ fn on_match(pattern, m) {
             is_method: true,
             return_type: (),
             doc: (),
-            on_class: (),
+            owner: (),
             display: display,
             hide_in_outline: false,
             opaque_return: false,

@@ -3,7 +3,7 @@
 // Two detection contexts covered:
 //   * Catalyst app class    — `use Catalyst qw(...)` or `use Catalyst;`
 //   * Catalyst controllers  — `use parent 'Catalyst::Controller'` /
-//     `use base 'Catalyst::Controller'` / ClassIsa: Catalyst::Controller
+//     `use base 'Catalyst::Controller'` / ClassUnder: Catalyst
 //
 // PRIMARY GOAL: typing of Catalyst's context object `$c` and its
 // accessor family inside action methods.
@@ -19,7 +19,7 @@
 // `$path` in a request builder). Catalyst::Model uses `ACCEPT_CONTEXT`
 // instead of attributes, so it gets a *named* rule with no attr gate.
 //
-//   ParamType { method: None, in_role: "Catalyst::Controller", param: 1,
+//   ParamType { method: None, in_role: "Catalyst::Controller", param: #{ from_start: 1 },
 //               type_class: "Catalyst", requires_action_attr: true }
 //
 // Cross-file ancestry: the `in_role` match is resolved at QUERY time via
@@ -63,19 +63,16 @@
 fn id() { "catalyst" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
         // App classes: `use Catalyst` or `use Catalyst::Plugin::*`
         #{ UsesModule: "Catalyst" },
-        // Controller subclasses — the most common context for `$c`
-        #{ ClassIsa: "Catalyst::Controller" },
-        // Catalyst::Model / View subclasses also carry `$c` in
-        // any actions they define, and inherit the component accessor family.
-        #{ ClassIsa: "Catalyst::Model" },
-        #{ ClassIsa: "Catalyst::View" },
-        #{ ClassIsa: "Catalyst::Action" },
-        #{ ClassIsa: "Catalyst" },
+        // Controller subclasses, the most common context for `$c`. Models,
+        // views and actions also carry `$c` in any actions they define, and
+        // inherit the component accessor family.
+        #{ ClassUnder: "Catalyst" },
         // Direct `use` of the common controller base classes.
         #{ UsesModule: "Catalyst::Controller" },
         #{ UsesModule: "Catalyst::Controller::REST" },
@@ -96,70 +93,70 @@ fn overrides() {
         // Request / response objects — the most-used sub-objects.
         #{
             target: #{ Method: #{ class: "Catalyst", name: "req" } },
-            return_type: #{ ClassName: "Catalyst::Request" },
+            returns: "Catalyst::Request->new",
             reason: "req is the standard request-object accessor; the builder can't infer its return from source",
         },
         #{
             target: #{ Method: #{ class: "Catalyst", name: "request" } },
-            return_type: #{ ClassName: "Catalyst::Request" },
+            returns: "Catalyst::Request->new",
             reason: "request is the long-form alias for req",
         },
         #{
             target: #{ Method: #{ class: "Catalyst", name: "res" } },
-            return_type: #{ ClassName: "Catalyst::Response" },
+            returns: "Catalyst::Response->new",
             reason: "res is the standard response-object accessor",
         },
         #{
             target: #{ Method: #{ class: "Catalyst", name: "response" } },
-            return_type: #{ ClassName: "Catalyst::Response" },
+            returns: "Catalyst::Response->new",
             reason: "response is the long-form alias for res",
         },
         // `stash` returns a hashref. No typed class — it's a free-form
         // slot, and there's no per-app stash schema the plugin can know.
         #{
             target: #{ Method: #{ class: "Catalyst", name: "stash" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "stash is a free-form hashref; no sub-schema to model",
         },
         // Logging. `$c->log` returns Catalyst::Log (or the user-configured
         // logger, but Catalyst::Log is the canonical type for dispatch).
         #{
             target: #{ Method: #{ class: "Catalyst", name: "log" } },
-            return_type: #{ ClassName: "Catalyst::Log" },
+            returns: "Catalyst::Log->new",
             reason: "log returns the Catalyst::Log instance (or compatible logger)",
         },
         // Config is a hashref of the application's configuration.
         #{
             target: #{ Method: #{ class: "Catalyst", name: "config" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "config returns the merged application configuration hashref",
         },
         // User / session (Catalyst::Plugin::Authentication territory, but
         // commonly expected on $c in any real Catalyst app).
         #{
             target: #{ Method: #{ class: "Catalyst", name: "user" } },
-            return_type: #{ ClassName: "Catalyst::Authentication::Store::DBIx::Class::User" },
+            returns: "Catalyst::Authentication::Store::DBIx::Class::User->new",
             reason: "user() is the authenticated-user accessor (Plugin::Authentication)",
         },
         // Request convenience accessors (common on Catalyst::Request).
         #{
             target: #{ Method: #{ class: "Catalyst::Request", name: "params" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "params returns the merged GET+POST parameter hashref",
         },
         #{
             target: #{ Method: #{ class: "Catalyst::Request", name: "body_params" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "body_params returns the POST-only parameter hashref",
         },
         #{
             target: #{ Method: #{ class: "Catalyst::Request", name: "query_params" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "query_params returns the GET-only parameter hashref",
         },
         #{
             target: #{ Method: #{ class: "Catalyst::Request", name: "body_data" } },
-            return_type: type_hashref(),
+            returns: "\\%Catalyst::stash",
             reason: "body_data returns decoded body (JSON/form); defaults to hashref",
         },
     ]
@@ -181,11 +178,11 @@ fn param_types() {
         // Controller actions: gated on the attribute the dispatcher requires.
         // Private actions are dispatched by NAME alone (no attribute), so
         // they ride the gate's declared exemption list.
-        #{ in_role: "Catalyst::Controller", param: 1, type_class: "Catalyst",
+        #{ in_role: "Catalyst::Controller", param: #{ from_start: 1 }, type: "Catalyst->new",
            requires_action_attr: true,
            implicit_action_names: ["begin", "end", "auto", "default", "index"] },
         // Catalyst::View action methods follow the same attribute convention.
-        #{ in_role: "Catalyst::View", param: 1, type_class: "Catalyst",
+        #{ in_role: "Catalyst::View", param: #{ from_start: 1 }, type: "Catalyst->new",
            requires_action_attr: true,
            implicit_action_names: ["begin", "end", "auto", "default", "index"] },
         // Catalyst::Model gets the context through `ACCEPT_CONTEXT($self, $c)`
@@ -193,10 +190,10 @@ fn param_types() {
         // attribute — so these are *named* rules, not the attribute-gated
         // wildcard. (`COMPONENT`'s 2nd arg is the application object, also a
         // `Catalyst`-flavored context for our purposes.)
-        #{ method: "ACCEPT_CONTEXT", in_role: "Catalyst::Model", param: 1,
-           type_class: "Catalyst" },
-        #{ method: "COMPONENT", in_role: "Catalyst::Model", param: 1,
-           type_class: "Catalyst" },
+        #{ method: "ACCEPT_CONTEXT", in_role: "Catalyst::Model", param: #{ from_start: 1 },
+           type: "Catalyst->new" },
+        #{ method: "COMPONENT", in_role: "Catalyst::Model", param: #{ from_start: 1 },
+           type: "Catalyst->new" },
     ]
 }
 
@@ -250,9 +247,9 @@ fn patterns() {
   (#receiver-isa? @recv "Catalyst")
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["target"] },
+            bind_args: #{ of: "args", names: #{ target: #{ from_start: 0 } } },
             projections: #{
-                target: ["str", "content_span"],
+                target: ["strs", "content_span"],
             },
             expect: [
                 #{ src: "$c->model('DB::User');", matches: 1, captures: #{ verb: "model" } },
@@ -265,31 +262,35 @@ fn patterns() {
 
 fn on_match(pattern, m) {
     let out = [];
-    let verb = m.captures.verb.text;
-
     // `#receiver-isa?` holds every emission until `$c`'s value isa
     // Catalyst, read at query time with the index; an untyped `$c` holds.
 
     let target = m.captures.target;
     if target == () { return out; }
-    let name = target.str;
-    if name == () || name == "" { return out; }
+    for name in target.strs {
+        if name != "" { out += target_emissions(m, target, name); }
+    }
+    out
+}
+
+fn target_emissions(m, target, name) {
+    let out = [];
+    let verb = m.captures.verb.text;
     // Prefer the content_span (inside quotes) if available.
     let span = target.content_span;
     if span == () { span = target.span; }
 
     // ── Component accessors ──────────────────────────────────────────
     // Emit a MethodCallRef whose method_name is `new` and whose
-    // invocant IS the component class string. This is the same
+    // receiver IS the component class string. This is the same
     // pattern as mojo-routes `->to('Controller#action')` — we
     // treat the string as a direct class reference, not a method.
     if verb == "model" || verb == "view" || verb == "controller" {
         out += #{
             MethodCallRef: #{
                 method_name: "new",
-                invocant: name,
+                receiver: #{ Class: name },
                 span: span,
-                invocant_span: span,
             }
         };
         return out;

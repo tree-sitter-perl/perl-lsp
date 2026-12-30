@@ -1,10 +1,13 @@
 # Epic 4 — Value provenance, tier 1 (residual Parts 1, 2, 5a)
 
-> **Status:** not started (audited 2026-11-19: no `roWrite`, no
-> `KeyedOnFirstArg`, no splice union; `mutated_keys_on_class` still has no
-> production caller). The largest of the type-intelligence
-> epics; run it after Epic 3 so the before/after substrate-diff habit
-> is already in muscle memory.
+> **Status:** Phase C landed except go-to-definition; A, B and D open
+> (audited 2026-12-27). `{ %$defaults, key => 1 }` holds the spread hash's
+> keys and their types, and `$full->{` completes them (`HashPart::Spread`,
+> `docs/adr/structural-shapes.md`). Nothing records `ro` writes or returns
+> keyed on a literal argument (`get_config('host')` types nothing), and
+> `mutated_keys_on_class` still has no production caller. Run it after
+> Epic 3 so the before/after substrate-diff habit is already in muscle
+> memory.
 > **Design owner-doc:** `docs/prompt-type-inference-residual.md`
 > (Parts 1, 2, 5a — read the whole doc; Parts 3, 4, 7 are NOT here).
 > **Strategic payoff:** this tier is the named gate for un-parking
@@ -53,8 +56,8 @@ move on to Phases C/D. Do not leave it dormant for a third time.
    clone.
 4. `docs/adr/return-expr.md` — `ReturnExpr` variants; `UnionOnArgs`
    dispatching on `arity_hint` is the pattern Part 5a copies.
-5. `docs/adr/conclusion-layer.md` — new witness shapes must be
-   representable (or honestly `Open`) in a conclusion bake, or every
+5. `docs/adr/stored-equations.md` — new witness shapes must be
+   storable (or honestly refused, `Unstorable`) in a key's system, or every
    cross-file consult of them falls back to a full decode.
 6. `docs/prompt-long-distance.md` — A4 v2 already landed cross-file
    slot-read narrowing; Part 1 must NOT rebuild it.
@@ -125,6 +128,11 @@ move on to Phases C/D. Do not leave it dormant for a third time.
    / `BUILDARGS` contexts need exemption and document the choice.
 
 ### Phase C — Part 2: hash-key unions
+
+**Landed: values and completion.** A spread is a part of the hash it is
+written in (`HashPart::Spread { of, past }`), so its keys are read through
+the source hash; steps 1–3 and 5 are that. Left: step 4, go-to-definition on
+a spread key landing on the source hash's key.
 
 **Goal:** `my $full = { %$defaults, key => 1 };` — `$full->{host}`
 resolves into `$defaults`'s key set.
@@ -237,7 +245,7 @@ Obligations:
    recognizer. Add the binder to `ReducerQuery` in the neutral way —
    beside `arity_hint`, not behind a Perl check.
 3. **`first_arg_lit` on `ReducerQuery` is a cross-language change.**
-   Every reducer sees it. Confirm `cargo test --features cpp` and the
+   Every reducer sees it. Confirm `cargo nextest run --features cpp,php,python` and the
    cpp gold rows: a new binder that silently changes which conclusion
    a bake can represent is the failure mode, and it is invisible to
    Perl tests.
@@ -262,12 +270,11 @@ regression is a warm-start regression for every user.
 **2. Part 2's chase is a graph walk with a cycle risk.**
 The `$a`/`$b` mutual-splice case is in the acceptance criteria for a
 reason. Use the existing `QueryState` visited set — do not add a second
-one. And note the interaction with the conclusion layer: a splice edge
-whose source is cross-file residualizes as a `Link`, which is the
-representable case; a splice that cannot be represented bakes as
-`Open`, which costs a full decode at every consult. `OpenReason`'s
-own tally exists to measure exactly this — check the bake's open-reason
-distribution before and after (`docs/adr/conclusion-layer.md`).
+one. And note the interaction with stored equations: a splice edge whose
+source is cross-file stays an `Ask` unknown, which is storable; a splice
+that names the file's own bag is refused (`stored.refused.*`), which costs
+a full decode at every consult. Check the refusal counts before and after
+(`docs/adr/stored-equations.md`).
 
 **3. Completion payload is a measured, previously-regressed axis.**
 `prompt-scale-validation-hitlist.md` Tier 1 #4: completion at 138k
@@ -305,7 +312,7 @@ it that way until an audit justifies promotion (the ladder in
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS · `./e2e/run.sh` ·
 substrate audit at parity (completion changes do not show there — hence
 the gold rows) · cold-index blob-size delta on Koha · completion payload
 bytes, three runs, dated.

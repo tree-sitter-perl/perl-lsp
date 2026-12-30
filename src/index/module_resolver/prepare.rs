@@ -1,8 +1,9 @@
 //! A resolver batch's reads and parses, run ahead of its landings in the
 //! global Rayon pool. Only the parse moves: the landings stay on the
-//! resolver thread in ask order, each taking its file from here or parsing
-//! it itself, so what lands, in what order, and what the memo records are
-//! the serial landing's whichever parse finishes first.
+//! resolver thread, each taking its file from here or parsing it itself. They
+//! go in ask order, except that what a reader is blocked on goes first
+//! (`Prepared::next`); what lands for an ask is the serial landing's
+//! whichever parse finishes first.
 
 use super::*;
 use crate::build::dependency_map::{Ask, DependencyMap};
@@ -27,7 +28,10 @@ pub(crate) struct Prepared {
     queue: VecDeque<Job>,
     /// Started and not yet taken.
     started: HashSet<CanonicalPath>,
-    /// Each job's place in landing order.
+    /// What readers are blocked on and has not landed, in the order they
+    /// came, with the files each parses.
+    waited: VecDeque<(Ask, Vec<CanonicalPath>)>,
+    /// The place in the batch of the ask each job is for.
     order: HashMap<CanonicalPath, usize>,
     shared: Arc<Ahead>,
     cap: usize,
@@ -78,16 +82,67 @@ impl Prepared {
         self.queue.len() + self.started.len()
     }
 
+    /// What to land next while `batch` is under way: what a reader is blocked
+    /// on as soon as its files are parsed, the batch's next until then. So a
+    /// reader waits for its own module and at most one landing, and the
+    /// landings go on while the pool parses it.
+    pub(crate) fn next(
+        &mut self,
+        core: &IndexCore,
+        map: &DependencyMap,
+        batch: &mut impl Iterator<Item = (usize, Ask)>,
+    ) -> Option<Ask> {
+        for ask in core.queue.waited() {
+            let jobs = jobs_of(core, map, &ask);
+            self.waited.push_back((ask, jobs.iter().map(|j| j.path.clone()).collect()));
+            jobs.into_iter().for_each(|job| self.parse_now(job));
+        }
+        let ready = self.waited.iter().position(|(_, files)| files.iter().all(|f| self.is_parsed(f)));
+        if let Some((ask, _)) = ready.and_then(|i| self.waited.remove(i)) {
+            return Some(ask);
+        }
+        if let Some((at, ask)) = batch.next() {
+            self.reached(at);
+            return Some(ask);
+        }
+        self.waited.pop_front().map(|(ask, _)| ask)
+    }
+
+    /// Whether taking `path` waits for nothing.
+    fn is_parsed(&self, path: &CanonicalPath) -> bool {
+        !self.started.contains(path) || self.shared.state.lock().unwrap().done.contains_key(path)
+    }
+
+    /// Parse `job` ahead of the jobs before it, whatever the budget holds: a
+    /// reader is blocked on it. A batch with no parse-ahead leaves it to its
+    /// landing.
+    fn parse_now(&mut self, job: Job) {
+        if self.source.is_some() && !self.started.contains(&job.path) {
+            self.queue.retain(|j| j.path != job.path);
+            self.start(job);
+        }
+    }
+
+    /// Block until every job is parsed.
+    #[cfg(test)]
+    pub(crate) fn settle(&mut self) {
+        while !self.queue.is_empty() || self.shared.state.lock().unwrap().running > 0 {
+            self.start_more();
+            let st = self.shared.state.lock().unwrap();
+            drop(self.shared.finished.wait_while(st, |st| st.running > 0).unwrap());
+        }
+    }
+
     /// The parse of `path` if this batch prepared it, waiting for it if it
     /// is still running; `None` for a file the caller parses itself. A job
-    /// the parse-ahead has not reached is the caller's too: the cursor is
-    /// at it, so parsing it here is what the pool would do next.
+    /// the parse-ahead has not reached is the caller's too: it is wanted now,
+    /// and the pool would only get to it later. Any job may be taken, not
+    /// only the batch's next: a reader's ask lands out of turn, and the
+    /// parses it passed over keep waiting for theirs.
     pub(crate) fn take(&mut self, path: &CanonicalPath) -> Option<Option<Arc<CachedModule>>> {
-        let at = *self.order.get(path)?;
         if let Some(i) = self.queue.iter().position(|j| &j.path == path) {
             self.queue.remove(i);
             self.order.remove(path);
-            self.release_behind(at);
             self.start_more();
             return None;
         }
@@ -105,16 +160,15 @@ impl Prepared {
                 st = self.shared.finished.wait(st).unwrap();
             }
         });
-        self.release_behind(at);
         self.start_more();
         Some(done)
     }
 
-    /// Finished parses of jobs before the cursor that no landing took (an
-    /// ask the batch settled first, a file another name landed): landings
-    /// ask in job order, so none of them is asked for again, and each
-    /// would hold budget the jobs ahead need.
-    fn release_behind(&mut self, cursor: usize) {
+    /// The batch is at its ask `cursor`: the finished parses of the asks
+    /// before it that no landing took (an ask settled first, a file another
+    /// name landed) are asked for no more, and each would hold budget the
+    /// jobs ahead need.
+    fn reached(&mut self, cursor: usize) {
         let behind: Vec<CanonicalPath> =
             self.order.iter().filter(|(_, &i)| i < cursor).map(|(p, _)| p.clone()).collect();
         if behind.is_empty() {
@@ -129,11 +183,12 @@ impl Prepared {
                 crate::util::ghost_stats::count("resolver.prepare_released");
             }
         }
+        drop(st);
+        self.start_more();
     }
 
     fn start_more(&mut self) {
-        let Some(source) = &self.source else { return };
-        loop {
+        while self.source.is_some() {
             {
                 let st = self.shared.state.lock().unwrap();
                 if st.running >= self.workers || self.queue.is_empty() {
@@ -145,20 +200,25 @@ impl Prepared {
                 }
             }
             let job = self.queue.pop_front().expect("checked non-empty");
-            self.started.insert(job.path.clone());
-            self.shared.state.lock().unwrap().running += 1;
-            let (shared, source) = (Arc::clone(&self.shared), source.clone());
-            rayon::spawn(move || {
-                let done = crate::util::ghost_stats::timed("resolver.prepare", || source.parse(&job));
-                let bytes = done.as_ref().map_or(0, |m| m.analysis.heap_estimate().total());
-                let mut st = shared.state.lock().unwrap();
-                st.running -= 1;
-                st.held += bytes;
-                st.peak = st.peak.max(st.held);
-                st.done.insert(job.path, (done, bytes));
-                shared.finished.notify_all();
-            });
+            self.start(job);
         }
+    }
+
+    fn start(&mut self, job: Job) {
+        let Some(source) = self.source.clone() else { return };
+        self.started.insert(job.path.clone());
+        self.shared.state.lock().unwrap().running += 1;
+        let shared = Arc::clone(&self.shared);
+        parse_pool().spawn(move || {
+            let done = crate::util::ghost_stats::timed("resolver.prepare", || source.parse(&job));
+            let bytes = done.as_ref().map_or(0, |m| m.analysis.heap_estimate().total());
+            let mut st = shared.state.lock().unwrap();
+            st.running -= 1;
+            st.held += bytes;
+            st.peak = st.peak.max(st.held);
+            st.done.insert(job.path, (done, bytes));
+            shared.finished.notify_all();
+        });
     }
 }
 
@@ -210,8 +270,38 @@ fn release_freed_heap() {
     }
 }
 
+/// The parse-ahead's own threads. Readers of a one-shot run wait for
+/// landings on the global pool's workers (`ModuleIndex::get_cached`); a
+/// parse queued behind them there would never run.
+pub(super) fn parse_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("parse-ahead-{i}"))
+            .build()
+            .expect("failed to build the parse-ahead pool")
+    })
+}
+
+/// The files landing `ask` parses: those the tier does not hold yet.
+fn jobs_of(core: &IndexCore, map: &DependencyMap, ask: &Ask) -> Vec<Job> {
+    let mut jobs: Vec<Job> = Vec::new();
+    match ask {
+        Ask::File(path) => jobs.push(Job { label: path.to_string_lossy().into_owned(), path: path.clone() }),
+        Ask::Name(name) => {
+            for label in landing_names(core, map, name) {
+                if !core.project_answers(&label) {
+                    jobs.extend(located_as(map, &label).into_iter().map(|path| Job { label: label.clone(), path }));
+                }
+            }
+        }
+    }
+    jobs.retain(|j| core.records.role_of(&j.path).is_none());
+    jobs
+}
+
 /// Start the parse-ahead for every file the batch's unsettled asks would
-/// land that the tier does not hold yet. A held file is left to its
+/// parse. A held file is left to its
 /// landing (a restamp, or a re-parse if it changed), and a batch of one
 /// file is parsed where it lands.
 #[allow(clippy::too_many_arguments)]
@@ -226,27 +316,15 @@ pub(crate) fn prepare_batch(
     stock_cap: usize,
 ) -> Prepared {
     let mut queue: VecDeque<Job> = VecDeque::new();
-    let mut seen: HashSet<CanonicalPath> = HashSet::new();
-    let mut job = |label: &str, path: CanonicalPath| {
-        if core.records.role_of(&path).is_none() && seen.insert(path.clone()) {
-            queue.push_back(Job { label: label.to_string(), path });
-        }
-    };
-    for ask in batch {
+    let mut order: HashMap<CanonicalPath, usize> = HashMap::new();
+    for (at, ask) in batch.iter().enumerate() {
         if core.asked.get(ask).is_some_and(|e| e.0 == map_gen) {
             continue;
         }
-        match ask {
-            Ask::File(path) => job(&path.to_string_lossy(), path.clone()),
-            Ask::Name(name) => {
-                for module_name in landing_names(core, map, name) {
-                    if core.project_answers(&module_name) {
-                        continue;
-                    }
-                    for path in located_as(map, &module_name) {
-                        job(&module_name, path);
-                    }
-                }
+        for job in jobs_of(core, map, ask) {
+            if !order.contains_key(&job.path) {
+                order.insert(job.path.clone(), at);
+                queue.push_back(job);
             }
         }
     }
@@ -254,10 +332,10 @@ pub(crate) fn prepare_batch(
         return Prepared::new();
     }
     crate::util::ghost_stats::count_by("resolver.prepared", queue.len() as u64);
-    let workers = rayon::current_num_threads();
+    let workers = parse_pool().current_num_threads();
     let source_bytes: u64 = queue.iter().filter_map(|j| std::fs::metadata(&j.path).ok()).map(|m| m.len()).sum();
     let mut prepared = Prepared::new();
-    prepared.order = queue.iter().enumerate().map(|(i, j)| (j.path.clone(), i)).collect();
+    prepared.order = order;
     prepared.cap = crate::index::cache_policy::prepare_ahead_cap(workers, source_bytes, queue.len(), stock_cap);
     prepared.queue = queue;
     prepared.workers = workers;

@@ -54,10 +54,19 @@ the reducer loop. The reducers fold the value as if no bound were there
 2. The value it caps:
    - a guard's proof holding the point → the fold's value, read by
      `read_proven`;
-   - a slot → nothing: a member's writes and initializer are arms of one
-     class-wide value no single write decides, so the slot reads as its
-     declaration (`private ?Logger $l = null` reads `?Logger` whatever its
-     writes put there);
+   - a slot → the declaration, sharpened by its writes and initializer
+     (`written_under`): a member's writes are arms of one class-wide value no
+     single write decides, and a write in another file, a subclass or an
+     out-of-line method is not seen from here. Where their join fits the
+     declaration, each arm of the declaration they land on reads as at least
+     what they put there (`X|…`, never proof to a diagnostic), and every other
+     arm stays as declared: `private ?Logger $l = null` reads `?Logger`,
+     `int|Logger $l = 3` reads `int|Logger`, and a write of a `FileLogger`
+     makes either's class arm `FileLogger|…`. An arm that types its contents
+     keeps typing them (`list[User] = []` reads `list[User]`). A join that
+     misfits, or cannot be placed, reads the declaration. The same in every
+     language, with no visibility table; whole-program analysis closes the
+     type once every write is known;
    - a local → what the facts from its declaration on fold to (its
      initializer and the writes after it), read by `read_written`. A fact
      made before the declaration is another binding's, and a proof and its
@@ -71,7 +80,7 @@ the reducer loop. The reducers fold the value as if no bound were there
 |---|---|---|
 | `Advisory` | the value | the proof |
 | `Checked`, fits or undecided | the value | the proof |
-| `Checked`, decidedly does not fit | the bound | the join of both |
+| `Checked`, decidedly does not fit | the bound | both at once |
 | `Converted` | the bound | the proof if it fits or is undecided, else the bound |
 
 So `y: Base = Sub()` reads `Sub`, `z: int = 1; z = 'x'` reads `str`
@@ -79,24 +88,40 @@ So `y: Base = Sub()` reads `Sub`, `z: int = 1; z = 'x'` reads `str`
 path = Path(path)` reads `Path`, `Base* p = point()` reads the `Derived`
 it points at, and `Base v = make()` reads `Base`.
 
-**Fit is three-valued** (`Fit`, `fit(v, B)` in `model/file_analysis/types.rs`
-beside `join`). `Yes` when `join(v, B) == join(B, B)` under the query's
-`class_order` (local and cross-file ancestry): there is no second subtype
-check. Otherwise a value is read arm by arm (`receiver_arms`, so `?Iface`
-and `A|B` bound like `Iface`): an arm decidedly outside, or an undefined
-part under a bound that admits none, makes it `No`; it is `Undecided` when
-every arm outside is a class, the bound holds a class arm, and each such
-class has ancestry running past what the order sees
-(`TypeOrder::ancestry_closed`: every class on its isa walk is declared in
-the file or has an index candidate), since an edge the order does not hold
-could put it under the bound; and `No` when the order sees all of it. An undecided value is read as a fit,
+**Fit is three-valued** (`Fit`, `fit(v, B)` in `solver/value/fit.rs`). Value
+and bound are both read as their choices: a union's arms, and undef for one
+that may be. A choice of the value fits when it fits some choice of the
+bound, and is out when it is out of every one; the value fits when all its
+choices do, and is out (`No`) as soon as one is. So a bound that gains a
+choice never refuses what it took (Lean `BoundFit.whole_yes_mono`):
+`{a: 1}` fits `HashRef`, so it fits `Maybe[HashRef]` and `HashRef|Str`.
+
+One choice against one:
+
+- two containers are read part by part: each key against the bound's key of
+  that name or else its rest, each place of a list against the bound's place,
+  then the keys and lengths the bound asks for. The parts' answers join the
+  way choices of a value do, so what is not known inside a container
+  (`[$x]` under `ArrayRef[A]`) is `Undecided`, not a misfit. A bound the join
+  merged (`HashRef|Dict[d => Str]` is one map, with a named key and a rest)
+  takes all that its choices did;
+- anything else fits when `join(v, B) == join(B, B)` under the query's
+  `class_order` (local and cross-file ancestry): there is no second order of
+  classes. A class outside a class is `Undecided` when its ancestry runs past
+  what the order sees (`TypeOrder::ancestry_closed`: every class on its isa
+  walk is declared in the file or has an index candidate), since an edge the
+  order does not hold could put it under the bound, and `No` when the order
+  sees all of it.
+
+A bound nothing types (`Unknown`, or open) takes everything. An undecided value is read as a fit,
 written or proven alike: a checked binding rejected anything that did not
 fit, so a value there that the order cannot place did fit, and the gap is
 the order's. A guard that decidedly does not fit a checked bound proves a
 value that is both classes at once (`function f(Countable $c) { if ($c
-instanceof Logger) … }`). The lattice has unions and no intersections, so
-the read is their join, which for two unrelated classes is the union, and
-dispatch reads a union arm by arm: `count` and `info` both resolve.
+instanceof Logger) … }`), so the read is `Countable&Logger`
+(`docs/adr/both-classes.md`): `count` and `info` both resolve. Where no value
+is both, or one side names no class (`?string` and a proven `null`), it is
+their join.
 
 One driver step rather than a clamp in each reducer that would need one:
 the reducers stay ignorant of declarations, and a new attachment kind is
@@ -166,27 +191,101 @@ language up instead would be the per-language branch rule #10 forbids.
 |---|---|---|---|---|
 | Python | `x: T = v`, `x: T` | on the local | Lifetime | Advisory |
 | Python | `def f(a: T)` | on the parameter | Lifetime | Advisory |
+| Python | `*args: T`, `**kw: T` | a list of `T`, a map from `str` to `T`, on the parameter | Entry | Advisory |
 | Python | class-body `a: T` | on the member's place | Slot | Advisory |
 | PHP | `function f(T $p)`, promoted `T $p` (local half), `catch (E $e)` | on the local | Entry | Checked |
+| PHP | `T ...$xs` | a list of `T`, on the local | Entry | Checked |
 | PHP | `private T $p`, promoted property half | on the member's place | Slot | Checked |
 | C++ | `T x;`, `T x = v;`, `T x[n]` | on the local | Lifetime | Converted |
 | C++ | `T* p`, `T& r`, any depth | on the local | Lifetime | Checked |
 | C++ | data member `T m;` / `T* m;`, member-block macro members | on the member's place | Slot | Converted / Checked |
 | Perl | `my $x` | none: Perl declares no type | — | — |
+| Perl | a sub's invocant (`my ($self) = @_`, the class convention, a modifier's or plugin's invocant position) | `FirstParam` of its package, on the parameter | Entry | Assumed |
+| Perl | `@_` at a sub's entry | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
+
+A container spelling states its elements (`list[int]`, `dict[str, int]`,
+`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
+to the map, the top of its arrays once a list joins a map (`ListIntoMap`),
+so `?array` is an optional map. A local or parameter still reads its
+written shape where it fits (`{a: Numeric}` fits `array`).
 
 A C++ plain reassignment (`x = rhs`) is anchored like every other pack's
 write (`@flow.assign`): a `Lifetime` bound outlives its marker.
 
+## Assumed bounds
+
+`Evidence::Assumed` is a bound nothing states: a convention standing in for
+a value no caller has supplied. Perl's guessed invocant is what it stands
+in for: a named sub called as a method takes its invocant first. Every
+place that guess types carries it: the named parameter
+(`push_invocant_type`) and `@_`'s window (`push_arg_window`), the value
+and the bound alike under the question below, so where the guess does not
+hold neither is there. Where it holds, every read rule is `Advisory`'s (a
+write or a guard's proof reads as itself), and one more holds because the
+bound only stands in (`Evidence::stands_in_only`): a guard's operand that
+holds just the bound tests no value (`ReducerRegistry::bound_stood_in`). A part of an assumed value is
+assumed: a guard on `$_[0]` reads the part of `@_`'s window bound its path
+names (`ReducerRegistry::part_stood_in`).
+
+A call never guesses: it fills `@_` with what it passes, invocant
+included. Only a read with no caller in hand (hover in the body, the
+sub's own diagnostics, a return asked without arguments) takes the guess,
+and that read decides it (`Question::ReadsAsMethod`, under a
+`WitnessPayload::Where`):
+
+- what the file says of how the sub is called comes first
+  (`InvocantSaid`): a parameter named `$self` or `$class` is the
+  invocant; a sub the file only calls as a function, or its package
+  exports, is not;
+- otherwise the sub is a method only in a class, as its own file shows
+  the package (`PackageFacts::is_class`). Another file declaring the
+  package does not count: in a tree of `package main` scripts one `bless`
+  would turn every helper into a method.
+
+A guard in the body does not decide it. `ref $e eq 'ARRAY'` says what one
+branch takes, not how the sub is called: the guard's proof types its own
+side, where the class is gone, and every read outside that side keeps the
+guess, so goto-def, references and rename still find the calls there.
+
+A test the guess passes leaves it standing: `reftype $e eq 'HASH'` asks
+what the value is made of, and a blessed hash answers it as a plain one
+does, so there `$e` is still a `T`. A call on the guarded side of a `ref`
+test has no class: the enclosing class answers for a sub's receiver only
+where its type says nothing (`Value::leaves_class_unsaid`), never over what
+a guard proved.
+
+```perl
+package T; sub new { bless {}, shift } sub tmpl { 1 }
+sub f { my ($e) = @_; if (ref $e eq 'ARRAY') { $e->[0] } else { $e->tmpl } }
+```
+
+reads `$e` as an array under the guard and as a `T` in the `else`, where a
+meet with the guessed `T` left nothing under the guard. A declared bound is
+what the value is meant to be, so a guard under one still meets it.
+
+Whether the first parameter is the invocant is the same question wherever
+it is asked. The parameter carries `Invocant::Guessed`, and a reader with
+no call in hand takes it as the invocant: signature help, completion, the
+outline and the dump through `FileAnalysis::params_of`, inlay hints and
+semantic tokens through `FileAnalysis::is_receiver` (a stated receiver
+keeps `SymbolFlags::RECEIVER`), arity through `FileAnalysis::param_arity`,
+and a call binding its arguments through `Callee::params`, so a plain call
+skips a guessed head just as it skips a stated one. The build does not
+conclude it: it places a call's keys past a guessed head only at the read
+(the callee is left unnamed, as for one another file declares), and keys no
+input off one.
+
 ## What a parameter takes
 
-Signature help, an argument slot's expected type and `param_inferred_type`
+Signature help and an argument slot's expected type (`param_type_by`)
 ask what a parameter is declared to take, not what the body leaves in it:
 `FileAnalysis::param_declared_type` reads the bound on the declaration at
 the parameter's binding site (`ParamInfo::binding_site`), chasing its alias
 edge, and they fall back to the body-end read only where no declaration
 bounds the parameter (every Perl parameter). `function load(string $p) {
-$p = realpath($p); }` takes `string`. `TODO(pack-params)`: no pack mints
-`ParamInfo` yet, so these consumers reach no pack parameter today.
+$p = realpath($p); }` takes `string`. A pack states
+its parameters with the same binding site
+(`query_extract/extract/members.rs`).
 
 ## What is not here
 
@@ -212,11 +311,6 @@ $p = realpath($p); }` takes `string`. `TODO(pack-params)`: no pack mints
   monotonicity over known values), which is why `Evidence` is a closed
   enum: that kind arrives with its own rule, written in the exhaustive
   matches.
-- **Perl's guards carry no proof.** Perl declares no type, so no Perl read
-  is capped and its narrowing regions mint no `Proof`. The first Perl bound
-  (a plugin override or a docblock as a bound) needs the builder's
-  narrowing to mint them first, or a guard there reads by the write rule.
-  `TODO(perl-guard-proofs)` in `build/builder/narrowing.rs`.
 - **Definedness under a decided non-fit.** A `Checked` write that
   decidedly does not fit reads as the bound, `Optional` included, though
   the value is certainly defined.

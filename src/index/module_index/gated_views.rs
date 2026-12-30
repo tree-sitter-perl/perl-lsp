@@ -38,6 +38,8 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct GatedViews {
     entries: DashMap<PathBuf, Entry>,
+    /// Each file's settled gate verdicts.
+    pub(crate) gates: Settled<Vec<crate::model::file_analysis::GateVerdict>, GateTags>,
     /// Each file's settled receiver owner classes.
     pub(crate) receivers: Settled<Vec<Option<String>>, ReceiverTags>,
     /// Each file's settled plugin loads.
@@ -105,11 +107,6 @@ impl GatedViews {
             }
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// A per-file answer settled with the index, valid at the registration
@@ -118,6 +115,9 @@ impl GatedViews {
 /// more often than the index moves.
 pub(crate) struct Settled<T, K> {
     entries: DashMap<PathBuf, (u64, u64, T)>,
+    /// How many answers were worked out rather than read back.
+    #[cfg(test)]
+    pub(crate) settles: std::sync::atomic::AtomicUsize,
     tags: std::marker::PhantomData<K>,
 }
 
@@ -126,6 +126,13 @@ pub(crate) trait SettledTags {
     const HIT: &'static str;
     const REENTERED: &'static str;
     const SETTLED: &'static str;
+}
+
+pub(crate) struct GateTags;
+impl SettledTags for GateTags {
+    const HIT: &'static str = "gated_view.gates_hit";
+    const REENTERED: &'static str = "gated_view.gates_reentered";
+    const SETTLED: &'static str = "gated_view.gates_settled";
 }
 
 pub(crate) struct ReceiverTags;
@@ -144,7 +151,12 @@ impl SettledTags for LoadTags {
 
 impl<T, K> Default for Settled<T, K> {
     fn default() -> Self {
-        Self { entries: DashMap::new(), tags: std::marker::PhantomData }
+        Self {
+            entries: DashMap::new(),
+            #[cfg(test)]
+            settles: Default::default(),
+            tags: std::marker::PhantomData,
+        }
     }
 }
 
@@ -175,15 +187,43 @@ impl<T: Clone + Default, K: SettledTags> Settled<T, K> {
             crate::util::ghost_stats::count(K::REENTERED);
             return T::default();
         }
-        SETTLING.with(|s| s.borrow_mut().push(key.clone()));
-        let settled = settle();
-        SETTLING.with(|s| s.borrow_mut().retain(|k| *k != key));
+        // Taken back however `settle` ends: a panic in it is caught per file,
+        // and the thread would answer this file empty from then on.
+        struct Settling;
+        impl Drop for Settling {
+            fn drop(&mut self) {
+                SETTLING.with(|s| s.borrow_mut().pop());
+            }
+        }
+        SETTLING.with(|s| s.borrow_mut().push(key));
+        let settled = {
+            let _settling = Settling;
+            settle()
+        };
         crate::util::ghost_stats::count(K::SETTLED);
+        #[cfg(test)]
+        self.settles.fetch_add(1, Ordering::Relaxed);
         // Kept only when nothing moved while settling: a torn answer serves
         // this read alone.
         if epoch() == before {
             self.entries.insert(path.to_path_buf(), (generation, before, settled.clone()));
         }
         settled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panic while a file's answer settles is caught per file: the thread
+    /// that caught it settles the file when it is asked again.
+    #[test]
+    fn a_file_whose_settling_panicked_settles_again() {
+        let gates: Settled<Vec<u32>, GateTags> = Settled::default();
+        let path = Path::new("/a/Foo.pm");
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gates.get_or_settle(path, 1, || 1, || panic!("settling"))));
+        assert!(ended.is_err());
+        assert_eq!(gates.get_or_settle(path, 1, || 1, || vec![7]), vec![7]);
     }
 }

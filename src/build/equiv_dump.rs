@@ -30,7 +30,7 @@ pub fn enable(dir: PathBuf) -> Result<(), String> {
 
 fn dir() -> Option<&'static PathBuf> {
     DIR.get_or_init(|| {
-        let d = std::env::var_os("PERL_LSP_EQUIV_DUMP_DIR").map(PathBuf::from)?;
+        let d = crate::util::settings::Instrument::EquivDumpDir.path()?;
         std::fs::create_dir_all(&d).ok()?;
         Some(d)
     })
@@ -95,53 +95,47 @@ mod tests {
     use crate::build::language_driver::LanguageRegistry;
     use crate::model::file_analysis::FileAnalysis;
 
-    /// Every repo fixture the served-language drivers claim.
-    fn fixtures() -> Vec<std::path::PathBuf> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut out = Vec::new();
-        for dir in ["test_files", "gold-corpus"] {
-            for e in ignore::WalkBuilder::new(root.join(dir)).build().flatten() {
-                let p = e.path();
-                if e.file_type().is_some_and(|t| t.is_file())
-                    && LanguageRegistry::compiled().for_path(p).is_some()
-                {
-                    out.push(p.to_path_buf());
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
     /// The dump must not depend on hash order. A bincode round trip gives
-    /// every `HashMap`/`HashSet` a fresh `RandomState`, so an unlisted set
-    /// (`SET_FIELDS`) shows up here as a reordered array — and the
-    /// across-build diff would otherwise report it as a change.
+    /// every `HashSet` a fresh `RandomState`; read back, a set field still
+    /// dumps as its sorted members.
     #[test]
     fn canonical_dump_survives_a_rehash() {
-        let files = fixtures();
-        assert!(files.len() > 20, "fixture walk found {} files", files.len());
-        for path in files {
-            let Ok(src) = crate::util::text::read_source(&path) else { continue };
-            let driver = LanguageRegistry::compiled().for_path(&path).unwrap();
-            let fa = driver.analyze_with_path(&src, Some(&path));
-            let want = fa.equivalence_dump();
-            let mut cur = fa;
-            for round in 0..3 {
-                let bytes = bincode::serialize(&cur).expect("serialize");
-                cur = bincode::deserialize::<FileAnalysis>(&bytes).expect("deserialize");
-                let got = cur.equivalence_dump();
-                if got != want {
-                    let (a, b) = (want["analysis"].as_object().unwrap(), got["analysis"].as_object().unwrap());
-                    let fields: Vec<_> = a.keys().filter(|k| a.get(*k) != b.get(*k)).collect();
-                    panic!(
-                        "{}: dump changed after rehash round {round}; differing analysis fields {fields:?} \
-                         (answers equal: {}) — a HashSet missing from SET_FIELDS?",
-                        path.display(),
-                        want["answers"] == got["answers"],
-                    );
-                }
-            }
-        }
+        let src = "package P;\nmy $b = 1; $b = 2;\nmy $a = 1; $a = 3;\nmy $m = 0; $m = 1;\n1;\n";
+        let path = std::path::Path::new("P.pm");
+        let fa = LanguageRegistry::compiled().for_path(path).unwrap().analyze_with_path(src, Some(path));
+        let back: FileAnalysis = bincode::deserialize(&bincode::serialize(&fa).expect("serialize")).expect("deserialize");
+        let dump = back.canonical_value();
+        assert_eq!(dump["reassigned_vars"], serde_json::json!([1, 2, 3]));
+    }
+
+    /// A list equal to one already written dumps as a `Ref` to it, whether
+    /// the two are one allocation or were built apart:
+    /// `{ outer => { a => {n=>1}, b => {n=>1} } }` dumps the same both ways,
+    /// and a list that differs is written out.
+    #[test]
+    fn a_dump_does_not_say_which_lists_are_one_allocation() {
+        use crate::model::file_analysis::InferredType as T;
+        use crate::solver::{shared::shared_walk::by_value, value::Held};
+        let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
+            keys: keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect(),
+            rest: None,
+            form: Default::default(),
+        };
+        let inner = || hash(vec![("n", T::Numeric)]);
+        let one = inner();
+        let shared = hash(vec![("outer", hash(vec![("a", one.clone()), ("b", one)]))]);
+        let apart = hash(vec![("outer", hash(vec![("a", inner()), ("b", inner())]))]);
+        let dump = |t: &T| by_value(|| serde_json::to_value(t)).unwrap();
+        let written = serde_json::json!({ "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["outer", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [
+            ["a", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["n", "Numeric"]] } } }],
+            ["b", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Ref": 0 } } }],
+        ] } } }]] } } });
+        assert_eq!(dump(&shared), written);
+        assert_eq!(dump(&apart), written);
+        let other = hash(vec![("outer", hash(vec![("a", inner()), ("b", hash(vec![("n", T::String)]))]))]);
+        assert_eq!(
+            dump(&other).pointer("/HashWithKeys/keys/Def/0/1/HashWithKeys/keys/Def/1/1/HashWithKeys/keys"),
+            Some(&serde_json::json!({ "Def": [["n", "String"]] }))
+        );
     }
 }

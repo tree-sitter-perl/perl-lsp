@@ -7,7 +7,7 @@
 //! filehandle surfacing as a call ref is still not user code), builtin
 //! hover gates its perlfunc-doc lookup on the same membership
 //! (`index/builtins_pod.rs` stays the doc-VALUE store, keyed by these
-//! names), and the typed signature slots (`builtin_return_type` /
+//! names), and the typed signature slots (`builtin_returns` /
 //! `builtin_first_arg_use`) are columns of the same rows — a typed name
 //! that isn't a `Function` row cannot exist by construction.
 //!
@@ -19,8 +19,8 @@
 //! entry name is a row here (modulo its documented prose-noise set), and
 //! every `Function` row has a perlfunc doc entry.
 
-use super::file_analysis::InferredType;
-use super::witnesses::{Ends, TypeObservation};
+use super::file_analysis::{ListOp, WriteKey};
+use super::witnesses::{Ends, OneValueKind, ScalarReads, ScalarUse};
 
 /// What kind of name the Perl language owns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,21 +33,24 @@ pub enum BuiltinKind {
     /// unresolved hints.
     BarewordFilehandle,
     /// Declarator / flow-control / operator / quote-like keyword (`my`,
-    /// `if`, `eq`, `tr`). Suppression-only: never offered as a callable.
+    /// `if`, `eq`, `tr`, `-d`). Suppression-only: never offered as a callable.
     Keyword,
 }
 
 use BuiltinKind as K;
 
 // Column shorthands for the table below.
-const N: Option<InferredType> = Some(InferredType::Numeric);
-const S: Option<InferredType> = Some(InferredType::String);
-const B: Option<InferredType> = Some(InferredType::Bool);
-const X: Option<InferredType> = None;
+const N: Option<OneValueKind> = Some(OneValueKind::Numeric);
+const S: Option<OneValueKind> = Some(OneValueKind::String);
+const B: Option<OneValueKind> = Some(OneValueKind::Bool);
+// perlfunc's "returns undef if …": the value may be undef on every input.
+const MN: Option<OneValueKind> = Some(OneValueKind::NumericOrUndef);
+const MS: Option<OneValueKind> = Some(OneValueKind::StringOrUndef);
+const X: Option<OneValueKind> = None;
 // What passing a value as the first argument reveals about it.
-const NU: Option<TypeObservation> = Some(TypeObservation::NumericUse);
-const SU: Option<TypeObservation> = Some(TypeObservation::StringUse);
-const XU: Option<TypeObservation> = None;
+const NU: Option<ScalarUse> = Some(ScalarUse::Numeric);
+const SU: Option<ScalarUse> = Some(ScalarUse::String);
+const XU: Option<ScalarUse> = None;
 // How a call to it ends, where the language fixes it; `None` is no
 // evidence, the top. `dump` aborts the process, so it comes back to
 // nothing a handler could catch; `exec` replaces it, or returns false
@@ -56,276 +59,376 @@ const UW: Option<Ends> = Some(Ends::UNWINDS);
 const EX: Option<Ends> = Some(Ends::EXITS);
 const EC: Option<Ends> = Some(Ends::EXITS.union(Ends::COMPLETES));
 const XE: Option<Ends> = None;
+const XH: Option<Handles> = None;
+// What a call gives where one value is asked of it, for a builtin whose
+// value in a list is a list (perlfunc's "in scalar context"); `None` where
+// the call is one value either way.
+const CT: Option<ScalarReads> = Some(ScalarReads::Count);
+const GN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Numeric));
+const GS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::String));
+const GMN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::NumericOrUndef));
+const GMS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::StringOrUndef));
+const GB: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Bool));
+const UK: Option<ScalarReads> = Some(ScalarReads::Unknown);
+const XS: Option<ScalarReads> = None;
 
-/// `(name, kind, return_type, first_arg_use, ends)` — sorted by name (ASCII:
-/// uppercase filehandles first), so membership is a binary search. Names
+/// What a builtin does with what it is handed, where that is more than a
+/// value: the table's last column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Handles {
+    /// Edits the array it is handed first (`push @a, …`): adds at an end,
+    /// takes one off, or splices at a position it computes.
+    Edits(WriteKey),
+    /// Makes a list of the list or container it is handed (`keys %h`).
+    Views(ListOp),
+    /// Its value is its operand read as one value (`scalar @a`).
+    OneValue,
+    /// Takes the element it is handed out of its container (`delete $h{k}`).
+    Removes,
+    /// Says something about the operand and hands no value of it on
+    /// (`defined $x`, `exists $h{k}`).
+    Asks(Asked),
+    /// Its value is a part of the string it is handed first, and writing the
+    /// part writes the string (`vec($v, 0, 8) = 1`); a call given the
+    /// replacement at this argument position writes it too
+    /// (`substr($s, 0, 1, 'x')`).
+    PartOf { replaced_by: Option<u8> },
+    /// Runs the text it is handed as code, in the lexical scope the call is
+    /// written in (`eval $code`, `evalbytes $code`).
+    RunsText,
+    /// Reports the demand its callable was asked under (`wantarray`).
+    ReportsDemand,
+    /// Assigns the scalars it is handed at these argument positions
+    /// (`read($fh, $buf, …)` fills `$buf`, `open(my $fh, …)` makes `$fh`);
+    /// empty: every one it is handed (`chomp($a, $b)`).
+    Assigns(&'static [u8]),
+}
+
+/// What an asking builtin says of its operand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// Whether it holds a value (`defined`).
+    Defined,
+    /// Whether the element is there (`exists`).
+    Exists,
+}
+
+/// `(name, kind, return_type, first_arg_use, ends, handles, as_one_value)` — sorted by name (ASCII:
+/// file tests, then uppercase filehandles, first), so membership is a binary search. Names
 /// come from perlfunc.pod (see the module doc's tripwire). Type columns
 /// carry only stable scalar contracts.
 #[rustfmt::skip]
-static BUILTINS: &[(&str, BuiltinKind, Option<InferredType>, Option<TypeObservation>, Option<Ends>)] = &[
-    ("ARGV", K::BarewordFilehandle, X, XU, XE),
-    ("ARGVOUT", K::BarewordFilehandle, X, XU, XE),
-    ("DATA", K::BarewordFilehandle, X, XU, XE),
-    ("STDERR", K::BarewordFilehandle, X, XU, XE),
-    ("STDIN", K::BarewordFilehandle, X, XU, XE),
-    ("STDOUT", K::BarewordFilehandle, X, XU, XE),
-    ("abs", K::Function, N, NU, XE),
-    ("accept", K::Function, X, XU, XE),
-    ("alarm", K::Function, X, XU, XE),
-    ("and", K::Keyword, X, XU, XE),
-    ("atan2", K::Function, X, NU, XE),
-    ("bind", K::Function, X, XU, XE),
-    ("binmode", K::Function, X, XU, XE),
-    ("bless", K::Function, X, XU, XE),
-    ("break", K::Keyword, X, XU, XE),
-    ("caller", K::Function, X, XU, XE),
-    ("catch", K::Keyword, X, XU, XE),
-    ("chdir", K::Function, X, XU, XE),
-    ("chmod", K::Function, X, XU, XE),
-    ("chomp", K::Function, X, SU, XE),
-    ("chop", K::Function, X, SU, XE),
-    ("chown", K::Function, X, XU, XE),
-    ("chr", K::Function, S, NU, XE),
-    ("chroot", K::Function, X, XU, XE),
-    ("class", K::Keyword, X, XU, XE),
-    ("close", K::Function, X, XU, XE),
-    ("closedir", K::Function, X, XU, XE),
-    ("cmp", K::Keyword, X, XU, XE),
-    ("connect", K::Function, X, XU, XE),
-    ("continue", K::Keyword, X, XU, XE),
-    ("cos", K::Function, X, NU, XE),
-    ("crypt", K::Function, S, XU, XE),
-    ("dbmclose", K::Function, X, XU, XE),
-    ("dbmopen", K::Function, X, XU, XE),
-    ("default", K::Keyword, X, XU, XE),
-    ("defer", K::Keyword, X, XU, XE),
-    ("defined", K::Function, B, XU, XE),
-    ("delete", K::Function, X, XU, XE),
-    ("die", K::Function, X, XU, UW),
-    ("do", K::Keyword, X, XU, XE),
-    ("dump", K::Function, X, XU, EX),
-    ("each", K::Function, X, XU, XE),
-    ("else", K::Keyword, X, XU, XE),
-    ("elsif", K::Keyword, X, XU, XE),
-    ("endgrent", K::Function, X, XU, XE),
-    ("endhostent", K::Function, X, XU, XE),
-    ("endnetent", K::Function, X, XU, XE),
-    ("endprotoent", K::Function, X, XU, XE),
-    ("endpwent", K::Function, X, XU, XE),
-    ("endservent", K::Function, X, XU, XE),
-    ("eof", K::Function, X, XU, XE),
-    ("eq", K::Keyword, X, XU, XE),
-    ("eval", K::Function, X, XU, XE),
-    ("evalbytes", K::Function, X, XU, XE),
-    ("exec", K::Function, X, XU, EC),
-    ("exists", K::Function, B, XU, XE),
-    ("exit", K::Function, X, XU, EX),
-    ("exp", K::Function, X, NU, XE),
-    ("fc", K::Function, X, XU, XE),
-    ("fcntl", K::Function, X, XU, XE),
-    ("field", K::Keyword, X, XU, XE),
-    ("fileno", K::Function, N, XU, XE),
-    ("finally", K::Keyword, X, XU, XE),
-    ("flock", K::Function, X, XU, XE),
-    ("for", K::Keyword, X, XU, XE),
-    ("foreach", K::Keyword, X, XU, XE),
-    ("fork", K::Function, X, XU, XE),
-    ("format", K::Keyword, X, XU, XE),
-    ("formline", K::Function, X, XU, XE),
-    ("ge", K::Keyword, X, XU, XE),
-    ("getc", K::Function, X, XU, XE),
-    ("getgrent", K::Function, X, XU, XE),
-    ("getgrgid", K::Function, X, XU, XE),
-    ("getgrnam", K::Function, X, XU, XE),
-    ("gethostbyaddr", K::Function, X, XU, XE),
-    ("gethostbyname", K::Function, X, XU, XE),
-    ("gethostent", K::Function, X, XU, XE),
-    ("getlogin", K::Function, X, XU, XE),
-    ("getnetbyaddr", K::Function, X, XU, XE),
-    ("getnetbyname", K::Function, X, XU, XE),
-    ("getnetent", K::Function, X, XU, XE),
-    ("getpeername", K::Function, X, XU, XE),
-    ("getpgrp", K::Function, X, XU, XE),
-    ("getppid", K::Function, X, XU, XE),
-    ("getpriority", K::Function, X, XU, XE),
-    ("getprotobyname", K::Function, X, XU, XE),
-    ("getprotobynumber", K::Function, X, XU, XE),
-    ("getprotoent", K::Function, X, XU, XE),
-    ("getpwent", K::Function, X, XU, XE),
-    ("getpwnam", K::Function, X, XU, XE),
-    ("getpwuid", K::Function, X, XU, XE),
-    ("getservbyname", K::Function, X, XU, XE),
-    ("getservbyport", K::Function, X, XU, XE),
-    ("getservent", K::Function, X, XU, XE),
-    ("getsockname", K::Function, X, XU, XE),
-    ("getsockopt", K::Function, X, XU, XE),
-    ("given", K::Keyword, X, XU, XE),
-    ("glob", K::Function, X, XU, XE),
-    ("gmtime", K::Function, X, XU, XE),
-    ("goto", K::Keyword, X, XU, XE),
-    ("grep", K::Function, X, XU, XE),
-    ("gt", K::Keyword, X, XU, XE),
-    ("hex", K::Function, N, SU, XE),
-    ("if", K::Keyword, X, XU, XE),
-    ("import", K::Function, X, XU, XE),
-    ("index", K::Function, N, SU, XE),
-    ("int", K::Function, N, NU, XE),
-    ("ioctl", K::Function, X, XU, XE),
-    ("isa", K::Keyword, X, XU, XE),
-    ("join", K::Function, S, XU, XE),
-    ("keys", K::Function, X, XU, XE),
-    ("kill", K::Function, X, XU, XE),
-    ("last", K::Keyword, X, XU, XE),
-    ("lc", K::Function, S, SU, XE),
-    ("lcfirst", K::Function, S, SU, XE),
-    ("le", K::Keyword, X, XU, XE),
-    ("length", K::Function, N, SU, XE),
-    ("link", K::Function, X, XU, XE),
-    ("listen", K::Function, X, XU, XE),
-    ("local", K::Keyword, X, XU, XE),
-    ("localtime", K::Function, X, XU, XE),
-    ("lock", K::Function, X, XU, XE),
-    ("log", K::Function, X, NU, XE),
-    ("lstat", K::Function, X, XU, XE),
-    ("lt", K::Keyword, X, XU, XE),
-    ("m", K::Keyword, X, XU, XE),
-    ("map", K::Function, X, XU, XE),
-    ("method", K::Keyword, X, XU, XE),
-    ("mkdir", K::Function, X, XU, XE),
-    ("msgctl", K::Function, X, XU, XE),
-    ("msgget", K::Function, X, XU, XE),
-    ("msgrcv", K::Function, X, XU, XE),
-    ("msgsnd", K::Function, X, XU, XE),
-    ("my", K::Keyword, X, XU, XE),
-    ("ne", K::Keyword, X, XU, XE),
-    ("next", K::Keyword, X, XU, XE),
-    ("no", K::Keyword, X, XU, XE),
-    ("not", K::Keyword, X, XU, XE),
-    ("oct", K::Function, N, SU, XE),
-    ("open", K::Function, X, XU, XE),
-    ("opendir", K::Function, X, XU, XE),
-    ("or", K::Keyword, X, XU, XE),
-    ("ord", K::Function, N, SU, XE),
-    ("our", K::Keyword, X, XU, XE),
-    ("pack", K::Function, S, XU, XE),
-    ("package", K::Keyword, X, XU, XE),
-    ("pipe", K::Function, X, XU, XE),
-    ("pop", K::Function, X, XU, XE),
-    ("pos", K::Function, N, XU, XE),
-    ("print", K::Function, X, XU, XE),
-    ("printf", K::Function, X, XU, XE),
-    ("prototype", K::Function, X, XU, XE),
-    ("push", K::Function, X, XU, XE),
-    ("quotemeta", K::Function, S, SU, XE),
-    ("rand", K::Function, N, XU, XE),
-    ("read", K::Function, X, XU, XE),
-    ("readdir", K::Function, X, XU, XE),
-    ("readline", K::Function, S, XU, XE),
-    ("readlink", K::Function, S, XU, XE),
-    ("readpipe", K::Function, X, XU, XE),
-    ("recv", K::Function, X, XU, XE),
-    ("redo", K::Keyword, X, XU, XE),
-    ("ref", K::Function, S, XU, XE),
-    ("rename", K::Function, X, XU, XE),
-    ("require", K::Keyword, X, XU, XE),
-    ("reset", K::Function, X, XU, XE),
-    ("return", K::Keyword, X, XU, XE),
-    ("reverse", K::Function, X, XU, XE),
-    ("rewinddir", K::Function, X, XU, XE),
-    ("rindex", K::Function, N, SU, XE),
-    ("rmdir", K::Function, X, XU, XE),
-    ("s", K::Keyword, X, XU, XE),
-    ("say", K::Function, X, XU, XE),
-    ("scalar", K::Function, X, XU, XE),
-    ("seek", K::Function, X, XU, XE),
-    ("seekdir", K::Function, X, XU, XE),
-    ("select", K::Function, X, XU, XE),
-    ("semctl", K::Function, X, XU, XE),
-    ("semget", K::Function, X, XU, XE),
-    ("semop", K::Function, X, XU, XE),
-    ("send", K::Function, X, XU, XE),
-    ("setgrent", K::Function, X, XU, XE),
-    ("sethostent", K::Function, X, XU, XE),
-    ("setnetent", K::Function, X, XU, XE),
-    ("setpgrp", K::Function, X, XU, XE),
-    ("setpriority", K::Function, X, XU, XE),
-    ("setprotoent", K::Function, X, XU, XE),
-    ("setpwent", K::Function, X, XU, XE),
-    ("setservent", K::Function, X, XU, XE),
-    ("setsockopt", K::Function, X, XU, XE),
-    ("shift", K::Function, X, XU, XE),
-    ("shmctl", K::Function, X, XU, XE),
-    ("shmget", K::Function, X, XU, XE),
-    ("shmread", K::Function, X, XU, XE),
-    ("shmwrite", K::Function, X, XU, XE),
-    ("shutdown", K::Function, X, XU, XE),
-    ("sin", K::Function, X, NU, XE),
-    ("sleep", K::Function, X, XU, XE),
-    ("socket", K::Function, X, XU, XE),
-    ("socketpair", K::Function, X, XU, XE),
-    ("sort", K::Function, X, XU, XE),
-    ("splice", K::Function, X, XU, XE),
-    ("split", K::Function, X, XU, XE),
-    ("sprintf", K::Function, S, XU, XE),
-    ("sqrt", K::Function, N, NU, XE),
-    ("srand", K::Function, X, XU, XE),
-    ("stat", K::Function, X, XU, XE),
-    ("state", K::Keyword, X, XU, XE),
-    ("study", K::Function, X, XU, XE),
-    ("sub", K::Keyword, X, XU, XE),
-    ("substr", K::Function, S, SU, XE),
-    ("symlink", K::Function, X, XU, XE),
-    ("syscall", K::Function, X, XU, XE),
-    ("sysopen", K::Function, X, XU, XE),
-    ("sysread", K::Function, X, XU, XE),
-    ("sysseek", K::Function, X, XU, XE),
-    ("system", K::Function, X, XU, XE),
-    ("syswrite", K::Function, X, XU, XE),
-    ("tell", K::Function, N, XU, XE),
-    ("telldir", K::Function, X, XU, XE),
-    ("tie", K::Function, X, XU, XE),
-    ("tied", K::Function, X, XU, XE),
-    ("time", K::Function, N, XU, XE),
-    ("times", K::Function, X, XU, XE),
-    ("tr", K::Keyword, X, XU, XE),
-    ("truncate", K::Function, X, XU, XE),
-    ("try", K::Keyword, X, XU, XE),
-    ("uc", K::Function, S, SU, XE),
-    ("ucfirst", K::Function, S, SU, XE),
-    ("umask", K::Function, X, XU, XE),
-    ("undef", K::Function, X, XU, XE),
-    ("unless", K::Keyword, X, XU, XE),
-    ("unlink", K::Function, X, XU, XE),
-    ("unpack", K::Function, X, XU, XE),
-    ("unshift", K::Function, X, XU, XE),
-    ("untie", K::Function, X, XU, XE),
-    ("until", K::Keyword, X, XU, XE),
-    ("use", K::Keyword, X, XU, XE),
-    ("utime", K::Function, X, XU, XE),
-    ("values", K::Function, X, XU, XE),
-    ("vec", K::Function, X, XU, XE),
-    ("wait", K::Function, X, XU, XE),
-    ("waitpid", K::Function, X, XU, XE),
-    ("wantarray", K::Function, X, XU, XE),
-    ("warn", K::Function, X, XU, XE),
-    ("when", K::Keyword, X, XU, XE),
-    ("while", K::Keyword, X, XU, XE),
-    ("write", K::Function, X, XU, XE),
-    ("x", K::Keyword, X, XU, XE),
-    ("xor", K::Keyword, X, XU, XE),
-    ("y", K::Keyword, X, XU, XE),
+static BUILTINS: &[(&str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>)] = &[
+    // The file tests (perlfunc `-X`): each asks the file system about the name
+    // or handle it is handed, and writes neither.
+    ("-A", K::Keyword, X, XU, XE, XH, XS),
+    ("-B", K::Keyword, X, XU, XE, XH, XS),
+    ("-C", K::Keyword, X, XU, XE, XH, XS),
+    ("-M", K::Keyword, X, XU, XE, XH, XS),
+    ("-O", K::Keyword, X, XU, XE, XH, XS),
+    ("-R", K::Keyword, X, XU, XE, XH, XS),
+    ("-S", K::Keyword, X, XU, XE, XH, XS),
+    ("-T", K::Keyword, X, XU, XE, XH, XS),
+    ("-W", K::Keyword, X, XU, XE, XH, XS),
+    ("-X", K::Keyword, X, XU, XE, XH, XS),
+    ("-b", K::Keyword, X, XU, XE, XH, XS),
+    ("-c", K::Keyword, X, XU, XE, XH, XS),
+    ("-d", K::Keyword, X, XU, XE, XH, XS),
+    ("-e", K::Keyword, X, XU, XE, XH, XS),
+    ("-f", K::Keyword, X, XU, XE, XH, XS),
+    ("-g", K::Keyword, X, XU, XE, XH, XS),
+    ("-k", K::Keyword, X, XU, XE, XH, XS),
+    ("-l", K::Keyword, X, XU, XE, XH, XS),
+    ("-o", K::Keyword, X, XU, XE, XH, XS),
+    ("-p", K::Keyword, X, XU, XE, XH, XS),
+    ("-r", K::Keyword, X, XU, XE, XH, XS),
+    ("-s", K::Keyword, X, XU, XE, XH, XS),
+    ("-t", K::Keyword, X, XU, XE, XH, XS),
+    ("-u", K::Keyword, X, XU, XE, XH, XS),
+    ("-w", K::Keyword, X, XU, XE, XH, XS),
+    ("-x", K::Keyword, X, XU, XE, XH, XS),
+    ("-z", K::Keyword, X, XU, XE, XH, XS),
+    ("ARGV", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("ARGVOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("DATA", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("STDERR", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("STDIN", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("STDOUT", K::BarewordFilehandle, X, XU, XE, XH, XS),
+    ("abs", K::Function, N, NU, XE, XH, XS),
+    ("accept", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("alarm", K::Function, MN, XU, XE, XH, XS),
+    ("and", K::Keyword, X, XU, XE, XH, XS),
+    ("atan2", K::Function, X, NU, XE, XH, XS),
+    ("bind", K::Function, X, XU, XE, XH, XS),
+    ("binmode", K::Function, X, XU, XE, XH, XS),
+    ("bless", K::Function, X, XU, XE, XH, XS),
+    ("break", K::Keyword, X, XU, XE, XH, XS),
+    ("caller", K::Function, X, XU, XE, XH, GMS),
+    ("catch", K::Keyword, X, XU, XE, XH, XS),
+    ("chdir", K::Function, B, XU, XE, XH, XS),
+    ("chmod", K::Function, N, XU, XE, XH, XS),
+    ("chomp", K::Function, N, SU, XE, Some(Handles::Assigns(&[])), XS),
+    ("chop", K::Function, X, SU, XE, Some(Handles::Assigns(&[])), XS),
+    ("chown", K::Function, N, XU, XE, XH, XS),
+    ("chr", K::Function, S, NU, XE, XH, XS),
+    ("chroot", K::Function, B, XU, XE, XH, XS),
+    ("class", K::Keyword, X, XU, XE, XH, XS),
+    ("close", K::Function, B, XU, XE, XH, XS),
+    ("closedir", K::Function, X, XU, XE, XH, XS),
+    ("cmp", K::Keyword, X, XU, XE, XH, XS),
+    ("connect", K::Function, X, XU, XE, XH, XS),
+    ("continue", K::Keyword, X, XU, XE, XH, XS),
+    ("cos", K::Function, X, NU, XE, XH, XS),
+    ("crypt", K::Function, S, XU, XE, XH, XS),
+    ("dbmclose", K::Function, X, XU, XE, XH, XS),
+    ("dbmopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("default", K::Keyword, X, XU, XE, XH, XS),
+    ("defer", K::Keyword, X, XU, XE, XH, XS),
+    ("defined", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Defined)), XS),
+    ("delete", K::Function, X, XU, XE, Some(Handles::Removes), XS),
+    ("die", K::Function, X, XU, UW, XH, XS),
+    ("do", K::Keyword, X, XU, XE, XH, XS),
+    ("dump", K::Function, X, XU, EX, XH, XS),
+    ("each", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Each)), UK),
+    ("else", K::Keyword, X, XU, XE, XH, XS),
+    ("elsif", K::Keyword, X, XU, XE, XH, XS),
+    ("endgrent", K::Function, X, XU, XE, XH, XS),
+    ("endhostent", K::Function, X, XU, XE, XH, XS),
+    ("endnetent", K::Function, X, XU, XE, XH, XS),
+    ("endprotoent", K::Function, X, XU, XE, XH, XS),
+    ("endpwent", K::Function, X, XU, XE, XH, XS),
+    ("endservent", K::Function, X, XU, XE, XH, XS),
+    ("eof", K::Function, B, XU, XE, XH, XS),
+    ("eq", K::Keyword, X, XU, XE, XH, XS),
+    ("eval", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
+    ("evalbytes", K::Function, X, XU, XE, Some(Handles::RunsText), XS),
+    ("exec", K::Function, X, XU, EC, XH, XS),
+    ("exists", K::Function, B, XU, XE, Some(Handles::Asks(Asked::Exists)), XS),
+    ("exit", K::Function, X, XU, EX, XH, XS),
+    ("exp", K::Function, X, NU, XE, XH, XS),
+    ("fc", K::Function, S, XU, XE, XH, XS),
+    ("fcntl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("field", K::Keyword, X, XU, XE, XH, XS),
+    ("fileno", K::Function, MN, XU, XE, XH, XS),
+    ("finally", K::Keyword, X, XU, XE, XH, XS),
+    ("flock", K::Function, B, XU, XE, XH, XS),
+    ("for", K::Keyword, X, XU, XE, XH, XS),
+    ("foreach", K::Keyword, X, XU, XE, XH, XS),
+    ("fork", K::Function, MN, XU, XE, XH, XS),
+    ("format", K::Keyword, X, XU, XE, XH, XS),
+    ("formline", K::Function, X, XU, XE, XH, XS),
+    ("ge", K::Keyword, X, XU, XE, XH, XS),
+    ("getc", K::Function, MS, XU, XE, XH, XS),
+    ("getgrent", K::Function, X, XU, XE, XH, GMS),
+    ("getgrgid", K::Function, X, XU, XE, XH, GMS),
+    ("getgrnam", K::Function, X, XU, XE, XH, GMN),
+    ("gethostbyaddr", K::Function, X, XU, XE, XH, GMS),
+    ("gethostbyname", K::Function, X, XU, XE, XH, GMS),
+    ("gethostent", K::Function, X, XU, XE, XH, GMS),
+    ("getlogin", K::Function, MS, XU, XE, XH, XS),
+    ("getnetbyaddr", K::Function, X, XU, XE, XH, GMS),
+    ("getnetbyname", K::Function, X, XU, XE, XH, GMN),
+    ("getnetent", K::Function, X, XU, XE, XH, GMS),
+    ("getpeername", K::Function, MS, XU, XE, XH, XS),
+    ("getpgrp", K::Function, N, XU, XE, XH, XS),
+    ("getppid", K::Function, N, XU, XE, XH, XS),
+    ("getpriority", K::Function, N, XU, XE, XH, XS),
+    ("getprotobyname", K::Function, X, XU, XE, XH, GMN),
+    ("getprotobynumber", K::Function, X, XU, XE, XH, GMS),
+    ("getprotoent", K::Function, X, XU, XE, XH, GMS),
+    ("getpwent", K::Function, X, XU, XE, XH, GMS),
+    ("getpwnam", K::Function, X, XU, XE, XH, GMN),
+    ("getpwuid", K::Function, X, XU, XE, XH, GMS),
+    ("getservbyname", K::Function, X, XU, XE, XH, GMN),
+    ("getservbyport", K::Function, X, XU, XE, XH, GMS),
+    ("getservent", K::Function, X, XU, XE, XH, GMS),
+    ("getsockname", K::Function, MS, XU, XE, XH, XS),
+    ("getsockopt", K::Function, X, XU, XE, XH, XS),
+    ("given", K::Keyword, X, XU, XE, XH, XS),
+    ("glob", K::Function, X, XU, XE, XH, GMS),
+    ("gmtime", K::Function, X, XU, XE, XH, GS),
+    ("goto", K::Keyword, X, XU, XE, XH, XS),
+    ("grep", K::Function, X, XU, XE, XH, CT),
+    ("gt", K::Keyword, X, XU, XE, XH, XS),
+    ("hex", K::Function, N, SU, XE, XH, XS),
+    ("if", K::Keyword, X, XU, XE, XH, XS),
+    ("import", K::Function, X, XU, XE, XH, XS),
+    ("index", K::Function, N, SU, XE, XH, XS),
+    ("int", K::Function, N, NU, XE, XH, XS),
+    ("ioctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("isa", K::Keyword, X, XU, XE, XH, XS),
+    ("join", K::Function, S, XU, XE, XH, XS),
+    ("keys", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Keys)), CT),
+    ("kill", K::Function, N, XU, XE, XH, XS),
+    ("last", K::Keyword, X, XU, XE, XH, XS),
+    ("lc", K::Function, S, SU, XE, XH, XS),
+    ("lcfirst", K::Function, S, SU, XE, XH, XS),
+    ("le", K::Keyword, X, XU, XE, XH, XS),
+    ("length", K::Function, N, SU, XE, XH, XS),
+    ("link", K::Function, B, XU, XE, XH, XS),
+    ("listen", K::Function, X, XU, XE, XH, XS),
+    ("local", K::Keyword, X, XU, XE, XH, XS),
+    ("localtime", K::Function, X, XU, XE, XH, GS),
+    ("lock", K::Function, X, XU, XE, XH, XS),
+    ("log", K::Function, X, NU, XE, XH, XS),
+    ("lstat", K::Function, X, XU, XE, XH, GB),
+    ("lt", K::Keyword, X, XU, XE, XH, XS),
+    ("m", K::Keyword, X, XU, XE, XH, XS),
+    ("map", K::Function, X, XU, XE, XH, CT),
+    ("method", K::Keyword, X, XU, XE, XH, XS),
+    ("mkdir", K::Function, B, XU, XE, XH, XS),
+    ("msgctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("msgget", K::Function, X, XU, XE, XH, XS),
+    ("msgrcv", K::Function, X, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("msgsnd", K::Function, X, XU, XE, XH, XS),
+    ("my", K::Keyword, X, XU, XE, XH, XS),
+    ("ne", K::Keyword, X, XU, XE, XH, XS),
+    ("next", K::Keyword, X, XU, XE, XH, XS),
+    ("no", K::Keyword, X, XU, XE, XH, XS),
+    ("not", K::Keyword, X, XU, XE, XH, XS),
+    ("oct", K::Function, N, SU, XE, XH, XS),
+    ("open", K::Function, MN, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("opendir", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("or", K::Keyword, X, XU, XE, XH, XS),
+    ("ord", K::Function, N, SU, XE, XH, XS),
+    ("our", K::Keyword, X, XU, XE, XH, XS),
+    ("pack", K::Function, S, XU, XE, XH, XS),
+    ("package", K::Keyword, X, XU, XE, XH, XS),
+    ("pipe", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
+    ("pop", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Pop)), XS),
+    ("pos", K::Function, MN, XU, XE, XH, XS),
+    ("print", K::Function, X, XU, XE, XH, XS),
+    ("printf", K::Function, X, XU, XE, XH, XS),
+    ("prototype", K::Function, MS, XU, XE, XH, XS),
+    ("push", K::Function, N, XU, XE, Some(Handles::Edits(WriteKey::Append)), XS),
+    ("quotemeta", K::Function, S, SU, XE, XH, XS),
+    ("rand", K::Function, N, XU, XE, XH, XS),
+    ("read", K::Function, MN, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("readdir", K::Function, X, XU, XE, XH, GMS),
+    ("readline", K::Function, MS, XU, XE, XH, GMS),
+    ("readlink", K::Function, MS, XU, XE, XH, XS),
+    ("readpipe", K::Function, X, XU, XE, XH, GMS),
+    ("recv", K::Function, MS, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("redo", K::Keyword, X, XU, XE, XH, XS),
+    ("ref", K::Function, S, XU, XE, XH, XS),
+    ("rename", K::Function, B, XU, XE, XH, XS),
+    ("require", K::Keyword, X, XU, XE, XH, XS),
+    ("reset", K::Function, X, XU, XE, XH, XS),
+    ("return", K::Keyword, X, XU, XE, XH, XS),
+    ("reverse", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Reverse)), GS),
+    ("rewinddir", K::Function, X, XU, XE, XH, XS),
+    ("rindex", K::Function, N, SU, XE, XH, XS),
+    ("rmdir", K::Function, B, XU, XE, XH, XS),
+    ("s", K::Keyword, X, XU, XE, XH, XS),
+    ("say", K::Function, X, XU, XE, XH, XS),
+    ("scalar", K::Function, X, XU, XE, Some(Handles::OneValue), XS),
+    ("seek", K::Function, X, XU, XE, XH, XS),
+    ("seekdir", K::Function, X, XU, XE, XH, XS),
+    ("select", K::Function, X, XU, XE, XH, XS),
+    ("semctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[3])), XS),
+    ("semget", K::Function, X, XU, XE, XH, XS),
+    ("semop", K::Function, X, XU, XE, XH, XS),
+    ("send", K::Function, MN, XU, XE, XH, XS),
+    ("setgrent", K::Function, X, XU, XE, XH, XS),
+    ("sethostent", K::Function, X, XU, XE, XH, XS),
+    ("setnetent", K::Function, X, XU, XE, XH, XS),
+    ("setpgrp", K::Function, X, XU, XE, XH, XS),
+    ("setpriority", K::Function, X, XU, XE, XH, XS),
+    ("setprotoent", K::Function, X, XU, XE, XH, XS),
+    ("setpwent", K::Function, X, XU, XE, XH, XS),
+    ("setservent", K::Function, X, XU, XE, XH, XS),
+    ("setsockopt", K::Function, X, XU, XE, XH, XS),
+    ("shift", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Shift)), XS),
+    ("shmctl", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("shmget", K::Function, X, XU, XE, XH, XS),
+    ("shmread", K::Function, X, XU, XE, Some(Handles::Assigns(&[2])), XS),
+    ("shmwrite", K::Function, X, XU, XE, XH, XS),
+    ("shutdown", K::Function, X, XU, XE, XH, XS),
+    ("sin", K::Function, X, NU, XE, XH, XS),
+    ("sleep", K::Function, N, XU, XE, XH, XS),
+    ("socket", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
+    ("sort", K::Function, X, XU, XE, XH, UK),
+    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), UK),
+    ("split", K::Function, X, XU, XE, XH, CT),
+    ("sprintf", K::Function, S, XU, XE, XH, XS),
+    ("sqrt", K::Function, N, NU, XE, XH, XS),
+    ("srand", K::Function, X, XU, XE, XH, XS),
+    ("stat", K::Function, X, XU, XE, XH, GB),
+    ("state", K::Keyword, X, XU, XE, XH, XS),
+    ("study", K::Function, B, XU, XE, XH, XS),
+    ("sub", K::Keyword, X, XU, XE, XH, XS),
+    ("substr", K::Function, MS, SU, XE, Some(Handles::PartOf { replaced_by: Some(3) }), XS),
+    ("symlink", K::Function, B, XU, XE, XH, XS),
+    ("syscall", K::Function, X, XU, XE, XH, XS),
+    ("sysopen", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("sysread", K::Function, MN, XU, XE, Some(Handles::Assigns(&[1])), XS),
+    ("sysseek", K::Function, X, XU, XE, XH, XS),
+    ("system", K::Function, N, XU, XE, XH, XS),
+    ("syswrite", K::Function, MN, XU, XE, XH, XS),
+    ("tell", K::Function, N, XU, XE, XH, XS),
+    ("telldir", K::Function, MN, XU, XE, XH, XS),
+    ("tie", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("tied", K::Function, X, XU, XE, XH, XS),
+    ("time", K::Function, N, XU, XE, XH, XS),
+    ("times", K::Function, X, XU, XE, XH, GN),
+    ("tr", K::Keyword, X, XU, XE, XH, XS),
+    ("truncate", K::Function, X, XU, XE, XH, XS),
+    ("try", K::Keyword, X, XU, XE, XH, XS),
+    ("uc", K::Function, S, SU, XE, XH, XS),
+    ("ucfirst", K::Function, S, SU, XE, XH, XS),
+    ("umask", K::Function, MN, XU, XE, XH, XS),
+    ("undef", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
+    ("unless", K::Keyword, X, XU, XE, XH, XS),
+    ("unlink", K::Function, N, XU, XE, XH, XS),
+    ("unpack", K::Function, X, XU, XE, XH, UK),
+    ("unshift", K::Function, N, XU, XE, Some(Handles::Edits(WriteKey::Prepend)), XS),
+    ("untie", K::Function, X, XU, XE, XH, XS),
+    ("until", K::Keyword, X, XU, XE, XH, XS),
+    ("use", K::Keyword, X, XU, XE, XH, XS),
+    ("utime", K::Function, N, XU, XE, XH, XS),
+    ("values", K::Function, X, XU, XE, Some(Handles::Views(ListOp::Values)), CT),
+    ("vec", K::Function, N, XU, XE, Some(Handles::PartOf { replaced_by: None }), XS),
+    ("wait", K::Function, N, XU, XE, XH, XS),
+    ("waitpid", K::Function, N, XU, XE, XH, XS),
+    ("wantarray", K::Function, X, XU, XE, Some(Handles::ReportsDemand), XS),
+    ("warn", K::Function, B, XU, XE, XH, XS),
+    ("when", K::Keyword, X, XU, XE, XH, XS),
+    ("while", K::Keyword, X, XU, XE, XH, XS),
+    ("write", K::Function, X, XU, XE, XH, XS),
+    ("x", K::Keyword, X, XU, XE, XH, XS),
+    ("xor", K::Keyword, X, XU, XE, XH, XS),
+    ("y", K::Keyword, X, XU, XE, XH, XS),
 ];
 
-fn row(name: &str) -> Option<&'static (&'static str, BuiltinKind, Option<InferredType>, Option<TypeObservation>, Option<Ends>)> {
+type Row = (&'static str, BuiltinKind, Option<OneValueKind>, Option<ScalarUse>, Option<Ends>, Option<Handles>, Option<ScalarReads>);
+
+/// The row of the builtin `name` calls, written bare or through the
+/// namespace Perl keeps its own in (`push`, `CORE::push`): every question
+/// here is asked of the name as the source spells it.
+fn row(name: &str) -> Option<&'static Row> {
+    let name = super::conventions::core_function(name);
     BUILTINS
         .binary_search_by_key(&name, |(n, ..)| n)
         .ok()
         .map(|i| &BUILTINS[i])
 }
 
+/// What the builtin `name` does with what it is handed (`Handles`).
+fn handles(name: &str) -> Option<&'static Handles> {
+    row(name).and_then(|r| r.5.as_ref())
+}
+
 /// The kind the Perl language assigns `name`, or `None` for user code.
 pub fn builtin_kind(name: &str) -> Option<BuiltinKind> {
     row(name).map(|r| r.1)
+}
+
+/// Whether the builtin `name` reports the demand its caller's caller puts
+/// on the callable it runs in (`wantarray`: true in list, false in scalar,
+/// undef in void).
+pub fn reports_call_demand(name: &str) -> bool {
+    handles(name) == Some(&Handles::ReportsDemand)
 }
 
 /// Where Perl keeps one of its own variables.
@@ -391,16 +494,158 @@ pub fn is_builtin(name: &str) -> bool {
     builtin_kind(name).is_some()
 }
 
+/// The functions that are Perl's only while no sub of the name is known where
+/// the call stands: `lock` always was, the ones a `feature` turns on are
+/// plain names without it, and `import` is no function of Perl's own.
+const GIVE_WAY_TO_A_SUB: &[&str] = &["evalbytes", "fc", "import", "lock", "say"];
+
+/// Whether a bare call of `name` runs Perl's own function even where its
+/// package declares a sub of that name (`sub push` is reached as a method,
+/// as `&push` or by its full name). Only an imported sub replaces one.
+pub fn runs_over_a_sub(name: &str) -> bool {
+    builtin_kind(name) == Some(BuiltinKind::Function) && !GIVE_WAY_TO_A_SUB.contains(&name)
+}
+
 /// The builtins that modify the array they are handed first (`push @a, …`),
 /// so `push @{$h->{k}}, …` creates the key it dereferences.
 pub fn modifies_its_array_argument(name: &str) -> bool {
-    matches!(name, "pop" | "push" | "shift" | "splice" | "unshift")
+    matches!(handles(name), Some(Handles::Edits(_)))
+}
+
+/// What a builtin does to the array it is handed first: `push` adds at
+/// the end and `unshift` at the front, `shift` takes the first slot and
+/// `pop` the last, `splice` adds or takes out at a position it computes. A
+/// write to a part of the array, as an element write is.
+pub fn list_end_edit(name: &str) -> Option<crate::model::file_analysis::WriteKey> {
+    match handles(name) {
+        Some(Handles::Edits(k)) => Some(k.clone()),
+        _ => None,
+    }
+}
+
+/// Which end of the array it is handed a builtin takes off and gives back
+/// (`shift @q` its first slot, `pop @q` its last), as an index.
+pub fn takes_list_end(name: &str) -> Option<i32> {
+    match handles(name) {
+        Some(Handles::Edits(WriteKey::Shift)) => Some(0),
+        Some(Handles::Edits(WriteKey::Pop)) => Some(-1),
+        _ => None,
+    }
+}
+
+/// Whether an edit of the array it is handed gives back the value it takes
+/// out (`shift`, `pop`), not a count (`push`, `unshift`).
+pub fn gives_what_it_takes_out(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop)))
+}
+
+/// The builtins whose value is their operand read as one value
+/// (`scalar @a` is the count).
+pub fn gives_operand_as_one_value(name: &str) -> bool {
+    handles(name) == Some(&Handles::OneValue)
+}
+
+/// Whether a builtin hands on the values of the container it is handed
+/// (`values %h`, `shift @q`, `map … @l`): not where it reads the container
+/// as one value (`scalar @a`), lists only its keys (`keys %h`) or answers a
+/// question about it (`defined $x`).
+pub fn hands_on_operand_values(name: &str) -> bool {
+    !matches!(handles(name), Some(Handles::OneValue | Handles::Asks(_) | Handles::Views(super::file_analysis::ListOp::Keys)))
+}
+
+/// What a builtin that asks about its operand asks (`defined $x`).
+pub fn asks_of_operand(name: &str) -> Option<Asked> {
+    match handles(name) {
+        Some(Handles::Asks(a)) => Some(*a),
+        _ => None,
+    }
+}
+
+/// The builtins that run the text they are handed in the lexical scope they
+/// are written in, so it may write any lexical it names.
+pub fn runs_its_text(name: &str) -> bool {
+    handles(name) == Some(&Handles::RunsText)
+}
+
+/// The names whose row says what they do with their operand: no reader
+/// spells one (`layering_tests::handled_builtins_are_read_off_the_table`).
+#[cfg(test)]
+pub fn handled_names() -> impl Iterator<Item = &'static str> {
+    BUILTINS.iter().filter(|r| r.5.is_some()).map(|r| r.0)
+}
+
+// TODO(list-context-builtins): a builtin whose row carries a scalar return
+// but gives a list where a list is read (`readline`, `<$fh>`) counts as one
+// value here. Rule: the row says whether the builtin gives a list in list
+// context, and such a builtin is measured like a call.
+/// The builtins whose value where a list is read is one value: a stable
+/// scalar contract, the operand read as one value, the slot an end edit
+/// takes off, the count an append leaves, the demand reported.
+pub fn gives_one_value(name: &str) -> bool {
+    builtin_returns(name).is_some()
+        || matches!(
+            handles(name),
+            Some(
+                Handles::OneValue
+                    | Handles::ReportsDemand
+                    | Handles::Edits(WriteKey::Shift | WriteKey::Pop | WriteKey::Append | WriteKey::Prepend)
+            )
+        )
+}
+
+/// Whether a call to `name` may assign the scalar it is handed at argument
+/// `pos`. Perl hands a callee its arguments by alias, so a sub may write
+/// any of them (`$_[0] = …`); a builtin writes only where its row says.
+pub fn assigns_argument(name: Option<&str>, pos: usize) -> bool {
+    match name.and_then(row) {
+        None => true,
+        Some(r) => match &r.5 {
+            Some(Handles::Assigns(at)) => at.is_empty() || at.iter().any(|&p| p as usize == pos),
+            _ => false,
+        },
+    }
+}
+
+/// The builtins that assign whatever they are handed, `$_` where that is
+/// nothing (`chomp`, `chop`).
+pub fn assigns_every_argument(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Assigns(at)) if at.is_empty())
+}
+
+/// Whether a call of `name` writes the string its value is a part of
+/// (`Handles::PartOf`): `passes` says whether the call has an argument at a
+/// position, `through` whether the value itself is written.
+pub fn writes_the_string_it_parts(name: &str, passes: impl FnOnce(usize) -> bool, through: bool) -> bool {
+    match handles(name) {
+        Some(Handles::PartOf { replaced_by }) => through || replaced_by.is_some_and(|at| passes(at as usize)),
+        _ => false,
+    }
+}
+
+/// Whether a builtin may assign one of the scalars a list flattened into
+/// its arguments from `pos` on hands it (`chomp(@lines)`).
+pub fn assigns_a_flattened_argument(name: &str, pos: usize) -> bool {
+    match row(name).map(|r| &r.5) {
+        None => true,
+        Some(Some(Handles::Assigns(at))) => at.is_empty() || at.iter().any(|&p| p as usize >= pos),
+        Some(_) => false,
+    }
+}
+
+/// Whether a builtin takes the container a deref hands it at `pos` as an
+/// lvalue, making the reference where there is none (`chomp(@{$h{n}})`,
+/// `keys %{$h{n}}`): it may assign the values flattened there, or walks the
+/// container's own iterator. A list op over the values (`reverse`,
+/// `join`) reads them as an rvalue, which dies on undef.
+pub fn takes_its_container(name: &str, pos: usize) -> bool {
+    use super::file_analysis::ListOp;
+    assigns_a_flattened_argument(name, pos) || matches!(handles(name), Some(Handles::Views(ListOp::Keys | ListOp::Values | ListOp::Each)))
 }
 
 /// The builtins that take the element they are handed out of its container
 /// (`delete $h{k}`), leaving the slot without a value.
 pub fn removes_its_element_argument(name: &str) -> bool {
-    name == "delete"
+    handles(name) == Some(&Handles::Removes)
 }
 
 /// The functions of Perl's `builtin` namespace (`perldoc builtin`, perl
@@ -432,12 +677,21 @@ pub fn builtin_ends(name: &str) -> Option<Ends> {
     row(name).and_then(|r| r.4)
 }
 
-pub fn builtin_return_type(name: &str) -> Option<InferredType> {
-    row(name).and_then(|r| r.2.clone())
+/// What a call to builtin `name` gives where one value is asked of it, for
+/// the builtins whose value in a list is a list: `grep` its count,
+/// `reverse` a string. `None` for a builtin that is one value either way,
+/// and for every other name.
+pub fn builtin_scalar_reads(name: &str) -> Option<ScalarReads> {
+    row(name).and_then(|r| r.6)
+}
+
+/// What a Perl builtin gives, `None` when its row says nothing of it.
+pub fn builtin_returns(name: &str) -> Option<OneValueKind> {
+    row(name).and_then(|r| r.2)
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.
-pub fn builtin_first_arg_use(name: &str) -> Option<TypeObservation> {
+pub fn builtin_first_arg_use(name: &str) -> Option<ScalarUse> {
     row(name).and_then(|r| r.3.clone())
 }
 
@@ -484,14 +738,14 @@ mod tests {
         }
         // exp is the typed-slot instance of the drift: its first-arg
         // constraint existed while the old allowlist missed the name.
-        assert_eq!(builtin_first_arg_use("exp"), Some(TypeObservation::NumericUse));
+        assert_eq!(builtin_first_arg_use("exp"), Some(ScalarUse::Numeric));
     }
 
     /// A typed column on a non-callable row is a table bug: the type slots
     /// describe call contracts.
     #[test]
     fn typed_columns_only_on_function_rows() {
-        for (name, kind, ret, arg, _) in BUILTINS.iter() {
+        for (name, kind, ret, arg, ..) in BUILTINS.iter() {
             if ret.is_some() || arg.is_some() {
                 assert_eq!(
                     *kind,
@@ -500,5 +754,14 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+/// The builtins that make a list of the list or container they are given
+/// (`reverse @xs`, `keys %h`): the operator their value applies.
+pub fn builtin_list_op(name: &str) -> Option<super::file_analysis::ListOp> {
+    match handles(name) {
+        Some(Handles::Views(op)) => Some(*op),
+        _ => None,
     }
 }

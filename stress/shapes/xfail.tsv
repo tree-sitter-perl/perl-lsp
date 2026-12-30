@@ -1,0 +1,7 @@
+# Runs known to fail today. A row with a number dies at a bound and runs
+# under that wall (seconds) of its own. A row saying `growth` grows faster
+# than its source (growth.tsv) under that verb and the counter in its fourth
+# column; each family has an owner making it linear. Dying or growing too
+# fast is XFAIL; finishing or growing linearly is XPASS and fails the suite
+# until the row is dropped.
+# case	verb	wall_seconds_or_growth	counter

@@ -6,11 +6,49 @@ use super::*;
 
 impl FileAnalysis {
     /// Find all symbols with a given name.
-    pub fn symbols_named(&self, name: &str) -> &[SymbolId] {
+    pub fn symbols_named(&self, name: &str) -> FoundSymbols<'_> {
         self.symbols.named(name)
     }
 
-    /// The bodied callable this file defines for `sym`, a bodiless
+    /// Everything class `cls` holds under `name` in this file.
+    pub fn named_in_class(&self, name: &str, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.named_in(name, Some(cls)), self.symbols.named_in(name, None), cls)
+    }
+
+    /// The subs and methods class `cls` holds as `name` in this file.
+    pub fn callables_in_class(&self, name: &str, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.callables_in(name, Some(cls)), self.symbols.callables_in(name, None), cls)
+    }
+
+    /// The constructors class `cls` declares in this file.
+    pub fn constructors_in_class(&self, cls: &str) -> Vec<&Symbol> {
+        self.with_unpackaged(self.symbols.constructors_in(Some(cls)), self.symbols.constructors_in(None), cls)
+    }
+
+    /// `own`, and those of `unpackaged` whose scope says they are `cls`'s
+    /// (`symbol_in_class`).
+    fn with_unpackaged<'a>(
+        &self,
+        own: impl Iterator<Item = &'a Symbol>,
+        unpackaged: impl Iterator<Item = &'a Symbol>,
+        cls: &str,
+    ) -> Vec<&'a Symbol> {
+        let mut found: Vec<&Symbol> = own.chain(unpackaged.filter(|s| self.symbol_in_class(s.id, cls))).collect();
+        found.sort_unstable_by_key(|s| (s.flags.stands_behind(), s.id));
+        found
+    }
+
+    /// The instance slot `cls` holds as `name` (`slot_class_of`).
+    pub fn slot_named(&self, name: &str, cls: &str) -> Option<&Symbol> {
+        self.symbols.slots_of(name, cls).find(|s| self.slot_class_of(s).is_some())
+    }
+
+    /// The sub of this file the free call `r` runs.
+    pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+        r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
+    }
+
+    /// The callable this file defines with a body for `sym`, a bodiless
     /// declaration (`sub NAME;`), in the same package. `None` when `sym`
     /// is no declaration or nothing here defines it. The in-file half of
     /// the declaration rule; `prefer_definitions` is the half across hits.
@@ -18,23 +56,15 @@ impl FileAnalysis {
         if !sym.flags.contains(SymbolFlags::BODILESS) {
             return None;
         }
-        self.bodied_callable(&sym.name, sym.package.as_deref())
-    }
-
-    /// The callable `name` this file defines with a body in `package`.
-    pub fn bodied_callable(&self, name: &str, package: Option<&str>) -> Option<&Symbol> {
-        self.symbols_named(name).iter().map(|&sid| self.symbol(sid)).find(|d| {
-            !d.flags.contains(SymbolFlags::BODILESS)
-                && matches!(d.kind, SymKind::Sub | SymKind::Method)
-                && d.package.as_deref() == package
-        })
+        // A name's callables come with the one that answers for it first, and a
+        // declaration never does where a definition exists.
+        self.symbols.callables_in(&sym.name, sym.package.as_deref()).next().filter(|s| !s.flags.contains(SymbolFlags::BODILESS))
     }
 
     /// The symbols a listing (outline, completion, workspace/symbol) shows:
-    /// every symbol, in source order, except a declaration this file also
-    /// defines.
+    /// every symbol except a declaration this file also defines.
     pub fn listed_symbols(&self) -> impl Iterator<Item = &Symbol> {
-        self.symbols.iter().filter(|s| self.definition_of_declaration(s).is_none())
+        self.symbols.every().filter(|s| self.definition_of_declaration(s).is_none())
     }
 
     /// The local callable a package-scoped `FunctionCall` targets: the
@@ -48,19 +78,24 @@ impl FileAnalysis {
     /// happens there), but a name with no member in that package leaves the
     /// `Sub` path untouched, so a free-function-only call still resolves free.
     pub(super) fn package_scoped_callable(&self, name: &str, resolved_package: Option<&str>) -> Option<SymbolId> {
-        let mut method_fallback = None;
-        for &sid in self.symbols_named(name) {
-            let sym = self.symbol(sid);
-            if sym.package.as_deref() != resolved_package {
-                continue;
-            }
-            match sym.kind {
-                SymKind::Sub => return Some(sid),
-                SymKind::Method if method_fallback.is_none() => method_fallback = Some(sid),
-                _ => {}
-            }
+        let here = || self.symbols.callables_in(name, resolved_package);
+        here().find(|s| s.kind == SymKind::Sub).or_else(|| here().next()).map(|s| s.id)
+    }
+
+    /// A variable whose value outlives one run of the code that reads it,
+    /// so code this run does not follow may set it: one another file names
+    /// (`is_linkage_visible`: a module's global, a file-scope variable) or
+    /// a static one (a class's static property, a function's static
+    /// local). A constant is set once, where it is declared.
+    pub fn is_stored(&self, sym: &Symbol) -> bool {
+        if sym.flags.intersects(SymbolFlags::CONSTANT | SymbolFlags::MACRO) {
+            return false;
         }
-        method_fallback
+        match sym.kind {
+            SymKind::Variable => sym.flags.contains(SymbolFlags::STATIC) || self.is_linkage_visible(sym),
+            SymKind::Field => sym.flags.contains(SymbolFlags::STATIC),
+            _ => false,
+        }
     }
 
     /// The C-linkage "everything exported" test: is `sym` part of this
@@ -121,6 +156,16 @@ impl FileAnalysis {
         }
     }
 
+    /// The symbols `linkage_identity` files under `identity`.
+    pub fn filed_as<'s, 'i>(&'s self, identity: &'i str) -> impl Iterator<Item = &'s Symbol> + use<'s, 'i> {
+        let leaf = name_match_key(identity, self.names());
+        let whole = (leaf != identity).then(|| self.symbols.named(identity));
+        self.symbols
+            .named(&leaf)
+            .chain(whole.into_iter().flatten())
+            .filter(move |s| self.linkage_identity(s) == identity)
+    }
+
     /// Indexes (into `refs()`) of every ref whose `match_key` is `key`, in
     /// ref order — the in-file half of the relational narrowing. A key
     /// spelled through `name_match_key` retrieves everything any matcher
@@ -129,33 +174,35 @@ impl FileAnalysis {
         self.refs.by_key(key)
     }
 
-    /// Find all refs that resolve to a specific symbol.
-    #[allow(dead_code)]
-    pub fn refs_to(&self, target: SymbolId) -> Vec<&Ref> {
-        self.refs.iter()
-            .filter(|r| r.resolved_symbol() == Some(target))
-            .collect()
+    /// The defs of the key `name` a lookup of `owner`'s keys finds.
+    pub fn key_defs_named<'s, 'q>(&'s self, name: &str, owner: &'q HashKeyOwner) -> impl Iterator<Item = &'s Symbol> + use<'s, 'q> {
+        self.symbols.keys_named(name).filter(move |s| matches!(&s.detail, SymbolDetail::HashKeyDef { owner: o, .. } if o.found_by(owner)))
     }
 
-    /// Find all hash key accesses/definitions for a given owner.
-    #[allow(dead_code)]
-    pub fn hash_keys_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Ref> {
-        self.refs.iter()
-            .filter(|r| r.hash_key_owner() == Some(owner))
-            .collect()
+    /// The refs a matcher comparing whole names or their last segments could
+    /// match to `name`, in ref order.
+    pub fn refs_named(&self, name: &str) -> Found<'_, Ref, usize> {
+        self.refs.found(self.refs.by_key(&name_match_key(name, self.names())))
+    }
+
+    /// The places this file reads or writes a key called `name`.
+    pub fn key_refs_named<'s, 'q>(&'s self, name: &'q str) -> impl Iterator<Item = &'s Ref> + use<'s, 'q> {
+        self.refs_named(name).filter(move |r| r.target_name == name && matches!(r.kind, RefKind::HashKeyAccess { .. }))
     }
 
     /// Find all hash key definition symbols for a given owner.
     pub fn hash_key_defs_for_owner(&self, owner: &HashKeyOwner) -> Vec<&Symbol> {
-        self.symbols.iter()
-            .filter(|s| {
-                if let SymbolDetail::HashKeyDef { owner: ref o, .. } = s.detail {
-                    o.found_by(owner)
-                } else {
-                    false
-                }
-            })
-            .collect()
+        self.symbols.keys_of(owner).collect()
+    }
+
+    /// The first handler of `key` this file registers.
+    pub fn handler_for(&self, key: HandlerKey<'_>, module_index: Option<&dyn CrossFileLookup>) -> Option<&Symbol> {
+        self.handlers_for(key, module_index).next()
+    }
+
+    /// Every handler of `key` this file registers, as declared.
+    pub fn handlers_for<'s, 'q>(&'s self, key: HandlerKey<'q>, module_index: Option<&'q dyn CrossFileLookup>) -> impl Iterator<Item = &'s Symbol> + use<'s, 'q> {
+        self.symbols.named(key.name).filter(move |s| self.handler_answers(s, key, module_index))
     }
 
 }

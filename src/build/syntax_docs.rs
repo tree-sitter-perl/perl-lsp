@@ -10,11 +10,11 @@
 //! rows, with no Rust that knows its node kinds.
 //!
 //! The query runs at cursor time, over the token under the cursor only
-//! (`QueryCursor::set_byte_range` under the token's grandparent): nothing
+//! (`query_run::From::Bytes` under the token's grandparent): nothing
 //! is recorded at build time, since hover is the only reader.
 
 use std::collections::HashMap;
-use tree_sitter::{Language, Node, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Language, Node, Point, Query, Tree};
 
 /// What a language registers for keyword hover, compiled: its query, each
 /// capture's page and heading, and the reader of its pages.
@@ -105,15 +105,13 @@ pub fn syntax_doc_at(docs: &SyntaxDocs, tree: &Tree, source: &[u8], point: Point
     let token = tree.root_node().descendant_for_point_range(point, point)?;
     // A pattern is rooted at most two levels above the token it captures.
     let under: Node = token.parent().and_then(|p| p.parent()).unwrap_or_else(|| tree.root_node());
-    let mut cursor = QueryCursor::new();
-    cursor.set_byte_range(token.start_byte()..token.end_byte().max(token.start_byte() + 1));
-    let mut matches = cursor.matches(&docs.query, under, source);
+    let bytes = token.start_byte()..token.end_byte().max(token.start_byte() + 1);
     let mut best: Option<(Node, usize)> = None;
     let syntax = std::cell::OnceCell::new();
-    while let Some(m) = matches.next() {
+    crate::build::query_run::each_match(&docs.query, under, source, crate::build::query_run::From::Bytes(bytes), |m| {
         let forest = || syntax.get_or_init(|| crate::cst::SyntaxForest::new(tree.root_node()));
         if !crate::build::query_predicates::admits(&docs.query, m, forest) {
-            continue;
+            return;
         }
         for c in m.captures {
             let n = c.node;
@@ -124,7 +122,7 @@ pub fn syntax_doc_at(docs: &SyntaxDocs, tree: &Tree, source: &[u8], point: Point
                 best = Some((n, c.index as usize));
             }
         }
-    }
+    });
     let (page, heading) = docs.sections[best?.1];
     Some(SyntaxDocAt { page, heading, section: docs.section })
 }

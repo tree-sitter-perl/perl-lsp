@@ -10,7 +10,7 @@
 use super::*;
 
 /// The surface each file of a landing was persisted with, by path: the
-/// projection its row's stamp and conclusions were made from, so the record
+/// projection its row was made from, so the record
 /// and the row agree by construction.
 pub(crate) type Surfaces = std::collections::HashMap<crate::util::canonical_path::CanonicalPath, crate::model::surface::Surface>;
 
@@ -38,19 +38,6 @@ pub(crate) struct IndexCore {
     /// Only the set is kept: a load's receiver and config value are read
     /// where a reader asks (`ModuleIndex::settled_loads_of`), with its index.
     pub(crate) load_contributors: DashMap<crate::util::canonical_path::CanonicalPath, ()>,
-    /// Paths whose persisted derivation a consult found STALE — the repair
-    /// lane's push half.
-    ///
-    /// The frontier query detects ABSENCE (no map, or no surface at this
-    /// projection version); it cannot see a row that exists and is simply
-    /// wrong, and teaching it a fingerprint join would make an O(corpus) scan
-    /// out of a check the consult already performed. So the site that
-    /// rejected the row says so, and residual drift self-heals through the
-    /// same lane as absence.
-    ///
-    /// A set, not a queue: a stale path rejected ten thousand times in one
-    /// sweep is one repair.
-    pub(crate) repair_pushed: DashMap<std::path::PathBuf, ()>,
     /// Perl builtins hover docs, name → rendered markdown. Hydrated
     /// from SQLite by the resolver thread at startup (parsed from
     /// `perlfunc.pod` on first cold-cache miss). Empty until the
@@ -83,12 +70,14 @@ pub(crate) struct IndexCore {
     /// both sides land files — the front doors the project's, the resolver
     /// thread the `@INC` tier's.
     pub(crate) records: FileRecords,
+    /// The roots that decide which project files hide an installed module.
+    pub(crate) known_roots: super::known_roots::KnownRoots,
     /// The path home: every held file, keyed by canonical path, whatever its
     /// role — including files that declare NOTHING registrable (a header-only
     /// `#include` shim, a packageless entrypoint), which the name-keyed views
     /// cannot reach. Written beside `records`, record first, so a sweep never
     /// meets a file without its role.
-    pub(crate) all_files: DashMap<crate::util::canonical_path::CanonicalPath, Arc<CachedModule>>,
+    pub(crate) all_files: load_graph::HeldFiles,
     /// The dependency map this process locates from: the one owner of the
     /// search roots (the visibility rank reads them, the landing locates
     /// through it, the walk skips its tier roots). Read by the served
@@ -111,7 +100,21 @@ pub(crate) struct IndexCore {
     /// at and its outcome. An ask current here is not asked again; a miss
     /// lives only here, never in the name slot or the store.
     pub(crate) asked: DashMap<crate::build::dependency_map::Ask, (u64, Outcome)>,
-    pub(crate) queue: ResolveQueue,
+    /// Modules imported (literally or via SyntheticUse) by ANY
+    /// workspace file, entrypoint scripts included. Powers the
+    /// entrypoint-scan helper lint's "does anything load M" question.
+    /// Fed by `register_workspace_module` only — the workspace scan
+    /// re-runs every startup, so no warm-rebuild feed is needed.
+    pub(crate) loaded_modules: DashMap<String, ()>,
+    /// Primary package names of workspace-registered files. The lint
+    /// fires only for WORKSPACE plugin modules (in-project plugins you
+    /// forgot to load); installed CPAN plugins keep the generous
+    /// "downloaded = intended" resolution.
+    pub(crate) workspace_modules: DashMap<String, ()>,
+    pub(crate) queue: Arc<ResolveQueue>,
+    /// Held by each registration of a project file: `replacing` can't undo a
+    /// newer one, and `take_moved` sees none half done.
+    pub(crate) registering: Mutex<()>,
     pub(crate) resolved: ResolveNotify,
     pub(crate) workspace_root: WorkspaceRootChannel,
     /// Monotonic per-path registration generation — the ABA-proof identity
@@ -130,31 +133,6 @@ pub(crate) struct IndexCore {
     /// Process-unique identity, for sweep stores that key per index: an
     /// `Arc` address can be reused by a later core and inherit its entries.
     pub(crate) core_id: u64,
-    /// The flush clock, and the per-file marks compared against it.
-    ///
-    /// The re-stamp gate's whole mechanism: a flush bumps `flush_epoch` once,
-    /// then records that epoch for every consumer it enqueued
-    /// (`provider_diff_gen`). A file whose own `stamped_at` is at or past its
-    /// mark has had no provider move since it last stamped, so its re-stamp is
-    /// re-deriving what it already froze.
-    ///
-    /// Sessional on purpose: `FileAnalysis::stamped_at` is `#[serde(skip)]`,
-    /// so both halves die with the process and a fresh one fails open. A
-    /// persisted mark table paired with sessional stamps would be sound; a
-    /// persisted STAMP paired with sessional marks would silently skip a
-    /// re-stamp that was owed, so neither half may outlive the other.
-    ///
-    /// **A dedicated clock, and not the conclusion store's generation** — the
-    /// obvious-looking consolidation, ruled out on purpose. A comparison clock
-    /// must share its lifetime with the operands it orders, and these operands
-    /// are sessional. A persistent clock over sessional operands fails the
-    /// mirror of the half-persistence case above: a restart resets stamps and
-    /// marks while the store generation carries on, so any path that ever
-    /// seeded `stamped_at` from a persisted value would compare a new-session
-    /// stamp against an old-session clock. This counter cannot express that
-    /// bug. If the marks are ever persisted, all three move together.
-    pub(crate) flush_epoch: std::sync::atomic::AtomicU64,
-    pub(crate) provider_diff_gen: DashMap<std::path::PathBuf, u64>,
     /// The witness seams' fallback-on-miss enriched retries only pay off
     /// when the process lives long enough to amortize the overlay (each
     /// miss is a whole-analysis deep copy + enrich). Off by default; the
@@ -163,6 +141,16 @@ pub(crate) struct IndexCore {
     /// one-shot invocation reuses. (`--check`/`--dump-package` consume
     /// `enriched_snapshot` directly and are unaffected by this gate.)
     pub(crate) long_lived: std::sync::atomic::AtomicBool,
+    /// A read that misses a name the resolver has not answered asks for it
+    /// and waits for the answer (`ModuleIndex::get_cached`). Set by a
+    /// one-shot run once its startup demand has landed: it has no later
+    /// refresh to republish a partial answer. A server leaves it off and
+    /// collects what its reads missed instead (`collect_pending`).
+    pub(crate) reads_wait: std::sync::atomic::AtomicBool,
+    /// Whether the map places a name at all, per map generation: a read
+    /// misses names no map holds (a sub's name, `CORE`) on every query,
+    /// and locating one stats every search root.
+    pub(crate) placeable: DashMap<String, (u64, bool)>,
     /// Slice-2 rehydration store, keyed to the served language's DB
     /// (`modules.db` installed by `set_workspace_root`, `modules-{lang}.db`
     /// by the pack indexer). A type query reaching into an evicted file
@@ -170,26 +158,46 @@ pub(crate) struct IndexCore {
     /// See `docs/adr/memory-slice-2-lru.md`.
     pub(crate) bag_cache:
         std::sync::RwLock<Option<Arc<crate::index::pack_bag_cache::PackBagCache>>>,
-    /// Resident baked conclusions, byte-bounded. Installed alongside the bag
-    /// cache; absent on an index with no store, which simply keeps decoding.
-    pub(crate) conclusion_cache:
-        Arc<std::sync::RwLock<Option<Arc<crate::index::conclusion_cache::ConclusionCache>>>>,
+    /// The stored-systems lane, once the store's path is known.
+    pub(crate) stored_rows: std::sync::RwLock<Arc<crate::index::stored_rows::StoredRows>>,
     /// The freshness engine (`docs/adr/storage-engine.md`): per-file
     /// span-free surface records + the reverse-dependency index. Every tier
     /// records here, on the whole analysis before its strip: the front doors
     /// at registration, the resolver thread at each dependency landing, the
     /// open-doc lane on rebuilds. `dirty_consumers` names who must re-enrich
     /// after a surface CHANGE, and an Unchanged verdict is the early-cutoff.
-    /// It is the core's because the resolver thread lands dependencies, and
-    /// a conclusions row or a closedness certificate is vouched for only by
-    /// a record.
+    /// It is the core's because the resolver thread lands dependencies.
     pub(crate) freshness: crate::model::surface::FreshnessIndex,
-    /// Open documents, and whether the OPEN-DOC lane has actually recorded a
-    /// surface for each yet (`SurfaceWrite` — background writes yield). The
-    /// flag is what `Background` suppression tests: yielding to "a doc is
-    /// open here" yields to a writer that may not exist. Marked by the
-    /// backend on didOpen, cleared + reconciled on didClose.
-    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, bool>,
+    /// Open documents (`SurfaceWrite`). Marked by the backend on didOpen,
+    /// cleared + reconciled on didClose.
+    pub(crate) open_doc_paths: DashMap<std::path::PathBuf, OpenDocRecord>,
+}
+
+/// What the freshness gate knows of an open document beside its record.
+#[derive(Default)]
+pub(crate) struct OpenDocRecord {
+    /// Whether the OPEN-DOC lane has recorded a surface yet: a `Background`
+    /// write yields to that record, never to a doc that is merely open,
+    /// whose writer may not exist.
+    pub(crate) recorded: bool,
+    /// The build REGISTERED last. Other files' types are read off that copy,
+    /// which only a save moves.
+    pub(crate) registered: Option<crate::model::surface::SurfaceMark>,
+    /// What its calls were last held to (`sub_needs::needs_read`); none where
+    /// nothing checked them.
+    pub(crate) needs_read: Option<u64>,
+}
+
+/// The kinds of answer to a name, best first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SlotRank {
+    /// A project file a load of the name finds: it hides an installed one.
+    Loaded,
+    Installed,
+    /// A project file at the module's path under a root nobody names: likelier
+    /// what a load meant than one that only reopens the package.
+    Placed,
+    Reopening,
 }
 
 impl IndexCore {
@@ -203,14 +211,7 @@ impl IndexCore {
                 return Arc::clone(names);
             }
         }
-        let workspace = self
-            .workspace_root
-            .root
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .flatten()
-            .map(|r| r.dir().to_path_buf());
+        let workspace = self.workspace_dir();
         let extensions = crate::build::language_driver::LanguageRegistry::served().extensions();
         let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
         crate::util::ghost_stats::timed("resolver.list_names", || {
@@ -225,23 +226,28 @@ impl IndexCore {
     }
 
     pub(crate) fn new() -> Self {
+        let served = crate::build::language_driver::LanguageRegistry::served();
+        let queue = Arc::new(ResolveQueue::new(FrontDoor::of(served) == FrontDoor::Hub));
         IndexCore {
             cache: DashMap::new(),
             edges: ModuleEdgeIndexes::new(),
             load_contributors: DashMap::new(),
-            repair_pushed: DashMap::new(),
             builtins: DashMap::new(),
             available: Default::default(),
             all_defs: DashMap::new(),
             leaf_defs: DashMap::new(),
             records: FileRecords::default(),
-            all_files: DashMap::new(),
+            known_roots: Default::default(),
+            all_files: load_graph::HeldFiles::new(Arc::clone(&queue)),
             dependency_map: std::sync::RwLock::new(None),
             map_read: Mutex::new(()),
             map_gen: std::sync::atomic::AtomicU64::new(0),
             map_moving: std::sync::atomic::AtomicBool::new(false),
             asked: DashMap::new(),
-            queue: ResolveQueue::new(),
+            loaded_modules: DashMap::new(),
+            workspace_modules: DashMap::new(),
+            queue,
+            registering: Mutex::new(()),
             resolved: ResolveNotify { mu: Mutex::new(()), cv: Condvar::new() },
             workspace_root: WorkspaceRootChannel {
                 root: Mutex::new(None),
@@ -254,11 +260,11 @@ impl IndexCore {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
-            flush_epoch: std::sync::atomic::AtomicU64::new(0),
-            provider_diff_gen: DashMap::new(),
             long_lived: std::sync::atomic::AtomicBool::new(false),
+            reads_wait: std::sync::atomic::AtomicBool::new(false),
+            placeable: DashMap::new(),
             bag_cache: std::sync::RwLock::new(None),
-            conclusion_cache: Arc::new(std::sync::RwLock::new(None)),
+            stored_rows: std::sync::RwLock::new(Arc::new(crate::index::stored_rows::StoredRows::kept_nowhere())),
             freshness: Default::default(),
             open_doc_paths: DashMap::new(),
         }
@@ -372,8 +378,11 @@ impl IndexCore {
                 true
             }
         };
-        *slot = Some(PublishedMap { map, stamp });
+        let before = slot.replace(PublishedMap { map: Arc::clone(&map), stamp });
         drop(slot);
+        let held = before.as_ref().map(|b| b.map.search_roots()).unwrap_or_default();
+        let now = map.search_roots();
+        self.rederive_under(now.iter().filter(|r| !held.contains(r)).chain(held.iter().filter(|r| !now.contains(r))));
         if moved {
             crate::util::ghost_stats::count("dependency.map_moved");
             self.note_shape_change();
@@ -396,6 +405,21 @@ impl IndexCore {
     /// The current map generation (0: no map yet).
     pub(crate) fn map_generation(&self) -> u64 {
         self.map_gen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the current map places `name` anywhere. Before a map is
+    /// published nothing can be judged unplaceable.
+    pub(crate) fn places(&self, name: &str) -> bool {
+        let (map, map_gen) = self.current_map();
+        if map_gen == 0 {
+            return true;
+        }
+        if let Some(e) = self.placeable.get(name).filter(|e| e.0 == map_gen) {
+            return e.1;
+        }
+        let places = !map.locate(&crate::build::dependency_map::Ask::Name(name.to_string())).is_empty();
+        self.placeable.insert(name.to_string(), (map_gen, places));
+        places
     }
 
     /// Whether `ask` was answered at the current generation.
@@ -532,21 +556,7 @@ impl IndexCore {
         crate::util::ghost_stats::count("epoch.shape.insert_resolved");
         self.note_shape_change();
         for m in &providers {
-            if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
-                bc.invalidate(&m.path);
-            }
-            self.mint_registration_gen(&m.path);
-            self.record_landed_surface(m, surfaces.remove(&m.path));
-            match door {
-                FrontDoor::Hub => {
-                    self.edges.feed(module_name, &m.path, &m.analysis, FeedScope::Whole);
-                    self.record_load_contributor(&m.path, &m.analysis);
-                }
-                FrontDoor::Pack => {
-                    let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
-                    self.publish_pack_edges(&m.path, &m.analysis, &specs);
-                }
-            }
+            self.project_landed(m, [module_name], surfaces.remove(&m.path), door);
         }
         let stored: Providers = providers
             .iter()
@@ -559,11 +569,11 @@ impl IndexCore {
                 file_records::Placement { name: module_name.to_string(), placed_as, precedence, map_gen },
                 crate::index::module_cache::file_stamp(&m.path),
             );
-            self.all_files.insert(m.path.clone(), m.clone());
-            self.all_defs.entry(module_name.to_string()).or_default().upsert(m.clone());
+            self.all_files.insert(m.clone(), crate::model::file_analysis::FileRole::Dependency);
+            self.all_defs.entry(module_name.to_string()).or_default().upsert(module_name, m.clone());
         }
         // The map's first file takes the slot — what `require` would load —
-        // unless a workspace file holds it: project code shadows an
+        // unless a workspace file loads as the name and so shadows an
         // installed copy (`derive_slot`'s rank).
         if !self.project_answers(module_name) {
             self.set_slot(module_name, stored.first().cloned());
@@ -571,44 +581,124 @@ impl IndexCore {
         Some(stored)
     }
 
+    /// What a landed file's whole copy tells the index under `names`, before
+    /// it is stripped.
+    fn project_landed<'n>(
+        &self,
+        m: &Arc<CachedModule>,
+        names: impl IntoIterator<Item = &'n str>,
+        surface: Option<crate::model::surface::Surface>,
+        door: FrontDoor,
+    ) {
+        if let Some(bc) = self.bag_cache.read().ok().and_then(|g| g.clone()) {
+            bc.invalidate(&m.path);
+        }
+        self.mint_registration_gen(&m.path);
+        self.record_landed_surface(m, surface);
+        match door {
+            FrontDoor::Hub => {
+                for name in names {
+                    self.edges.feed(name, &m.path, &m.analysis, FiledUnder::OneName);
+                }
+                self.record_load_contributor(&m.path, &m.analysis);
+            }
+            FrontDoor::Pack => {
+                let (_, specs) = ModuleIndex::prepare_pack_feed(&m.analysis);
+                self.publish_pack_edges(&m.path, &m.analysis, &specs);
+            }
+        }
+    }
+
+    /// The files that moved, once the registration that moved the last of
+    /// them is whole: its names and exports answer for it.
+    pub(crate) fn take_moved(&self) -> super::rereads::Moved {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.rereads.take_moved()
+    }
+
+    /// Run `replace` if `held` is still the copy at its path, with no
+    /// registration of a project file able to land in between.
+    pub(crate) fn replacing(&self, held: &Arc<CachedModule>, replace: impl FnOnce()) -> bool {
+        let _one = self.registering.lock().unwrap_or_else(|e| e.into_inner());
+        let holds = self.all_files.get(&held.path).is_some_and(|now| Arc::ptr_eq(&now, held));
+        if holds {
+            replace();
+        }
+        holds
+    }
+
+    /// Put `whole`, a dependency read again with other prototypes, in place of
+    /// the copy held, under every name it is placed under. Run inside
+    /// `replacing`, by the resolver thread as every landing is.
+    pub(crate) fn replace_dependency_reading(
+        &self,
+        whole: &Arc<CachedModule>,
+        persisted: bool,
+        surface: Option<crate::model::surface::Surface>,
+    ) {
+        let names = self.candidate_names(&whole.path);
+        self.project_landed(whole, names.iter().map(String::as_str), surface, FrontDoor::Hub);
+        let stored = strip_import_copy_one(whole, persisted, true);
+        self.all_files.replace_reading(stored.clone(), crate::model::file_analysis::FileRole::Dependency);
+        for name in &names {
+            self.all_defs.entry(name.clone()).or_default().upsert(name, stored.clone());
+            self.derive_slot(name);
+        }
+        self.note_shape_change();
+    }
+
     /// Record a landed file's surface, as every tier records its files: the
     /// one its row describes when the persist handed one over, else
     /// projected from the whole copy (a landing with no store). A copy
     /// already stripped has nothing whole to project, so it is not recorded
     /// rather than recorded wrong.
+    /// How much a projection of `path` solves: a dependency keeps its
+    /// equations, read off its record, so every lane that records it
+    /// projects it alike.
+    pub(crate) fn surface_depth_of(&self, path: &crate::util::canonical_path::CanonicalPath) -> crate::model::surface::SurfaceDepth {
+        match self.records.role_of(path) {
+            Some(crate::model::file_analysis::FileRole::Dependency) => crate::model::surface::SurfaceDepth::Equations,
+            _ => crate::model::surface::SurfaceDepth::Solved,
+        }
+    }
+
     fn record_landed_surface(&self, m: &Arc<CachedModule>, persisted: Option<crate::model::surface::Surface>) {
         let surface = match persisted {
             Some(s) => s,
             None if !m.analysis.bag_is_evicted() => {
                 crate::util::ghost_stats::count("dependency.surface_projected");
-                crate::model::surface::Surface::project(&m.analysis)
+                crate::model::surface::Surface::project_at(&m.analysis, crate::model::surface::SurfaceDepth::Equations)
             }
             None => {
                 crate::util::ghost_stats::count("dependency.surface_unrecorded");
                 return;
             }
         };
-        self.record_surface_write(m.path.as_path(), surface, SurfaceWrite::Background);
+        self.record_surface_write(m.path.as_path(), &surface, None, SurfaceWrite::Background);
     }
 
     /// A pack file's edges: its specializations (`specs`, `(spec, primary)`
     /// read off the whole analysis before any strip), its parents (parent →
     /// child, the cross-file leg `direct_children_of` walks) and its
     /// includes (header → includer), both of which survive every strip.
-    /// Each entry is a by-name key that self-heals at read, so a
-    /// re-registration only adds.
+    /// A class the file no longer declares keeps its edges: each is a by-name
+    /// key its reader checks again.
     pub(crate) fn publish_pack_edges(
         &self,
         path: &crate::util::canonical_path::CanonicalPath,
         analysis: &FileAnalysis,
         specs: &[(String, String)],
     ) {
-        for (spec, primary) in specs {
-            self.edges.publish_spec(primary, spec);
+        let mut classes: std::collections::BTreeMap<&str, (&[String], Vec<&str>)> = std::collections::BTreeMap::new();
+        for (class, parents) in analysis.package_parent_edges() {
+            classes.entry(class).or_default().0 = parents;
         }
-        for (child, parents) in analysis.package_parent_edges() {
-            for parent in parents {
-                self.edges.publish_child(parent, child);
+        for (spec, primary) in specs {
+            classes.entry(spec).or_default().1.push(primary);
+        }
+        for (class, (parents, primaries)) in classes {
+            if !parents.is_empty() || !primaries.is_empty() {
+                self.edges.file_pack_class(class, path.as_path(), parents, &primaries);
             }
         }
         let includer = path.to_string_lossy();
@@ -620,16 +710,56 @@ impl IndexCore {
         }
     }
 
-    /// Whether a project file holds `name`'s slot. Project code shadows an
-    /// installed copy, so an ask for such a name is answered without the
-    /// tier: locating and parsing a twin the slot would never pick costs a
-    /// parse per vendored module and answers nothing.
+    /// Whether a project file loads as `name`. Such a file shadows an
+    /// installed copy, so an ask for the name is answered without the tier:
+    /// locating and parsing a twin the slot would never pick costs a parse
+    /// per vendored module and answers nothing.
     pub(crate) fn project_answers(&self, name: &str) -> bool {
         self.project_answer(name).is_some()
     }
 
-    /// The project file holding `name`'s slot, when one does.
+    /// The project file that loads as `name`, when one does.
     pub(crate) fn project_answer(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| self.loadable(c, name))
+    }
+
+    /// The project file holding `name`'s slot only because it reopens the
+    /// package: it hides no installed copy, so the tier is still asked.
+    pub(crate) fn project_reopens(&self, name: &str) -> Option<Arc<CachedModule>> {
+        self.project_slot(name).filter(|c| !self.loadable(c, name))
+    }
+
+    /// Whether a load of `name` finds `c`: it sits at the module's path,
+    /// under a root the map searches or a project file names (`KnownRoots`).
+    /// An installed file was found through the map, so its root is known.
+    pub(crate) fn loadable(&self, c: &CachedModule, name: &str) -> bool {
+        c.loads_as(name)
+            && c.load_root(name).is_none_or(|root| {
+                self.known_roots.is_named(root)
+                    || self.current_map().0.search_roots().iter().any(|r| r == root)
+                    || self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Dependency)
+            })
+    }
+
+    /// These roots became known or unknown: what each decides is derived
+    /// again, and an ask a project file answered or lost is open again.
+    fn rederive_under<'a>(&self, roots: impl IntoIterator<Item = &'a std::path::PathBuf>) {
+        for root in roots {
+            let names = self.known_roots.names_under(root);
+            if names.is_empty() {
+                continue;
+            }
+            self.note_shape_change();
+            crate::util::ghost_stats::count_by("roots.names_rederived", names.len() as u64);
+            for name in &names {
+                self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
+                self.derive_slot(name);
+            }
+        }
+    }
+
+    /// The project file holding `name`'s slot, when one does.
+    fn project_slot(&self, name: &str) -> Option<Arc<CachedModule>> {
         match self.cache.get(name).as_deref() {
             Some(Some(c)) if self.records.role_of(&c.path) == Some(crate::model::file_analysis::FileRole::Workspace) => {
                 Some(Arc::clone(c))
@@ -640,7 +770,7 @@ impl IndexCore {
 
     /// A project file that answered asks went away: those asks are open
     /// again, so the tier is asked for an installed copy next time.
-    pub(crate) fn forget_project_answers(&self, names: &[(String, bool)]) {
+    fn forget_project_answers(&self, names: &[(String, bool)]) {
         for (name, _) in names {
             self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
         }
@@ -661,27 +791,40 @@ impl IndexCore {
         (!providers.is_empty()).then_some(providers)
     }
 
-    /// Re-derive `name`'s slot from its candidates, ranked by role then the
-    /// map: a workspace file shadows an installed one, and among workspace
-    /// files the class-rank/path tie-break decides; among dependencies the
-    /// map's precedence does (what `require` would load). No candidate
-    /// leaves the slot alone — a remembered miss, or a name nothing landed.
+    /// Which kind of answer to `name` the candidate `c` is; the least takes
+    /// the slot.
+    fn slot_rank(&self, c: &CachedModule, name: &str) -> SlotRank {
+        if self.records.role_of(&c.path) != Some(crate::model::file_analysis::FileRole::Workspace) {
+            SlotRank::Installed
+        } else if self.loadable(c, name) {
+            SlotRank::Loaded
+        } else if c.loads_as(name) {
+            SlotRank::Placed
+        } else {
+            SlotRank::Reopening
+        }
+    }
+
+    /// Re-derive `name`'s slot from its candidates, by [`SlotRank`]. Among
+    /// workspace files the class-rank/path tie-break decides; among
+    /// dependencies the map's precedence does (what `require` would load).
+    /// No candidate leaves the slot alone — a remembered miss, or a name
+    /// nothing landed.
     pub(crate) fn derive_slot(&self, name: &str) {
-        use crate::model::file_analysis::FileRole;
         let Some(cands) = self.all_defs.get(name).map(|v| v.to_vec()) else {
             return;
         };
-        let (workspace, deps): (Vec<&Arc<CachedModule>>, Vec<&Arc<CachedModule>>) = cands
-            .iter()
-            .filter(|c| self.placed_now(&c.path, name))
-            .partition(|c| self.records.role_of(&c.path) == Some(FileRole::Workspace));
-        let winner = if !workspace.is_empty() {
-            best_candidate(&workspace, name, &|m, n| self.defines_class(m, n))
-        } else {
-            deps.into_iter()
+        let mut ranked: std::collections::BTreeMap<SlotRank, Vec<&Arc<CachedModule>>> = Default::default();
+        for c in cands.iter().filter(|c| self.placed_now(&c.path, name)) {
+            ranked.entry(self.slot_rank(c, name)).or_default().push(c);
+        }
+        let winner = ranked.pop_first().and_then(|(rank, files)| match rank {
+            SlotRank::Installed => files
+                .into_iter()
                 .min_by_key(|c| (self.records.precedence(&c.path, name).unwrap_or(usize::MAX), c.path.clone()))
-                .cloned()
-        };
+                .cloned(),
+            _ => best_candidate(&files, name, &|m, n| self.defines_class(m, n)),
+        });
         if let Some(w) = winner {
             let held = matches!(self.cache.get(name).as_deref(), Some(Some(c)) if Arc::ptr_eq(c, &w));
             if !held {
@@ -690,10 +833,46 @@ impl IndexCore {
         }
     }
 
+    /// Every name the file at `path` is a candidate under now.
+    pub(crate) fn candidate_names(&self, path: &crate::util::canonical_path::CanonicalPath) -> Vec<String> {
+        let mut names = self.records.candidate_names(path);
+        names.retain(|n| self.placed_now(path, n));
+        names
+    }
+
+    /// Whether `name`'s slot holds the copy at `path`.
+    pub(crate) fn slot_is_at(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) -> bool {
+        matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path)
+    }
+
+    /// `cand`, a workspace file, is now a candidate under `name`. The held
+    /// winner beats every other candidate already, so only the two are
+    /// compared, by `derive_slot`'s rank: ranking the whole set for each file
+    /// that joins a package of N files is N squared. The whole set is ranked
+    /// when the slot is empty or holds `cand`'s own earlier copy.
+    pub(crate) fn settle_slot(&self, name: &str, cand: &Arc<CachedModule>) {
+        let held = self.cache.get(name).and_then(|slot| (*slot).clone());
+        let Some(held) = held.filter(|h| h.path != cand.path && self.placed_now(&h.path, name)) else {
+            return self.derive_slot(name);
+        };
+        let takes = match self.slot_rank(cand, name).cmp(&self.slot_rank(&held, name)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => {
+                best_candidate(&[&held, cand], name, &|m, n| self.defines_class(m, n)).is_some_and(|w| Arc::ptr_eq(&w, cand))
+            }
+        };
+        if takes {
+            self.set_slot(name, Some(cand.clone()));
+        }
+    }
+
     /// The ONE freshness write (`canon` pre-canonicalized): applies the
-    /// `SurfaceWrite` provenance rule — a `Background` write is suppressed on
-    /// a path the OPEN-DOC lane has already recorded, because consumers read
-    /// that buffer and what they read didn't move.
+    /// `SurfaceWrite` provenance rule — a `Background` write never takes the
+    /// record of a path the OPEN-DOC lane has already recorded: the buffer is
+    /// what the next edit is compared with. It still answers whether the
+    /// registered copy moved. Consumers read their types off that copy, so
+    /// a save is what they see, though the buffer said the same before it.
     ///
     /// Keyed on "an open-doc write has landed", NOT on "a doc is open here".
     /// The protection only means something once there is an open-doc baseline
@@ -707,20 +886,38 @@ impl IndexCore {
     pub(crate) fn record_surface_write(
         &self,
         canon: &std::path::Path,
-        surface: crate::model::surface::Surface,
+        surface: &crate::model::surface::Surface,
+        answers: Option<u64>,
         write: SurfaceWrite,
     ) -> crate::model::surface::SurfaceVerdict {
-        if write == SurfaceWrite::Background
-            && self.open_doc_paths.get(canon).is_some_and(|r| *r)
-        {
+        let mark = crate::model::surface::SurfaceMark::of(surface, answers);
+        // The held copy is what other files read; a buffer is not held.
+        if write == SurfaceWrite::Background && !self.compared_with(canon, write).is_some_and(|b| b.names_the_same(&mark)) {
+            self.queue.rereads.says_other(canon);
+        }
+        // Held over the record below, so a close waits for this write and its
+        // own record of the disk copy lands last.
+        let mut open = self.open_doc_paths.get_mut(canon);
+        if let Some(open) = open.as_deref_mut() {
+            match write {
+                SurfaceWrite::OpenDoc => open.recorded = true,
+                SurfaceWrite::Background => {
+                    let before = open.registered;
+                    open.registered = Some(before.map_or(mark, |b| mark.keeping(&b)));
+                    if open.recorded {
+                        return match before.is_some_and(|b| b.shows_the_same(&mark)) {
+                            true => crate::model::surface::SurfaceVerdict::Unchanged,
+                            false => crate::model::surface::SurfaceVerdict::Changed,
+                        };
+                    }
+                }
+            }
+        } else if write == SurfaceWrite::OpenDoc {
+            // The buffer closed while its surface was being worked out: the
+            // record is the disk copy's again.
             return crate::model::surface::SurfaceVerdict::Unchanged;
         }
-        if write == SurfaceWrite::OpenDoc {
-            if let Some(mut e) = self.open_doc_paths.get_mut(canon) {
-                *e = true;
-            }
-        }
-        let verdict = self.freshness.record(canon, surface);
+        let verdict = self.freshness.record(canon, surface, mark);
         match verdict {
             crate::model::surface::SurfaceVerdict::FirstSeen => {
                 crate::util::ghost_stats::count("epoch.freshness.record_first_seen")
@@ -731,6 +928,22 @@ impl IndexCore {
             crate::model::surface::SurfaceVerdict::Unchanged => {}
         }
         verdict
+    }
+
+    /// The build a `write` of `canon` is compared with.
+    pub(crate) fn compared_with(&self, canon: &std::path::Path, write: SurfaceWrite) -> Option<crate::model::surface::SurfaceMark> {
+        match (self.open_doc_paths.get(canon), write) {
+            (Some(open), SurfaceWrite::Background) if open.recorded => open.registered,
+            _ => self.freshness.mark_of(canon),
+        }
+    }
+
+    /// `mark.answers`, worked out late, is what `canon`'s held build answers.
+    pub(crate) fn learn_answers(&self, canon: &std::path::Path, mark: &crate::model::surface::SurfaceMark) {
+        if let Some(mut open) = self.open_doc_paths.get_mut(canon) {
+            open.registered = open.registered.map(|r| r.keeping(mark));
+        }
+        self.freshness.learn_answers(canon, mark);
     }
 
     /// Undo a dependency landing of `path`: its record and path home, its
@@ -760,33 +973,18 @@ impl IndexCore {
         }
     }
 
-    /// How `path`'s names are fed: a project file is fed under each package
-    /// it declares, a dependency under the one name it landed as.
-    pub(crate) fn feed_scope(&self, path: &crate::util::canonical_path::CanonicalPath) -> FeedScope {
-        match self.records.role_of(path) {
-            Some(crate::model::file_analysis::FileRole::Workspace) => FeedScope::EachPackage,
-            _ => FeedScope::Whole,
-        }
-    }
-
-    /// `path` is no longer a candidate under `name`: re-feed the name's
-    /// edges from the survivors and re-derive its slot.
-    fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
+    /// `path` is no longer a candidate under `name`: take its edges there
+    /// back and re-derive the name's slot from the survivors.
+    pub(crate) fn drop_candidate(&self, name: &str, path: &crate::util::canonical_path::CanonicalPath) {
         if let Some(mut v) = self.all_defs.get_mut(name) {
-            v.remove_path(path);
+            v.remove_path(name, path);
         }
         self.all_defs.remove_if(name, |_, v| v.is_empty());
-        self.edges.purge_module(name);
-        let survivors: Vec<Arc<CachedModule>> = self.all_defs.get(name).map(|v| v.to_vec()).unwrap_or_default();
-        for c in &survivors {
-            self.edges.feed(name, &c.path, &c.analysis, self.feed_scope(&c.path));
-        }
-        if survivors.is_empty() {
-            if matches!(self.cache.get(name).as_deref(), Some(Some(c)) if c.path == *path) {
-                self.clear_slot(name);
-            }
-        } else {
+        self.edges.retract(name, path.as_path());
+        if self.all_defs.contains_key(name) {
             self.derive_slot(name);
+        } else if self.slot_is_at(name, path) {
+            self.clear_slot(name);
         }
     }
 
@@ -889,7 +1087,7 @@ impl IndexCore {
         map_gen: u64,
     ) {
         if self.records.place(path, file_records::Placement { name: name.to_string(), placed_as, precedence, map_gen }) {
-            self.all_defs.entry(name.to_string()).or_default().upsert(held.clone());
+            self.all_defs.entry(name.to_string()).or_default().upsert(name, held.clone());
             self.derive_slot(name);
         }
     }
@@ -936,7 +1134,31 @@ impl IndexCore {
     ) -> Option<Vec<(String, bool)>> {
         self.retire_dependency(path);
         let identities = analysis.identity_names(&names);
-        self.records.register_workspace(path, names, identities)
+        let workspace = self.workspace_dir();
+        let before = self.records.register_workspace(path, names.clone(), identities);
+        let moved =
+            self.known_roots.register(path, analysis, &names, before.as_deref().unwrap_or_default(), workspace.as_deref());
+        self.rederive_under(&moved);
+        before
+    }
+
+    /// A project file leaves: `claim_for_workspace`'s inverse. The names it
+    /// held, whose asks are open again.
+    pub(crate) fn release_from_workspace(
+        &self,
+        path: &crate::util::canonical_path::CanonicalPath,
+        language: &str,
+    ) -> Option<Vec<(String, bool)>> {
+        let names = self.records.forget_workspace(path)?;
+        let moved = self.known_roots.forget(path, language, &names);
+        self.rederive_under(&moved);
+        self.forget_project_answers(&names);
+        Some(names)
+    }
+
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        let root = self.workspace_root.root.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        root.flatten().map(|r| r.dir().to_path_buf())
     }
 
     /// Does `m` declare a `Class`/type named `name`? Rank source for the
@@ -952,8 +1174,8 @@ impl IndexCore {
         }
         m.analysis
             .symbols()
-            .iter()
-            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class) && s.name == name)
+            .named(name)
+            .any(|s| matches!(s.kind, crate::model::file_analysis::SymKind::Class))
     }
 
     /// Record whether `path` loads plugins. Every write moves the shape
@@ -1063,4 +1285,10 @@ pub(crate) fn read_and_keep(
         });
     }
     Some(map)
+}
+
+thread_local! {
+    /// This thread is the resolver's: it lands, so it never waits for a
+    /// landing.
+    pub(crate) static ON_RESOLVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

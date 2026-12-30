@@ -13,7 +13,7 @@
 // any mojo-events-specific branching.
 //
 // The verb set and the arg shape live in the `patterns()` query
-// (docs/prompt-plugin-queries.md); the core only computes the
+// (docs/adr/plugin-system.md); the core only computes the
 // projections this pattern declares, and only for actual matches.
 // `on_match` owns the semantics — no verb if-chain, no positional
 // arg digging.
@@ -21,6 +21,7 @@
 fn id() { "mojo-events" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() {
     [
@@ -32,7 +33,7 @@ fn triggers() {
         // receiver's class, read where the file is read; a receiver nothing
         // types owns its handlers under no class, so a stray `$x->on('e',
         // sub)` matches no `emit`.
-        #{ ClassIsa: "Mojolicious::Plugin" },
+        #{ ClassUnder: "Mojolicious::Plugin" },
     ]
 }
 
@@ -55,11 +56,11 @@ fn patterns() {
   arguments: (_) @args
 ) @call
 `,
-            bind_args: #{ of: "args", names: ["event", "callback"] },
+            bind_args: #{ of: "args", names: #{ event: #{ from_start: 0 }, callback: #{ from_start: 1 } } },
             receiver: "recv",
             projections: #{
-                event: ["str", "content_span"],
-                callback: ["sub_params", "callable_edge"],
+                event: ["strs", "content_span"],
+                callback: ["sub_params"],
             },
             expect: [
                 #{ src: "$e->on('ready', sub { my ($s) = @_; });", matches: 1 },
@@ -71,16 +72,19 @@ fn patterns() {
     ]
 }
 
-// Shared resolver: name + owner + tight span around the name argument.
-// Returns () when the call isn't eligible (dynamic name). The owner is
+// An emitter hands itself to its handlers, ahead of what `emit` was given.
+fn callback_contracts() {
+    ["on", "once"].map(|verb| #{
+        slot: #{ target: #{ Method: #{ class: "Mojo::EventEmitter", name: verb } }, place: #{ from_start: 1 } },
+        passes: ["$_[0]"],
+    })
+}
+
+// Name + owner + tight span around the name argument. The owner is
 // the class of the call's receiver, which core reads with the index in
 // hand: the emitter is often another file's (`$app->minion`).
-fn resolve_event(m) {
+fn resolve_event(m, name) {
     let ev = m.captures.event;
-    if ev == () { return (); }
-
-    let name = ev.str;
-    if name == () { return (); }
 
     // Prefer the string-content span (inside the quotes) so rename rewrites
     // just `connect`, not `'connect'` (a bareword replacement would strip the
@@ -97,14 +101,19 @@ fn resolve_event(m) {
     }
 }
 
+// A loop names several events (`$e->on($_ => …) for qw(a b)`), each its own.
 fn on_match(pattern, m) {
+    let out = [];
+    if m.captures.event == () { return out; }
+    for name in m.captures.event.strs { out += event_emissions(m, resolve_event(m, name)); }
+    out
+}
+
+fn event_emissions(m, ev) {
     let out = [];
     let verb = m.captures.verb.text;
 
     let is_register = verb == "on" || verb == "once" || verb == "subscribe";
-
-    let ev = resolve_event(m);
-    if ev == () { return out; }
 
     // Every call-site is a reference — emit and unsubscribe sites as well
     // as wire-ups. References on the handler name return all of them.
@@ -126,8 +135,8 @@ fn on_match(pattern, m) {
         let params = [];
         let cb = m.captures.callback;
         if cb != () {
-            // Mojo::EventEmitter passes the emitter as the callback's
-            // first positional. The param list is otherwise verbatim
+            // The callback's first positional is the emitter
+            // (`callback_contracts`). The param list is otherwise verbatim
             // from the handler sub; `as_invocant_params` flags just
             // position 0 so sig help drops it at display time.
             params = as_invocant_params(cb.sub_params);
@@ -139,7 +148,7 @@ fn on_match(pattern, m) {
                 owner: ev.owner,
                 dispatchers: ["emit"],
                 params: params,
-                callable: if cb == () { () } else { cb.callable_edge },
+                callable: if cb == () { () } else { cb.span },
                 // Extent covers the whole `on(name => sub {…})` so the outline
                 // node encloses the handler body — editor sticky-scroll /
                 // breadcrumb pin the event while the cursor is inside it.
@@ -149,17 +158,6 @@ fn on_match(pattern, m) {
             }
         };
 
-        // Mojo::EventEmitter passes the emitter as the callback's first
-        // positional: it holds the receiver's value, typed where asked.
-        if params.len() >= 1 && cb != () {
-            out += #{
-                VarHolds: #{
-                    variable: params[0].name,
-                    at: cb.span,
-                    value: m.captures.recv.span,
-                }
-            };
-        }
     }
 
     out

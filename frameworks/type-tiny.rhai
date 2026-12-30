@@ -24,6 +24,7 @@
 fn id() { "type-tiny" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // Manifest hooks are global (consulted by name); the triggers gate only the
 // patterns, which read a type library's own declarations.
@@ -48,7 +49,7 @@ fn patterns() {
   arguments: (_) @args
   (#eq? @verb "add_type"))
 `,
-            bind_args: #{ of: "args", names: ["first"] },
+            bind_args: #{ of: "args", names: #{ first: #{ from_start: 0 } } },
             projections: #{ args: ["args"], first: ["elements"] },
             expect: [
                 #{ src: "__PACKAGE__->add_type(name => Foo, parent => Str);", matches: 1 },
@@ -72,7 +73,7 @@ fn patterns() {
 ]
 (#eq? @verb "declare"))
 `,
-            bind_args: #{ of: "args", names: ["name", "spec"] },
+            bind_args: #{ of: "args", names: #{ name: #{ from_start: 0 }, spec: #{ from_start: 1 } } },
             projections: #{ name: ["str"], spec: ["call_name", "call_args"] },
             expect: [
                 #{ src: "declare Foo, as Str, where { 1 };", matches: 1 },
@@ -131,12 +132,12 @@ fn declared_constraint(pkg, name, span, parent) {
             is_method: false,
             return_type: (),
             doc: (),
-            on_class: pkg,
+            owner: #{ Class: pkg },
             display: (),
             hide_in_outline: false,
             opaque_return: false,
             outline_label: (),
-            return_via_edge: #{ Expr: parent },
+            returns_value: parent,
             attr: (),
         }
     }]
@@ -152,13 +153,12 @@ fn declared_constraint(pkg, name, span, parent) {
 fn type_constraint_names() {
     ["InstanceOf", "ConsumerOf", "Maybe",
      "Str", "Int", "Num", "LaxNum", "StrictNum",
-     "ArrayRef", "HashRef", "CodeRef", "RegexpRef", "Undef"]
+     "ArrayRef", "HashRef", "CodeRef", "RegexpRef", "Undef",
+     "Tuple", "Dict", "Map", "Optional", "Slurpy"]
 }
 
 // The rep a 0-arity base constant constrains to; () for names we cannot
-// express. A parameterized container (`ArrayRef[Int]`) folds to its base
-// rep — the element type has no InferredType slot to ride until
-// sequence-types lands (docs/prompt-sequence-types.md).
+// express.
 fn base_constant_type(name) {
     if name == "Str" { return type_string(); }
     if name == "Int" || name == "Num" || name == "LaxNum" || name == "StrictNum" {
@@ -182,7 +182,41 @@ fn opaque_constraint_names() {
     ["Any", "Item", "Object", "Defined", "Ref", "Value",
      "ClassName", "RoleName", "GlobRef", "FileHandle", "ScalarRef",
      "Enum", "Dict", "Tuple", "Map", "Overload", "InstanceOf",
-     "ConsumerOf", "HasMethods", "StrMatch", "Optional", "Maybe"]
+     "ConsumerOf", "HasMethods", "StrMatch", "Optional", "Maybe", "Slurpy"]
+}
+
+// What a param constrains, or () when it states nothing we can name.
+fn param_inner(p) {
+    if p.ty == () { return (); }
+    constrained_inner(p.ty)
+}
+
+// A container constructor's params folded to the container it states, or
+// () when the name is no container or its params are not its shape.
+fn container_type(name, params) {
+    if name == "ArrayRef" && params.len() == 1 { return type_list(param_inner(params[0])); }
+    if name == "HashRef" && params.len() == 1 { return type_map(type_string(), param_inner(params[0])); }
+    if name == "Map" && params.len() == 2 { return type_map(param_inner(params[0]), param_inner(params[1])); }
+    if name == "Tuple" { return type_tuple(params.map(|p| param_inner(p))); }
+    if name == "Dict" {
+        // `key => Type` pairs; a slurpy entry types every other key.
+        let entries = [];
+        let i = 0;
+        while i < params.len() {
+            let p = params[i];
+            if p.string != () && i + 1 < params.len() {
+                entries.push([p.string, param_inner(params[i + 1])]);
+                i += 2;
+            } else {
+                entries.push(param_inner(p));
+                i += 1;
+            }
+        }
+        return type_shape(entries);
+    }
+    // A slurpy container gives its values where its tuple or dict is read.
+    if name == "Slurpy" && params.len() == 1 { return type_values(param_inner(params[0])); }
+    ()
 }
 
 // Fold the constructor's params into the constrained INNER type, or () to
@@ -192,7 +226,17 @@ fn opaque_constraint_names() {
 // not expressible" — distinct from declining, which lets Moose read the name
 // as a class.
 fn type_constraint_inner(name, params) {
-    if name == "Maybe" || name == "Optional" {
+    // `Optional[T]` is a slot of a `Dict` or `Tuple` that may be absent:
+    // when present it holds a T.
+    if name == "Optional" {
+        if params.is_empty() { return type_constraint(()); }
+        let inner = param_inner(params[0]);
+        if inner == () { return type_constraint(()); }
+        return type_constraint(type_hoped(inner));
+    }
+    let container = container_type(name, params);
+    if container != () { return type_constraint(container); }
+    if name == "Maybe" {
         // `Maybe[T]` permits undef OR a T — the honest `Optional<T>`, which
         // the lattice now models. The single param is a nested constructor
         // core typed `TypeConstraintOf(T)`; project T's inner and lift.
@@ -227,8 +271,8 @@ fn type_constraint_inner(name, params) {
 
 // Full export lists by module — authoritative from @EXPORT_OK at the
 // installed version. These cover every name a user can legally import;
-// the on_use hook narrows to exactly what they requested (or expands
-// to all of them for -all / bare use). New type constants added to a
+// `on_use` narrows to what the `use` line asks for (its tags
+// expanded, everything for a bare `use`). New type constants added to a
 // future Types::Standard release land here, nowhere else.
 
 // Types::Standard's base type constants. Each ships is_X / assert_X / to_X
@@ -250,14 +294,8 @@ fn types_standard_bases() {
     ]
 }
 
-fn types_standard_exports() {
-    // Coercion / validation helpers: exported as plain functions, no companions.
-    let standalone = ["slurpy", "MkOpt", "Join", "Split"];
-    let out = [];
-    for t in types_standard_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    for t in standalone { out += t; }
-    out
-}
+// Exported as plain functions, no companions.
+fn types_standard_coercions() { ["MkOpt", "Join", "Split"] }
 
 fn types_common_string_bases() {
     [
@@ -268,12 +306,6 @@ fn types_common_string_bases() {
         "StrLength", "DelimitedStr",
         "NumericCode", "Password", "StrongPassword",
     ]
-}
-
-fn types_common_string_exports() {
-    let out = [];
-    for t in types_common_string_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    out
 }
 
 fn types_common_numeric_bases() {
@@ -287,21 +319,21 @@ fn types_common_numeric_bases() {
     ]
 }
 
-fn types_common_numeric_exports() {
-    let out = [];
-    for t in types_common_numeric_bases() { out += t; out += "is_" + t; out += "assert_" + t; out += "to_" + t; }
-    out
-}
-
 // Type::Library generates each constraint as `sub X (;$)`: a parenless
 // `ArrayRef[Str], default => …` stops at its one argument, and the options
 // after it stay the caller's.
-fn prototypes() {
+fn stubs() {
     [
-        #{ "module": "Types::Standard", prototype: ";$", names: types_standard_bases() },
-        #{ "module": "Types::Common::String", prototype: ";$", names: types_common_string_bases() },
-        #{ "module": "Types::Common::Numeric", prototype: ";$", names: types_common_numeric_bases() },
+        library("Types::Standard", types_standard_bases()),
+        library("Types::Common::String", types_common_string_bases()),
+        library("Types::Common::Numeric", types_common_numeric_bases()),
     ]
+}
+
+fn library(name, constraints) {
+    let text = `package ${name};`;
+    for c in constraints { text += ` sub ${c}(;$);`; }
+    text
 }
 
 // Type::Library gives every constraint X it declares the companions
@@ -335,58 +367,60 @@ fn type_check_methods() {
     ]
 }
 
-// `use Types::Standard qw/Str Int .../` → emit Import so the named constants
-// are known in this package. The builder's `process_use` already pushes an
-// Import entry for the literal qw-list, but that entry only covers what the
-// user typed; this hook also handles `-all` / `:all` / bare use (where the
-// qw-list is empty or contains a meta-import flag) by expanding to the full
-// vocabulary. The same Import action is the hook that `GenericCo::Types` and other
-// Type::Library re-exporters ride via `SyntheticUse "Types::Standard"` in
-// their own plugin.
+// What a library exports: its constraints, each with its `is_X`, `assert_X`
+// and `to_X`, and the plain functions beside them.
+fn library_exports(name) {
+    let standard = types_standard_bases();
+    let string = types_common_string_bases();
+    let numeric = types_common_numeric_bases();
+    let coercions = types_standard_coercions();
+    if name == "Types::Standard" { return #{ types: standard, coercions: coercions, other: ["slurpy"] }; }
+    if name == "Types::Common::String" { return #{ types: string, coercions: [], other: [] }; }
+    if name == "Types::Common::Numeric" { return #{ types: numeric, coercions: [], other: [] }; }
+    if name == "Types::Common" { return #{ types: standard + string + numeric, coercions: coercions, other: ["slurpy"] }; }
+    ()
+}
+
+fn prefixed(prefix, types) { types.map(|t| prefix + t) }
+
+fn everything(lib) {
+    lib.types + prefixed("is_", lib.types) + prefixed("assert_", lib.types) + prefixed("to_", lib.types)
+        + lib.coercions + lib.other
+}
+
+// The names one word of the `use` line brings. Exporter::Tiny reads `-tag`
+// and `:tag` alike; a `-word` that is no tag is an option (`-lexical`).
+fn brought_by(word, lib) {
+    if word.starts_with("+") {
+        let t = word.sub_string(1);
+        return [t, "is_" + t, "assert_" + t, "to_" + t];
+    }
+    let option = word.starts_with("-");
+    if !option && !word.starts_with(":") { return [word]; }
+    let tag = word.sub_string(1);
+    if tag == "types" { return lib.types; }
+    if tag == "is" || tag == "assert" || tag == "to" { return prefixed(tag + "_", lib.types); }
+    if tag == "coercions" { return lib.coercions; }
+    if option && tag != "all" && tag != "default" { return []; }
+    everything(lib)
+}
+
+// What a `use` line of a library brings, as an Import: these libraries build
+// their export lists at run time. A bare `use` reads as `-all`. Other
+// re-exporters of Types::Standard ride this through `SyntheticUse
+// "Types::Standard"` in a plugin of their own.
 fn on_use(ctx) {
-    let vocab = ();
-
-    if ctx.module_name == "Types::Standard" {
-        vocab = types_standard_exports();
-    } else if ctx.module_name == "Types::Common::String" {
-        vocab = types_common_string_exports();
-    } else if ctx.module_name == "Types::Common::Numeric" {
-        vocab = types_common_numeric_exports();
-    } else if ctx.module_name == "Types::Common" {
-        // Umbrella re-exporter: everything from all three sub-modules.
-        vocab = types_standard_exports();
-        for n in types_common_string_exports() { vocab += n; }
-        for n in types_common_numeric_exports() { vocab += n; }
-    } else {
-        return [];
-    }
-
-    // Determine the effective import list. Meta-imports (-all, :all,
-    // -default) and an empty list (bare `use`) both mean "all of vocab".
-    // A genuine name list is used verbatim — it's already a subset of vocab,
-    // and the caller is entitled to import names from any source; we don't
-    // filter by our list so future additions don't break existing code.
-    let requested = ctx.imports;
-    let is_meta = requested.is_empty();
-    if !is_meta {
-        for r in requested {
-            if r == "-all" || r == ":all" || r == "-default" || r.starts_with(":") {
-                is_meta = true;
-                break;
-            }
-        }
-    }
-
-    let names = if is_meta { vocab } else { requested };
+    let lib = library_exports(ctx.module_name);
+    if lib == () { return []; }
+    let asked = words(ctx.args);
+    if asked.is_empty() { asked = ["-all"]; }
+    let names = [];
+    for word in asked { names += brought_by(word, lib); }
     if names.is_empty() { return []; }
-
-    let syms = [];
-    for n in names { syms += #{ local_name: n }; }
-
     [#{
         Import: #{
             module_name: ctx.module_name,
-            imported_symbols: syms,
+            imported_symbols: names.map(|n| #{ local_name: n }),
             span: ctx.span,
         }
     }]

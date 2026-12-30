@@ -97,3 +97,19 @@ sub count_of {
     }
     return 0;
 }
+
+# Assigning in the test: inside the block the assignment was true.
+sub name_if_parsed {
+    my ($line) = @_;
+    if ( my $parsed = Shop::Item->parse($line) ) {
+        return $parsed->name;
+    }
+    return '';
+}
+
+# An eval gives undef when the block dies.
+sub try_new {
+    my ($name) = @_;
+    my $made = eval { Shop::Item->new( name => $name, price => 1 ) };
+    return $made;
+}

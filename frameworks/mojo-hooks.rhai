@@ -12,6 +12,7 @@
 fn id() { "mojo-hooks" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 // A manifest alone: core binds the callbacks, so nothing is matched here.
 fn triggers() { [] }
@@ -20,12 +21,12 @@ fn triggers() { [] }
 // documentation. A position with no class (`$next`, `$args`, `$action`)
 // is `()`.
 fn hook_passes() {
-    let c = #{ ClassName: "Mojolicious::Controller" };
-    let app = #{ ClassName: "Mojolicious" };
+    let c = "Mojolicious::Controller->new";
+    let app = "Mojolicious->new";
     #{
-        before_command:      [ #{ ClassName: "Mojolicious::Command" } ],
-        before_server_start: [ #{ ClassName: "Mojo::Server::Daemon" }, app ],
-        after_build_tx:      [ #{ ClassName: "Mojo::Transaction::HTTP" }, app ],
+        before_command:      [ "Mojolicious::Command->new" ],
+        before_server_start: [ "Mojo::Server::Daemon->new", app ],
+        after_build_tx:      [ "Mojo::Transaction::HTTP->new", app ],
         around_dispatch:     [ (), c ],
         before_dispatch:     [ c ],
         after_static:        [ c ],

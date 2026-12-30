@@ -76,7 +76,7 @@ all landed. Durable structure:
   `SvFLAGS`/`SvANY` reaches nested-macro uses. Cross-file-closure reach is the
   residual (`docs/PARKED.md`).
 - **call-receiver field** — single-file `mkStruct()->field` resolves: the
-  free-function return type carries through `expr_type_at_span`'s member-chain
+  free-function return type carries through `expr_type_whole`'s member-chain
   arm. Cross-file (prototype in an included header) is the pinned residual
   (xfail `cpp-call-receiver-field-crossfile-call`).
 
@@ -150,11 +150,11 @@ all landed. Durable structure:
    outline, aliases/concepts, ScopeKind fix, union DX. (b) the instance
    joins the class (`ParametricType::Instance`, exact-spelling dispatch).
    (c) instantiation-aware typing: lazy `ParamOf`/`InstanceOf` receiver
-   substitution beside `RowOf` (methods, incl. trailing returns) +
+   substitution (methods, incl. trailing returns) +
    `substitute_type_params` (fields), the partial-pattern spec-selection
    ladder (exact > partial > primary; `match_template_pattern` binds the
    spec's params from the concrete spelling), ranked never-pruned family
-   goto-def, the tree-free pack member-chain arm of `expr_type_at_span`
+   goto-def, the tree-free pack member-chain arm of `expr_type_whole`
    (chained gd/completion), and the unified projection engine (PoC —
    Perl generators + template monomorphization share the
    worklist/seen-set/provenance spine; `docs/adr/cpp-templates.md`).
@@ -263,7 +263,7 @@ ARC 4  cpp LSP experience .............................. 🔵 IN PROGRESS
              the `Undef`/`Optional` lattice along cpp control flow, plus
              cpp `guard_sites` (D3/D4). D8 `unresolved-method` is the
              exception — its facts DO resolve for cpp (receiver→class via
-             `expr_type_at_span`, `SymKind::Class`, `package_parents` MRO,
+             `expr_type_whole`, `SymKind::Class`, `package_parents` MRO,
              `class_has_unresolved_ancestor` silences unscanned bases) — but
              is parked on ONE valve: macro member-injection
              (`#define … void run();` / `Q_OBJECT` in a class body) reads a

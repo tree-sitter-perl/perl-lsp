@@ -1,5 +1,6 @@
 //! Hover rendering for Perl and pack languages.
 
+use crate::model::file_analysis::{declaration_of, Declared, Shown};
 use super::*;
 
 /// Hover for pack languages: a presentation of the CandidateSet's hover
@@ -37,28 +38,21 @@ pub fn pack_hover_markdown(
             let recv_ty = r
                 .member_site()
                 .and_then(|m| m.invocant_span)
-                .and_then(|sp| analysis.expr_type_at_span(sp, Some(midx)));
-            let arm_for = |cn: &str| {
-                let arms = recv_ty.as_ref().map_or(&[][..], InferredType::receiver_arms);
-                match arms {
-                    [one] => Some(one),
-                    arms => arms
-                        .iter()
-                        .find(|a| analysis.dispatch_class_of(a, Some(midx)).as_deref() == Some(cn)),
-                }
-            };
+                .and_then(|sp| analysis.expr_type_whole(sp, Some(midx)));
+            let receiver_in =
+                |cn: &str| recv_ty.as_ref().and_then(|t| analysis.receiver_in_class(t, cn, Some(midx)));
             // A cross-file method's declaration is the projection's
             // candidate, rendered from its own file.
-            let declaration = |via: &CallView<'_>, defining: &str| {
+            let declaration = |via: &CallView<'_>, defining: &Declared| {
                 cs.hover_candidate().and_then(|loc| render_candidate_hover(cs, &loc, language, Some((via, defining))))
             };
             let sections: Vec<String> = analysis
                 .receiver_classes(r, Some(midx), ReceiverPolicy::Navigate)
-                .iter()
+                .anywhere()
                 .filter_map(|cn| {
                     // A construction names each class's constructor.
                     let field = analysis.called_member(r, cn, Some(midx))?;
-                    member_hover_on(analysis, cn, &field, want, arm_for(cn), source, language, midx, &declaration)
+                    member_hover_on(analysis, cn, &field, want, receiver_in(cn).as_ref(), source, language, midx, &declaration)
                 })
                 .collect();
             if !sections.is_empty() {
@@ -73,13 +67,12 @@ pub fn pack_hover_markdown(
     let construction = analysis.construction_at(point).zip(module_index).and_then(|(r, midx)| {
         let sections: Vec<String> = analysis
             .receiver_classes(r, Some(midx), ReceiverPolicy::Navigate)
-            .iter()
+            .anywhere()
             .filter_map(|cn| {
                 let ctor = analysis.called_member(r, cn, Some(midx))?;
                 // No projection candidate names the constructor: a
                 // cross-file one renders from the file declaring it.
-                let declaration =
-                    |via: &CallView<'_>, defining: &str| cross_file_member_hover(&ctor, defining, via, language, midx);
+                let declaration = |via: &CallView<'_>, defining: &Declared| cross_file_member_hover(defining, via, language, midx);
                 let callable = crate::model::file_analysis::MemberKind::CALLABLE;
                 member_hover_on(analysis, cn, &ctor, callable, None, source, language, midx, &declaration)
             })
@@ -122,7 +115,7 @@ fn pack_token_hover(cs: &crate::index::resolve::CandidateSet, language: &str) ->
 /// assignment lands once its right side is read); any other token, what
 /// holds at the token.
 fn value_point(analysis: &FileAnalysis, point: Point) -> Point {
-    analysis.write_lands_at(point).unwrap_or(point)
+    analysis.denoted_at(crate::model::witnesses::ReadPoint::position(point)).at
 }
 
 /// What a call knows about the callable it reaches that the declaration
@@ -130,25 +123,20 @@ fn value_point(analysis: &FileAnalysis, point: Point) -> Point {
 /// gives there (a receiver-relative or template-substituted one).
 struct CallView<'a> {
     class: &'a str,
-    returns: Option<InferredType>,
+    returns: Option<Shown>,
 }
 
-/// The callable `member` of class `defining`, declared in another file,
-/// rendered from that file for the call `via`.
+/// The callable `defining`, rendered from its own file for the call `via`.
 fn cross_file_member_hover(
-    member: &str,
-    defining: &str,
+    defining: &Declared,
     via: &CallView<'_>,
     language: &str,
     midx: &dyn crate::model::file_analysis::CrossFileLookup,
 ) -> Option<String> {
-    let cached = midx.candidate_defining_sub_in_package(defining, defining, member)?;
-    let whole = midx.whole_present(&cached);
-    let sym = whole.symbols().iter().find(|s| {
-        s.name == member && matches!(s.kind, FaSymKind::Sub | FaSymKind::Method) && s.package.as_deref() == Some(defining)
-    })?;
-    let text = crate::util::text::read_source(&cached.path).ok()?;
-    let fname = cached.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
+    let whole = midx.whole_present(&defining.module);
+    let sym = defining.symbol(&whole)?;
+    let text = crate::util::text::read_source(&defining.module.path).ok()?;
+    let fname = defining.module.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
     let mut out = render_symbol_hover(sym, &text, &sym.span.start, language, &whole, sym.span.start, Some(midx), Some(via));
     out.push_str(&format!("\n\n— `{}`", fname));
     Some(out)
@@ -164,12 +152,12 @@ fn render_candidate_hover(
     cs: &crate::index::resolve::CandidateSet,
     loc: &crate::index::resolve::RefLocation,
     language: &str,
-    via: Option<(&CallView<'_>, &str)>,
+    via: Option<(&CallView<'_>, &Declared)>,
 ) -> Option<String> {
     // Rendered for a call, the candidate must be the declaration the call
     // resolved to (`defining`'s member), not another class's.
     let call = |sym: &crate::model::file_analysis::Symbol| match via {
-        Some((v, defining)) => (sym.package.as_deref() == Some(defining)).then_some(Some(v)),
+        Some((v, defining)) => (sym.package == defining.package).then_some(Some(v)),
         None => Some(None),
     };
     let module_index = cs.scoped_index();
@@ -179,12 +167,12 @@ fn render_candidate_hover(
     let sym_at = |a: &FileAnalysis| -> Option<usize> {
         let at = |s: &crate::model::file_analysis::Symbol| s.selection_span.start == loc.span.start;
         a.symbols()
-            .iter()
+            .every()
             .position(|s| at(s) && Some(s.name.as_str()) == named)
-            .or_else(|| a.symbols().iter().position(at))
+            .or_else(|| a.symbols().every().position(at))
             .or_else(|| {
                 a.symbols()
-                    .iter()
+                    .every()
                     .position(|s| s.selection_span.start.row == loc.span.start.row
                         && crate::model::file_analysis::contains_point(&s.selection_span, loc.span.start))
             })
@@ -194,8 +182,12 @@ fn render_candidate_hover(
         let source = cs.origin_source()?;
         if let Some(i) = sym_at(analysis) {
             let sym = &analysis.symbols()[i];
+            // A call's label names what the call passes, which the
+            // declaration takes: no write after it moves that.
+            let label = analysis.ref_at(cs.cursor()).is_some_and(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }));
+            let read = if label { sym.selection_span.start } else { cs.cursor() };
             return Some(render_symbol_hover(
-                sym, source, &sym.span.start, language, analysis, value_point(analysis, cs.cursor()), module_index,
+                sym, source, &sym.span.start, language, analysis, value_point(analysis, read), module_index,
                 call(sym)?,
             ));
         }
@@ -276,6 +268,7 @@ fn render_symbol_hover(
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
     via: Option<&CallView<'_>>,
 ) -> String {
+    let sym = analysis.value_declared_with(sym);
     let doc = |out: &mut String| {
         if let Some(d) = sym.doc() {
             out.push_str("\n\n");
@@ -292,7 +285,7 @@ fn render_symbol_hover(
     if matches!(sym.kind, FaSymKind::Variable | FaSymKind::Field | FaSymKind::Enumerator) {
         if let Some(ty) = analysis
             .declared_value_type(sym.id, type_point, module_index)
-            .filter(InferredType::is_known)
+            .and_then(|t| analysis.shown(t, module_index))
         {
             // Config-variant macro type → display the concrete leaf recovered
             // from the config-active variant's alias chain, not the join
@@ -316,7 +309,7 @@ fn render_symbol_hover(
                 "```{}\n{}: {}{}\n```\n\n*{}*",
                 language, sym.listed_name(), display, overlay, hover_kind_label(sym)
             );
-            out.push_str(&crate::model::file_analysis::formal_line(analysis.render_type_formal(&ty).as_deref()));
+            out.push_str(&analysis.formal_line(&ty));
             doc(&mut out);
             return out;
         }
@@ -343,18 +336,14 @@ fn render_symbol_hover(
         (None, d) => d.map(str::to_string),
     };
     let word = if via.is_some() || sym.kind == FaSymKind::Method { "class" } else { "namespace" };
-    let returns_ty = match via {
+    let returns = match via {
         Some(v) => v.returns.clone(),
-        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index),
-    }
-    .filter(InferredType::is_known);
-    let returns = returns_ty.as_ref().map(|rt| analysis.render_type(rt));
-    let formal = returns_ty.as_ref().and_then(|rt| analysis.render_type_formal(rt));
+        None => analysis.symbol_return_type_via_bag_ctx(sym.id, None, module_index).and_then(|t| analysis.shown(t, module_index)),
+    };
     let relation = returns.as_ref().and_then(|_| analysis.return_relation(sym, module_index));
-    out.push_str(&crate::model::file_analysis::callable_hover_tail(
+    out.push_str(&analysis.callable_hover_tail(
         owner.as_deref().map(|o| (word, o)),
-        returns.as_deref(),
-        formal.as_deref(),
+        returns.as_ref(),
         relation.as_ref(),
         sym.doc(),
     ));
@@ -380,18 +369,18 @@ pub fn pack_hover(
 /// Perl hover: a presenter over one resolution. Local identity — symbols,
 /// method dispatch, hash keys — renders through the model's
 /// `FileAnalysis::hover_info`; the cross-file call lanes present what the
-/// CandidateSet resolved: builtin membership is the model's builtin table
-/// (doc VALUE from `module_index.builtin_doc`, hydrated from SQLite —
+/// CandidateSet resolved, through its own scope: builtin membership is the
+/// model's builtin table (doc VALUE from `docs`, hydrated from SQLite —
 /// parsed from `perlfunc.pod` only on cold-cache miss), and the
 /// import / FQ-package binding comes from `cs.function_binding()` — the
 /// same lanes `definitions()` jumps through — so hover presents exactly
 /// what goto-def would reach.
 pub fn perl_hover(
     cs: &crate::index::resolve::CandidateSet,
-    module_index: &ModuleIndex,
+    docs: &ModuleIndex,
     syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<Hover> {
-    let value = perl_hover_markdown(cs, module_index, syntax)?;
+    let value = perl_hover_markdown(cs, docs, syntax)?;
     Some(Hover {
         contents: HoverContents::Markup(MarkupContent {
             kind: MarkupKind::Markdown,
@@ -403,10 +392,10 @@ pub fn perl_hover(
 
 pub fn perl_hover_markdown(
     cs: &crate::index::resolve::CandidateSet,
-    module_index: &ModuleIndex,
+    docs: &ModuleIndex,
     syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<String> {
-    if let Some(markdown) = perl_hover_named(cs, module_index) {
+    if let Some(markdown) = perl_hover_named(cs, docs) {
         return Some(markdown);
     }
     // Perl's own syntax under the cursor (`if`, `__FILE__`, `<>`, `class`):
@@ -432,11 +421,13 @@ pub fn perl_hover_markdown(
 /// rendered declaration line, so it runs before the projection fallback.
 fn perl_hover_named(
     cs: &crate::index::resolve::CandidateSet,
-    module_index: &ModuleIndex,
+    docs: &ModuleIndex,
 ) -> Option<String> {
     let analysis = cs.origin_analysis();
     let source = cs.origin_source()?;
     let point = cs.cursor();
+    // The asker's view: which copy of a module it loads is its own.
+    let module_index = cs.scoped_index()?;
 
     // Local hover first — the model renderer.
     if let Some(markdown) = analysis.hover_info(point, source, Some(module_index)) {
@@ -448,7 +439,7 @@ fn perl_hover_named(
         return None;
     }
     if crate::model::builtins::is_builtin(&r.target_name) {
-        if let Some(markdown) = module_index.builtin_doc(&r.target_name) {
+        if let Some(markdown) = docs.builtin_doc(&r.target_name) {
             return Some(markdown);
         }
     }
@@ -460,20 +451,13 @@ fn perl_hover_named(
             // the REMOTE name — for a renaming import (`del` →
             // `delete`), cursor is on `del` but sub_info lives
             // under `delete` in the cached module.
-            if let Some(cached) = module_index
-                .defining_module_cached(&import.module_name, &remote_name)
-                // A split exporter's sub may live in a losing candidate —
-                // pick by the queried symbol, keeping the plain winner as
-                // the last resort (hover still names the module's file).
-                .or_else(|| module_index.candidate_defining_sub(&import.module_name, &remote_name))
-                .or_else(|| module_index.get_cached(&import.module_name))
-            {
-                let whole = module_index.bag_present(&cached);
-                if let Some(sub_info) = whole.sub_info_view(&remote_name) {
+            if let Some(at) = declaration_of(module_index, &import.module_name, &remote_name) {
+                let whole = module_index.bag_present(&at.module);
+                if let Some(sub_info) = at.sub_info(&whole) {
                     // Present the sig under the LOCAL name — that's
                     // what the user typed and what hover should lead
                     // with; the remote name is just how we fetched it.
-                    let sig = format_imported_signature(analysis, &r.target_name, &sub_info);
+                    let sig = format_imported_signature(analysis, &r.target_name, &sub_info, Some(module_index));
                     parts.push(format!("```perl\n{}\n```", sig));
                     if let Some(doc) = sub_info.doc() {
                         parts.push(doc.to_string());
@@ -493,12 +477,10 @@ fn perl_hover_named(
         }
         crate::index::resolve::FunctionBinding::Qualified { package: pkg } => {
             let bare = r.unqualified_target_name(analysis.names());
-            // Symbol-disambiguated: the file defining `bare`, not the
-            // name-slot winner (same rule as the FQ goto-def lane).
-            let cached = module_index.candidate_defining_sub(pkg, bare)?;
-            let whole = module_index.bag_present(&cached);
-            let sub_info = whole.sub_info_view(bare)?;
-            let sig = format_imported_signature(analysis, bare, &sub_info);
+            let at = declaration_of(module_index, &pkg, bare)?;
+            let whole = module_index.bag_present(&at.module);
+            let sub_info = at.sub_info(&whole)?;
+            let sig = format_imported_signature(analysis, bare, &sub_info, Some(module_index));
             let mut parts = vec![format!("```perl\n{}\n```", sig)];
             if let Some(doc) = sub_info.doc() {
                 parts.push(doc.to_string());
@@ -524,27 +506,15 @@ fn member_hover_on(
     source: &str,
     language: &str,
     midx: &dyn crate::model::file_analysis::CrossFileLookup,
-    declaration: &dyn Fn(&CallView<'_>, &str) -> Option<String>,
+    declaration: &dyn Fn(&CallView<'_>, &Declared) -> Option<String>,
 ) -> Option<String> {
-    // The ref's family picks the rung: a value read never answers
-    // through a method's return.
-    let substituted = |raw: Option<InferredType>| -> Option<InferredType> {
-        let sub = recv.and_then(|t| match want.mode {
-            crate::model::file_analysis::MemberMode::Value => {
-                analysis.field_value_type(t, field, Some(midx), want)
-            }
-            crate::model::file_analysis::MemberMode::Callable => {
-                analysis.member_value_type(t, field, Some(midx), None)
-            }
-        })?;
-        (raw.as_ref() != Some(&sub)).then_some(sub)
-    };
-    // The return the call gives on `cn`: asked of `cn`, so a
-    // receiver-relative return (php's `static`) names it, and refined by
-    // the receiver's template arguments where they change it.
+    // The return the call gives on `cn`: on the receiver's own value (its
+    // template arguments refine a param-shaped return), else asked of `cn`,
+    // so a receiver-relative return (php's `static`) names it.
     let call_returns = || {
-        let raw = analysis.find_method_return_type(cn, field, Some(midx), None);
-        substituted(raw.clone()).or(raw)
+        recv.and_then(|t| analysis.member_value_type(t, field, Some(midx), crate::model::witnesses::ArgCount::NoCall))
+            .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
+            .and_then(|t| analysis.shown(t, Some(midx)))
     };
     let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {
@@ -559,16 +529,16 @@ fn member_hover_on(
     if want.mode == crate::model::file_analysis::MemberMode::Callable {
         // A cross-file method shows its declaration, rendered from its own
         // file for this call.
-        let crate::model::file_analysis::MethodResolution::CrossFile { class, .. } = resolution? else {
+        let crate::model::file_analysis::MethodResolution::CrossFile { at: Some(at), .. } = resolution? else {
             return None;
         };
-        return declaration(&CallView { class: cn, returns: call_returns() }, &class);
+        return declaration(&CallView { class: cn, returns: call_returns() }, &at);
     }
-    // A param-typed field substitutes the same way (`T v_;` on `Box<int>`
-    // reads `v_: int`).
-    if let Some(sub) =
-        substituted(analysis.field_type_on_class(cn, field, Some(midx), want))
-    {
+    // A param-typed field reads through the receiver's arguments (`T v_;`
+    // on `Box<int>` reads `v_: int`); one they leave as declared takes the
+    // richer lines below.
+    let declared = analysis.field_type_on_class(cn, field, Some(midx), want);
+    if let Some(sub) = recv.and_then(|t| analysis.field_value_type(t, field, Some(midx), want)).filter(|t| Some(t) != declared.as_ref()).and_then(|t| analysis.shown(t, Some(midx))) {
         return Some(format!(
             "```{}\n{}: {}\n```\n\n*field*",
             language,
@@ -580,7 +550,7 @@ fn member_hover_on(
     // flow type is the join abstraction (`Numeric`); display the
     // concrete leaf from the config-active variant's alias chain.
     let storage_leaf = analysis
-        .member_type_spelling(cn, field, Some(midx))
+        .member_type_spelling(cn, field, Some(midx), want)
         .and_then(|sp| config_variant_leaf_display(analysis, &sp, midx));
     // Domain typing: the slot's storage type (`uint16_t`) discards
     // its DOMAIN (`opcode`), recoverable from usage. When the
@@ -601,7 +571,7 @@ fn member_hover_on(
     if let Some(leaf) = storage_leaf {
         return Some(format!("```{}\n{}: {}\n```\n\n*field*", language, field, leaf));
     }
-    if let Some(h) = analysis.member_hover(cn, field, Some(midx)) {
+    if let Some(h) = analysis.member_hover(cn, field, Some(midx), want) {
         return Some(format!("```{}\n{}\n```\n\n*field*", language, h));
     }
     None

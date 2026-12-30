@@ -123,7 +123,7 @@ grep -rn "docs/prompt-\|docs/adr/\|docs/[a-z]" src/ CLAUDE.md CHANGELOG.md docs/
   | grep -oE "docs/([a-z]+/)?[A-Za-z0-9_-]+\.md" | sort -u \
   | while read f; do [ -f "$f" ] || echo "DANGLING: $f"; done
 
-cargo test --release   # some tests assert on doc paths
+cargo nextest run --release   # some tests assert on doc paths
 ```
 
 Two results are NOT bugs: a forward reference to a doc a live brief

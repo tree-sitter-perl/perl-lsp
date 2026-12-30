@@ -103,12 +103,13 @@ warrants.
 Some of what a corpus does at runtime is invisible to any static reading, and
 is the corpus's own code, not a CPAN module's: openfoodfacts'
 `ProductOpener::Config` loads its export list from `Config_$flavor` chosen by
-an environment variable, and FHEM's modules use the globals `fhem.pl` declares
-with `use vars` before it `do`-loads them. A team using perl-lsp on such a
+an environment variable, FHEM's modules use the globals `fhem.pl` declares with
+`use vars` before it `do`-loads them, and Conch names a pair of Mojo helpers
+after the plural of each table in its schema. A team using perl-lsp on such a
 codebase writes a plugin for it; `house/<name>/*.rhai` is that plugin, and
 `bootstrap.sh` copies it into the repo's `.perl-lsp/` (git-excluded), which
 the server loads for that workspace root with no environment. Without them the
-corpus reports the house's magic as `missing-declaration` thousands of times
+corpus reports the house's magic as undeclared or undefined thousands of times
 over, measuring a gap a real user has already closed.
 
 House plugins state names copied from the source at the pinned commit, so a

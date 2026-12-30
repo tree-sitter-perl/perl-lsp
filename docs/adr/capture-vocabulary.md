@@ -80,6 +80,24 @@ any capture is recorded. Both query runners use them: pack extraction,
 and the Perl plugin patterns, where `#receiver-isa?` is the one predicate
 deferred to query time.
 
+## Decision: a fact among repeated children is a tag, not a sibling step
+
+`(decorated_definition (decorator …) definition: …)` pairs every
+decorator with the definition after them. Tree-sitter starts the pattern
+once per decorator and carries each start past all the decorators that
+follow, so the pattern costs the square of the list. The same holds for
+any step that can match many children and is followed, unanchored, by
+another step (`(parameters (identifier) … (positional_separator))`).
+
+The fact is said by a pattern of its own, `(decorated_definition
+(decorator …)) @tag.dataclass`, and the pattern that needs it asks:
+`(#tagged? @node "dataclass")`, `(#not-tagged? @node "no_receiver")`. Tags are
+answered after the document has run, so the order of patterns and nodes
+does not matter; `vocab::tag_asks` refuses, at compile, a tag nobody
+states and an asking pattern whose captures are read earlier than that. A
+separator inside a list is captured alone and the reader of the list
+applies it to its neighbours (`@arity.by_name`, `@arity.by_place`).
+
 Ancestry is read by one descent from the walked root
 (`child_with_descendant`), because `Node::parent` descends from the root
 too and would repeat the walk per hop. Only patterns that carry a
@@ -166,7 +184,9 @@ marks as the one its parent keyword names (php's `extends`, not an
 `@expr.wrapper` sits on a node whose value is its one content's
 (`@expr.wrapper.inner`, parentheses in every pack): its `Expr` is an edge
 to the content's, so a source or a receiver written in parentheses reads
-what it wraps. A value merely inside a source (an argument, an operand) is
+what it wraps. An assignment used as a value is one too: its content is the
+value assigned (php, python, R), or in C++ what it wrote to. As a statement
+of its own it is read by nothing and mints no edge. A value merely inside a source (an argument, an operand) is
 never the source's.
 
 ## Decision: a function-scoped variable is declared by its first write
@@ -216,7 +236,9 @@ token is written, not read.
 `@ctl.branch` and `@ctl.loop` are a construct whose parts do not all run
 whenever it does, and its other `@ctl.*` captures are those parts:
 `@ctl.cond` the condition, `@ctl.then` / `@ctl.else` what runs where it
-holds / fails, `@ctl.loop.body` what a loop repeats, `@ctl.loop.step` what
+holds / fails, `@ctl.else.unset` what runs where its value is unset (`A // B`:
+an `A` set and false skips `B` and still fails the test around),
+`@ctl.loop.body` what a loop repeats, `@ctl.loop.step` what
 runs after each pass (a `continue` block, a C-style `for`'s iterator).
 `@ctl.loop.once` replaces `@ctl.loop` when the body runs before the first
 test (`do … while`). Every arm pattern carries its construct, so a

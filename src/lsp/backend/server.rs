@@ -1,6 +1,7 @@
 //! The `LanguageServer` trait impl — request routing for every LSP verb
 //! (one trait impl, kept whole) — plus its perltidy formatting subprocess.
 
+use super::query::Question;
 use super::*;
 
 #[tower_lsp::async_trait]
@@ -38,7 +39,8 @@ impl LanguageServer for Backend {
         // the rebuild with the right set — off the handler, and a racing
         // build blocks on the cell rather than duplicating the work. AFTER
         // set_workspace_root, so the repo-local plugin set is the one warmed.
-        tokio::task::spawn_blocking(crate::build::plugin::default_plugin_registry);
+        let served = crate::build::language_driver::LanguageRegistry::served().id();
+        tokio::task::spawn_blocking(move || crate::build::plugin::plugin_registry(served));
 
         // LSP spec: `initialize` carries the client `processId`; "if the parent
         // process is not alive then the server should exit." Poll it on an
@@ -89,6 +91,16 @@ impl LanguageServer for Backend {
             .and_then(|g| g.position_encodings.as_ref())
             .is_some_and(|encs| encs.iter().any(|e| *e == PositionEncodingKind::UTF8));
 
+        // A client that cannot fill a row's `detail` in later never asks for
+        // it, so its lists have to carry every method's return type.
+        let method_types_per_row = params
+            .capabilities
+            .text_document
+            .as_ref()
+            .and_then(|t| t.completion.as_ref()?.completion_item.as_ref()?.resolve_support.as_ref())
+            .is_some_and(|r| r.properties.iter().any(|p| p == "detail"));
+        self.method_types_per_row.store(method_types_per_row, std::sync::atomic::Ordering::Relaxed);
+
         // Opt-in diagnostics from `initializationOptions.diagnostics`.
         // The `diagnostics` sub-object deserializes straight into
         // `DiagnosticOptions` (the struct is the schema — camelCase keys,
@@ -130,16 +142,17 @@ impl LanguageServer for Backend {
             self.cold_wait_ms
                 .store(ms, std::sync::atomic::Ordering::Relaxed);
         }
-        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU (0 = rehydrate and
-        // drop). Absent / non-integer leaves the default.
+        // `maxCacheMb` sizes the Slice-2 bag-rehydration LRU, down to the cap's
+        // floor. Absent / non-integer leaves the default.
         if let Some(mb) = params
             .initialization_options
             .as_ref()
             .and_then(|o| o.get("maxCacheMb"))
             .and_then(|v| v.as_u64())
         {
+            let mb = usize::try_from(mb).unwrap_or(usize::MAX);
             self.max_cache_mb
-                .store(mb, std::sync::atomic::Ordering::Relaxed);
+                .store(crate::util::settings::Cap::floored(mb, super::DEFAULT_MAX_CACHE_MB), std::sync::atomic::Ordering::Relaxed);
         }
 
         Ok(InitializeResult {
@@ -190,6 +203,7 @@ impl LanguageServer for Backend {
                             .map(|c| c.to_string())
                             .collect(),
                     ),
+                    resolve_provider: method_types_per_row.then_some(true),
                     ..Default::default()
                 }),
                 signature_help_provider: Some(SignatureHelpOptions {
@@ -269,7 +283,8 @@ impl LanguageServer for Backend {
         let client = self.client.clone();
         tokio::spawn(async move {
             let refused = tokio::task::spawn_blocking(|| {
-                crate::build::plugin::default_plugin_registry().refused().to_vec()
+                let served = crate::build::language_driver::LanguageRegistry::served().id();
+                crate::build::plugin::plugin_registry(served).refused().to_vec()
             })
             .await
             .unwrap_or_default();
@@ -297,8 +312,7 @@ impl LanguageServer for Backend {
                 .collect();
         // The manifests the dependency map was read from: a moved one moves
         // the map (`note_map_input_changed`).
-        let mi = Arc::clone(&self.module_index);
-        let inputs = tokio::task::spawn_blocking(move || mi.dependency_map_inputs()).await.unwrap_or_default();
+        let inputs = self.module_index.read(|index| index.dependency_map_inputs()).await.unwrap_or_default();
         watchers.extend(inputs.into_iter().map(|p| FileSystemWatcher {
             glob_pattern: GlobPattern::String(p.to_string_lossy().into_owned()),
             kind: None,
@@ -349,7 +363,7 @@ impl LanguageServer for Backend {
         //
         // A per-URI `ReadyGate` marks the build in flight so read verbs
         // bounded-wait for it (`await_open_ready`) instead of racing the empty
-        // store. The `set_gather_cached_only` thread-local is set INSIDE the
+        // store. `gathering_cached_only` marks its own thread, so it runs INSIDE the
         // blocking closure so it applies exactly to this build's thread.
         let gate = Arc::new(ReadyGate::default());
         self.opening.insert(uri.clone(), Arc::clone(&gate));
@@ -357,10 +371,7 @@ impl LanguageServer for Backend {
         let uri_build = uri.clone();
         let build_started = std::time::Instant::now();
         let opened = tokio::task::spawn_blocking(move || {
-            crate::build::cpp_reparse::set_gather_cached_only(true);
-            let opened = open_docs.open(uri_build, text);
-            crate::build::cpp_reparse::set_gather_cached_only(false);
-            opened
+            crate::build::cpp_reparse::gathering_cached_only(|| open_docs.open(uri_build, text))
         })
         .await
         .unwrap_or(false);
@@ -375,9 +386,7 @@ impl LanguageServer for Backend {
         // A fast build (< cap) answered those on the first pull; no nudge needed.
         let cap = self.cold_wait_ms.load(std::sync::atomic::Ordering::Relaxed);
         if opened && cap > 0 && build_started.elapsed().as_millis() as u64 > cap {
-            let client = self.client.clone();
-            let pull_refresh = Arc::clone(&self.pull_refresh);
-            tokio::spawn(async move { pull_refresh.nudge(&client).await });
+            self.pull_refresh.nudge(&self.client);
         }
         let mut needs_gather_refresh = false;
         if opened {
@@ -411,29 +420,7 @@ impl LanguageServer for Backend {
                     .hub_enrichment
                 {
                     self.module_index.mark_doc_open(&path);
-                    // Record the buffer's surface NOW rather than waiting for
-                    // the debounced refresh. Until this lands the file
-                    // declares no dependencies, so a watcher-driven wave over
-                    // one of its providers finds no consumer edge and marks
-                    // nobody — a real window, 150 ms wide, that opens on every
-                    // didOpen. `Document::baseline_surface` is the value the
-                    // architecture already designates: build-time and
-                    // pre-enrichment, which keeps the record
-                    // enrichment-invariant exactly as the debounced write is.
-                    //
-                    // Through `DiagCtx::record_surface`, not a second
-                    // spelling: it owns the hub-language gate, the canonical
-                    // key and the record→verdict→dirty seam.
-                    //
-                    // The dirty set is acted on HERE, not left to the
-                    // scheduled refresh: this record consumes the transition,
-                    // so by the time the refresh runs the surface is already
-                    // recorded and its verdict is `Unchanged` with an empty
-                    // set. Dropping it strands the open-after-external-change
-                    // case it looks like it defers.
-                    if let Some(sd) = self.diag_ctx().record_surface(&uri) {
-                        self.spawn_republish(sd.dirty);
-                    }
+                    self.diag.record_opened(uri.clone());
                 }
             }
         }
@@ -545,11 +532,10 @@ impl LanguageServer for Backend {
         // the running loop's next `finish` sees Vacant and stops) and end the
         // degraded-window progress if one is still live.
         self.gather_reg.forget(&uri);
-        // The closed doc's rebuild/diagnostics gates have no further fires to
-        // collapse; an in-flight one holds its own Arc and finishes against
-        // that (its publish then reads a closed doc → empty diagnostics).
+        // The closed doc's rebuild gate has no further fires to collapse; an
+        // in-flight one holds its own Arc and finishes against that.
         self.change_debounce.remove(&uri);
-        self.diag_debounce.remove(&uri);
+        self.diag.forget(&uri);
         if let Some((_, token)) = self.degraded_progress.remove(&uri) {
             progress_end(&self.client, token).await;
         }
@@ -558,10 +544,12 @@ impl LanguageServer for Backend {
         // with unsaved contract changes, whoever enriched against it is
         // stale and gets republished here.
         if let Ok(path) = uri.to_file_path() {
-            if let Some(sd) = self.module_index.mark_doc_closed(&path) {
-                // Off-pipeline: each republish re-enriches.
-                self.spawn_republish(sd.dirty);
-            }
+            let (dirtied, diag) = (self.module_index.doc_closed(&path), self.diag.clone());
+            tokio::spawn(async move {
+                if let Some(sd) = dirtied.await {
+                    diag.republish_dirty(sd.dirty);
+                }
+            });
         }
     }
 
@@ -571,12 +559,9 @@ impl LanguageServer for Backend {
     ) -> Result<Option<DocumentSymbolResponse>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let syms = symbols::extract_symbols(&doc.analysis);
-        Ok(Some(DocumentSymbolResponse::Nested(syms)))
+        self.answer_open("documentSymbol", uri, |doc| {
+            Some(DocumentSymbolResponse::Nested(symbols::extract_symbols(&doc.analysis)))
+        })
     }
 
     async fn goto_definition(
@@ -591,7 +576,7 @@ impl LanguageServer for Backend {
         // answer the user never re-triggers. Guards dropped before each await;
         // analysis snapshotted AFTER so any heal is picked up.
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        self.await_index_ready(WaitPolicy::Interactive).await;
+        self.await_index_ready(WaitPolicy::Interactive).await?;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
         let (analysis, text) = match self.open_docs.get_open(uri) {
@@ -599,7 +584,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("definition", &uri), WaitPolicy::Interactive, move |cx| {
             let base_idx = cx.lookup();
             // Forward projection of the set. The source text unlocks the macro
             // variant lane (ranked, never pruned, see-through delegate) for pack
@@ -640,7 +625,7 @@ impl LanguageServer for Backend {
         // Cold-open bounded waits, mirroring goto-def: the value's type may
         // resolve through imports, so the workspace index matters here too.
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        self.await_index_ready(WaitPolicy::Interactive).await;
+        self.await_index_ready(WaitPolicy::Interactive).await?;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
         let analysis = match self.open_docs.get_open(uri) {
@@ -648,7 +633,7 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("typeDefinition", &uri), WaitPolicy::Interactive, move |cx| {
             // The type axis of the same set goto-def projects: value type →
             // dispatch class → class definition(s). Honest miss when the
             // type doesn't infer — no name-only fallback.
@@ -671,13 +656,14 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        self.await_index_ready(WaitPolicy::Complete).await;
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(uri, WaitPolicy::Partial).await?;
         let analysis = match self.open_docs.get_open(uri) {
             Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("prepareTypeHierarchy", &uri), WaitPolicy::Partial, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -698,7 +684,9 @@ impl LanguageServer for Backend {
         params: TypeHierarchySupertypesParams,
     ) -> Result<Option<Vec<TypeHierarchyItem>>> {
         let item = params.item;
-        self.run_query(move |cx| {
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
+        self.run_query(Question::about("supertypes", &item.uri), WaitPolicy::Partial, move |cx| {
             // Re-anchor at the item's own declaration file — the analysis
             // that carries the class's local parent edges.
             let (analysis, key) = cx.item_anchor(&item.uri)?;
@@ -724,7 +712,9 @@ impl LanguageServer for Backend {
         params: TypeHierarchySubtypesParams,
     ) -> Result<Option<Vec<TypeHierarchyItem>>> {
         let item = params.item;
-        self.run_query(move |cx| {
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
+        self.run_query(Question::about("subtypes", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             let cs = cx.set_at(
                 cx.lookup(),
@@ -750,13 +740,14 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        self.await_index_ready(WaitPolicy::Complete).await;
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(uri, WaitPolicy::Partial).await?;
         let analysis = match self.open_docs.get_open(uri) {
             Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("prepareCallHierarchy", &uri), WaitPolicy::Partial, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -777,8 +768,10 @@ impl LanguageServer for Backend {
         params: CallHierarchyIncomingCallsParams,
     ) -> Result<Option<Vec<CallHierarchyIncomingCall>>> {
         let item = params.item;
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
         let scope = self.override_scope();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("incomingCalls", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             // The set minted at the DECLARATION — incoming is its
             // `references()` image (the same projection heatmap fan-in
@@ -810,7 +803,9 @@ impl LanguageServer for Backend {
         params: CallHierarchyOutgoingCallsParams,
     ) -> Result<Option<Vec<CallHierarchyOutgoingCall>>> {
         let item = params.item;
-        self.run_query(move |cx| {
+        self.await_index_ready(WaitPolicy::Partial).await?;
+        self.await_open_full(&item.uri, WaitPolicy::Partial).await?;
+        self.run_query(Question::about("outgoingCalls", &item.uri), WaitPolicy::Partial, move |cx| {
             let (analysis, key) = cx.item_anchor(&item.uri)?;
             let cs = cx.set_at(
                 cx.lookup(),
@@ -852,7 +847,7 @@ impl LanguageServer for Backend {
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let root = self.module_index.workspace_root().map(|r| r.dir().to_path_buf());
-        self.run_query(move |cx| {
+        self.run_query(Question::about("documentLink", uri), WaitPolicy::Interactive, move |cx| {
             let links: Vec<DocumentLink> = symbols::document_links(
                 &text,
                 self_dir.as_deref(),
@@ -883,8 +878,8 @@ impl LanguageServer for Backend {
         // Cold-open bounded waits (see `await_open_ready` / `await_index_ready`):
         // the file's own initial build, then an in-flight workspace index.
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        self.await_index_ready(WaitPolicy::Complete).await;
-        self.await_open_full(uri, WaitPolicy::Complete).await;
+        self.await_index_ready(WaitPolicy::Complete).await?;
+        self.await_open_full(uri, WaitPolicy::Complete).await?;
         // Snapshot the open doc (cheap `Arc` clone) and DROP the store guard
         // before `resolve()` — it re-locks the open shards via `for_each_open`,
         // and holding the guard across that reentrant read deadlocks against a
@@ -898,7 +893,7 @@ impl LanguageServer for Backend {
         // and rename resolve from — pack routing is a construction fact, so
         // the resolved target can't diverge across the three verbs.
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("implementation", &uri), WaitPolicy::Complete, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -919,8 +914,8 @@ impl LanguageServer for Backend {
         // cross-file references resolve warm (the in-window `op_free` 1 → 118
         // heal) instead of returning def-only.
         self.await_open_ready(uri, WaitPolicy::Complete).await;
-        self.await_index_ready(WaitPolicy::Complete).await;
-        self.await_open_full(uri, WaitPolicy::Complete).await;
+        self.await_index_ready(WaitPolicy::Complete).await?;
+        self.await_open_full(uri, WaitPolicy::Complete).await?;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
         let analysis = match self.open_docs.get_open(uri) {
@@ -933,7 +928,7 @@ impl LanguageServer for Backend {
         let scope = self.override_scope();
         let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let degraded_flag = Arc::clone(&degraded);
-        let out = self.run_query(move |cx| {
+        let out = self.run_query(Question::about("references", &uri), WaitPolicy::Complete, move |cx| {
             let base_idx = cx.lookup();
             // (The reverse domain bridge — enum type → field-slot sites — is a
             // goto-implementation projection, NOT part of plain references.)
@@ -997,7 +992,7 @@ impl LanguageServer for Backend {
         let point = symbols::position_to_point(params.position);
         let uri = params.text_document.uri.clone();
         let scope = self.override_scope();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("prepareRename", &uri), WaitPolicy::Interactive, move |cx| {
             // Same store routing as the rename handler, so this gate probes
             // the target rename would actually act on.
             // The rename box's range + placeholder.
@@ -1028,11 +1023,11 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
         let new_name = &params.new_name;
-        self.await_open_ready(uri, WaitPolicy::Complete).await;
+        self.await_open_ready(uri, WaitPolicy::Whole).await;
         // Cross-file rename edits are act-on-able: a cold-index rename that
-        // silently missed files would corrupt the workspace. Wait Complete.
-        self.await_index_ready(WaitPolicy::Complete).await;
-        self.await_open_full(uri, WaitPolicy::Complete).await;
+        // missed files would corrupt the workspace.
+        self.await_index_ready(WaitPolicy::Whole).await?;
+        self.await_open_full(uri, WaitPolicy::Whole).await?;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
         let analysis = match self.open_docs.get_open(uri) {
@@ -1054,7 +1049,7 @@ impl LanguageServer for Backend {
         let uri = uri.clone();
         let new_name = new_name.clone();
         let scope = self.override_scope();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("rename", &uri), WaitPolicy::Whole, move |cx| {
             let cs = cx.set(cx.lookup(), &analysis, &uri, point, scope);
             cs.rename_edits(&new_name)
                 .map(edit_pairs_to_workspace_edit)
@@ -1070,7 +1065,7 @@ impl LanguageServer for Backend {
         // the file's own initial build, then an in-flight workspace index so hover
         // resolves warm.
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        self.await_index_ready(WaitPolicy::Interactive).await;
+        self.await_index_ready(WaitPolicy::Interactive).await?;
         // Snapshot + drop the store guard before `resolve()` (reentrant
         // `for_each_open`); see `Document::analysis`.
         let (analysis, text, language, tree) = match self.open_docs.get_open(uri) {
@@ -1083,7 +1078,7 @@ impl LanguageServer for Backend {
         // hover projection (top-ranked candidate), Perl renders through the
         // model primitives + the set's call-binding accessor.
         let uri = uri.clone();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("hover", &uri), WaitPolicy::Interactive, move |cx| {
             let base_idx = cx.lookup();
             let cs = cx
                 .set(
@@ -1111,12 +1106,13 @@ impl LanguageServer for Backend {
     ) -> Result<Option<CompletionResponse>> {
         let uri = &params.text_document_position.text_document.uri;
         let pos = params.text_document_position.position;
+        let per_row = self.method_types_per_row.load(std::sync::atomic::Ordering::Relaxed).then(|| uri.clone());
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
         // Snapshot + drop the store guard before completion resolves (both the
         // pack and Perl paths gather cross-file candidates through `resolve()`,
         // which re-locks the open shards via `for_each_open`); see
         // `Document::analysis`. `tree` clones O(1) (tree-sitter refcount).
-        let (analysis, text, tree, language, path, package_lines, held_callee) =
+        let (analysis, text, tree, language, path, package_lines, cursor) =
             match self.open_docs.get_open(uri) {
                 Some(doc) => (
                     Arc::clone(&doc.analysis),
@@ -1125,7 +1121,7 @@ impl LanguageServer for Backend {
                     doc.language,
                     doc.path.as_ref().map(|_| doc.canonical_path.clone()),
                     doc.stable_outline.package_lines().to_vec(),
-                    Arc::clone(&doc.held_callee),
+                    doc.cursor.clone(),
                 ),
                 None => return self.not_ready_or_null(uri),
             };
@@ -1135,21 +1131,26 @@ impl LanguageServer for Backend {
         // future stalls tower-lsp's single serve task for every verb.
         if !crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
             let point = symbols::position_to_point(pos);
-            let (items, is_incomplete) = self
-                .run_query(move |cx| {
-                    pack_completion(
-                        cx.open_docs(),
-                        &analysis,
-                        &text,
-                        &tree,
-                        point,
-                        language,
-                        path.as_ref(),
-                        cx.index(),
-                        Some(&held_callee),
-                    )
+            let ((items, is_incomplete), pending) = self
+                .run_query(Question::about("completion", &uri), WaitPolicy::Interactive, move |cx| {
+                    cx.index().collect_pending(|| {
+                        pack_completion(
+                            cx.open_docs(),
+                            &analysis,
+                            &text,
+                            &tree,
+                            point,
+                            language,
+                            path.as_ref(),
+                            cx.index(),
+                            Some(&cursor),
+                            per_row.as_ref().map_or(symbols::MethodTypes::InList, symbols::MethodTypes::PerRow),
+                        )
+                    })
                 })
                 .await?;
+            // A list gathered before the classes it reads landed is partial.
+            let is_incomplete = is_incomplete || !pending.is_empty();
             if items.is_empty() && !is_incomplete {
                 return Ok(None);
             }
@@ -1166,63 +1167,67 @@ impl LanguageServer for Backend {
         // so it cannot stall the shared serve task, and it returns the cap
         // flag that decides `isIncomplete` below.
         let key = self.open_docs.key_of(&uri);
-        let (items, capped) = self
-            .run_query(move |cx| {
-                symbols::completion_items(
-                    cx.open_docs(),
-                    &key,
-                    &analysis,
-                    &tree,
-                    &text,
-                    pos,
-                    cx.index(),
-                    Some(&package_lines),
-                )
+        let ((items, capped), pending) = self
+            .run_query(Question::about("completion", &uri), WaitPolicy::Interactive, move |cx| {
+                cx.index().collect_pending(|| {
+                    symbols::completion_items(
+                        cx.open_docs(),
+                        &key,
+                        &analysis,
+                        &tree,
+                        &text,
+                        pos,
+                        cx.index(),
+                        Some(&package_lines),
+                        per_row.as_ref().map_or(symbols::MethodTypes::InList, symbols::MethodTypes::PerRow),
+                    )
+                })
             })
             .await?;
         // Incomplete when the payload cap fired (re-query narrows
-        // server-side as the prefix grows), when any item is a loading
-        // placeholder (re-request after the module resolves), or when the
-        // list is EMPTY.
+        // server-side as the prefix grows), when the gather read a name the
+        // resolver had not answered yet (the list grows as it lands; each
+        // such name was asked for), or when the list is EMPTY.
         //
-        // The empty arm is the load-bearing one. This used to return
-        // `Ok(None)` — a null result, which carries no `isIncomplete` field
-        // at all and is therefore the most cacheable answer we can give: the
-        // client is told there is nothing here and never asks again.
-        // Measured over three cold sessions of 156 member positions, 2.8% of
-        // member asks answer EMPTY and then answer properly once warm, so a
-        // cached null leaves that slot dead for the rest of the session with
-        // nothing to tell the user it is wrong. The pack path above already
-        // preserves an incomplete-empty response (`items.is_empty() &&
-        // !is_incomplete`); this one dropped it unconditionally.
-        //
-        // The cost lands only where an empty answer is genuinely permanent
-        // (5.8% of member asks), and it is close to notional: an empty list
-        // has nothing to filter client-side, so `isIncomplete` only asks for
-        // a re-query the client already makes when the prefix changes.
-        let is_incomplete = capped
-            || items.is_empty()
-            || items.iter().any(|i| i.insert_text.as_deref() == Some(""));
-        {
-            if is_incomplete {
-                // Trigger resolution for the module being loaded
-                for i in &items {
-                    if i.insert_text.as_deref() == Some("") {
-                        if let Some(ref label) = Some(&i.label) {
-                            if let Some(name) = label.strip_prefix("loading ").and_then(|s| s.strip_suffix("...")) {
-                                self.module_index.request(crate::build::dependency_map::Ask::Name(name.to_string()));
-                            }
-                        }
-                    }
+        // The empty arm: a null result carries no `isIncomplete` field at
+        // all, so it is the most cacheable answer we can give — the client
+        // is told there is nothing here and never asks again. Measured over
+        // three cold sessions of 156 member positions, 2.8% of member asks
+        // answer EMPTY and then answer properly once warm. The cost lands
+        // only where an empty answer is genuinely permanent (5.8% of member
+        // asks), and an empty list has nothing to filter client-side, so
+        // `isIncomplete` only asks for a re-query the client already makes
+        // when the prefix changes.
+        let is_incomplete = capped || items.is_empty() || !pending.is_empty();
+        Ok(Some(if is_incomplete {
+            CompletionResponse::List(CompletionList { is_incomplete: true, items })
+        } else {
+            CompletionResponse::Array(items)
+        }))
+    }
+
+    /// The return type of the one method row the client is showing. It is
+    /// read from the document as it is now, which may be edits past the list.
+    async fn completion_resolve(&self, mut item: CompletionItem) -> Result<CompletionItem> {
+        let Some((uri, row)) = symbols::listed_method_row(&item) else { return Ok(item) };
+        let Some((analysis, language, path)) = self.open_docs.get_open(&uri).map(|doc| {
+            (Arc::clone(&doc.analysis), doc.language, doc.path.as_ref().map(|_| doc.canonical_path.clone()))
+        }) else {
+            return Ok(item);
+        };
+        let typed = self
+            .run_query(Question::about("completionItem/resolve", &uri), WaitPolicy::Interactive, move |cx| {
+                let rows = [row];
+                // The list's own lookup, per language (`pack_completion`).
+                if crate::build::language_driver::LanguageRegistry::caps(language).cursor_context {
+                    return analysis.typed_rows(&rows, Some(cx.lookup()));
                 }
-                Ok(Some(CompletionResponse::List(CompletionList {
-                    is_incomplete: true,
-                    items,
-                })))
-            } else {
-                Ok(Some(CompletionResponse::Array(items)))
-            }
-        }
+                let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, path.as_ref());
+                analysis.typed_rows(&rows, Some(&scoped))
+            })
+            .await?;
+        item.detail = typed.into_iter().next().or(item.detail);
+        Ok(item)
     }
 
     async fn signature_help(
@@ -1232,14 +1237,27 @@ impl LanguageServer for Backend {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
+        // Snapshot + drop the store guard; see `Document::analysis`.
+        let (analysis, tree, text, language, path, cursor) = match self.open_docs.get_open(uri) {
+            Some(doc) => (
+                Arc::clone(&doc.analysis),
+                doc.tree.clone(),
+                doc.text.clone(),
+                doc.language,
+                doc.canonical_path.clone(),
+                doc.cursor.clone(),
+            ),
             None => return self.not_ready_or_null(uri),
         };
-        if !crate::build::language_driver::LanguageRegistry::caps(doc.language).signature_help {
-            return Ok(None); // the verb is declared per language
+        // The verb is declared per language.
+        if !crate::build::language_driver::LanguageRegistry::caps(language).signature_help {
+            return Ok(None);
         }
-        Ok(symbols::signature_help(&doc.analysis, &doc.tree, &doc.text, pos, &self.module_index))
+        self.run_query(Question::about("signatureHelp", uri), WaitPolicy::Interactive, move |cx| {
+            let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, Some(&path));
+            symbols::signature_help(&analysis, &tree, &text, pos, &scoped, Some(&path), Some(&cursor))
+        })
+        .await
     }
 
     async fn document_highlight(
@@ -1259,7 +1277,7 @@ impl LanguageServer for Backend {
         // projection, so the two verbs answer one resolution.
         let uri = uri.clone();
         let scope = self.override_scope();
-        self.run_query(move |cx| {
+        self.run_query(Question::about("documentHighlight", &uri), WaitPolicy::Interactive, move |cx| {
             let cs = cx.set(
                 cx.lookup(),
                 &analysis,
@@ -1279,19 +1297,12 @@ impl LanguageServer for Backend {
     ) -> Result<Option<Vec<SelectionRange>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        if !crate::build::language_driver::LanguageRegistry::caps(doc.language).selection_range {
-            return Ok(None); // tree-shape handler, declared per language
-        }
-        let ranges: Vec<SelectionRange> = params
-            .positions
-            .iter()
-            .map(|pos| symbols::selection_ranges(&doc.tree, *pos))
-            .collect();
-        Ok(Some(ranges))
+        self.answer_open("selectionRange", uri, |doc| {
+            // A tree-shape verb, declared per language.
+            crate::build::language_driver::LanguageRegistry::caps(doc.language)
+                .selection_range
+                .then(|| params.positions.iter().map(|pos| symbols::selection_ranges(&doc.tree, *pos)).collect())
+        })
     }
 
     async fn folding_range(
@@ -1300,16 +1311,10 @@ impl LanguageServer for Backend {
     ) -> Result<Option<Vec<FoldingRange>>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let ranges = symbols::folding_ranges(&doc.analysis);
-        if ranges.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(ranges))
-        }
+        self.answer_open("foldingRange", uri, |doc| {
+            let ranges = symbols::folding_ranges(&doc.analysis);
+            (!ranges.is_empty()).then_some(ranges)
+        })
     }
 
     async fn formatting(
@@ -1375,16 +1380,13 @@ impl LanguageServer for Backend {
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = &params.text_document.uri;
         self.await_open_ready(uri, WaitPolicy::Interactive).await;
-        let doc = match self.open_docs.get_open(uri) {
-            Some(doc) => doc,
-            None => return self.not_ready_or_null(uri),
-        };
-        let actions = symbols::code_actions(&params.context.diagnostics, &doc.analysis, uri);
-        if actions.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(actions))
-        }
+        self.answer_open("codeAction", uri, |doc| {
+            let found = &params.context.diagnostics;
+            let mut actions = symbols::code_actions(found, &doc.analysis, uri);
+            let open = symbols::OpenText { uri, text: &doc.text, tree: &doc.tree, language: doc.language, analysis: &doc.analysis };
+            actions.extend(symbols::ignore_actions(found, &open));
+            (!actions.is_empty()).then_some(actions)
+        })
     }
 
     async fn semantic_tokens_full(
@@ -1399,7 +1401,7 @@ impl LanguageServer for Backend {
             Some(doc) => Arc::clone(&doc.analysis),
             None => return self.not_ready_or_null(uri),
         };
-        let tokens = self.run_query(move |cx| symbols::semantic_tokens(&analysis, Some(cx.lookup()))).await?;
+        let tokens = self.run_query(Question::about("semanticTokens", uri), WaitPolicy::Interactive, move |cx| symbols::semantic_tokens(&analysis, Some(cx.lookup()))).await?;
         Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
             result_id: None,
             data: tokens,
@@ -1418,7 +1420,7 @@ impl LanguageServer for Backend {
         let range = params.range;
         let uri = uri.clone();
         let hints = self
-            .run_query(move |cx| symbols::inlay_hints(&analysis, &cx.open_docs().key_of(&uri), range, Some(cx.lookup())))
+            .run_query(Question::about("inlayHint", &uri), WaitPolicy::Interactive, move |cx| symbols::inlay_hints(&analysis, &cx.open_docs().key_of(&uri), range, Some(cx.lookup())))
             .await?;
         if hints.is_empty() {
             Ok(None)
@@ -1432,9 +1434,10 @@ impl LanguageServer for Backend {
         params: WorkspaceSymbolParams,
     ) -> Result<Option<Vec<SymbolInformation>>> {
         let query = params.query.to_lowercase();
+        self.await_index_ready(WaitPolicy::Partial).await?;
         // The resident sweeps read whole stores and the rows pass reads
         // SQLite — the whole verb runs behind the blocking hop.
-        self.run_query(move |cx| {
+        self.run_query(Question::of_the_workspace("workspace/symbol"), WaitPolicy::Partial, move |cx| {
             let mut results = Vec::new();
             // Paths a symbols-present resident copy already answered — the
             // rows pass skips these (open docs and un-evicted copies are
@@ -1684,5 +1687,197 @@ mod position_encoding_tests {
         assert_eq!(r.capabilities.position_encoding, None);
         let r = init_with(Some(vec![PositionEncodingKind::UTF16])).await;
         assert_eq!(r.capabilities.position_encoding, None);
+    }
+}
+
+#[cfg(test)]
+mod method_type_tests {
+    use super::*;
+    use tower_lsp::LspService;
+
+    const SRC: &str = "package Shop;\nsub new { bless {}, shift }\nsub label { return 'x' }\nsub go { my $self = shift; $self-> }\n1;\n";
+
+    /// The `label` row of the list at `$self->`, for a client that can fill
+    /// `properties` in on one row, and that row as the server resolves it.
+    async fn label_row(properties: &[&str]) -> (Option<bool>, CompletionItem, CompletionItem) {
+        let (service, _socket) = LspService::new(Backend::new);
+        let backend = service.inner();
+        let client: ClientCapabilities = serde_json::from_value(serde_json::json!({
+            "textDocument": { "completion": { "completionItem": { "resolveSupport": { "properties": properties } } } }
+        }))
+        .unwrap();
+        let server = backend.initialize(InitializeParams { capabilities: client, ..Default::default() }).await.unwrap();
+        let offered = server.capabilities.completion_provider.unwrap().resolve_provider;
+        let uri = Url::parse("untitled:shop.pl").unwrap();
+        backend
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem::new(uri.clone(), "perl".into(), 1, SRC.into()),
+            })
+            .await;
+        let list = backend
+            .completion(CompletionParams {
+                text_document_position: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(uri),
+                    Position::new(3, "sub go { my $self = shift; $self->".len() as u32),
+                ),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+                context: None,
+            })
+            .await
+            .unwrap()
+            .expect("a list");
+        let items = match list {
+            CompletionResponse::Array(items) | CompletionResponse::List(CompletionList { items, .. }) => items,
+        };
+        let row = items.into_iter().find(|i| i.label == "label").expect("`label` is listed");
+        (offered, row.clone(), backend.completion_resolve(row).await.unwrap())
+    }
+
+    /// A client that shows `detail` as it fills it in gets the list with no
+    /// return types, and each one when it asks for that row.
+    #[tokio::test]
+    async fn a_row_gets_its_return_type_when_asked_for() {
+        let (offered, listed, resolved) = label_row(&["documentation", "detail"]).await;
+        assert_eq!(offered, Some(true));
+        assert_eq!(listed.detail.as_deref(), Some("Shop"));
+        assert_eq!(resolved.detail.as_deref(), Some("Shop → 'x'"));
+        assert_eq!(resolved.sort_text, listed.sort_text);
+    }
+
+    /// A client that never asks again for `detail` gets it with the list.
+    #[tokio::test]
+    async fn a_client_that_cannot_ask_gets_every_return_type_listed() {
+        let (offered, listed, _) = label_row(&["documentation"]).await;
+        assert_eq!(offered, None);
+        assert_eq!(listed.detail.as_deref(), Some("Shop → 'x'"));
+        assert_eq!(listed.data, None);
+    }
+}
+
+#[cfg(test)]
+mod partial_answer_tests {
+    use super::*;
+    use futures::StreamExt;
+    use std::sync::atomic::Ordering;
+    use tower::{Service, ServiceExt};
+    use tower_lsp::{ClientSocket, LspService};
+
+    const SHOP: &str = "package Shop;\nsub total { 1 }\nsub go { my $n = total(); }\n1;\n";
+
+    fn shop() -> Url {
+        Url::parse("file:///partial/Shop.pm").unwrap()
+    }
+
+    /// A server with `Shop.pm` open whose workspace index has read 1 of 3
+    /// files and gets no further, asked by a client that waits for nothing.
+    async fn indexing_server() -> (LspService<Backend>, ClientSocket) {
+        let (mut service, socket) = LspService::new(Backend::new);
+        // The socket drops what the server sends before `initialize`.
+        let init = tower_lsp::jsonrpc::Request::build("initialize")
+            .params(serde_json::json!({ "capabilities": {} }))
+            .id(1)
+            .finish();
+        service.ready().await.unwrap().call(init).await.unwrap();
+        let backend = service.inner();
+        assert!(backend.open_docs.open(shop(), SHOP.into()));
+        backend.cold_wait_ms.store(0, Ordering::Relaxed);
+        backend.index_progress.done.store(1, Ordering::Relaxed);
+        backend.index_progress.total.store(3, Ordering::Relaxed);
+        backend.indexed.store(true, Ordering::Relaxed);
+        (service, socket)
+    }
+
+    async fn found(backend: &Backend, query: &str) -> Vec<String> {
+        let params = WorkspaceSymbolParams { query: query.into(), ..Default::default() };
+        let found = backend.symbol(params).await.unwrap().unwrap_or_default();
+        found.into_iter().map(|s| s.name).collect()
+    }
+
+    async fn next_shown(socket: &mut ClientSocket) -> String {
+        loop {
+            let sent = socket.next().await.expect("the server is running");
+            if sent.method() == "window/showMessage" {
+                let params: ShowMessageParams = serde_json::from_value(sent.params().unwrap().clone()).unwrap();
+                return params.message;
+            }
+        }
+    }
+
+    /// A search during the index lists what there is and says that it is not
+    /// all; the next letter typed does not say it again.
+    #[tokio::test]
+    async fn a_search_during_the_index_lists_what_there_is_and_says_so() {
+        let (service, mut socket) = indexing_server().await;
+        let backend = service.inner();
+        // The server sends no message before the last one was taken.
+        let asked = async {
+            assert_eq!(found(backend, "tot").await, ["total"]);
+            assert_eq!(found(backend, "tota").await, ["total"]);
+            backend.client.show_message(MessageType::INFO, "after both").await;
+        };
+        let read = async { [next_shown(&mut socket).await, next_shown(&mut socket).await] };
+        let ((), shown) = tokio::join!(asked, read);
+        assert_eq!(
+            shown,
+            [
+                "perl-lsp is still reading this project (1 of 3 files), so this list is incomplete. Ask again when it is done.",
+                "after both",
+            ]
+        );
+    }
+
+    /// The call tree does the same: the caller already read, and the message.
+    #[tokio::test]
+    async fn a_call_tree_during_the_index_lists_what_there_is_and_says_so() {
+        let (service, mut socket) = indexing_server().await;
+        let backend = service.inner();
+        let at = TextDocumentPositionParams::new(TextDocumentIdentifier::new(shop()), Position::new(1, 5));
+        let items = backend
+            .prepare_call_hierarchy(CallHierarchyPrepareParams {
+                text_document_position_params: at,
+                work_done_progress_params: Default::default(),
+            })
+            .await
+            .unwrap()
+            .expect("`total` is an item");
+        let calls = backend
+            .incoming_calls(CallHierarchyIncomingCallsParams {
+                item: items[0].clone(),
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls.iter().map(|c| c.from.name.as_str()).collect::<Vec<_>>(), ["go"]);
+        assert!(next_shown(&mut socket).await.contains("incomplete"));
+    }
+
+    /// A rename that would miss files changes none, and says why; once the
+    /// index lands the same rename writes.
+    #[tokio::test]
+    async fn a_rename_during_the_index_changes_nothing_and_says_why() {
+        let (service, _socket) = indexing_server().await;
+        let backend = service.inner();
+        let rename = || {
+            backend.rename(RenameParams {
+                text_document_position: TextDocumentPositionParams::new(
+                    TextDocumentIdentifier::new(shop()),
+                    Position::new(1, 5),
+                ),
+                new_name: "sum".into(),
+                work_done_progress_params: Default::default(),
+            })
+        };
+        let refused = rename().await.expect_err("the index has not landed");
+        assert_eq!(refused.code.code(), -32803);
+        assert_eq!(
+            refused.message,
+            "perl-lsp is still reading this project (1 of 3 files), so nothing was changed. Try again when it is done."
+        );
+        backend.index_ready.open();
+        let edits = rename().await.unwrap().expect("edits").changes.expect("per file");
+        assert_eq!(edits[&shop()].len(), 2);
     }
 }

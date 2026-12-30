@@ -13,9 +13,12 @@ pub fn r_pack() -> LangPack {
         member_spaces: crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
+        iteration_source: "",
+        comments_source: include_str!("../../../queries/r/comments.scm"),
         // A logical is a number in arithmetic (`TRUE + 1` is 2).
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("NULL"),
+        carrier_display: crate::model::conventions::engine_carriers,
         shape_name: |raw| raw.to_string(),
         default_name: |_, _| None,
         annot_type: |_| None,

@@ -10,6 +10,8 @@
 //! *workspace* earn its keep — see `docs/gold-roadmap.md`.
 
 use crate::model::file_analysis::FileAnalysis;
+use crate::util::slow_files::Work;
+use crate::util::timings::{current_file_scope, CurrentFileScope};
 use std::path::Path;
 
 /// Per-language behavioral capabilities — the properties core layers ask
@@ -42,7 +44,9 @@ pub struct DriverCaps {
     /// analysis-native renderer: POD docs, sigil semantics). Off = hover is
     /// the CandidateSet's language-agnostic projection (`pack_hover`).
     pub hover_info: bool,
-    /// The signatureHelp verb is served (the cursor-context handler).
+    /// The signatureHelp verb is served: for a pack, where its document says
+    /// which argument is passed by name (`@arity.label`), since one read by
+    /// place alone lights the wrong parameter.
     pub signature_help: bool,
     /// The selectionRange verb is served (the tree-shape handler).
     pub selection_range: bool,
@@ -104,15 +108,18 @@ pub trait LanguageDriver: Send + Sync {
     /// macro expansion) internally, so the two trees can differ on
     /// macro-heavy files (the span-remap follow-up reconciles them).
     fn make_parser(&self) -> tree_sitter::Parser;
-    /// Source → `FileAnalysis`.
-    fn analyze(&self, source: &str) -> FileAnalysis;
+    /// A text of no file → `FileAnalysis`.
+    #[cfg(test)]
+    fn analyze(&self, source: &str) -> FileAnalysis {
+        self.analyze_with_path(source, None)
+    }
     /// Build an analysis directly from the CALLER's already-parsed tree —
     /// only possible when the driver runs no pre-parse transform, so its
     /// analysis speaks the same tree/coordinates the caller holds (the
     /// native Perl builder). `None` = the driver analyzes independently
     /// (`analyze_with_path` may transform + reparse internally), so callers
     /// keep their tree for positions only.
-    fn analyze_from_tree(&self, _tree: &tree_sitter::Tree, _source: &str) -> Option<FileAnalysis> {
+    fn analyze_from_tree(&self, _file: &CurrentFileScope, _tree: &tree_sitter::Tree, _source: &str) -> Option<FileAnalysis> {
         None
     }
     /// The behavioral capabilities this driver declares — see `DriverCaps`.
@@ -125,16 +132,13 @@ pub trait LanguageDriver: Send + Sync {
     /// headers so namespace/export macros expand); every implementation
     /// also names it for the duration via `timings::current_file_scope`,
     /// so server-side open-doc builds attribute like indexed ones.
-    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
-        let mut fa = self.analyze(source);
-        fa.set_origin(path);
-        fa
-    }
+    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis;
     /// Completion trigger characters for this language — the LSP
     /// `completionProvider` slot, so the client auto-fires completion (e.g.
     /// on `.`/`->`).
     fn trigger_chars(&self) -> &[&'static str];
+    /// The language's `comments.scm` (`build::ignore_comments`).
+    fn comments_document(&self) -> &'static str;
     /// The language's `LangPack` — the ONE per-language config (grammar facts
     /// the query engine AND the cursor-completion path both read). `None` for
     /// the native Perl path (it uses `cursor_context`, not the pack). Lets a
@@ -191,6 +195,8 @@ pub trait LanguageDriver: Send + Sync {
 
 /// A language's reader of the dependency map: the read itself, and every
 /// spelling the lanes it builds use.
+// The packs that have one are feature-gated.
+#[cfg_attr(not(any(feature = "php", feature = "python")), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub struct DependencyReader {
     pub read: fn(Option<&Path>) -> Option<crate::build::dependency_map::DependencyMap>,
@@ -219,9 +225,9 @@ pub struct FileModuleRule {
 /// asserts the verb surface and regressions are caught; `Beta` = broad gold
 /// coverage, known gaps documented; `Alpha` = it parses and answers, with
 /// little or no net watching it — expect wrong answers.
-// The pack drivers that construct `Beta` and `Alpha` are feature-gated, so a
-// build without them sees only `Stable`.
-#[cfg_attr(not(feature = "pack-langs"), allow(dead_code))]
+// The pack drivers that construct `Beta` (C++) and `Alpha` (the rest) are
+// feature-gated.
+#[cfg_attr(not(all(feature = "cpp", any(feature = "php", feature = "python", feature = "r", feature = "cmake"))), allow(dead_code))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Maturity {
     Stable,
@@ -256,15 +262,16 @@ impl LanguageDriver for PerlDriver {
     fn make_parser(&self) -> tree_sitter::Parser {
         crate::build::builder::create_parser()
     }
-    fn analyze(&self, source: &str) -> FileAnalysis {
+    fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
+        let file = current_file_scope(Work::Reading, path);
         let mut parser = crate::build::builder::create_parser();
         match parser.parse(source, None) {
-            Some(tree) => crate::build::builder::build(&tree, source.as_bytes()),
+            Some(tree) => crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]),
             None => FileAnalysis::new(Default::default()),
         }
     }
-    fn analyze_from_tree(&self, tree: &tree_sitter::Tree, source: &str) -> Option<FileAnalysis> {
-        Some(crate::build::builder::build(tree, source.as_bytes()))
+    fn analyze_from_tree(&self, file: &CurrentFileScope, tree: &tree_sitter::Tree, source: &str) -> Option<FileAnalysis> {
+        Some(crate::build::builder::build_file(file, tree, source.as_bytes(), &[]))
     }
     fn caps(&self) -> DriverCaps {
         DriverCaps {
@@ -277,6 +284,9 @@ impl LanguageDriver for PerlDriver {
             file_cap: 1_000_000,
             ..Default::default()
         }
+    }
+    fn comments_document(&self) -> &'static str {
+        crate::build::builder::COMMENTS_SCM
     }
     fn trigger_chars(&self) -> &[&'static str] {
         // Sigils open variable completion; `>`/`:`/`{` open
@@ -411,9 +421,6 @@ impl LanguageDriver for PackDriver {
     fn make_parser(&self) -> tree_sitter::Parser {
         (self.make_parser)()
     }
-    fn analyze(&self, source: &str) -> FileAnalysis {
-        self.analyze_with_path(source, None)
-    }
     /// Source + path → `FileAnalysis` for a pack-driven language (C++/Python/
     /// R/CMake). Fixed pipeline, each phase consuming state the previous
     /// produced — the phase fns live in the `impl PackDriver` block below,
@@ -455,7 +462,7 @@ impl LanguageDriver for PackDriver {
     /// others below, in order — don't inline new logic into an existing
     /// phase's body.
     fn analyze_with_path(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
-        let _file = crate::util::timings::current_file_scope(path);
+        let _file = current_file_scope(Work::Reading, path);
         let mut fa = self.analyze_pipeline(source, path);
         fa.set_origin(path);
         let module = fa.pack.file_module.as_ref().map(|m| serde_json::to_string(m).expect("module serializes"));
@@ -474,12 +481,16 @@ impl LanguageDriver for PackDriver {
             // a cached-only open is already full quality, nothing to heal.
             context_gather: self.gather_macros.is_some() || self.include_closure.is_some(),
             pack_invalidation: true,
+            signature_help: LanguageRegistry::states_labels(self.id()),
             entrypoint_symbols: pack.entrypoint_symbols,
             ..Default::default()
         }
     }
     fn trigger_chars(&self) -> &[&'static str] {
         (self.pack)().trigger_chars
+    }
+    fn comments_document(&self) -> &'static str {
+        (self.pack)().comments_source
     }
     fn analysis_input_fingerprint(&self) -> u64 {
         self.input_fingerprint.map(|f| f()).unwrap_or(0)
@@ -501,6 +512,16 @@ impl LanguageDriver for PackDriver {
     }
 }
 
+/// What phase 2 hands on: the text as transformed, its tree, how its places
+/// map back to the source, and the macros the transform recovered.
+#[cfg(feature = "pack-langs")]
+struct Transformed {
+    tree: tree_sitter::Tree,
+    src: String,
+    map: crate::build::cpp_reparse::SpliceMap,
+    recovered: Vec<(String, String)>,
+}
+
 #[cfg(feature = "pack-langs")]
 impl PackDriver {
     /// The module `path` is, by the language's rule over the marked
@@ -515,10 +536,24 @@ impl PackDriver {
     fn analyze_pipeline(&self, source: &str, path: Option<&Path>) -> FileAnalysis {
         let mut parser = (self.make_parser)();
         let ctx = self.gather_pack_context(&mut parser, source, path);
-        let Some((tree, src, map, recovered)) = self.transform_and_parse(&mut parser, source, &ctx)
+        let Some(parsed) = self.transform_and_parse(&mut parser, source, &ctx)
         else {
             return self.degraded_stand_in();
         };
+        let depth = crate::build::builder::survey(parsed.tree.root_node(), |_| ());
+        crate::util::stack::with_stack_for(depth, || self.read_parsed(&mut parser, source, path, &ctx, parsed))
+    }
+
+    /// Phases 3 to 7, on a stack that holds a recursion as deep as the tree
+    /// (`with_stack_for`).
+    fn read_parsed(
+        &self,
+        parser: &mut tree_sitter::Parser,
+        source: &str,
+        path: Option<&Path>,
+        ctx: &PackContext,
+        Transformed { tree, src, map, recovered }: Transformed,
+    ) -> FileAnalysis {
         let pack = (self.pack)();
         match crate::build::query_extract::extract_in(&tree, src.as_bytes(), &pack, ctx.module.as_ref()) {
             Ok(mut skel) => {
@@ -531,7 +566,7 @@ impl PackDriver {
                 if pack.brace_scoped_members {
                     skel.reanchor_truncated_containers(source);
                 }
-                let lane = self.enrich_skeleton(&mut skel, &mut parser, source, &src, &map, &ctx);
+                let lane = self.enrich_skeleton(&mut skel, parser, source, &src, &map, ctx);
                 let mut fa = if self.collect_macro_defs.is_some() {
                     skel.into_file_analysis_with(|refs, names| {
                         crate::util::timings::phase("cpp.macro_delegations", || {
@@ -541,7 +576,7 @@ impl PackDriver {
                 } else {
                     skel.into_file_analysis()
                 };
-                self.register_post_build(&mut fa, &mut parser, source, path, &ctx, &recovered, lane.defs);
+                self.register_post_build(&mut fa, parser, source, path, ctx, &recovered, lane.defs);
                 fa
             }
             Err(e) => {
@@ -602,14 +637,14 @@ impl PackDriver {
         parser: &mut tree_sitter::Parser,
         source: &str,
         ctx: &PackContext,
-    ) -> Option<(tree_sitter::Tree, String, crate::build::cpp_reparse::SpliceMap, Vec<(String, String)>)> {
+    ) -> Option<Transformed> {
         let parse_input: &str = ctx.plan.as_ref().map(|p| p.blanked_source.as_str()).unwrap_or(source);
         let (src, map, recovered) = match self.transform {
             Some(t) => crate::util::timings::phase("cpp.transform", || t(parser, parse_input, &ctx.external)),
             None => (parse_input.to_string(), crate::build::cpp_reparse::SpliceMap::default(), Vec::new()),
         };
         let tree = parser.parse(&src, None)?;
-        Some((tree, src, map, recovered))
+        Some(Transformed { tree, src, map, recovered })
     }
 
     /// Phase 5: post-remap, pre-assembly skeleton enrichment. Returns the
@@ -726,7 +761,7 @@ impl PackDriver {
     ) {
         fa.pack.macro_defs = macro_defs;
         fa.pack.file_module = ctx.module.clone();
-        apply_attribute_macros(fa, recovered);
+        apply_attribute_macros(fa, self.id(), recovered);
         // Access-specifier regions: a fresh parse of the ORIGINAL source
         // (spans already in original coords, no remap needed) tags each
         // member symbol private or protected when its declaration falls
@@ -907,22 +942,19 @@ fn cmake_driver() -> PackDriver {
 /// net) — only the SIGNAL is plugin-gated: core owns the recovery mechanism,
 /// the plugin owns what the macro means (rule #10).
 #[cfg(feature = "pack-langs")]
-fn apply_attribute_macros(fa: &mut FileAnalysis, recovered: &[(String, String)]) {
+fn apply_attribute_macros(fa: &mut FileAnalysis, language: &'static str, recovered: &[(String, String)]) {
     use crate::model::file_analysis::SymKind;
     if recovered.is_empty() {
         return;
     }
-    let signals = crate::build::plugin::default_plugin_registry().attribute_macro_signals();
+    let signals = crate::build::plugin::plugin_registry(language).attribute_macro_signals();
     for (class_name, macro_token) in recovered {
         let Some(signal) = signals.get(macro_token) else { continue };
-        for sym in fa.symbols_mut() {
-            if matches!(sym.kind, SymKind::Class)
-                && &sym.name == class_name
-                && !sym.attributes.contains(signal)
-            {
+        fa.edit_symbols(|sym| {
+            if matches!(sym.kind, SymKind::Class) && sym.name == class_name && !sym.attributes.contains(signal) {
                 sym.attributes.push(signal.clone());
             }
-        }
+        });
     }
 }
 
@@ -977,7 +1009,7 @@ fn macro_return_hints(
 fn inject_member_blocks(
     skel: &mut crate::build::query_extract::SkeletonAnalysis,
     plan: &crate::build::cpp_reparse::MemberBlockPlan,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
@@ -1015,6 +1047,7 @@ fn inject_member_blocks(
             implicit_receiver: false,
             runs_on: None,
             closed: false,
+            in_place: false,
             captures: Vec::new(),
             direct: false,
             hints: Vec::new(),
@@ -1082,20 +1115,17 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
         (o.start.row, o.start.column) <= (i.start.row, i.start.column)
             && (i.end.row, i.end.column) <= (o.end.row, o.end.column)
     };
-    for sym in fa.symbols_mut() {
+    fa.edit_symbols(|sym| {
         if sym.package.is_none() {
-            continue;
+            return;
         }
         let access = regions
             .iter()
-            .filter(|r| contains(&r.span, &sym.span))
-            .min_by_key(|r| {
-                let s = r.span;
-                (s.end.row - s.start.row, s.end.column.saturating_sub(s.start.column))
-            })
+            .filter(|r| contains(&r.span, sym.span))
+            .min_by_key(|r| crate::model::file_analysis::inner_first(&r.span))
             .map_or(crate::model::file_analysis::SymbolFlags::empty(), |r| r.access);
         sym.flags.insert(access);
-    }
+    });
 }
 
 /// Emit `TypeName(name) → …` witnesses for the type-alias `#define`s gathered
@@ -1110,7 +1140,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
 fn emit_external_type_aliases(
     witnesses: &mut Vec<crate::model::witnesses::Witness>,
     external: &crate::build::cpp_reparse::PreExpandedExternal,
-    annot_type: fn(&str) -> Option<crate::model::file_analysis::InferredType>,
+    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
 ) {
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;
@@ -1172,6 +1202,8 @@ fn remap_spans(
     let crate::build::query_extract::SkeletonAnalysis {
         // ids, not positions.
         exprs: _,
+        // the transformed text itself, which its byte ranges point into.
+        source: _,
         symbols,
         refs,
         imports: _,
@@ -1179,6 +1211,7 @@ fn remap_spans(
         use_rows,
         namespace_ranges,
         unreadable,
+        ignores,
         scope_count: _,
         scopes,
         witnesses,
@@ -1186,6 +1219,7 @@ fn remap_spans(
         super_parents: _,
         var_reads,
         var_writes,
+        key_writes,
         label_refs,
         flow_edges,
         moved_from,
@@ -1251,7 +1285,8 @@ fn remap_spans(
             body: _,
         } = s;
         for p in params.iter_mut().flatten() {
-            p.binding_site = p.binding_site.map(r);
+            p.info.binding_site = p.info.binding_site.map(r);
+            p.default = p.default.map(&rspan);
         }
         *start = r(*start);
         *end = r(*end);
@@ -1265,7 +1300,7 @@ fn remap_spans(
             start,
             end,
             scope: _,
-            invocant,
+            receiver,
             member_op,
             arg_count: _,
             constructs: _,
@@ -1279,11 +1314,11 @@ fn remap_spans(
         for (_, sp) in arg_keys.iter_mut() {
             *sp = rspan(*sp);
         }
-        // The invocant span is consumed via `expr_type_at_span` (member
+        // The invocant span is consumed via `expr_type_whole` (member
         // resolution); the member-op span rides the MethodCall ref. Both
         // die on the spliced line if left in transformed coords.
-        if let Some((sp, _text, _expr)) = invocant {
-            *sp = rspan(*sp);
+        if let Some(recv) = receiver {
+            recv.span = rspan(recv.span);
         }
         if let Some((_op, sp)) = member_op {
             *sp = rspan(*sp);
@@ -1299,6 +1334,16 @@ fn remap_spans(
         for (_, key) in arg_keys.iter_mut() {
             *key = rspan(*key);
         }
+    }
+    for w in key_writes.iter_mut() {
+        w.span = rspan(w.span);
+        let mut remap = |att: &mut crate::model::witnesses::WitnessAttachment| {
+            if let crate::model::witnesses::WitnessAttachment::Expr(s) = att {
+                *s = rspan(*s);
+            }
+        };
+        w.rhs.iter_mut().for_each(|v| v.for_each_attachment_mut(&mut remap));
+        w.written_by.iter_mut().for_each(remap);
     }
     for (_, _, span) in var_writes.iter_mut() {
         *span = rspan(*span);
@@ -1328,7 +1373,7 @@ fn remap_spans(
     for (_, span, _) in class_returns.iter_mut() {
         *span = rspan(*span);
     }
-    // Member writes settle through `expr_type_at_span` on the receiver and an
+    // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
         let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
@@ -1346,10 +1391,10 @@ fn remap_spans(
         *receiver = rspan(*receiver);
         *token = rspan(*token);
     }
-    for sc in scopes.iter_mut() {
+    scopes.edit_each(|sc| {
         sc.span.start = r(sc.span.start);
         sc.span.end = r(sc.span.end);
-    }
+    });
     // `#include` path tokens — goto-def on the token is span-keyed.
     for (_, span) in import_sites.iter_mut() {
         *span = rspan(*span);
@@ -1359,60 +1404,73 @@ fn remap_spans(
         row.span = rspan(row.span);
         row.reach = rspan(row.reach);
     }
-    for section in namespace_ranges.iter_mut() {
-        section.span = rspan(section.span);
-    }
+    namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
         *region = rspan(*region);
+    }
+    for ignore in ignores.iter_mut() {
+        ignore.map_spans(&rspan);
     }
     // Witness spans (the type tier). A length-changing splice (`PBF op_type` →
     // `unsigned op_type`) shifts every span AFTER it, so a declared-type
     // witness left in transformed coords lands past the original query point
     // and the temporal fold drops it. Remap the witness `.span`, any span-
     // bearing attachment (`Expr`/`BranchArm`), and the same shapes anywhere in
-    // the payload — so `expr_type_at_span` and the temporal ordering all speak
+    // the payload — so `expr_type_whole` and the temporal ordering all speak
     // original coordinates, like refs. Both matches are exhaustive: a new
     // span-bearing shape fails to compile here until it is remapped.
     use crate::model::witnesses::WitnessAttachment;
     let mut remap_att = |a: &mut WitnessAttachment| match a {
         WitnessAttachment::Expr(sp)
         | WitnessAttachment::BranchArm(sp)
+        | WitnessAttachment::ReturnArmsUnder { cond: sp, .. }
+        | WitnessAttachment::Outcome { cond: sp, .. }
         | WitnessAttachment::KeyValue(sp)
         | WitnessAttachment::Join { of: sp, .. } => *sp = rspan(*sp),
         WitnessAttachment::Variable { .. }
         | WitnessAttachment::Expression(_)
         | WitnessAttachment::Symbol(_)
+        | WitnessAttachment::HeldSub(_)
         | WitnessAttachment::HashKey { .. }
-        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns, .. }
+        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Returns | crate::model::witnesses::MemberAspect::Beneath(_), .. }
         | WitnessAttachment::SymbolReturnArm(_)
         | WitnessAttachment::TypeName(_)
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Effects, .. }
-        | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::ListElement, .. }
         | WitnessAttachment::SymbolEffects(_)
         | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
         | WitnessAttachment::PlaceWrites(_)
+        | WitnessAttachment::Uses(_)
+        | WitnessAttachment::ComesOut(_)
         | WitnessAttachment::CallableArgs { .. }
-        | WitnessAttachment::SlotWrites { .. } => {}
+        | WitnessAttachment::SlotWrites { .. }
+        // Made by a query, never by a build.
+        | WitnessAttachment::RightSides(_)
+        | WitnessAttachment::WrittenAsCalled { .. } => {}
     };
     for (_, token, _, _) in decl_facts.iter_mut() {
         *token = r(*token);
     }
     let decl_facts = decl_facts.iter_mut().map(|(_, _, _, w)| w);
-    for w in witnesses.iter_mut().chain(variable_regions.iter_mut()).chain(decl_facts) {
+    for v in variable_regions.iter_mut() {
+        v.since = v.since.map(&rspan);
+    }
+    for w in witnesses.iter_mut().chain(variable_regions.iter_mut().map(|v| &mut v.fact)).chain(decl_facts) {
         remap_att(&mut w.attachment);
         w.payload.for_each_attachment_mut(&mut remap_att);
         w.payload.for_each_span_mut(&mut |s| *s = rspan(*s));
         w.span = rspan(w.span);
     }
     for n in place_narrowings.iter_mut() {
-        let crate::build::query_extract::PlaceNarrowing { subject: _, refined, region } = n;
+        let crate::build::query_extract::PlaceNarrowing { subject: _, refined, region, since } = n;
+        *since = rspan(*since);
         refined.for_each_attachment_mut(&mut remap_att);
         *region = rspan(*region);
     }
     for g in guards.iter_mut() {
-        let crate::build::query_extract::GuardRecord { subject, subject_expr: _, variable: _, scope: _, of, fact } = g;
+        let crate::build::query_extract::GuardRecord { subject, subject_expr: _, variable: _, scope: _, of, since, fact } = g;
+        *since = rspan(*since);
         *subject = rspan(*subject);
         *of = rspan(*of);
         match fact {
@@ -1451,13 +1509,14 @@ fn remap_spans(
         *span = rspan(*span);
     }
     for c in control.constructs.iter_mut() {
-        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, arms, label: _ } = c;
+        let crate::model::file_analysis::Construct { span, tail, kind: _, cond, cond_tail, until: _, iterates, arms, label: _ } = c;
         *span = rspan(*span);
         // No pack groups a value redundantly, so its value ends with it.
         *tail = span.end;
-        if let Some(cond) = cond {
-            *cond = rspan(*cond);
+        for s in cond.iter_mut().chain(iterates.iter_mut()) {
+            *s = rspan(*s);
         }
+        *cond_tail = cond.map(|s| s.end);
         for a in arms {
             a.span = rspan(a.span);
         }
@@ -1866,6 +1925,13 @@ impl LanguageRegistry {
     pub fn has_preprocessor_macros(id: &str) -> bool {
         use crate::build::query_extract::{Capture, DefCap, DefPart};
         Self::document_mints(id, Capture::Def { kind: DefCap::Macro, part: DefPart::Node })
+    }
+
+    /// Whether `id`'s document says which call arguments are passed by name.
+    #[cfg(feature = "pack-langs")]
+    fn states_labels(id: &str) -> bool {
+        use crate::build::query_extract::{ArityCap, Capture};
+        Self::document_mints(id, Capture::Arity(ArityCap::Label))
     }
 
     /// Does `id`'s query document mint `capture`? A capability the document

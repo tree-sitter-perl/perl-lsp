@@ -25,7 +25,7 @@ fn narrow_block_if_isa() {
     // After the block: widened back (untyped param → None).
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 4)),
-        None,
+        Some(InferredType::Unknown),
         "narrowing does not leak past the block",
     );
 }
@@ -97,7 +97,7 @@ fn narrow_block_form_without_exit_narrows_nothing_after() {
         ("package P;\nsub f {\n    my ($x, $y) = @_;\n    unless ($x->isa('Widget')) { return if $y; }\n    $x->layout;\n}", "a conditional exit"),
     ] {
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -130,7 +130,7 @@ fn narrow_after_a_chain_follows_the_one_arm_that_falls_through() {
     for (chain, why) in nothing {
         let src = format!("package P;\nsub f {{\n    my ($x, $y) = @_;\n    {chain}\n    $x->layout;\n}}");
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -145,6 +145,8 @@ fn narrow_looks_through_a_bare_block() {
         ("unless ($x->isa('Widget')) { warn 'x'; { return; } }", "a bare block that returns"),
         ("if ($x->isa('Widget')) { warn 'w'; } else { { { die 'n'; } } }", "nested bare blocks in an else"),
         ("unless ($x->isa('Widget')) { { return; last; } }", "a `last` only reached past the leave"),
+        // Every path out of the blocks went past the guard.
+        ("{ warn 'x'; { return unless $x->isa('Widget'); } }", "a guard in a bare block narrows past it"),
     ];
     for (chain, why) in narrows {
         let src = src_of(chain);
@@ -154,12 +156,11 @@ fn narrow_looks_through_a_bare_block() {
     let nothing = [
         ("unless ($x->isa('Widget')) { { warn 'x'; } }", "a bare block that falls through"),
         ("unless ($x->isa('Widget')) { { last if $y; return; } }", "a bare block a `last` leaves"),
-        ("{ warn 'x'; { return unless $x->isa('Widget'); } }", "a guard's narrowing ends with its bare block"),
     ];
     for (chain, why) in nothing {
         let src = src_of(chain);
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
     // The rest of a bare block is narrowed by a guard inside it.
     let src = "package P;\nsub f {\n    my ($x) = @_;\n    {\n        return unless $x->isa('Widget');\n        $x->layout;\n    }\n}";
@@ -195,7 +196,7 @@ fn narrow_after_a_loop_whose_body_always_leaves() {
     for (chain, why) in nothing {
         let src = src_of(chain);
         let row = src.lines().position(|l| l.contains("$x->layout")).unwrap();
-        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), None, "{why}");
+        assert_eq!(fa_type_at(&src, "$x", Point::new(row, 4)), Some(InferredType::Unknown), "{why}");
     }
 }
 
@@ -252,7 +253,7 @@ fn narrow_negative_else_not_applied() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 8)),
-        None,
+        Some(InferredType::Unknown),
         "else-branch is not narrowed (negative polarity, deferred)",
     );
 }
@@ -265,7 +266,7 @@ fn narrow_negated_guard_skips_then_block() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(4, 8)),
-        None,
+        Some(InferredType::Unknown),
         "negated guard does not positively narrow its block",
     );
 }
@@ -350,7 +351,7 @@ fn optional_return_undef_or_value() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("maybe_make", None),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Foo"))))),
         "return undef + return Foo->new folds to Optional<Foo>",
     );
 }
@@ -363,7 +364,7 @@ fn optional_not_applied_without_undef_arm() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("make", None),
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
     );
 }
 
@@ -385,6 +386,200 @@ fn optional_blessed_narrows_to_inner() {
 }
 
 #[test]
+fn a_failed_blessed_test_proves_nothing() {
+    // An unblessed ref fails `blessed` too: the `else` arm is not `undef`.
+    let fa = build_fa(
+        "package P; use Scalar::Util qw(blessed);\nsub f {\n    my $r = Foo->new;\n    if (blessed $r) { 1 }\n    else { $r->go }\n}",
+    );
+    assert_eq!(invocant_class_of(&fa, "go").as_deref(), Some("Foo"));
+}
+
+/// A test proves something of the value it read. A write that runs after it,
+/// in the rest of the condition or in one tried later, leaves another value.
+#[test]
+fn a_write_after_a_test_ends_what_it_proved() {
+    let leaf = InferredType::ClassName(ObjectOf::exactly("Leaf"));
+    let at_go = |body: &str| {
+        let src = format!(
+            "package Block;\nsub new {{ bless {{}}, shift }}\npackage Leaf;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub f {{\n    my ($p, $h, $k) = @_;\n    {body}\n}}"
+        );
+        let fa = build_fa(&src);
+        let ty = src.find("$p->go").and_then(|at| {
+            let before = &src[..at];
+            fa.inferred_type_via_bag("$p", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+        });
+        (ty, invocant_class_of(&fa, "go"))
+    };
+    let go = |body: &str| at_go(body).1;
+    let is_leaf = [
+        "if ($p->isa('Block') && ($p = Leaf->new)) { $p->go }",
+        "if ($p->isa('Block') and $p = Leaf->new) { $p->go }",
+        "if (ref($p) eq 'Block' && ($p = Leaf->new)) { $p->go }",
+        "$p->isa('Block') && ($p = Leaf->new) && $p->go;",
+        "my $q = $p->isa('Block') && ($p = Leaf->new) ? $p->go : 1;",
+        "while ($p->isa('Block') && ($p = Leaf->new)) { $p->go }",
+        "$p->go if $p->isa('Block') && ($p = Leaf->new);",
+        "$p->go if $p->isa('Block') and $p = Leaf->new;",
+        "return unless $p->isa('Block') && ($p = Leaf->new); $p->go;",
+        "if (defined $p) { 1 } elsif (($p = Leaf->new) == $k) { $p->go }",
+        "if (defined $p) { 1 } elsif (($p = Leaf->new) == $k) { 1 } else { $p->go }",
+    ];
+    for body in is_leaf {
+        assert_eq!(at_go(body).0.as_ref(), Some(&leaf), "{body}");
+    }
+    let slot = "if ($h->{p}->isa('Block') && ($h->{p} = Leaf->new)) { $h->{p}->go }";
+    assert_eq!(go(slot).as_deref(), Some("Leaf"), "another value than the one tested");
+    let moved = "if ($h->{$k}->isa('Block') && ($k = 'q')) { $h->{$k}->go }";
+    assert_eq!(go(moved), None, "another slot than the one tested");
+    let tested_last = [
+        "if (($p = g()) && $p->isa('Block')) { $p->go }",
+        "if ($p = g() and $p->isa('Block')) { $p->go }",
+        "$p = $p->go if $p->isa('Block');",
+        "$p->isa('Block') and $p = $p->go;",
+        "if ($p->isa('Block') && ($k = 1)) { $p->go }",
+        "if ($p->isa('Leaf') && ($p = g()) && $p->isa('Block')) { $p->go }",
+    ];
+    for body in tested_last {
+        assert_eq!(go(body).as_deref(), Some("Block"), "{body}");
+    }
+}
+
+/// What a test sends control to starts from the place as the test left it
+/// going that way: `A && B` holds only once `B` ran, so a write in `B` is
+/// always made there, and what `A` proved before a call in `B` that may write
+/// still stands under what the call leaves.
+#[test]
+fn an_arm_starts_from_the_way_its_test_went() {
+    let leaf = InferredType::ClassName(ObjectOf::exactly("Leaf"));
+    let (string, maybe) = (InferredType::text("s"), InferredType::Optional(Box::new(InferredType::text("s"))));
+    let read = |body: &str| {
+        let src = format!(
+            "package Leaf;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub ok {{ return $_[0] }}\nsub f {{\n    my ($h) = @_;\n    my $x;\n    $x = 's' if $h;\n    {body}\n}}"
+        );
+        let fa = build_fa(&src);
+        let at = src.find("$x->go").expect("a read to type");
+        let before = &src[..at];
+        fa.inferred_type_via_bag("$x", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+    };
+    let cases = [
+        // B ran on every way in.
+        ("if ($h and ($x = Leaf->new)) { $x->go }", &leaf),
+        ("if ($h and ($x = Leaf->new) and $h->{y}) { $x->go }", &leaf),
+        ("$x->go if $h and ($x = Leaf->new);", &leaf),
+        ("while ($h->{a} and ($x = Leaf->new)) { $x->go }", &leaf),
+        ("until (!$h->{a} or !($x = Leaf->new)) { $x->go }", &leaf),
+        ("if ($h or ($x = Leaf->new)) { 1 } else { $x->go }", &leaf),
+        ("if (!$h) { 1 } elsif ($h->{a} and ($x = Leaf->new)) { $x->go }", &leaf),
+        // A held, then a call that may write.
+        ("if ($x and ok($x)) { $x->go }", &string),
+        ("$x->go if $x and ok($x);", &string),
+        ("$x and ok($x) and $x->go;", &string),
+        ("while ($x and ok($x)) { $x->go }", &string),
+        ("unless ($x and ok($x)) { return } $x->go;", &string),
+        ("return if !$x or !ok($x); $x->go;", &string),
+        // Either half may have failed.
+        ("if ($x and ok($x)) { 1 } else { $x->go }", &maybe),
+        ("unless ($x and ok($x)) { $x->go }", &maybe),
+    ];
+    for (body, want) in cases {
+        assert_eq!(read(body).as_ref(), Some(want), "{body}");
+    }
+}
+
+/// The type of the first `$x->go` after `body`'s setup, where `nx` gives a
+/// Leaf or nothing and `r` anything.
+fn leaf_or_nothing_at_go(body: &str) -> Option<String> {
+    let src = format!(
+        "package Leaf;\nsub new {{ bless {{}}, shift }}\npackage Block;\nsub new {{ bless {{}}, shift }}\npackage P;\nsub r {{ return $_[0] }}\nsub nx {{ return $_[0] ? Leaf->new : undef }}\nsub f {{\n    my ($h) = @_;\n    {body}\n}}"
+    );
+    let fa = build_fa(&src);
+    let at = src.find("$x->go").expect("a read to type");
+    let before = &src[..at];
+    fa.inferred_type_via_bag("$x", Point::new(before.matches('\n').count(), at - before.rfind('\n').unwrap() - 1))
+        .as_ref()
+        .map(crate::model::file_analysis::format_inferred_type)
+}
+
+/// An arm that is itself a branch starts from the test sending control to it,
+/// and its own last arm from its own test: two joins that begin at one node.
+#[test]
+fn an_arm_that_is_a_branch_starts_from_the_test_around_it() {
+    for (body, want) in [
+        ("my $x = Leaf->new; my $z = r() && ($x = Block->new) ? 1 : r() ? ($x = undef) : $x->go;", "Block|Leaf"),
+        ("my $x = Leaf->new; my $z = r() && ($x = Block->new) ? 1 : r() ? ($x = undef) : 2; $x->go;", "Maybe<Block|Leaf>"),
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some(want), "{body}");
+    }
+}
+
+/// What runs after a test it is spelled away from starts from that test: the
+/// body and the step of a C-style `for`, and a statement its modifier guards,
+/// whichever part of the test wrote.
+#[test]
+fn an_arm_spelled_away_from_its_test_starts_from_it() {
+    for body in [
+        "my $x; for (my $i = 0; r() && ($x = Leaf->new); $i++) { $x->go }",
+        "my $x; for (my $i = 0; r() && ($x = Leaf->new); $x->go) { 1 }",
+        "my $x = Block->new; for (my $i = 0; ($x = Leaf->new) && r(); $i++) { $x->go }",
+        "my $x; $x->go while r() && ($x = Leaf->new);",
+        "my $x; $x->go if ($x = Leaf->new) && r();",
+        "my $x; $x->go unless !($x = Leaf->new) || r();",
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Leaf"), "{body}");
+    }
+}
+
+/// A join lands on the variable it joins, where an inner one has its name: a
+/// call handed an element of the outer list writes the list.
+#[test]
+fn a_join_never_lands_on_an_inner_variable_of_its_name() {
+    let body = "my $x = [Leaf->new]; for my $x (@$x) { next if !r($x); next if !$x->{n}; $x->go }";
+    assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("HashRef|Leaf"));
+}
+
+/// Where a chain tests a place, writes it and tests it again, the later test
+/// is what holds past the chain. One the write did not follow still does.
+#[test]
+fn a_test_after_a_write_holds_where_the_one_before_it_ended() {
+    for body in [
+        "my $x = nx(); if (!$x || !($x = nx())) { return } $x->go;",
+        "my $x = nx(); unless ($x && ($x = nx())) { return } $x->go;",
+        "my $x = nx(); if (!$x) { 1 } elsif (!($x = nx())) { 1 } else { $x->go }",
+        "my $x = nx(); if (!defined $x || !defined($x = nx()) || r()) { return } $x->go;",
+        "my $x = nx(); if (!$x || !$x->ok || !defined $x) { return } $x->go;",
+        "my $x; if (r() && defined($x = nx())) { $x->go }",
+        "my $x = r(); if (($x = r())->isa('Leaf')) { $x->go }",
+    ] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Leaf"), "{body}");
+    }
+    for body in ["my $x = nx(); if (!$x || r($x = nx())) { return } $x->go;", "my $x = nx(); if (!($x = nx()) || r($x = nx())) { return } $x->go;", "my $x = nx(); if (!$x || !($x = nx())) { 1 } elsif (r($x = nx())) { 1 } else { $x->go }"] {
+        assert_eq!(leaf_or_nothing_at_go(body).as_deref(), Some("Maybe<Leaf>"), "{body}");
+    }
+}
+
+/// An arm spelled ahead of its test holds what the test left, and only it:
+/// the test's own reads never come from there, whatever it starts from.
+#[test]
+fn a_test_written_after_its_arm_never_reads_the_arm() {
+    // Each body with the type `$i` reads at each of its spellings, in order.
+    for (body, want) in [
+        ("return $i->{m} if $i && $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("$h->{g} = $i->{m} if $i && exists $i->{m};", ["HashRef", "unknown", "unknown"]),
+        ("return '' unless $h ? $i->{w} : ($i->{w} //= 1); $i->go;", ["unknown", "unknown", "{ w?: Numeric|…, … }"]),
+    ] {
+        let fa = build_fa(&format!("package P;\nour %INFO;\nsub f {{\n    my ($h) = @_;\n    my $i = $INFO{{$h}};\n{body}\n}}"));
+        let reads: Vec<String> = body
+            .match_indices("$i")
+            .map(|(col, _)| {
+                fa.inferred_type_via_bag("$i", Point::new(5, col))
+                    .map_or("nothing".into(), |t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+            .collect();
+        assert_eq!(reads, want, "{body}");
+    }
+}
+
+#[test]
 fn a_defined_region_is_an_edge_to_its_read() {
     // The region holds the subject's read in the guard, stripped when
     // asked: no fold pass materializes the strip.
@@ -399,7 +594,7 @@ fn a_defined_region_is_an_edge_to_its_read() {
         .find_map(|w| match (&w.attachment, &w.payload) {
             (
                 WitnessAttachment::Place(_) | WitnessAttachment::Join { .. },
-                WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: ProjectionStep::Defined },
+                WitnessPayload::Projected { base: WitnessAttachment::Expr(read), step: ProjectionStep::Defined(_) },
             ) => Some(*read),
             _ => None,
         })
@@ -412,11 +607,11 @@ fn a_defined_region_is_an_edge_to_its_read() {
     assert!(
         !fa.witnesses.all().iter().any(|w| matches!(
             (&w.attachment, &w.payload),
-            (WitnessAttachment::Place(_), WitnessPayload::InferredType(InferredType::ClassName(_)))
+            (WitnessAttachment::Place(_), WitnessPayload::InferredType(t)) if matches!(t.raw(), InferredType::ClassName(_))
         )),
         "no stripped value is materialized on the place",
     );
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 4)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 4)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 // ── Evaluation order: a statement modifier runs before its statement ──
@@ -428,7 +623,7 @@ fn a_postfix_guard_reads_the_value_it_tested() {
     let fa = build_fa(
         "package P;\nsub maybe { return undef unless 1; return Foo->new; }\nsub f { return 'x' }\nsub use_it {\n    my $r = maybe();\n    $r = f($r) if defined $r;\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 11)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 11)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 #[test]
@@ -544,7 +739,7 @@ fn optional_dispatches_leniently_without_guard() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$r", Point::new(4, 4)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Foo"))))),
         "the value stays typed Optional<Foo> (the lattice is unchanged)",
     );
     assert_eq!(
@@ -592,7 +787,7 @@ fn optional_ternary_production() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(4, 4)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Foo"))))),
         "$c ? Foo->new : undef produces Optional<Foo>",
     );
 }
@@ -605,7 +800,7 @@ fn optional_ternary_empty_list_arm() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(4, 4)),
-        Some(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
+        Some(InferredType::Optional(Box::new(InferredType::ClassName(ObjectOf::exactly("Foo"))))),
         "$c ? Foo->new : () produces Optional<Foo>",
     );
 }
@@ -627,8 +822,8 @@ fn optional_ternary_conflict_is_a_union() {
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(4, 4)),
         Some(crate::model::file_analysis::join(
-            &InferredType::ClassName("Foo".into()),
-            &InferredType::ClassName("Bar".into()),
+            &InferredType::ClassName(ObjectOf::exactly("Foo")),
+            &InferredType::ClassName(ObjectOf::exactly("Bar")),
             &crate::model::file_analysis::Unordered,
         )),
         "Foo vs Bar is a union, not Optional",
@@ -684,7 +879,7 @@ fn negative_isa_else_stays_wide() {
     assert_eq!(invocant_class_of(&fa, "a").as_deref(), Some("Foo"));
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(6, 16)),
-        None,
+        Some(InferredType::Unknown),
         "isa else has no positive target — stays wide, not Undef",
     );
 }
@@ -717,6 +912,17 @@ fn narrow_elsif_else_defined_is_undef() {
     );
 }
 
+/// A write in one arm ends what the test said of the variable there and
+/// nowhere else: the next arm runs only when the first did not.
+#[test]
+fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
+    let fa = build_fa(
+        "package P;\nsub f {\n    my ($x, $c) = @_;\n    if (defined $x) {\n        $x = 1;\n    } elsif ($c) {\n        $x = 'a';\n        my $b = $x;\n    } else {\n        my $z = $x;\n    }\n}",
+    );
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 16)), Some(InferredType::text("a")), "rebound in this arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(9, 16)), Some(InferredType::Undef), "neither write ran");
+}
+
 #[test]
 fn narrow_elsif_else_isa_stays_wide() {
     // `isa` has no representable complement, so an elsif-chain else over an
@@ -726,7 +932,7 @@ fn narrow_elsif_else_isa_stays_wide() {
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(8, 16)),
-        None,
+        Some(InferredType::Unknown),
         "isa has no positive complement — elsif else stays wide",
     );
 }
@@ -1089,7 +1295,7 @@ fn optional_maybe_isa_instance() {
 
 // ── cst reuse: grouping peel + plain-literal strictness flow through
 //    the shared `cst` primitives (cst::peel_groups /
-//    cst::first_named_child_where / cst::plain_string_literal_text) ──
+//    cst::first_named_child_where / cst::string_content_text) ──
 
 
 #[test]
@@ -1108,7 +1314,7 @@ fn narrow_isa_const_folded_class_arg() {
 
 #[test]
 fn narrow_isa_interpolated_arg_stays_wide() {
-    // plain_string_literal_text rejects interpolation, so `isa("$cls")`
+    // string_content_text rejects interpolation, so `isa("$cls")`
     // is NOT a literal class-name guard and must not narrow.
     let fa = build_fa(
         "package P;\nsub f {\n    my ($x, $cls) = @_;\n    return unless $x->isa(\"$cls\");\n    $x->go;\n}",
@@ -1160,22 +1366,22 @@ fn a_write_inside_a_loop_body_widens_the_read_after_it() {
 #[test]
 fn a_typed_write_in_a_block_types_the_block_and_widens_what_follows() {
     // Inside the block, after the write, the value IS the RHS. Past the
-    // `if` it is either: the join of the arm's Foo and the bypass's String.
+    // `if` it is either: the join of the arm's Foo and the bypass's 'str'.
     let fa = build_fa(
         "package P;\nsub m {\n  my $x = 'str';\n  if (c()) {\n    $x = Foo->new;\n    my $i = $x;\n  }\n  my $o = $x;\n}\n1;\n",
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(5, 13)),
-        Some(InferredType::ClassName("Foo".into())),
+        Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
         "a read in the block after the write sees the write",
     );
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(7, 11)),
         crate::model::file_analysis::join_all(
-            &[InferredType::ClassName("Foo".into()), InferredType::String],
+            &[InferredType::ClassName(ObjectOf::exactly("Foo")), InferredType::text("str")],
             &crate::model::file_analysis::Unordered,
         ),
-        "a read past the `if` is the old String or the arm's Foo",
+        "a read past the `if` is the old 'str' or the arm's Foo",
     );
 }
 
@@ -1188,10 +1394,17 @@ fn a_conditional_write_widens_instead_of_asserting() {
     let fa = build_fa(
         "sub f {\n  my $isbn = get_isbn();\n  $isbn = undef if $isbn && !$isbn->is_valid;\n  return $isbn;\n}",
     );
-    for (label, point) in [("inside the guard condition", Point::new(3, 30)), ("after the statement", Point::new(4, 9))] {
+    // Read where the code reads it: the condition's `$isbn` and the
+    // returned one, each an expression.
+    // With an index, as every reader asks: alone, a file reads its params
+    // as nothing yet, which the undef arm would then stand in for.
+    let idx = crate::index::module_index::ModuleIndex::new_for_cli();
+    let read = |row, col| fa.expr_type_at_span(Span { start: Point::new(row, col), end: Point::new(row, col + 5) }, Some(&idx));
+    for (label, (row, col)) in [("inside the guard condition", (2, 19)), ("after the statement", (3, 9))] {
         assert!(
-            !matches!(fa.inferred_type_via_bag("$isbn", point), Some(InferredType::Undef)),
-            "{label}: a conditional write must not assert its value",
+            !matches!(read(row, col), Some(InferredType::Undef)),
+            "{label}: a conditional write must not assert its value: {:?}",
+            read(row, col),
         );
     }
 }
@@ -1204,7 +1417,7 @@ fn a_shadowed_rebind_neither_erases_the_outer_belief_nor_borrows_it() {
     let fa = build_fa(
         "package P;\nsub m {\n    my $x = 'str';\n    my $c = sub {\n        my $x = 42;\n        $x = unknown_fn();\n        my $i = $x;\n    };\n    my $o = $x;\n}\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 13)), Some(InferredType::String), "outer untouched");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 13)), Some(InferredType::text("str")), "outer untouched");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 17)), Some(InferredType::Unknown), "inner stops on Unknown");
 }
 
@@ -1213,13 +1426,13 @@ fn a_later_plain_write_retires_an_earlier_class_identity() {
     // The class axis used to answer ahead of the plain axis with no
     // temporal order between them, so this read Foo after the rebind.
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  $x = 'str';\n  my $o = $x;\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::text("str")));
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  $x = unknown_fn();\n  my $o = $x;\n}\n1;\n");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::Unknown));
     // Identity-over-rep is untouched: a deref reveals representation, not a
     // new value, and the class still answers.
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  my $k = $x->{k};\n  my $o = $x;\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 #[test]
@@ -1229,10 +1442,12 @@ fn a_rebind_to_a_bare_ref_retires_an_object() {
     // and only the reset marker tells the two apart — a subsumption test on
     // the types cannot.
     for (rhs, want) in [
-        // `my $o = $x` is an escape, which opens the shape.
-        ("{}", super::escaped_empty_hash_shape()),
-        ("[]", InferredType::ArrayRef),
-        ("$h", super::escaped_empty_hash_shape()),
+        // `my $o = $x` hands the container to a second lexical, and
+        // nothing else ever takes either: a closed alias group, which
+        // opens nothing.
+        ("{}", super::empty_hash_shape()),
+        ("[]", super::empty_list_shape()),
+        ("$h", super::empty_hash_shape()),
     ] {
         let src = format!(
             "package P;\nsub m {{\n  my $h = {{}};\n  my $x = Foo->new;\n  $x = {rhs};\n  my $o = $x;\n}}\n1;\n"
@@ -1275,7 +1490,7 @@ fn a_redeclaration_is_a_fresh_binding() {
     // new one's value, and an untypable one is absence, as for any first
     // binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  my $x = 'str';\n  my $o = $x;\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::text("str")));
     let fa = build_fa("package P;\nsub m {\n  my $x = Foo->new;\n  my $x = unknown_fn();\n  my $o = $x;\n}\n1;\n");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), None);
 }
@@ -1285,19 +1500,22 @@ fn a_declaration_is_in_force_after_its_statement() {
     // `my $x = $x` reads the `$x` the new one shadows; the new one is in
     // force from the next statement on, and holds the value it was given.
     let fa = build_fa("package P;\nsub m {\n  my $r = [];\n  {\n    my $r = $r;\n    my $o = $r;\n  }\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(InferredType::ArrayRef));
+    // `my $r = $r` hands the outer list to the inner name only, so the
+    // two are a closed alias group and the list stays closed.
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(4, 13)), Some(super::empty_list_shape()));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 13)), Some(super::empty_list_shape()));
     // The same in one scope: a redeclaration's RHS reads the first binding.
     let fa = build_fa("package P;\nsub m {\n  my $x = {};\n  my $x = $x->{k};\n  my $o = $x;\n}\n1;\n");
     assert!(matches!(fa.inferred_type_via_bag("$x", Point::new(3, 11)), Some(InferredType::HashWithKeys { .. })));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), None);
+    // A key `{}` lacks reads absent.
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 11)), Some(InferredType::Undef));
     // The read binds to the outer declaration, so goto-def agrees.
     let outer = fa.symbols().iter().find(|s| s.name == "$x").unwrap().id;
     let rhs = fa.refs().iter().find(|r| r.target_name == "$x" && r.span.start == Point::new(3, 10)).unwrap();
     assert_eq!(rhs.resolved_symbol(), Some(outer));
     // A control header's declaration is in force from its block on.
     let fa = build_fa("package P;\nsub m {\n  my $l = [];\n  while (my $l = $l->[0]) {\n    my $o = $l;\n  }\n}\n1;\n");
-    assert_eq!(fa.inferred_type_via_bag("$l", Point::new(3, 17)), Some(InferredType::ArrayRef));
+    assert_eq!(fa.inferred_type_via_bag("$l", Point::new(3, 17)), Some(super::empty_list_shape()));
 }
 
 #[test]
@@ -1343,12 +1561,12 @@ fn a_guard_narrows_every_arm_it_decides() {
     let at_y = |row, column| fa.inferred_type_via_bag("$y", Point::new(row, column));
     let foo = Some(InferredType::ClassName("Foo".into()));
     assert_eq!(at(3, 29), foo, "the branch a ternary takes when the guard holds");
-    assert_eq!(at(3, 38), None, "isa has no complement: the other branch stays wide");
+    assert_eq!(at(3, 38), Some(InferredType::Unknown), "isa has no complement: the other branch stays wide");
     assert_eq!(at_y(4, 31), Some(InferredType::Undef), "the branch taken when `defined` fails");
     assert_eq!(at(5, 30), foo, "the right of `&&`");
     assert_eq!(at_y(6, 26), Some(InferredType::Undef), "the right of `||` runs where the guard fails");
     assert_eq!(at(7, 24), foo, "the right of `and`");
-    assert_eq!(at(8, 4), None, "nothing after");
+    assert_eq!(at(8, 4), Some(InferredType::Unknown), "nothing after");
 }
 
 #[test]
@@ -1367,9 +1585,9 @@ fn a_loop_guard_narrows_its_body() {
         "an until body runs where the guard fails",
     );
     assert_eq!(at(5, 4), foo, "a statement a while modifier repeats");
-    assert_eq!(at(6, 9), None, "a do block runs before its first test");
+    assert_eq!(at(6, 9), Some(InferredType::Unknown), "a do block runs before its first test");
     assert_eq!(at(7, 46), foo, "a C-style for body");
-    assert_eq!(at(8, 4), None, "nothing after: `last` leaves with the guard unchanged");
+    assert_eq!(at(8, 4), Some(InferredType::Unknown), "nothing after: `last` leaves with the guard unchanged");
 }
 
 #[test]
@@ -1380,12 +1598,12 @@ fn a_failed_conjunction_proves_nothing_about_either_side() {
         "package P;\nsub f {\n    my ($x, $y) = @_;\n    if (defined($x) && $y) { 1 } else { my $e = $x; }\n    my $t = (defined($x) && $y) ? 1 : $x;\n    (defined($x) && $y) || print $x;\n    unless (defined($x) and $y) { my $u = $x; }\n    if (!(defined($x) && $y)) { my $n = $x; }\n    return if (defined($x) && $y eq 'f');\n    my $after = $x;\n}",
     );
     let at = |row, column| fa.inferred_type_via_bag("$x", Point::new(row, column));
-    assert_eq!(at(3, 50), None, "the else of a conjunction");
-    assert_eq!(at(4, 38), None, "the false arm of a ternary on a conjunction");
-    assert_eq!(at(5, 33), None, "the right of `||` after a conjunction");
-    assert_eq!(at(6, 43), None, "the body of `unless` on an `and`");
-    assert_eq!(at(7, 41), None, "a negated conjunction");
-    assert_eq!(at(9, 16), None, "after `return if (defined($x) && ...)`");
+    assert_eq!(at(3, 50), Some(InferredType::Unknown), "the else of a conjunction");
+    assert_eq!(at(4, 38), Some(InferredType::Unknown), "the false arm of a ternary on a conjunction");
+    assert_eq!(at(5, 33), Some(InferredType::Unknown), "the right of `||` after a conjunction");
+    assert_eq!(at(6, 43), Some(InferredType::Unknown), "the body of `unless` on an `and`");
+    assert_eq!(at(7, 41), Some(InferredType::Unknown), "a negated conjunction");
+    assert_eq!(at(9, 16), Some(InferredType::Unknown), "after `return if (defined($x) && ...)`");
 }
 
 #[test]
@@ -1396,10 +1614,10 @@ fn a_failed_disjunction_proves_both_sides_false() {
         "package P;\nsub f {\n    my ($x, $y) = @_;\n    if (defined($x) || defined($y)) { my $o = $x; } else { my $e = $x; my $f = $y; }\n    return if !defined($x) or !defined $y;\n    my $after = $x;\n}",
     );
     let at = |var, row, column| fa.inferred_type_via_bag(var, Point::new(row, column));
-    assert_eq!(at("$x", 3, 47), None, "a disjunction that holds proves no side");
+    assert_eq!(at("$x", 3, 47), Some(InferredType::Unknown), "a disjunction that holds proves no side");
     assert_eq!(at("$x", 3, 67), Some(InferredType::Undef), "the else of `||`: $x undef");
     assert_eq!(at("$y", 3, 78), Some(InferredType::Undef), "the else of `||`: $y undef");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None, "untyped param: strip leaves it wide");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown), "untyped param: strip leaves it wide");
 }
 
 #[test]
@@ -1420,7 +1638,7 @@ fn a_low_precedence_not_and_and_narrow_like_their_symbols() {
 #[test]
 fn an_exit_narrows_past_its_block_through_each_join() {
     let maybe = "sub maybe { return undef unless 1; return Foo->new; }\n";
-    let foo = Some(InferredType::ClassName("Foo".into()));
+    let foo = Some(InferredType::ClassName(ObjectOf::exactly("Foo")));
     let nested = format!(
         "package P;\n{maybe}sub f {{\n    my ($c) = @_;\n    my $r = maybe();\n    if ($c) {{ return unless defined $r; }} else {{ die 'no'; }}\n    $r->go;\n}}"
     );
@@ -1440,14 +1658,14 @@ fn the_untaken_path_carries_what_the_test_proves() {
     let fa = build_fa(
         "package P;\nsub maybe { return undef unless 1; return Foo->new; }\nsub f {\n    my $r = maybe();\n    $r = Foo->new unless defined $r;\n    $r->go;\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 4)), Some(InferredType::ClassName("Foo".into())));
+    assert_eq!(fa.inferred_type_via_bag("$r", Point::new(5, 4)), Some(InferredType::ClassName(ObjectOf::exactly("Foo"))));
 }
 
 /// An arm that leaves is no way into the join past its branch.
 #[test]
 fn a_leaving_arm_is_no_arm_of_the_join() {
     let fa = build_fa("sub f {\nmy ($c) = @_;\nmy $x = 1;\nif ($c) { $x = 'a' } else { return }\nreturn $x;\n}\n");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 7)), Some(InferredType::String));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 7)), Some(InferredType::text("a")));
     let fa = build_fa("sub f {\nmy ($c) = @_;\nmy $x = 1;\nif ($c) { $x = 'a' } elsif ($x) { die 'x' }\nreturn $x;\n}\n");
     let x = fa.inferred_type_via_bag("$x", Point::new(4, 7));
     assert!(matches!(&x, Some(InferredType::Union(u)) if u.len() == 2), "the implicit else still comes out: {x:?}");
@@ -1471,6 +1689,38 @@ fn a_postfix_guard_closing_an_arm_reads_the_write_before_it() {
     assert_ne!(fa_type_at(src, "$buf", Point::new(8, 29)), Some(InferredType::Undef));
 }
 
+/// A file whose last sub ends it, with no newline after: the write still
+/// binds the sub's lexical, so the join past it holds the untouched value.
+#[test]
+fn a_write_in_a_file_with_no_trailing_newline_still_joins() {
+    let src = "package P;\nsub f {\n    my ($c) = @_;\n    my $x = 1;\n    $x = 'a' if $c;\n    $x;\n}";
+    assert_ne!(fa_type_at(src, "$x", Point::new(5, 4)), Some(InferredType::String));
+}
+
+/// A list assignment rebinds each variable it lists, so a join after the
+/// construct holding it takes what each arm left.
+#[test]
+fn a_list_assignment_in_each_arm_joins_after() {
+    let src = "package P;\nsub f {\n    my ($c, $x);\n    if ($_[0]) { ($c, $x) = (1, 'a'); } else { ($c, $x) = (2, [1]); }\n    $x;\n}";
+    let read = fa_type_at(src, "$x", Point::new(4, 4));
+    assert!(matches!(read, Some(InferredType::Union(_))), "both arms: {read:?}");
+}
+
+/// A `my` inside a list assignment's targets is assigned, not declared bare.
+#[test]
+fn a_declaration_in_a_list_assignment_is_not_bare() {
+    let src = "package P;\nsub f {\n    my $file;\n    while ((my $pack, $file) = caller(0)) {\n        $pack;\n    }\n}";
+    assert_ne!(fa_type_at(src, "$pack", Point::new(4, 8)), Some(InferredType::Undef));
+}
+
+/// A `return` inside a callable written in an arm leaves that callable, not
+/// the arm: the write beside it reaches the join after.
+#[test]
+fn a_return_in_a_closure_does_not_leave_the_arm_around_it() {
+    let src = "package P;\nsub f {\n    my ($p) = @_;\n    my $m;\n    if ($p) { $m = P->new(h => sub { return 1 }); }\n    $m;\n}";
+    assert_ne!(fa_type_at(src, "$m", Point::new(5, 4)), Some(InferredType::Undef));
+}
+
 /// An arm closed by `X = … if G` comes out written or untouched: where G
 /// fails, the value read is the one from before the statement.
 #[test]
@@ -1484,7 +1734,9 @@ fn an_arm_closed_by_a_postfix_write_may_come_out_untouched() {
 #[test]
 fn a_defined_path_of_an_untyped_value_keeps_the_join_untyped() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $j = $s->read;\n    if (!defined $j) {\n        $j = undef if $s;\n    }\n    $j;\n}";
-    assert_ne!(fa_type_at(src, "$j", Point::new(7, 4)), Some(InferredType::Undef));
+    let idx = crate::index::module_index::ModuleIndex::new_for_cli();
+    let read = build_fa(src).inferred_type_via_bag_ctx("$j", crate::model::witnesses::ReadPoint::position(Point::new(7, 4)), Some(&idx));
+    assert_ne!(read, Some(InferredType::Undef));
 }
 
 /// A write in one arm of a chain never reaches a later arm, whatever closes
@@ -1536,7 +1788,7 @@ fn a_closure_write_joins_the_outer_value() {
     let t = fa_type_at(src, "$x", Point::new(5, 13));
     assert!(matches!(t, Some(InferredType::Union(_))), "{t:?}");
     // Before the closure is made nothing can have run it.
-    assert_eq!(fa_type_at(src, "$x", Point::new(3, 4)), Some(InferredType::String));
+    assert_eq!(fa_type_at(src, "$x", Point::new(3, 4)), Some(InferredType::text("a")));
 }
 
 /// Inside the body its own writes stand in order.
@@ -1588,7 +1840,7 @@ fn type_check_function_narrows_its_arm() {
         "package P;\nuse Types::Standard qw(is_ArrayRef);\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    my $w = $x;\n}",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), None, "the arm's narrowing stays in the arm");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Open(Box::new(InferredType::ArrayRef))), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -1627,7 +1879,7 @@ fn check_function_reads_the_constraint_its_library_declares() {
     assert_eq!(at("$x", 5, 16), Some(InferredType::String), "add_type's parent is what `Name` constrains");
     assert_eq!(at("$y", 9, 13), Some(InferredType::String), "a parent named by the library's own constant chains through it");
     assert_eq!(at("$z", 9, 13), Some(InferredType::ClassName("My::Widget".into())), "Type::Utils `declare … as`");
-    assert_eq!(at("$x", 7, 4), None, "the arm's narrowing stays in the arm");
+    assert_eq!(at("$x", 7, 4), Some(InferredType::Open(Box::new(InferredType::String))), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -1674,7 +1926,7 @@ fn assert_function_narrows_the_rest_of_the_block() {
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 13)), Some(InferredType::Numeric));
     assert_eq!(fa.inferred_type_via_bag("$y", Point::new(6, 13)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 4)), None, "nothing before the assert");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(4, 4)), Some(InferredType::Unknown), "nothing before the assert");
 }
 
 #[test]
@@ -1684,7 +1936,7 @@ fn assert_under_a_modifier_narrows_nothing_after_it() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(assert_Int);\nsub f {\n    my ($x, $c) = @_;\n    assert_Int($x) if $c;\n    my $v = $x;\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 13)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 13)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1694,7 +1946,7 @@ fn check_function_needs_the_import() {
     let fa = build_fa(
         "package P;\nsub is_ArrayRef { 1 }\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    if (Types::Standard::is_HashRef($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(8, 16)), Some(InferredType::HashRef));
 }
 
@@ -1703,7 +1955,9 @@ fn check_without_an_expressible_constraint_narrows_nothing() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(is_Object);\nsub f {\n    my ($x) = @_;\n    if (is_Object($x)) {\n        my $v = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    // Nothing narrows it; a call to code this file cannot see may have
+    // written it, which leaves it open.
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1740,7 +1994,7 @@ fn check_on_something_that_is_no_constraint_proves_nothing() {
     let fa = build_fa(
         "package P;\nsub f {\n    my ($x) = @_;\n    my $v = Validator->new;\n    if ($v->check($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1749,7 +2003,7 @@ fn check_on_a_value_that_may_be_no_constraint_proves_nothing() {
     let fa = build_fa(
         "package P;\nuse Types::Standard qw(Int);\nsub f {\n    my ($c, $x) = @_;\n    my $t = $c ? Int : Validator->new;\n    if ($t->check($x)) {\n        my $w = $x;\n    }\n}",
     );
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 16)), None);
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(6, 16)), Some(InferredType::Unknown));
 }
 
 #[test]
@@ -1766,7 +2020,7 @@ fn assert_valid_narrows_the_rest_of_the_block() {
 #[test]
 fn a_join_with_an_untyped_path_keeps_the_typed_one_open() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $x = 'a';\n    if ($s) {\n        $x = $s->read;\n    }\n    $x;\n}";
-    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::text("a")))));
 }
 
 #[test]
@@ -1785,8 +2039,8 @@ fn a_truth_test_strips_undef_where_it_holds() {
     );
 }
 
-/// An open value's undef arm is ruled out like a closed one's, and the `…`
-/// stays: `Maybe<Foo>|…` past a `defined` guard or a `// die` is `Foo|…`.
+/// An open value carries no undef arm of its own (the `…` may be undef as
+/// much as anything), and a `defined` guard or a `// die` keeps the `…`.
 #[test]
 fn narrow_an_open_maybe_keeps_its_unknown_part() {
     let fa = build_fa(
@@ -1799,17 +2053,283 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
          \x20   return mystery();\n\
          }\n\
          package main;\n\
-         my $p = Foo->parse('a');\n\
+         my $p = Foo->parse($ARGV[0]);\n\
          print $p if defined $p;\n\
-         my $q = Foo->parse('a') // die;\n\
+         my $q = Foo->parse($ARGV[0]) // die;\n\
          print $q;\n",
     );
     let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));
     assert_eq!(
         fa.inferred_type_via_bag("$p", Point::new(9, 3)),
-        open(InferredType::Optional(Box::new(InferredType::ClassName("Foo".into())))),
-        "unguarded, the value may be undef",
+        open(InferredType::ClassName(ObjectOf::exactly("Foo"))),
+        "unguarded, what may be undef is the part nothing names",
     );
-    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName("Foo".into())), "`defined` guard");
-    assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName("Foo".into())), "`// die`");
+    assert_eq!(fa.inferred_type_via_bag("$p", Point::new(10, 6)), open(InferredType::ClassName(ObjectOf::exactly("Foo"))), "`defined` guard");
+    assert_eq!(fa.inferred_type_via_bag("$q", Point::new(12, 6)), open(InferredType::ClassName(ObjectOf::exactly("Foo"))), "`// die`");
+}
+
+#[test]
+fn an_untyped_return_arm_keeps_a_recursive_sub_open() {
+    // `$configs->[0]` types nothing; with the recursion's own name and an
+    // `undef` arm beside it, dropping it closed `get` to `Undef`.
+    let src = "package T;\nsub mk { my $x = shift; return $x if ref($x) eq 'ARRAY'; return undef; }\nsub get {\n    my ($self, $org) = @_;\n    my $configs = mk($self->{q});\n    if (@$configs) {\n        return $configs->[0];\n    } elsif ($org) {\n        return $self->get($org - 1);\n    }\n    return undef;\n}\nsub use_it {\n    my ($self) = @_;\n    my $c = $self->get(1);\n    $c;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$c", Point::new(15, 4));
+    assert!(t.as_ref().is_none_or(|t| !t.is_undef()), "the untyped arm may be any value, not only `undef`: {t:?}");
+}
+
+#[test]
+fn a_loop_whose_test_ends_it_leaves_its_value() {
+    // The test of `… while COND` ends where the loop's exit lands: reading
+    // past it read the exit itself, a value with no entry (nothing).
+    let src = "package P;\nsub f {\n    my $body = [];\n    shift @$body while $body->[0];\n    $body;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$body", Point::new(4, 4));
+    assert!(t.is_some_and(|t| !t.is_never()), "past the loop `$body` holds its list");
+}
+
+#[test]
+fn a_topic_loop_gives_the_topic_back() {
+    // `for` binds `$_` for its passes only: past the inner loop the outer
+    // pass's element is back.
+    let src = "package P;\nsub f {\n    my ($list) = @_;\n    for (@$list) {\n        for (0 .. 3) { print $_ }\n        my $v = $_;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$_", Point::new(5, 17));
+    assert_ne!(t, Some(InferredType::Numeric), "the inner loop's element is gone past it");
+}
+
+#[test]
+fn an_exported_sub_takes_no_invocant() {
+    // A sub its package exports is called unqualified: its first argument
+    // is whatever the caller hands it, not the class.
+    let exported = "package P;\nour @ISA = ('Exporter');\nour @EXPORT_OK = qw(f);\nsub f {\n    my $o = shift;\n    return $o;\n}";
+    let the_class = |t: &Option<InferredType>| {
+        matches!(t, Some(InferredType::FirstParam { .. })) || *t == Some(InferredType::ClassName("P".into()))
+    };
+    let t = build_fa(exported).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "exported: {t:?}");
+    let pushed = exported.replace("our @EXPORT_OK = qw(f);", "push @EXPORT_OK, 'f';");
+    let t = build_fa(&pushed).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(!the_class(&t), "pushed: {t:?}");
+    let method = exported.replace("our @EXPORT_OK = qw(f);", "");
+    let t = build_fa(&method).inferred_type_via_bag("$o", Point::new(5, 11));
+    assert!(the_class(&t), "not exported: {t:?}");
+}
+
+#[test]
+fn a_localized_element_holds_what_its_assignment_wrote() {
+    // `local $h{k} = v` writes `$h{k}` as `$h{k} = v` does; the localizing
+    // only saves the old value for the dynamic scope's end.
+    let src = "package P;\nmy %g;\nsub f {\n    local $g{guards} = [1, 2];\n    my $x = $g{guards};\n    return $x;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$x", Point::new(5, 11));
+    assert!(format!("{t:?}").contains("Numeric"), "the written list: {t:?}");
+}
+
+#[test]
+fn a_loop_list_reads_the_name_the_loop_variable_shadows() {
+    // `for my $n (@$n)`: the list is read before the loop's `$n` exists,
+    // so it reads the outer `$n`, and each element is one of its values.
+    let src = "package P;\nsub f {\n    my $n = [1, 2];\n    for my $n (@$n) {\n        my $y = $n;\n    }\n}";
+    let t = build_fa(src).inferred_type_via_bag("$y", Point::new(4, 20));
+    assert!(format!("{t:?}").contains("Numeric"), "an element of the outer list: {t:?}");
+}
+
+#[test]
+fn a_topic_loop_over_the_topics_list_binds_its_elements() {
+    // `for (@$_)`: the list is the outer element's. In the body `$_` is one
+    // of its elements, and no name for the list.
+    let src = "package P;\nsub f {\n    for ([1, 2]) {\n        for (@$_) { my $y = $_; }\n        my $z = $_;\n    }\n}";
+    let fa = build_fa(src);
+    let element = InferredType::Open(Box::new(InferredType::Numeric));
+    assert_eq!(fa.inferred_type_via_bag("$y", Point::new(3, 31)), Some(element));
+    let z = fa.inferred_type_via_bag("$z", Point::new(4, 19));
+    assert!(z.as_ref().is_some_and(|t| t.is_array_shaped()), "past the inner loop, the list again: {z:?}");
+}
+
+#[test]
+fn an_escape_in_one_arm_opens_no_shape_in_another() {
+    // The escape of `$o->{$k}` (handed to `f`) stands past the loop, but the
+    // hash the first arm narrowed `$o` to is no base the `elsif` reads.
+    let src = "package P;\nsub f {\n    my $o = shift;\n    if (ref $o eq 'HASH') {\n        for my $k (1) { $o->{$k} = f($o->{$k}); }\n    } elsif (ref $o eq 'ARRAY') {\n        my $z = $o;\n    }\n    return $o;\n}";
+    let t = build_fa(src).inferred_type_via_bag("$z", Point::new(6, 19));
+    let s = format!("{t:?}");
+    assert!(!s.contains("Never") && s.contains("Array"), "the arm's guard on the untyped param: {t:?}");
+}
+
+#[test]
+fn a_call_on_the_invocant_takes_every_override() {
+    // `$self` may be a `B0::File`, whose `open` answers an object.
+    let src = "package B0;\nsub new { bless {}, shift }\nsub open { undef; }\nsub as_lines {\n    my $self = shift;\n    my $io = $self->open('r');\n    return $io;\n}\npackage B0::File;\nour @ISA = ('B0');\nsub open { return IO::File->new; }\n1;";
+    let t = build_fa(src).inferred_type_via_bag("$io", Point::new(6, 14));
+    assert!(format!("{t:?}").contains("IO::File"), "the override's answer: {t:?}");
+}
+
+/// What `$o` holds at each `$o->rN` of `body`, in order: `P1` and `P2` name
+/// two classes, `$x` is unknown and `f` is not declared.
+fn reads_of_o(body: &str) -> Vec<String> {
+    let src = format!(
+        "package P1; sub new {{ bless {{}}, shift }}\npackage P2; sub new {{ bless {{}}, shift }}\npackage M;\nsub g {{\n    my ($o, $x) = @_;\n{body}\n}}\n1;\n"
+    );
+    let fa = build_fa(&src);
+    let mut out = Vec::new();
+    for (row, line) in src.lines().enumerate() {
+        for (column, _) in line.match_indices("$o->r") {
+            let t = fa.inferred_type_via_bag("$o", Point::new(row, column)).unwrap_or(InferredType::Unknown);
+            out.push(crate::model::file_analysis::format_inferred_type(&t));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_failed_conjunction_carries_no_conjunct_out_of_the_test() {
+    let is = "$o->isa('P1')";
+    // A write past the test makes the next arm start over from the value
+    // entering it, which is not what `isa` proved over `$x` alone.
+    let open = "P1|…";
+    for test in [format!("{is} && $x"), format!("{is} and $x"), format!("$x && {is} && f()"), format!("{is} && ($x && f())")] {
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ 1 }} else {{ $o->r1; f($o); }}")), [open], "{test}: else");
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ 1 }} elsif ($o->r1) {{ $o->r2 }} elsif (f($o)) {{ }}")), [open; 2], "{test}: elsif");
+        assert_eq!(reads_of_o(&format!("if({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past it");
+        assert_eq!(reads_of_o(&format!("while({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past the loop");
+    }
+    // Nor is a use a conjunct makes, in a test that writes and proves nothing.
+    for test in ["ref $o and @$o > 3", "ref($o) && @$o > 3", "!!(ref $o && @$o > 3)"] {
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ $o = P2->new; }}\n$o->r1;")), ["ArrayRef|P2|…"], "{test}");
+    }
+    // The path past the test, whatever spells it, when the arm that ran wrote.
+    for stmt in [
+        "unless (!$o->isa('P1') || $x) { $o = P2->new }",
+        "($o->isa('P1') && $x) ? ($o = P2->new) : 0;",
+        "$o->isa('P1') && $x and $o = P2->new;",
+    ] {
+        assert_eq!(reads_of_o(&format!("{stmt}\n$o->r1;")), ["P1|P2|…"], "{stmt}");
+    }
+    // A ternary's operand is no different.
+    assert_eq!(reads_of_o(&format!("if (!{is} ? f() : $x) {{ 1 }} else {{ $o->r1; f($o); }}")), [open]);
+}
+
+#[test]
+fn a_test_that_decides_still_says_so_past_a_write() {
+    // The test failing proves both halves of a disjunction.
+    assert_eq!(reads_of_o("if (!$o->isa('P1') || $x) { 1 } else { $o->r1; $o = P2->new; }"), ["P1"]);
+    // A write in the test is seen on the paths that ran it.
+    assert_eq!(reads_of_o("if (($o = P2->new) && $x) { 1 } else { $o->r1; f($o); }"), ["P2"]);
+    // One made of the test's halves comes after every way out of them, as
+    // does one a later operand makes.
+    for (test, want) in [
+        ("$o = ($x && f())", "unknown"),
+        ("($x && f()) == ($o = P2->new)", "P2"),
+        ("g($x && f(), $o = P2->new)", "P2"),
+        ("($o = P2->new) == ($x && f())", "P2"),
+    ] {
+        assert_eq!(reads_of_o(&format!("$o = 'old';\nif ({test}) {{ 1 }} else {{ $o->r1; $o = 1; }}")), [want], "{test}");
+    }
+    // Where the test held, every half of it ran.
+    assert_eq!(reads_of_o("return unless $x && ($o = P2->new);\n$o->r1;"), ["P2"]);
+    assert_eq!(reads_of_o("unless ($x and ($o = P2->new)) { 1 } else { $o->r1; f($o); }"), ["P2"]);
+    // … and where it failed, the last may not have.
+    assert_eq!(reads_of_o("if ($x && ($o = P2->new)) { 1 } else { $o->r1; f($o); }"), ["P2|…"]);
+}
+
+/// A false value is no reference: past `$o = 5 if $o` the hash `$o` held is
+/// gone whichever way the test went, however it is spelled. An object may be
+/// the class's name and an empty array is false, so those stay.
+#[test]
+fn a_failed_truth_test_drops_the_references() {
+    let fa = build_fa(
+        "package A;
+sub new { bless {}, shift }
+sub postfix { my $o = {}; $o = 5 if $o; return $o }
+sub block { my $o = []; if ($o) { $o = 5 } return $o }
+sub word { my $o = sub { 1 }; $o and $o = 5; return $o }
+sub other { my $o = {}; if (!$o) { return $o } return 5 }
+sub object { my $o = A->new; $o = 5 if $o; return $o }
+sub list { my @l = f(); if (!@l) { return \\@l } return 5 }
+",
+    );
+    let cases = [("postfix", "Numeric"), ("block", "Numeric"), ("word", "Numeric"), ("other", "Numeric"), ("object", "Numeric|A"), ("list", "ArrayRef|Numeric")];
+    for (sub, want) in cases {
+        let got = fa.sub_return_type_at_arity(sub, None).as_ref().map(crate::model::file_analysis::format_inferred_type);
+        assert_eq!(got.as_deref(), Some(want), "{sub}");
+    }
+}
+
+/// Two unrelated classes, each with a method of its own and one they share.
+const READER_AND_WRITER: &str = "package Reader;
+sub fetch { 1 }
+sub both { 1 }
+sub me { $_[0] }
+package Writer;
+sub put { [] }
+sub both { 'w' }
+package main;
+";
+
+/// The types of `$r` in `body`, run where `$x` is a parameter.
+fn after_tests(body: &str) -> Option<String> {
+    let src = format!("{READER_AND_WRITER}sub f {{\n    my ($x) = @_;\n    {body}\n    1;\n}}\n");
+    let (row, line) = src.lines().enumerate().find(|(_, l)| l.contains("$r;")).expect("a read of $r");
+    let fa = build_fa(&src);
+    fa.inferred_type_via_bag("$r", Point::new(row, line.find("$r;").unwrap())).as_ref().map(crate::model::file_analysis::format_inferred_type)
+}
+
+fn assert_after_tests(body: &str, answer: &str) {
+    assert_eq!(after_tests(body).as_deref(), Some(answer), "{body}");
+}
+
+#[test]
+fn two_class_tests_in_one_condition_prove_both() {
+    assert_after_tests("if ($x->isa('Reader') && $x->isa('Writer')) { my $r = $x; $r; }", "Reader&Writer");
+}
+
+#[test]
+fn nested_class_tests_prove_both() {
+    assert_after_tests("if ($x->isa('Reader')) { if ($x->DOES('Writer')) { my $r = $x; $r; } }", "Reader&Writer");
+}
+
+#[test]
+fn successive_exits_prove_both() {
+    assert_after_tests("return unless $x->isa('Reader'); die unless $x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
+}
+
+#[test]
+fn a_tag_test_around_a_class_test_keeps_the_tags_class() {
+    assert_after_tests("my $t = ref $x; if ($t eq 'Reader') { if ($x->isa('Reader')) { my $r = $x; $r; } }", "Reader");
+}
+
+#[test]
+fn a_test_past_the_inner_block_proves_its_own_class_alone() {
+    assert_after_tests("if ($x->isa('Reader')) { if ($x->isa('Writer')) { 1; } my $r = $x; $r; }", "Reader");
+}
+
+#[test]
+fn an_assignment_between_the_tests_forgets_the_first() {
+    assert_after_tests("if ($x->isa('Reader')) { $x = shift; if ($x->isa('Writer')) { my $r = $x; $r; } }", "Writer");
+}
+
+#[test]
+fn a_call_on_both_runs_the_class_that_has_the_method() {
+    let on_both = |call: &str| format!("if ($x->isa('Reader') && $x->isa('Writer')) {{ my $r = $x->{call}; $r; }}");
+    assert_after_tests(&on_both("fetch"), "Numeric");
+    assert_after_tests(&on_both("put"), "ArrayRef");
+    assert_after_tests(&on_both("both"), "Numeric|'w'");
+    assert_after_tests(&on_both("me"), "Reader&Writer");
+}
+
+#[test]
+fn a_guard_that_narrows_its_value_between_two_class_tests_is_no_class() {
+    assert_after_tests("if ($x->isa('Reader')) { if (defined $x) { if ($x->isa('Writer')) { my $r = $x; $r; } } }", "Reader&Writer");
+}
+
+#[test]
+fn a_tag_test_in_the_else_of_another_leaves_a_plain_array() {
+    // `$f` is guessed to be a `Reader`, which `ref $f ne 'HASH'` leaves standing.
+    let src = "package Reader;\nsub new { bless {}, shift }\nsub f { my ($f) = @_; if (ref $f eq 'HASH') { 1 } elsif (ref $f eq 'ARRAY') { my $r = $f; $r; } }\n";
+    let fa = build_fa(src);
+    let at = Point::new(2, src.lines().nth(2).unwrap().find("$r;").unwrap());
+    assert_eq!(fa.inferred_type_via_bag("$r", at).as_ref().map(crate::model::file_analysis::format_inferred_type).as_deref(), Some("ArrayRef"));
+}
+
+#[test]
+fn an_exit_unless_both_class_tests_pass_proves_both() {
+    assert_after_tests("die unless $x->isa('Reader') && $x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
+    assert_after_tests("return if !$x->isa('Reader') || !$x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
 }

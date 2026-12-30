@@ -1,5 +1,6 @@
 //! Code actions (auto-import), unimported/qualified completion, doc-symbol + hover basics.
 
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -109,7 +110,7 @@ fn test_unimported_completion_with_auto_import() {
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(
@@ -174,7 +175,7 @@ fn test_unimported_completion_skips_imported_modules() {
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(
@@ -258,7 +259,7 @@ my $sq   = Math::Util::s
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor at end of `Math::Util::s` on line 10 (0-indexed).
@@ -346,7 +347,7 @@ my $x = Math::
         )),
     );
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor at end of `Math::` on the last source line.
@@ -396,6 +397,105 @@ my $x = Math::
     }
 }
 
+/// What accepting `label` at the `|` in `source` writes besides the name: the
+/// row and text of each edit, or `None` when the list has no such row.
+/// Installed: `Data::Printer` and `DBI`. In the project: `lib/Shop.pm`, which
+/// also declares `Shop::Line`, and the script `bin/run.pl`, which declares
+/// `Shop::Script`.
+fn edits_on_accepting(source: &str, label: &str) -> Option<Vec<(u32, String)>> {
+    let at = source.find('|').expect("a cursor");
+    let source = source.replacen('|', "", 1);
+    let (before, _) = source.split_at(at);
+    let pos = Position {
+        line: before.matches('\n').count() as u32,
+        character: (at - before.rfind('\n').map_or(0, |i| i + 1)) as u32,
+    };
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    idx.insert_cache("Data::Printer", Some(fake_cached("/usr/lib/perl5/Data/Printer.pm", &["p"], &[])));
+    idx.insert_cache("DBI", Some(fake_cached("/usr/lib/perl5/DBI.pm", &[], &[])));
+    for (path, text) in [
+        ("/work/lib/Shop.pm", "package Shop;\nsub new { bless {}, shift }\npackage Shop::Line;\nsub new { bless {}, shift }\n1;\n"),
+        ("/work/bin/run.pl", "package Shop::Script;\nsub go { 1 }\n"),
+    ] {
+        idx.insert_workspace_for_test(path.into(), parse_analysis(text));
+    }
+    let tree = crate::index::document::Document::new(source.clone(), None).unwrap().tree;
+    let items = completion_items_for_test(&parse_analysis(&source), &tree, &source, pos, &idx, None);
+    let item = items.into_iter().find(|i| i.label == label)?;
+    Some(item.additional_text_edits.into_iter().flatten().map(|e| (e.range.start.line, e.new_text)).collect())
+}
+
+/// Accepting a class the file has not loaded writes its `use` under the last
+/// one, whether it is typed from its first letter or after a `::`.
+#[test]
+fn accepting_a_class_writes_its_use_line() {
+    let use_line = |line, module: &str| Some(vec![(line, format!("use {module};\n"))]);
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $p = Data::Pri|\n", "Printer"), use_line(1, "Data::Printer"));
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $d = DB|\n", "DBI"), use_line(1, "DBI"));
+    assert_eq!(edits_on_accepting("use strict;\n\nmy $s = Sh|\n", "Shop"), use_line(1, "Shop"));
+    assert_eq!(edits_on_accepting("use strict;\n\nsub f { return Data::Pri| }\n", "Printer"), use_line(1, "Data::Printer"));
+    assert_eq!(edits_on_accepting("use strict;\n\nprint \"@{[ Data::Pri| ]}\";\n", "Printer"), use_line(1, "Data::Printer"));
+}
+
+/// `Shop::Line` lives in `Shop.pm`, so `use Shop;` is what loads it. No `use`
+/// loads what a script declares: the drill names it, and writes nothing.
+#[test]
+fn a_class_is_loaded_by_the_module_whose_file_declares_it() {
+    assert_eq!(edits_on_accepting("use strict;\nmy $l = Shop::Li|\n", "Line"), Some(vec![(1, "use Shop;\n".into())]));
+    assert_eq!(edits_on_accepting("use Shop;\nmy $l = Shop::Li|\n", "Line"), Some(vec![]));
+    assert_eq!(edits_on_accepting("use strict;\nmy $s = Shop::Scr|\n", "Script"), Some(vec![]));
+    assert_eq!(edits_on_accepting("use strict;\nmy $s = Shop|\n", "Shop::Script"), None);
+}
+
+/// A namespace of more names than one list holds narrows by the word typed
+/// after the `::`: the 200 names before `Zed` don't crowd it out.
+#[test]
+fn a_drill_into_a_large_namespace_narrows_as_it_is_typed() {
+    let packages: String = (100..300).map(|i| format!("package Big::M{i};\n")).collect();
+    let on_accepting_zed = |typed: &str| edits_on_accepting(&format!("{packages}package Big::Zed;\npackage main;\nBig::{typed}|\n"), "Zed");
+    assert_eq!(on_accepting_zed(""), None);
+    assert_eq!(on_accepting_zed("Z"), Some(vec![]));
+}
+
+/// A class the file already has is offered with nothing to add.
+#[test]
+fn accepting_a_loaded_class_writes_nothing() {
+    for source in [
+        "use Data::Printer;\nmy $p = Data::Pri|\n",
+        "sub f { require Data::Printer; }\nmy $p = Data::Pri|\n",
+        "package Kid;\nuse parent 'Data::Printer';\nmy $p = Data::Pri|\n",
+        "package Data::Printer;\npackage main;\nmy $p = Data::Pri|\n",
+    ] {
+        assert_eq!(edits_on_accepting(source, "Printer"), Some(vec![]), "{source}");
+    }
+    assert_eq!(edits_on_accepting("use DBI;\nmy $d = DB|\n", "DBI"), Some(vec![]));
+}
+
+/// Where the name is text, or is being declared, there is nothing to load.
+#[test]
+fn a_class_name_outside_code_writes_nothing() {
+    for source in [
+        "use strict;\nmy $p = 'Data::Pri|';\n",
+        "use strict;\n# see Data::Pri|\n",
+        "use strict;\npackage Data::Pri|;\n",
+    ] {
+        assert_eq!(edits_on_accepting(source, "Printer"), Some(vec![]), "{source}");
+    }
+    assert_eq!(edits_on_accepting("use strict;\npackage DB|;\n", "DBI"), None);
+}
+
+/// The line goes above the cursor even on a file's first line, and never
+/// into the body of a sub that has a `require` of its own.
+#[test]
+fn a_use_line_lands_above_the_cursor_at_file_level() {
+    let at = |source: &str| edits_on_accepting(source, "Printer").unwrap().first().map(|(line, _)| *line);
+    assert_eq!(at("my $p = Data::Pri|"), Some(0));
+    assert_eq!(at("#!/usr/bin/perl\nmy $p = Data::Pri|\n"), Some(1));
+    assert_eq!(at("package A;\nuse strict;\nsub f {\n    require Carp;\n    return Data::Pri|\n}\n"), Some(2));
+    assert_eq!(at("package A;\nuse strict;\npackage B;\n\nmy $p = Data::Pri|\n"), Some(3));
+}
+
 /// Sibling case: the *package name itself* arrives via const-fold.
 /// `my $pkg = 'Math::Util';` should let `$pkg->squ<cursor>` narrow
 /// to `Math::Util`'s methods — but reaching that end-state needs the
@@ -419,7 +519,7 @@ $pkg->squ
     let module_index = ModuleIndex::new_for_test();
     module_index.set_workspace_root(None);
 
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     // Cursor sits past the `q` in `$pkg->squ`.
@@ -507,7 +607,7 @@ fn test_hover_on_builtin_uses_module_index() {
         "```perl\npush ARRAY,LIST\n```\n\nAppends LIST to ARRAY.",
     );
 
-    let _tree = crate::index::document::Document::new(source.to_string())
+    let _tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let files = crate::index::open_docs::OpenDocs::new();
@@ -704,8 +804,8 @@ class Widget {
 fn perl_list_return_destructures_positionally() {
     // `return (A->new, B->new)` is a positional tuple (`list_expression` in
     // value position types as `Sequence`), so `my ($q, $a) = mk()` binds
-    // each slot to its element (docs/adr/destructuring.md). A slurpy tail
-    // from a later position has no projection step and stays untyped.
+    // each slot to its element (docs/adr/destructuring.md), and a slurpy
+    // target takes the tail from its position on.
     let source = "\
 package Queue; sub new { bless {}, shift }
 package Agent; sub new { bless {}, shift }
@@ -717,11 +817,12 @@ my ($first, @rest) = mk();
     use crate::model::file_analysis::InferredType;
     let analysis = parse_analysis(source);
     let at = tree_sitter::Point { row: 5, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName("Queue".into())));
-    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName("Agent".into())));
+    assert_eq!(analysis.inferred_type_via_bag("$q", at), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
+    assert_eq!(analysis.inferred_type_via_bag("$a", at), Some(InferredType::ClassName(ObjectOf::exactly("Agent"))));
     let at2 = tree_sitter::Point { row: 6, column: 0 };
-    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName("Queue".into())));
-    assert_eq!(analysis.inferred_type_via_bag("@rest", at2), None, "slurpy tail: no projection step, untyped");
+    assert_eq!(analysis.inferred_type_via_bag("$first", at2), Some(InferredType::ClassName(ObjectOf::exactly("Queue"))));
+    let rest = analysis.inferred_type_via_bag("@rest", at2).expect("the tail");
+    assert_eq!(crate::model::file_analysis::format_type_shape(&rest), "Sequence<Agent>");
 }
 
 /// A receiver's members rank by what they are, not by spelling: the
@@ -831,13 +932,53 @@ fn completion_labels_at(source: &str, line: u32, character: u32) -> Vec<String> 
     let analysis = parse_analysis(source);
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     completion_items_for_test(&analysis, &tree, source, Position { line, character }, &idx, None)
         .into_iter()
         .map(|i| i.label)
         .collect()
+}
+
+/// Which of `ripple` (the class `f` is in) and `gust` (another one's)
+/// completion offers at the end of `sub f { <written>`: both, where no
+/// class is known for the receiver.
+fn offered_in_pond(written: &str) -> Vec<String> {
+    let line = format!("sub f {{ {written}");
+    let src = format!("package Wind; sub gust {{ 1 }}\npackage Pond; sub ripple {{ 1 }}\n{line} }}\n1;\n");
+    let mut labels = completion_labels_at(&src, 2, line.len() as u32);
+    labels.retain(|l| l == "ripple" || l == "gust");
+    labels.sort();
+    labels
+}
+
+/// The receiver is read where it is written, before the `shift` itself has
+/// taken the object.
+#[test]
+fn completion_after_a_first_shift_offers_the_objects_methods() {
+    assert_eq!(offered_in_pond("shift->"), ["ripple"]);
+}
+
+#[test]
+fn completion_on_the_front_slot_after_a_shift_knows_no_class() {
+    assert_eq!(offered_in_pond("my $self = shift; $_[0]->"), ["gust", "ripple"]);
+}
+
+/// `pet->` offers what the sub's value answers: with two classes, the
+/// methods both have.
+#[test]
+fn a_bareword_calls_methods_complete_from_the_value_it_returns() {
+    let head = "package Cat;\nsub new { bless {}, shift }\nsub feed { 1 }\nsub purr { 1 }\n\
+                package Dog;\nsub new { bless {}, shift }\nsub feed { 1 }\n\
+                package main;\nsub pet { return $ENV{CAT} ? Cat->new : Dog->new }\n\
+                sub maybe { return unless $ENV{CAT}; return Cat->new }\n";
+    let offered = |call: &str| completion_labels_at(&format!("{head}{call}->\n"), 10, call.len() as u32 + 2);
+    let pet = offered("pet");
+    assert!(pet.iter().any(|l| l == "feed"), "{pet:?}");
+    assert!(!pet.iter().any(|l| l == "purr"), "only one of the two has it: {pet:?}");
+    let maybe = offered("maybe");
+    assert!(maybe.iter().any(|l| l == "purr"), "{maybe:?}");
 }
 
 #[test]
@@ -870,7 +1011,7 @@ fn test_local_sub_shadows_framework_keyword() {
     let analysis = parse_analysis(source);
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
-    let tree = crate::index::document::Document::new(source.to_string())
+    let tree = crate::index::document::Document::new(source.to_string(), None)
         .unwrap()
         .tree;
     let items = completion_items_for_test(&analysis, &tree, source, Position { line: 3, character: 2 }, &idx, None);
@@ -947,4 +1088,78 @@ fn test_framework_keyword_hover_and_goto_def_reach_its_use() {
     assert!(text.contains("`Moo`"), "hover names the installing module: {text}");
     let rows: Vec<u32> = cs.definitions().iter().map(|d| d.span.start.row as u32).collect();
     assert_eq!(rows, vec![1], "goto-def lands on `use Moo;`");
+}
+
+/// The labels a completion at the end of `source`'s last line leads with:
+/// the variables, in the order a client sorts them.
+fn variables_ranked_at_end(source: &str, idx: &ModuleIndex) -> Vec<String> {
+    let analysis = parse_analysis(source);
+    let tree = crate::index::document::Document::new(source.to_string(), None).unwrap().tree;
+    let line = source.lines().count() as u32 - 1;
+    let character = source.lines().last().unwrap().len() as u32 - 2; // before `);`
+    let mut items = completion_items_for_test(&analysis, &tree, source, Position { line, character }, idx, None);
+    items.retain(|i| ["$v", "@v", "%v"].iter().any(|v| i.label.starts_with(v)));
+    items.sort_by_key(|i| i.sort_text.clone());
+    items.into_iter().map(|i| i.label).collect()
+}
+
+#[test]
+fn an_argument_ranks_what_suits_the_parameter() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let takes = |param: &str, vars: &str| {
+        let src = format!(
+            "package Pet;\nsub new {{ bless {{}}, shift }}\npackage Dog;\nour @ISA = ('Pet');\npackage Rock;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub take {{ my ($p) = @_; $p = {param}; return $p }}\n{vars}\ntake();"
+        );
+        variables_ranked_at_end(&src, &idx)
+    };
+    // A class under the one expected is one of it; the other way is not.
+    assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = Dog->new; my $v3 = Pet->new;"), ["$v2", "$v3", "$v1"]);
+    assert_eq!(takes("Dog->new", "my $v1 = Pet->new; my $v2 = Dog->new;"), ["$v2", "$v1"]);
+    // What is known of a reference's inside leaves it that kind of
+    // reference; a hash or an array itself is none, it spreads into the call.
+    let kinds = "my $v1 = 'x'; my $v2 = { a => 1 }; my $v3 = {}; my $v4 = [1, 2]; my $v5 = []; my $v6 = sub { 1 }; my %v7 = (a => 1); my @v8 = (1, 2);";
+    let first = |use_of_p: &str, n: usize| {
+        let src = format!("sub take {{ my ($p) = @_; {use_of_p}; return 1 }}\n{kinds}\ntake();");
+        let mut ranked = variables_ranked_at_end(&src, &idx);
+        ranked.truncate(n);
+        ranked
+    };
+    assert_eq!(first("$p->{a}", 3), ["$v2", "$v3", "$v1"]);
+    assert_eq!(first("$p->[0]", 3), ["$v4", "$v5", "$v1"]);
+    assert_eq!(first("$p->(1)", 2), ["$v6", "$v1"]);
+    // A value that may be undef is still what the slot is for.
+    assert_eq!(takes("Pet->new", "my $v1 = Rock->new; my $v2 = $ENV{X} ? Pet->new : undef;"), ["$v2", "$v1"]);
+}
+
+#[test]
+fn an_argument_to_another_files_sub_ranks_what_suits_it() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    let src = "package Shop;\nuse Exporter 'import';\nour @EXPORT_OK = ('charge');\nsub charge { my ($total) = @_; $total = 5; return $total }\n1;\n";
+    idx.insert_cache(
+        "Shop",
+        Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Shop.pm")),
+            std::sync::Arc::new(parse_analysis(src)),
+        ))),
+    );
+    let ranked = variables_ranked_at_end("use Shop qw(charge);\nmy $v1 = 'x';\nmy $v2 = 3;\ncharge();", &idx);
+    assert_eq!(ranked, ["$v2", "$v1"]);
+}
+
+#[test]
+fn an_arrow_offers_the_dereferences_its_value_takes() {
+    let snippets = |value: &str| {
+        let src = format!("my $r = {value};\n$r->\n");
+        let mut labels = completion_labels_at(&src, 1, 4);
+        labels.retain(|l| ["[index]", "{key}", "(args)"].contains(&l.as_str()));
+        labels
+    };
+    assert_eq!(snippets("[1, 2]"), ["[index]"]);
+    assert_eq!(snippets("{ a => 1 }"), ["{key}"]);
+    assert_eq!(snippets("sub { 1 }"), ["(args)"]);
+    assert_eq!(snippets("$ENV{X} ? [1] : undef"), ["[index]"]);
+    assert_eq!(snippets("$ENV{X} ? [1] : { a => 1 }").len(), 2);
+    assert!(snippets("Foo->new").is_empty());
 }

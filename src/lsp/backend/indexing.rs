@@ -12,17 +12,15 @@ impl Backend {
     /// following didChange behind it — and a save is the most frequent trigger
     /// this path has.
     pub(super) fn spawn_reindex_saved_perl(&self, path: PathBuf) {
-        let module_index = Arc::clone(&self.module_index);
-        let ctx = self.diag_ctx();
+        let module_index = self.module_index.clone();
+        let ctx = self.diag.clone();
         tokio::spawn(async move {
             let dirty = Self::reindex_perl_blocking(
-                module_index,
+                &module_index,
                 vec![(path, FileChangeType::CHANGED)],
             )
             .await;
-            if !dirty.is_empty() {
-                ctx.republish_dirty(&dirty).await;
-            }
+            ctx.republish_dirty(dirty);
         });
     }
 
@@ -34,12 +32,11 @@ impl Backend {
         perl_changes: Vec<(PathBuf, FileChangeType)>,
     ) {
         let dirty = Self::reindex_perl_blocking(
-            Arc::clone(&self.module_index),
+            &self.module_index,
             perl_changes,
         )
         .await;
-        // Off-pipeline: each republish re-enriches.
-        self.spawn_republish(dirty);
+        self.diag.republish_dirty(dirty);
     }
 
     /// Re-index Perl files whose bytes on disk changed, and name everyone who
@@ -54,31 +51,18 @@ impl Backend {
     /// session. The pack languages were given this (`schedule_pack_invalidate`,
     /// the H1 fix); Perl was not. `e2e/saved_dep_edit.lua` is the guard.
     ///
-    /// Over Arcs only, so the spawned caller can move it into a task.
     async fn reindex_perl_blocking(
-        module_index: Arc<ModuleIndex>,
+        module_index: &IndexHandle,
         perl_changes: Vec<(PathBuf, FileChangeType)>,
-    ) -> std::collections::HashSet<PathBuf> {
+    ) -> crate::index::module_index::Stale {
         if perl_changes.is_empty() {
             return Default::default();
         }
-        tokio::task::spawn_blocking(move || {
+        module_index.read(move |module_index| {
             // Externally changed deps break their consumers' enrichment too
             // — collect the dirty closure while the records are in hand and
             // hand it back for the open-doc republish below.
-            let mut dirty_all: std::collections::HashSet<PathBuf> = Default::default();
-            // Each changed file's fresh map, and where the refresh wave
-            // starts. They differ for a DELETED file: it has no map and
-            // nothing to evaluate, so it enters the wave as its direct
-            // consumers instead.
-            let mut fresh: Vec<crate::index::conclusion_flush::FreshBake> = Vec::new();
-            let mut frontier: Vec<PathBuf> = Vec::new();
-            // The persisted generation (blob + ref rows) is now stale for
-            // these paths; drop it so warm starts re-parse and the
-            // relational retrieval can't serve outdated spans. The fresh
-            // in-RAM copy registered below is FULL (never stripped), so the
-            // resident sweep covers it until the next bulk index persists a
-            // new generation.
+            let mut dirty_all: crate::index::module_index::Stale = Default::default();
             let ws_root = module_index.workspace_root();
             let conn = crate::index::module_cache::open_cache_db(ws_root.as_ref().map(|r| r.cache_key()), "perl");
             for (path, typ) in perl_changes {
@@ -88,25 +72,11 @@ impl Backend {
                 if module_index.dependency_map().is_some_and(|m| m.owns(&canon)) {
                     continue;
                 }
-                if let Some(ref conn) = conn {
-                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
-                    if canon != path {
-                        crate::index::module_cache::invalidate_generation(
-                            conn,
-                            &path.to_string_lossy(),
-                        );
-                    }
-                }
-                module_index.invalidate_derived_copies(&canon);
                 match typ {
                     FileChangeType::DELETED => {
                         // Consumers of the departed file's packages, BEFORE
                         // the record (and its provided names) are removed.
-                        dirty_all.extend(module_index.dirty_consumers(&canon));
-                        // Consumers that answered through the departed file
-                        // now resolve to nothing — a move, and the wave
-                        // carries it onward from them.
-                        frontier.extend(module_index.dirty_consumers(&canon));
+                        dirty_all.extend(module_index.stale_after(&canon));
                         // The hub's path/name registrations must go too, or
                         // the dead file stays a retrieval candidate and a
                         // phantom module in name lookups.
@@ -124,10 +94,10 @@ impl Backend {
                         // invalidator does; a file saved past 1 MB keeps
                         // registering here although the walk would skip it.
                         if let Ok(source) = crate::util::text::read_source(&path) {
+                            let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
                             let mut parser = crate::index::module_resolver::create_parser();
                             if let Some(tree) = parser.parse(&source, None) {
-                                let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
-                                analysis.set_origin(Some(&path));
+                                let analysis = crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]);
                                 let arc = Arc::new(analysis);
                                 // A save can name a module nothing asked for yet.
                                 module_index.request_demand_of(&arc);
@@ -138,84 +108,32 @@ impl Backend {
                                 let sd = module_index
                                     .register_workspace_resident(canon.clone(), arc.clone());
                                 dirty_all.extend(sd.dirty);
-                                // The caller bakes: the analysis is in hand
-                                // and its blob was just invalidated, so the
-                                // flush has nothing to decode it from.
-                                fresh.push(
-                                    crate::index::conclusion_flush::FreshBake {
-                                        path: canon.clone(),
-                                        map: crate::index::module_cache::bake_conclusion_map(
-                                            &arc,
-                                            &arc.witnesses,
-                                        ),
-                                        // Projected from the SAME analysis the
-                                        // map was baked from. For a path that
-                                        // is ALSO open, the freshness index
-                                        // holds the buffer's fingerprint
-                                        // instead, so this row reads absent —
-                                        // correctly, since consumers of an
-                                        // open file read its buffer.
-                                        source_fingerprint:
-                                            crate::model::surface::surface_fingerprint(
-                                                &crate::model::surface::Surface::project(&arc),
-                                            ),
-                                    },
-                                );
-                                frontier.push(canon.clone());
                             }
                         }
                     }
                 }
-            }
-            // The refresh wave. `dirty_consumers` names DIRECT consumers only,
-            // so a change two hops away has never refreshed anything — the
-            // wave carries it as far as the answers actually move and stops
-            // there, which is the bound a transitive closure would not have.
-            // Additive to the one-hop set rather than replacing it: a file
-            // whose surface did not move can still need re-enrichment for
-            // reasons this layer does not model.
-            if let Some(ref conn) = conn {
-                let candidates_of = |class: &str| -> Vec<PathBuf> {
-                    use crate::model::file_analysis::CrossFileLookup;
-                    module_index
-                        .visible_def_candidates(class)
-                        .iter()
-                        .map(|c| c.path.to_path_buf())
-                        .collect()
-                };
-                let consumers_of = |p: &std::path::Path| -> Vec<PathBuf> {
-                    module_index.dirty_consumers(p).into_iter().collect()
-                };
-                let out = crate::util::timings::phase("flush.wave", || {
-                    crate::index::conclusion_flush::flush_refresh_set(
-                        conn,
-                        fresh,
-                        frontier,
-                        &consumers_of,
-                        &candidates_of,
-                    )
-                });
-                crate::util::ghost_stats::count_by(
-                    "flush.refresh_set",
-                    out.changed.len() as u64,
-                );
-                // The push half of the re-stamp gate: every consumer this
-                // wave enqueued has had a provider move, so its next
-                // enrichment owes a re-stamp. One epoch for the whole wave —
-                // a stamp taken during it must not look newer than the wave
-                // that caused it.
-                if !out.non_convergent {
-                    module_index.mark_provider_diff(out.enqueued.iter().cloned());
+                // The persisted generation (blob + ref rows) is stale: drop
+                // it so warm starts re-parse and the relational retrieval
+                // can't serve outdated spans. After the registration, which
+                // reads what the file answered before off that row, and
+                // whose fresh in-RAM copy is FULL (never stripped), so the
+                // resident sweep covers it until the next bulk index
+                // persists a new generation.
+                if let Some(ref conn) = conn {
+                    crate::index::module_cache::invalidate_generation(conn, &canon.to_string_lossy());
+                    if canon != path {
+                        crate::index::module_cache::invalidate_generation(
+                            conn,
+                            &path.to_string_lossy(),
+                        );
+                    }
                 }
-                dirty_all.extend(out.changed.into_iter().map(|(p, _)| p));
+                module_index.invalidate_derived_copies(&canon);
             }
             dirty_all
         })
         .await
         .unwrap_or_default()
-    }
-    pub(super) fn diagnostic_options(&self) -> symbols::DiagnosticOptions {
-        *self.diag_options.lock().unwrap()
     }
 
     /// The configured method-override fan-out scope for references + rename.
@@ -234,7 +152,6 @@ impl Backend {
             return; // already indexed (or in flight)
         }
         let client = self.client.clone();
-        let module_index = Arc::clone(&self.module_index);
         let root = self.module_index.workspace_root();
         // Server-initiated progress requires the client capability; a client
         // that never advertised it may also never ANSWER the create request —
@@ -243,9 +160,11 @@ impl Backend {
             .work_done_progress
             .load(std::sync::atomic::Ordering::Relaxed);
         let index_ready = Arc::clone(&self.index_ready);
+        let index_progress = Arc::clone(&self.index_progress);
         let heal_ctx = self.pack_heal_ctx();
+        let diag = self.diag.clone();
         let bag_cache_bytes =
-            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed) as usize * 1024 * 1024;
+            self.max_cache_mb.load(std::sync::atomic::Ordering::Relaxed).saturating_mul(1024 * 1024);
         // H9-2: mark the pack index in flight BEFORE it is scheduled, so a save
         // racing the scheduling defers into the invalidator's reconcile set
         // instead of hitting an unattached (no-op) invalidation. Perl uses the
@@ -254,7 +173,7 @@ impl Backend {
         if let Some(ref inv) = pack_invalidator {
             inv.begin_bulk_index();
         }
-        tokio::task::spawn_blocking(move || {
+        self.module_index.read(move |module_index| {
             // Announces completion (or the no-root early-out) to bounded waiters
             // on Drop — every exit path of this closure, panic included.
             let _done = IndexDoneGuard { ready: index_ready };
@@ -271,7 +190,7 @@ impl Backend {
                 // perl must still sweep so a publish deferred against the
                 // kickoff-to-early-out window converges.
                 if want_enrichment {
-                    Self::open_perl_gate_then_heal(&_done, &heal_ctx, true);
+                    Self::open_perl_gate_then_heal(&_done, &heal_ctx, &diag, true);
                 }
                 return;
             };
@@ -347,9 +266,13 @@ impl Backend {
                 (tx, handle)
             });
             let last_pct = std::sync::atomic::AtomicU8::new(0);
-            let cb = emitter.as_ref().map(|(tx, _)| {
-                let tx = tx.clone();
+            let cb = {
+                let tx = emitter.as_ref().map(|(tx, _)| tx.clone());
+                let counts = Arc::clone(&index_progress);
                 move |done: usize, total: usize| {
+                    counts.total.store(total, std::sync::atomic::Ordering::Relaxed);
+                    counts.done.fetch_max(done, std::sync::atomic::Ordering::Relaxed);
+                    let Some(tx) = &tx else { return };
                     let pct = if total == 0 {
                         100u8
                     } else {
@@ -360,9 +283,8 @@ impl Backend {
                         let _ = tx.send((pct as u32, done, total));
                     }
                 }
-            });
-            let cb_ref: Option<&(dyn Fn(usize, usize) + Sync)> =
-                cb.as_ref().map(|c| c as &(dyn Fn(usize, usize) + Sync));
+            };
+            let cb_ref: Option<&(dyn Fn(usize, usize) + Sync)> = Some(&cb);
             let count = if want_enrichment {
                 // Once the walk finishes, the persist writer may keep
                 // draining for minutes on a large tree — announce that phase
@@ -392,7 +314,7 @@ impl Backend {
                     walk_done.as_ref().map(|c| c as &(dyn Fn() + Sync));
                 crate::index::module_resolver::index_workspace_with_index(
                     &root_path,
-                    &module_index,
+                    module_index,
                     cb_ref,
                     walk_done_ref,
                 )
@@ -401,7 +323,7 @@ impl Backend {
                     crate::build::language_driver::LanguageRegistry::served(),
                     &root_path,
                     Some(root.cache_key()),
-                    &module_index,
+                    module_index,
                     cb_ref,
                     bag_cache_bytes,
                 )
@@ -446,14 +368,20 @@ impl Backend {
             // (its own lock + H9-1 generation guard; open docs are covered by
             // `heal_open_docs` below, so no per-path refresh set is needed).
             if let Some(inv) = pack_invalidator {
-                inv.finish_bulk_index(Some(root.cache_key()), &module_index);
+                inv.finish_bulk_index(Some(root.cache_key()), module_index);
             }
             // Heal the cold-open degraded window: the index has now LANDED
             // (the latch marked KICKOFF; this is the completion signal).
             // Re-analyze + re-publish every open doc so pull-verb answers baked in the cached-only open window
             // (truncated cross-file closure, `None` gd/hover) self-heal without
             // the user re-triggering.
-            Self::open_perl_gate_then_heal(&_done, &heal_ctx, want_enrichment);
+            Self::open_perl_gate_then_heal(&_done, &heal_ctx, &diag, want_enrichment);
+            if index_progress.told.load(std::sync::atomic::Ordering::Relaxed) {
+                rt.block_on(client.show_message(
+                    MessageType::INFO,
+                    "perl-lsp has read the whole project. Ask again for the full list.",
+                ));
+            }
         });
     }
 
@@ -463,11 +391,16 @@ impl Backend {
     /// the raw open doc while the sweep's enrichment is still running — the
     /// same degraded window the deferral accepts). Pack keeps the guard's
     /// drop-time open: its degraded window is owned by `degraded_open`.
-    fn open_perl_gate_then_heal(done: &IndexDoneGuard, ctx: &PackHealCtx, want_enrichment: bool) {
+    fn open_perl_gate_then_heal(
+        done: &IndexDoneGuard,
+        ctx: &PackHealCtx,
+        diag: &DiagCtx,
+        want_enrichment: bool,
+    ) {
         if want_enrichment {
             done.ready.open();
         }
-        Self::heal_open_docs(ctx, want_enrichment);
+        Self::heal_open_docs(ctx, diag, want_enrichment);
     }
 
     /// Re-derive + re-publish every OPEN document after the workspace index /
@@ -475,23 +408,11 @@ impl Backend {
     /// cold-open degraded window. Pack docs get a full OFF-lock re-analysis
     /// (their `did_open` gather was cached-only + the cross-file index is now
     /// warm); perl docs re-derive enrichment + diagnostics through
-    /// `refresh_open_diagnostics` (URIs collected under the read iterator,
-    /// each doc derived with no store guard held).
-    fn heal_open_docs(ctx: &PackHealCtx, want_enrichment: bool) {
+    /// `DiagCtx::refresh_open`.
+    fn heal_open_docs(ctx: &PackHealCtx, diag: &DiagCtx, want_enrichment: bool) {
         log::debug!("cold-window heal: index landed");
         if want_enrichment {
-            let pending = refresh_open_diagnostics(&ctx.open_docs, &ctx.module_index, ctx.options);
-            if pending.is_empty() {
-                return;
-            }
-            let client = ctx.client.clone();
-            let pull_refresh = Arc::clone(&ctx.pull_refresh);
-            tokio::spawn(async move {
-                for (uri, diags) in pending {
-                    client.publish_diagnostics(uri, diags, None).await;
-                }
-                pull_refresh.nudge(&client).await;
-            });
+            diag.refresh_open();
         } else {
             let mut uris: Vec<Url> = Vec::new();
             ctx.open_docs.for_each_open(|uri, doc| {
@@ -511,6 +432,53 @@ impl Backend {
         }
     }
 
+    /// `WaitPolicy` → millisecond cap. `cold_wait_ms == 0` is the global
+    /// "never block" opt-out and wins over any policy.
+    pub(super) fn wait_cap(&self, policy: WaitPolicy) -> u64 {
+        let interactive = self
+            .cold_wait_ms
+            .load(std::sync::atomic::Ordering::Relaxed);
+        match policy {
+            _ if interactive == 0 => 0,
+            WaitPolicy::Interactive | WaitPolicy::Partial => interactive,
+            // Generous ceiling: bounded (a wedged index can't hang the verb
+            // forever) but far beyond any real build/index time.
+            WaitPolicy::Complete | WaitPolicy::Whole => 120_000,
+        }
+    }
+
+    /// The wait ran out and `missing` has not landed: what the policy owes
+    /// the reader then. `Err` is the verb's answer. A list has no field that
+    /// says it is incomplete, and a client asks for nothing twice, so the
+    /// reader is told beside it.
+    pub(super) async fn fell_short(&self, policy: WaitPolicy, missing: Missing) -> tower_lsp::jsonrpc::Result<()> {
+        let still = missing.still(&self.index_progress);
+        match policy {
+            WaitPolicy::Interactive => {}
+            WaitPolicy::Partial | WaitPolicy::Complete => {
+                // Typing a search asks once per letter.
+                let told = matches!(missing, Missing::Index)
+                    && self.index_progress.told.swap(true, std::sync::atomic::Ordering::Relaxed);
+                if !told {
+                    self.client
+                        .show_message(
+                            MessageType::WARNING,
+                            format!("perl-lsp is {still}, so this list is incomplete. Ask again when it is done."),
+                        )
+                        .await;
+                }
+            }
+            WaitPolicy::Whole => {
+                return Err(tower_lsp::jsonrpc::Error {
+                    code: REQUEST_FAILED,
+                    message: format!("perl-lsp is {still}, so nothing was changed. Try again when it is done.").into(),
+                    data: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Bounded wait for the workspace index to finish, when — and ONLY when — it is actually in-flight: KICKED OFF
     /// (`ensure_workspace_indexed` flipped the latch at `did_open`) but not yet
     /// DONE. This closes the residual cold-open window for PULL verbs
@@ -523,41 +491,25 @@ impl Backend {
     /// Zero added latency in the common cases: the warm session (index already
     /// `done` → returns before awaiting) and the no-index case (latch never set).
     /// Bounded by `cold_wait_ms` (0 opts out) so it can never wedge, and on
-    /// timeout the handler resolves degraded exactly as before.
+    /// timeout `fell_short` says what the verb does.
     ///
     /// GUARD DISCIPLINE: holds NO OpenDocs guard across the await — it touches
     /// only the `ReadyGate`. Callers snapshot `analysis` fresh AFTER it, picking up any heal (see the hazard note on
     /// `OpenDocs::for_each_open`).
-    /// `WaitPolicy` → millisecond cap. `cold_wait_ms == 0` is the global
-    /// "never block" opt-out and wins over any policy.
-    fn wait_cap(&self, policy: WaitPolicy) -> u64 {
-        let interactive = self
-            .cold_wait_ms
-            .load(std::sync::atomic::Ordering::Relaxed);
-        match policy {
-            _ if interactive == 0 => 0,
-            WaitPolicy::Interactive => interactive,
-            // Generous ceiling: bounded (a wedged index can't hang the verb
-            // forever) but far beyond any real build/index time.
-            WaitPolicy::Complete => 120_000,
-        }
-    }
-
-    pub(super) async fn await_index_ready(&self, policy: WaitPolicy) {
+    pub(super) async fn await_index_ready(&self, policy: WaitPolicy) -> tower_lsp::jsonrpc::Result<()> {
         use std::sync::atomic::Ordering;
         let gate = &self.index_ready;
         // Only wait when an index is actually coming: kicked off but not done.
         if !self.indexed.load(Ordering::Relaxed) || gate.is_open() {
-            return;
-        }
-        let cap = self.wait_cap(policy);
-        if cap == 0 {
-            return; // opt-out
+            return Ok(());
         }
         if let Some(waited) = gate.armed_wait(|| false) {
-            self.bounded_wait_with_progress(cap, waited, "Waiting for workspace index")
-                .await;
+            let cap = self.wait_cap(policy);
+            if !self.bounded_wait_with_progress(cap, waited, "Waiting for workspace index").await {
+                return self.fell_short(policy, Missing::Index).await;
+            }
         }
+        Ok(())
     }
 
     /// Bounded wait for a freshly-opened document's INITIAL build, when it is
@@ -635,22 +587,21 @@ impl Backend {
     /// deliberately don't — their answers don't need the gather, and waiting
     /// would regress open→outline latency for nothing. `Interactive` policy
     /// returns immediately: fast-best-effort verbs keep today's behavior.
-    pub(super) async fn await_open_full(&self, uri: &Url, policy: WaitPolicy) {
-        if !matches!(policy, WaitPolicy::Complete) {
-            return;
+    pub(super) async fn await_open_full(&self, uri: &Url, policy: WaitPolicy) -> tower_lsp::jsonrpc::Result<()> {
+        if policy == WaitPolicy::Interactive {
+            return Ok(());
         }
         let Some(gate) = self.degraded_open.get(uri).map(|n| Arc::clone(n.value())) else {
-            return; // not degraded (perl doc, heal already landed, or never opened)
+            return Ok(()); // not degraded (perl doc, heal already landed, or never opened)
         };
-        let cap = self.wait_cap(policy);
-        if cap == 0 {
-            return; // opt-out
-        }
         let waited = gate.armed_wait(|| !self.degraded_open.contains_key(uri));
         if let Some(waited) = waited {
-            self.bounded_wait_with_progress(cap, waited, "Waiting for cross-file analysis")
-                .await;
+            let cap = self.wait_cap(policy);
+            if !self.bounded_wait_with_progress(cap, waited, "Waiting for cross-file analysis").await {
+                return self.fell_short(policy, Missing::Includes).await;
+            }
         }
+        Ok(())
     }
 
     /// Bounded wait that surfaces as client progress once it actually
@@ -658,8 +609,8 @@ impl Backend {
     /// `Interactive` wait (cap ≤ ~400 ms) resolve inside it, so no UI
     /// noise; only a `Complete` wait that outlives the quiet window mints
     /// a work-done token, keeping the honest-answer block visible instead
-    /// of reading as a hung request.
-    async fn bounded_wait_with_progress<F>(&self, cap_ms: u64, wait: F, title: &str)
+    /// of reading as a hung request. `false` when `cap_ms` ran out first.
+    async fn bounded_wait_with_progress<F>(&self, cap_ms: u64, wait: F, title: &str) -> bool
     where
         F: std::future::Future<Output = ()>,
     {
@@ -671,11 +622,11 @@ impl Backend {
             .await
             .is_ok()
         {
-            return;
+            return true;
         }
         let remaining = cap_ms.saturating_sub(quiet);
         if remaining == 0 {
-            return;
+            return false;
         }
         // Server-initiated progress requires the client capability; a client
         // that never advertised it may also never answer the create request.
@@ -683,8 +634,7 @@ impl Backend {
             .work_done_progress
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            let _ = tokio::time::timeout(Duration::from_millis(remaining), &mut wait).await;
-            return;
+            return tokio::time::timeout(Duration::from_millis(remaining), &mut wait).await.is_ok();
         }
         static WAIT_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let token = NumberOrString::String(format!(
@@ -692,8 +642,9 @@ impl Backend {
             WAIT_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         progress_create_and_begin(&self.client, &token, title).await;
-        let _ = tokio::time::timeout(Duration::from_millis(remaining), &mut wait).await;
+        let landed = tokio::time::timeout(Duration::from_millis(remaining), &mut wait).await.is_ok();
         progress_end(&self.client, token).await;
+        landed
     }
 }
 

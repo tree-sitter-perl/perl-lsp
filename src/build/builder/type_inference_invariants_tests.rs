@@ -47,12 +47,12 @@ fn convergence_chain_resolves_through_four_reassignment_hops() {
         sub c { my $x = b()->step;    return $x }
         sub d { my $x = c()->step;    return $x }
     "#;
-    let fa = build_with(source, super::default_plugin_registry());
+    let fa = build_with(source, super::plugin_registry(crate::model::conventions::PERL_LANGUAGE));
 
     for name in ["make", "a", "b", "c", "d"] {
         assert_eq!(
             fa.sub_return_type_at_arity(name, None),
-            Some(InferredType::ClassName("Foo".into())),
+            Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
             "chain link `{name}` should resolve to ClassName(Foo); \
              got {:?}. Every hop is an edge; a hop that stores a \
              build-time answer instead bottoms out here.",
@@ -102,7 +102,7 @@ fn registry_with_bar_override() -> Arc<PluginRegistry> {
                 class: "Foo".into(),
                 name: "bar".into(),
             },
-            return_type: Some(crate::build::plugin::OverrideReturn::Type(InferredType::ClassName("Baz".into()))),
+            returns: Some("Baz->new".into()),
             ends: None,
             reason: "test fixture: pin Foo::bar to Baz".into(),
         }],
@@ -150,16 +150,9 @@ fn plugin_override_survives_all_folds() {
 
 // ---- Test 3: idempotent re-fold (observable fixed-point property) ---------
 
-/// Pins that the post-walk fold sequence is a structural fixed
-/// point — running it once more changes no answer the type-query API
-/// returns, no Symbol's `return_type`, no `type_provenance` entry,
-/// AND adds zero witnesses to the bag. Compares two builds of the
-/// same source: one through the standard pipeline, one with an extra
-/// post-walk fold sandwiched in (`build_with_plugins_extra_re_fold`).
-///
-/// Every pass is clear-and-emit, so the bag holds the same witnesses
-/// however many times the passes run; the test asserts exact witness
-/// equality.
+/// The fold's passes are clear-and-emit: run once more
+/// (`build_with_plugins_extra_re_fold`), the bag holds the same written
+/// witness counts and every sub the same written return.
 #[test]
 fn post_walk_fold_is_observably_idempotent() {
     // A fixture with enough shape to exercise the major reducers:
@@ -186,71 +179,28 @@ fn post_walk_fold_is_observably_idempotent() {
         sub a { my $x = Bar->new->make_two(1)->step; return $x }
     "#;
 
-    let plugins = super::default_plugin_registry();
-    let fa_once = build_with(source, plugins.clone());
-    let fa_twice = build_with_extra_re_fold(source, plugins);
-
-    // Every Sub/Method's return_type must be byte-identical across
-    // single-fold and double-fold runs. This is the load-bearing
-    // observable: if a second fold pass flipped any sub's answer,
-    // we'd be in unstable-fold territory, not "fixed-point reached".
-    let return_types_of = |fa: &FileAnalysis|
-        -> Vec<(String, Option<String>, Option<InferredType>)>
-    {
-        // Symbol.id is stable across single-fold and double-fold runs
-        // (the walk produces them in the same order), so iterating
-        // `symbols` directly gives a deterministic comparison key
-        // without needing Ord on InferredType.
-        fa.symbols()
+    // Built once and with the fold's passes run a second time: each
+    // re-emittable pass clears what it wrote before it writes again, so
+    // both hold the same witnesses and give the same answers.
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
+    for (fold, fa) in [("once", build_with(source, plugins.clone())), ("twice", build_with_extra_re_fold(source, plugins))] {
+        let returns: Vec<String> = fa
+            .symbols()
             .iter()
             .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
             .map(|s| {
-                let rt = fa.symbol_return_type_stated(s.id, None);
-                (s.name.clone(), s.package.clone(), rt)
+                let rt = fa.sub_return_type_at_arity(&s.name, None).map(crate::model::file_analysis::format_type_shape);
+                format!("{}::{} {}", s.package.as_deref().unwrap_or(""), s.name, rt.as_deref().unwrap_or("-"))
             })
-            .collect()
-    };
-    assert_eq!(
-        return_types_of(&fa_once),
-        return_types_of(&fa_twice),
-        "extra post-walk fold pass must not change any Symbol.return_type"
-    );
-
-    // Provenance map must also be identical — re-folding shouldn't
-    // re-stamp ReducerFold over a stable answer or flip an
-    // already-recorded Delegation.
-    assert_eq!(
-        fa_once.type_provenance, fa_twice.type_provenance,
-        "extra post-walk fold pass must not change type_provenance entries"
-    );
-
-    // Cross-check via the public type-query API — every Sub/Method's
-    // `sub_return_type_at_arity(name, None)` must agree across runs.
-    // This is the surface external callers (cursor_context, hover,
-    // --dump-package) hit, so equality here is the user-visible
-    // idempotency property.
-    for sym in fa_once
-        .symbols()
-        .iter()
-        .filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
-    {
-        let a = fa_once.sub_return_type_at_arity(&sym.name, None);
-        let b = fa_twice.sub_return_type_at_arity(&sym.name, None);
+            .collect();
+        assert_eq!(returns, ["Foo::new Foo", "Foo::step Foo", "Bar::make_two Foo", "Bar::trampoline Foo", "main::a Foo"], "fold {fold}");
+        let tagged = |tag: &str| fa.witnesses.all().iter().filter(|w| format!("{:?}", w.source) == format!("Builder({tag:?})")).count();
         assert_eq!(
-            a, b,
-            "sub_return_type_at_arity({:?}) diverged: single-fold={:?} double-fold={:?}",
-            sym.name, a, b
+            (fa.witnesses.len(), tagged("method_call_return"), tagged("local_return")),
+            (121, 7, 10),
+            "fold {fold}: the bag, and what the re-emittable passes wrote"
         );
     }
-
-    // Bag size must be identical across single-fold and double-fold
-    // runs: every pass clears its own prior outputs before re-emitting.
-    assert_eq!(
-        fa_once.witnesses.len(),
-        fa_twice.witnesses.len(),
-        "extra fold pass must not change witness count — \
-         a pass's clear-and-emit has regressed"
-    );
 }
 
 // ---- Test 4: provenance accessor + serde round-trip -------------------------
@@ -369,15 +319,11 @@ fn fold_converges_on_self_recursive_call_binding() {
         }
         1;
     "#;
-    let plugins = super::default_plugin_registry();
-    let fa_once = build_with(source, plugins.clone());
-    let fa_twice = build_with_extra_re_fold(source, plugins);
-    // And the settled answer must be stable under one more fold pass.
-    assert_eq!(
-        fa_once.sub_return_type_at_arity("fetch_object", Some(2)),
-        fa_twice.sub_return_type_at_arity("fetch_object", Some(2)),
-        "settled answer changed under an extra fold pass"
-    );
+    let plugins = super::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
+    for (fold, fa) in [("once", build_with(source, plugins.clone())), ("twice", build_with_extra_re_fold(source, plugins))] {
+        let rt = fa.sub_return_type_at_arity("fetch_object", Some(2)).map(crate::model::file_analysis::format_type_shape);
+        assert_eq!(rt.as_deref(), Some("Maybe<HashRef>"), "fold {fold}");
+    }
 }
 
 // ---- Effects: a plugin states how a call ends ------------------------------
@@ -389,7 +335,7 @@ fn registry_with_fail_unwinding() -> Arc<PluginRegistry> {
         triggers: vec![Trigger::Always],
         overrides: vec![TypeOverride {
             target: OverrideTarget::Method { class: "Foo".into(), name: "fail".into() },
-            return_type: None,
+            returns: None,
             ends: Some(vec![crate::build::plugin::OverrideEnds::Unwinds]),
             reason: "test fixture: Foo::fail throws".into(),
         }],
@@ -458,7 +404,8 @@ fn local_jumps_state_that_evaluation_ends_there() {
         .collect();
     leaves.sort();
     assert_eq!(leaves, vec!["goto &g", "last", "next", "redo", "return 1"]);
-    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Numeric));
+    // What `g` returns is an arm of `f`, and nothing here states it.
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }
 
 /// `exec` replaces the process, or returns false where the command could
@@ -473,6 +420,17 @@ fn exec_may_come_back() {
         end: tree_sitter::Point { row: 0, column: 9 },
     };
     assert_eq!(query_expr_ends(&fa.witnesses, &WitnessAttachment::Expr(span), Some(&ctx)), Ends::EXITS | Ends::COMPLETES);
+}
+
+/// A `return` in an anonymous sub leaves that sub: the sub around it still
+/// never comes back when its own text always exits.
+#[test]
+fn a_return_in_a_nested_sub_is_not_the_outer_subs() {
+    use crate::model::witnesses::Ends;
+    let source = "sub error {\n    my $out = sub { return $_[0] };\n    print &$out('x');\n    exit(1);\n}\n";
+    let fa = build_with(source, Arc::new(PluginRegistry::new()));
+    let error = fa.symbols().iter().find(|s| s.name == "error").expect("error");
+    assert_eq!(fa.symbol_ends(error.id), Ends::EXITS);
 }
 
 /// How a call ends is read through the call: a builtin states it on
@@ -531,9 +489,9 @@ fn an_arm_that_never_comes_back_drops_out_of_the_value() {
     };
     assert_eq!(type_of(4, "die"), Some(InferredType::Never), "a builtin that dies");
     assert_eq!(type_of(5, "fail"), Some(InferredType::Never), "a call whose callee never comes back");
-    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::String), "the arm that leaves drops out");
+    assert_eq!(type_of(6, "$_[0]"), Some(InferredType::text("v")), "the arm that leaves drops out");
     assert_eq!(type_of(7, "$_[1]"), None, "nothing is known of the left");
-    assert_eq!(type_of(9, "$s"), Some(InferredType::String), "a fallback that leaves leaves the left");
+    assert_eq!(type_of(9, "$s"), Some(InferredType::text("a")), "a fallback that leaves leaves the left");
     assert_eq!(fa.sub_return_type_at_arity("dies", None), None, "no arm comes back");
     assert_eq!(fa.sub_return_type_at_arity("maybe", None), Some(InferredType::Numeric));
 }
@@ -603,3 +561,24 @@ fn a_forward_call_holds_one_expression_witness() {
     assert!(doubled.is_empty(), "{doubled:?}");
     assert!(per_expr.len() >= 2, "both calls carry their witness");
 }
+
+/// A declared return is a cut: asking it never solves the body, however
+/// long the body's chain is.
+#[test]
+fn a_plugin_override_answers_without_solving_the_body() {
+    let body: String =
+        (0..40usize).map(|i| format!("    my $v{i} = $self->m{i}($v{});\n", i.saturating_sub(1))).collect();
+    let source =
+        format!("package Foo;\nsub new {{ bless {{}}, shift }}\nsub bar {{\n    my $self = shift;\n{body}    return $v39;\n}}\n");
+    let ask = |fa: &FileAnalysis| {
+        let before = crate::model::witnesses::query_rec_bodies();
+        let t = fa.sub_return_type_at_arity("bar", None);
+        (t, crate::model::witnesses::query_rec_bodies() - before)
+    };
+    let (declared, declared_work) = ask(&build_with(&source, registry_with_bar_override()));
+    let (_, solved_work) = ask(&build_with(&source, Arc::new(PluginRegistry::new())));
+    assert_eq!(declared, Some(InferredType::ClassName("Baz".into())));
+    assert!(declared_work <= 8, "the override reduced {declared_work} attachments; the body costs {solved_work}");
+    assert!(solved_work > 40, "the body chain is the work the cut saves; got {solved_work}");
+}
+

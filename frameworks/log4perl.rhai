@@ -13,6 +13,7 @@
 fn id() { "log4perl" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "Log::Log4perl" }, #{ UsesModule: "Log::Log4perl::Level" } ] }
 
@@ -34,16 +35,17 @@ fn import_of(from, names, span) {
 fn on_use(ctx) {
     if ctx.negated { return []; }
     if ctx.module_name == "Log::Log4perl::Level" {
-        if ctx.imports.len() != 0 { return []; }
+        if ctx.args.len() != 0 { return []; }
         let names = levels().map(|l| "$" + l);
         names += levels().map(|l| l + "_INT");
         return import_of("Log::Log4perl::Level", names, ctx.span);
     }
     if ctx.module_name != "Log::Log4perl" { return []; }
-    let easy = ":easy" in ctx.imports;
+    let asked = words(ctx.args);
+    let easy = ":easy" in asked;
     let names = [];
-    if easy || ":levels" in ctx.imports { names += levels().map(|l| "$" + l); }
-    if easy || "get_logger" in ctx.imports { names.push("get_logger"); }
+    if easy || ":levels" in asked { names += levels().map(|l| "$" + l); }
+    if easy || "get_logger" in asked { names.push("get_logger"); }
     if easy { names += easy_loggers(); }
     import_of("Log::Log4perl", names, ctx.span)
 }

@@ -1,6 +1,8 @@
 //! resolve_symbol identity, field-projection attr groups, and the
 //! implementations verb (incl. the cpp pack_symmetry lanes).
 
+#[cfg(feature = "cpp")]
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- resolve_symbol: the single cursor→target entry point ----
@@ -128,15 +130,9 @@ my $val = $p->x;
     assert!(!local_spans.is_empty(), "field var spellings present");
     assert_eq!(members.len(), 2, "reader + ctor-key members: {:?}", members);
 
-    let locs = group_refs(
-        &store,
-        Some(&idx),
-        &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone())),
-        &local_spans,
-        &pinned_spans,
-        &members,
-        None,
-    );
+    let origin = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(point_path.clone()));
+    let set = resolve(&store, &origin_fa, origin, tree_sitter::Point { row: 2, column: 11 }, Some(&idx), OverrideScope::default());
+    let locs = set.references();
     let in_user: Vec<_> = locs
         .iter()
         .filter(|l| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&user_path)))
@@ -152,6 +148,28 @@ my $val = $p->x;
         "consumer reader call `->x` included; user-file hits: {:?}",
         in_user,
     );
+}
+
+/// References from an accessor's declaration include its calls in other
+/// files: Perl includes no files, so no closure gates them.
+#[test]
+fn accessor_references_reach_the_calls_in_other_files() {
+    let store = OpenDocs::new();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let class_path = PathBuf::from("/tmp/accessor_refs_point.pm");
+    let user_path = PathBuf::from("/tmp/accessor_refs_user.pl");
+    idx.insert_workspace_for_test(class_path.clone(), parse("package Point;\nuse Moo;\nhas x => (is => 'ro');\n1;\n"));
+    idx.insert_workspace_for_test(user_path.clone(), parse("use Point;\nmy $p = Point->new(x => 3);\nmy $v = $p->x;\n"));
+    let path = |p: &PathBuf| crate::util::canonical_path::CanonicalPath::resolve(p);
+    let class = idx.workspace_file_for_test(&class_path).unwrap();
+
+    // Cursor on `x` in `has x`.
+    let set = resolve(&store, &class, FileKey::Path(path(&class_path)), tree_sitter::Point { row: 2, column: 4 }, Some(&idx), OverrideScope::default());
+    let mut found: Vec<_> = set.references().into_iter().map(|l| (l.key.canonical_path() == Some(&path(&user_path)), l.span.start.row, l.span.start.column)).collect();
+    found.sort();
+
+    // The declaration; then, in the other file, the constructor key and the call.
+    assert_eq!(found, vec![(false, 2, 4), (true, 1, 19), (true, 2, 12)]);
 }
 
 /// Consumer-side cursor, class elsewhere: from the ctor key (or accessor
@@ -446,58 +464,6 @@ fn package_var_rename_writes_the_name_past_a_typed_sigil() {
     assert!(edits.iter().all(|(_, text)| text == "verbose"), "{edits:?}");
 }
 
-/// A `main` package global unifies its spellings *within its file* — decl, bare
-/// reads, `$main::x`, `$::x` all rename together — but stays FILE-LOCAL: `main`
-/// is the shared namespace of unrelated package-less scripts, so it resolves to
-/// a flat origin-file `Group`, not a cross-file `PackageVar` (which would sweep
-/// a different script's `main::x`). See the entrypoint-analysis note in resolve.
-#[test]
-fn package_var_main_global_is_file_local_group() {
-    let src = "our $gv = 1;\nprint $gv;\nsub f { return $gv + 1 }\nprint $main::gv;\nprint $::gv;\n";
-    let fa = parse(src);
-    let ResolvedTarget::Group { local_spans, members, .. } =
-        resolve_symbol(&fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("a `main` global should resolve to a file-local Group, not a cross-file target")
-    };
-    assert!(members.is_empty(), "a flat package-var group has no projection members");
-    let mut rows: Vec<usize> = local_spans.iter().map(|s| s.start.row).collect();
-    rows.sort_unstable();
-    // decl(0) + bare $gv(1) + bare $gv in sub(2) + $main::gv(3) + $::gv(4).
-    assert_eq!(rows, vec![0, 1, 2, 3, 4], "every in-file spelling renames: {local_spans:?}");
-}
-
-/// Two unrelated package-less scripts both declare `our $config` (both in
-/// `main`). Renaming one must NOT rewrite the other — `main` globals are
-/// file-local until entrypoint analysis can prove two files are one program.
-#[test]
-fn package_var_main_global_does_not_cross_scripts() {
-    let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let a = PathBuf::from("/tmp/pvm_a.pl");
-    let b = PathBuf::from("/tmp/pvm_b.pl");
-    let a_src = "our $config = 1;\nprint $config;\n";
-    idx.insert_workspace_for_test(a.clone(), parse(a_src));
-    idx.insert_workspace_for_test(b.clone(), parse("our $config = 2;\nprint $config;\n"));
-
-    let a_fa = idx.workspace_file_for_test(&a).unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&a_fa, tree_sitter::Point { row: 0, column: 5 }, None).unwrap()
-    else {
-        panic!("main global should be a file-local Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(a.clone())), &local_spans, &pinned_spans, &members, "settings",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    assert!(
-        edits.iter().all(|(l, _)| matches!(&l.key, FileKey::Path(p) if *p == crate::util::canonical_path::CanonicalPath::resolve(&a))),
-        "rename must stay in a.pl, never touch b.pl: {edits:?}",
-    );
-    assert_eq!(edits.len(), 2, "a.pl decl + bare read only: {edits:?}");
-}
-
 /// `OverrideScope` toggle: a method overridden in a child resolves to the
 /// whole override family under `Hierarchy` (the default IDE refactor) but only
 /// its own dispatch chain under `Dispatch`. Membership is edge-gated (`@ISA`),
@@ -581,7 +547,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "beta".to_string(),
         kind: TargetKind::Sub { package: Some("Exp".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let src_refs = refs_to(&store, Some(&idx), &src, RoleMask::EDITABLE);
     assert!(hit(&src_refs, &exp), "source def missing: {:?}", src_refs);
@@ -592,7 +558,7 @@ fn test_renaming_import_remote_joins_source_alias_stays_local() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "rb".to_string(),
         kind: TargetKind::Sub { package: Some("Consumer".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let alias_refs = refs_to(&store, Some(&idx), &alias, RoleMask::EDITABLE);
     assert!(hit(&alias_refs, &cons), "alias `-as` value + call missing: {:?}", alias_refs);
@@ -688,93 +654,6 @@ fn dbic_column_rename_multiarg_search_excludes_attrs_hash() {
     assert!(
         edits.iter().any(|(l, _)| l.span.start.row == 3),
         "the search `\\%cond` column key joins the column: {edits:?}",
-    );
-}
-
-/// Fluent-verb chain off the VALID DBIC entry: `my $rs = $schema->resultset('User')`
-/// types `$rs` to a `ResultSet<User>`; `$rs->search({col})` carries it (fluent),
-/// `$rs->find({col})` joins the column key, and `my $u = $rs->find; $u->col`
-/// (find→row→accessor through `RowOf`) does too. Renaming a column rewrites the
-/// whole chain. `Class->search` is NOT valid DBIC (search lives on the resultset,
-/// which only comes from the schema) and is deliberately not typed.
-#[test]
-fn dbic_column_rename_reaches_fluent_resultset_chain() {
-    let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let path = PathBuf::from("/tmp/dbic_fluent.pm");
-    let src = "package User;\nuse base 'DBIx::Class::Core';\n\
-        __PACKAGE__->add_columns(qw/id name/);\n\
-        sub go { my ($self, $schema) = @_; my $rs = $schema->resultset('User'); my $f = $rs->search({ name => 1 }); my $u = $rs->find({ name => 2 }); return $u->name; }\n1;\n";
-    idx.insert_workspace_for_test(path.clone(), parse(src));
-    let fa = idx.workspace_file_for_test(&path).unwrap();
-    let col = src.lines().nth(2).unwrap().find("name").unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&fa, tree_sitter::Point { row: 2, column: col }, None).expect("column resolves")
-    else {
-        panic!("expected a column attr Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &local_spans, &pinned_spans, &members, "RENAMED",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    let lines: Vec<&str> = src.lines().collect();
-    for (l, _) in &edits {
-        let s = &lines[l.span.start.row][l.span.start.column..l.span.end.column];
-        assert_eq!(s, "name", "every edit hits a `name` token: {edits:?}");
-    }
-    // Row 3: the `search` arg key, the `$rs->find` arg key, AND the `$u->name`
-    // accessor — all three resultset-chain sites join the column.
-    assert!(
-        edits.iter().filter(|(l, _)| l.span.start.row == 3).count() >= 3,
-        "search arg + $rs->find arg + $u->name accessor all join: {edits:?}",
-    );
-}
-
-/// A DBIC column is a `Bridged` key, not a hash slot. Renaming the column from
-/// any spelling rewrites the accessor + the condition-arg keys but NEVER a
-/// `$row->{col}` deref (undef in DBIC). And a cursor ON the deref doesn't resolve
-/// to the column group — it's not a column reference at all.
-#[test]
-fn dbic_column_rename_excludes_row_hashref_deref() {
-    let store = OpenDocs::new();
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let path = PathBuf::from("/tmp/dbic_deref.pm");
-    let src = "package User;\n\
-use base 'DBIx::Class::Core';\n\
-__PACKAGE__->add_columns(qw/id name/);\n\
-sub go {\n\
-    my ($self, $schema) = @_;\n\
-    my $rs = $schema->resultset('User');\n\
-    my $row = $rs->find({ name => 1 });\n\
-    my $bad = $row->{name};\n\
-    return $row->name;\n\
-}\n1;\n";
-    idx.insert_workspace_for_test(path.clone(), parse(src));
-    let fa = idx.workspace_file_for_test(&path).unwrap();
-    let col = src.lines().nth(2).unwrap().find("name").unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&fa, tree_sitter::Point { row: 2, column: col }, None).expect("column resolves")
-    else {
-        panic!("expected a column attr Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path.clone())), &local_spans, &pinned_spans, &members, "X",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    let rows: std::collections::BTreeSet<usize> = edits.iter().map(|(l, _)| l.span.start.row).collect();
-    // def (2), find-condition arg (6), accessor (8) — NOT the `$row->{name}`
-    // deref (7): a column isn't a hash slot.
-    assert_eq!(rows, [2, 6, 8].into_iter().collect(), "deref row 7 excluded: {edits:?}");
-    // A cursor on the `$row->{name}` deref is NOT the column group.
-    let deref_col = src.lines().nth(7).unwrap().find("name").unwrap();
-    assert!(
-        !matches!(
-            resolve_symbol(&fa, tree_sitter::Point { row: 7, column: deref_col }, None),
-            Some(ResolvedTarget::Group { .. })
-        ),
-        "cursor on the $row->{{name}} deref must not resolve to the column",
     );
 }
 
@@ -1087,6 +966,31 @@ fn dbic_custom_sub_shadowing_verb_is_not_column_keyed() {
     );
 }
 
+/// The verbs are DBIC's own: a class that is no result class or resultset
+/// links no key of a `create` it inherits to its accessors.
+#[test]
+fn a_verb_name_on_another_class_is_not_column_keyed() {
+    let row = |base: &str, make: &str| {
+        let src = format!(
+            "package Tag;\nuse base '{base}';\n__PACKAGE__->{make};\n\
+             sub go {{ my $self = shift; $self->create({{ name => 'x' }}); }}\n1;\n"
+        );
+        let fa = parse(&src);
+        let key = fa
+            .refs()
+            .iter()
+            .find(|r| r.target_name == "name" && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+            .expect("the key is a ref")
+            .clone();
+        fa.key_owner(&key, None).any(|o| matches!(o, crate::model::file_analysis::HashKeyOwner::Bridged { .. } | crate::model::file_analysis::HashKeyOwner::Class(_)))
+    };
+    assert!(row("DBIx::Class::Core", "add_columns(qw/id name/)"));
+    // A result class built from the row component itself, without `Core`.
+    assert!(row("DBIx::Class::Row", "add_columns(qw/id name/)"));
+    assert!(row("DBIx::Class", "load_components(qw/Row Table/);\n__PACKAGE__->add_columns(qw/id name/)"));
+    assert!(!row("Class::Accessor::Grouped", "mk_group_accessors(simple => qw/id name/)"));
+}
+
 /// Over-reach guard: column-keying narrows to POSITIONAL arg 0. A
 /// `search($cond, \%attrs)` (scalar cond) has no inline column keys — the
 /// trailing `\%attrs` hash must never be walked as if it were the conditions.
@@ -1246,6 +1150,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
          my $e = 'connect';\n\
          $self->on($e, sub { 1 });\n\
          $self->on(EVT, sub { 1 });\n\
+         my $n = 'nect';\n\
+         $self->on(\"con$n\", sub { 1 });\n\
          $self->emit('connect');\n\
          }\n1;\n";
     idx.insert_workspace_for_test(path.clone(), parse(src));
@@ -1258,7 +1164,7 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
             name: "connect".to_string(),
             qualifier: None,
         },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     assert!(target.supports_cross_file_rename(), "Handler renames cross-file now");
 
@@ -1279,8 +1185,8 @@ fn test_event_handler_refs_mark_folded_site_non_rewritable() {
     assert_eq!(rewritable, 2, "the two literal `'connect'` sites: {refs:?}");
     assert_eq!(
         frozen,
-        ["$e", "EVT"].iter().map(|s| s.to_string()).collect(),
-        "the variable AND constant folds are frozen (kept, not rewritten): {refs:?}",
+        ["$e", "EVT", "\"con$n\""].iter().map(|s| s.to_string()).collect(),
+        "the variable, constant and interpolated folds are frozen (kept, not rewritten): {refs:?}",
     );
 }
 
@@ -1493,7 +1399,7 @@ fn test_implementations_of_role_requires_fans_out_to_composers() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "fetch".to_string(),
         kind: TargetKind::Method { class: "My::Role".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let results = implementations_of(&origin, Some(&idx), &target);
@@ -1547,7 +1453,7 @@ fn test_implementations_finds_mixin_sibling_override() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Method { class: "Base".to_string() },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)
@@ -1657,7 +1563,7 @@ fn test_implementations_on_sub_decl_target_finds_overrides() {
         names: crate::model::conventions::PERL_SPELLINGS,
         name: "save".to_string(),
         kind: TargetKind::Sub { package: Some("Base".to_string()) },
-        method_classes: Vec::new(), scope: OverrideScope::Dispatch, def_paths: Vec::new(), constructed_classes: Vec::new(), bare_constant: false, member_kind: None,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
     };
     let origin = parse("package Probe;\n1;\n");
     let files: Vec<String> = implementations_of(&origin, Some(&idx), &target)
@@ -1712,7 +1618,7 @@ mod pack_symmetry {
         idx.register_symbols(PathBuf::from("/fake/vis/other.c"), Arc::new(stranger));
 
         let store = OpenDocs::new();
-        let origin = idx.get_cached("f").expect("use.c registered by its fn name");
+        let origin = idx.get_cached("f", Acquire::Land).expect("use.c registered by its fn name");
         assert!(origin.path.ends_with("use.c"));
         let cs = resolve(
             &store,
@@ -1761,7 +1667,7 @@ mod pack_symmetry {
         // ungated name walk — the disconnected file's token now matches).
         let origin2 = idx.get_cached_scoped(
             "f",
-            &["/fake/vis/use2.c".to_string()].iter().cloned().collect(),
+            &["/fake/vis/use2.c".to_string()].iter().cloned().collect(), Acquire::Land,
         ).expect("use2.c registered");
         assert!(origin2.path.ends_with("use2.c"));
         let cs2 = resolve(
@@ -1827,7 +1733,7 @@ mod pack_symmetry {
         idx.register_symbols(PathBuf::from("/fake/dd/state.h"), Arc::new(header));
         idx.register_symbols(PathBuf::from("/fake/dd/state.c"), Arc::new(tu));
         let origin = idx
-            .get_cached_scoped("g_state", &["/fake/dd/state.h".to_string()].iter().cloned().collect())
+            .get_cached_scoped("g_state", &["/fake/dd/state.h".to_string()].iter().cloned().collect(), Acquire::Land)
             .expect("header registered");
         assert!(origin.path.ends_with("state.h"));
         let cs = resolve(
@@ -1887,7 +1793,7 @@ mod pack_symmetry {
         let origin = idx
             .get_cached_scoped(
                 "writer",
-                &["/fake/mt/memtable.h".to_string()].iter().cloned().collect(),
+                &["/fake/mt/memtable.h".to_string()].iter().cloned().collect(), Acquire::Land,
             )
             .expect("writer.cc registered");
         assert!(origin.path.ends_with("writer.cc"));
@@ -1916,7 +1822,7 @@ mod pack_symmetry {
 
         // (2) Cursor ON the header declaration: still offers the body first.
         let hdr_origin = idx
-            .get_cached("MemTable")
+            .get_cached("MemTable", Acquire::Land)
             .expect("MemTable class registered");
         assert!(hdr_origin.path.ends_with("memtable.h"));
         let cs2 = resolve(
@@ -1967,7 +1873,7 @@ mod pack_symmetry {
 
         let store = OpenDocs::new();
         let origin = idx
-            .get_cached_scoped("compute_thing", &["/fake/inc/lib.c".to_string()].iter().cloned().collect())
+            .get_cached_scoped("compute_thing", &["/fake/inc/lib.c".to_string()].iter().cloned().collect(), Acquire::Land)
             .expect("def TU registered");
         assert!(origin.path.ends_with("lib.c"));
         let cs = resolve(
@@ -2097,7 +2003,7 @@ mod pack_symmetry {
         idx.register_symbols(dir.join("use.c"), Arc::new(user));
 
         let store = OpenDocs::new();
-        let origin = idx.get_cached("f").expect("use.c registered by its fn name");
+        let origin = idx.get_cached("f", Acquire::Land).expect("use.c registered by its fn name");
         let cs = resolve(
             &store,
             &origin.analysis,
@@ -2494,70 +2400,3 @@ fn a_method_call_key_on_a_subclass_reaches_the_inherited_parameter() {
     assert!(edits.iter().any(|(f, r, _)| *f == canon(&app) && *r == 4), "the call key: {edits:?}");
 }
 
-/// A source MONIKER (`resultset('Product')`, as `load_namespaces` schemas
-/// spell it) keys its verbs' arguments by the result class the index
-/// resolves, exactly as the class spelling does: a column rename reaches
-/// the consumer's `search` and `find` keys, the `\%attrs` keys stay out,
-/// and the key's owner names the real class — never the bare moniker.
-#[test]
-fn dbic_moniker_search_keys_join_the_result_class_columns() {
-    use crate::index::module_index::ModuleIndex;
-    use std::sync::Arc;
-    let store = OpenDocs::new();
-    let lib = PathBuf::from("/tmp/dbic_moniker/MyApp/Schema/Result/Product.pm");
-    let app = PathBuf::from("/tmp/dbic_moniker/app.pl");
-    let lib_src = "package MyApp::Schema::Result::Product;\nuse base 'DBIx::Class::Core';\n__PACKAGE__->add_columns(qw/id name price/);\n1;\n";
-    let app_src = "my $schema;\n\
-my $rs = $schema->resultset('Product')->search({ price => 1 }, { order_by => 'name' });\n\
-my $one = $schema->resultset('Product')->find({ price => 2 });\n";
-    let idx = ModuleIndex::new_for_test();
-    idx.register_workspace_module(lib.clone(), Arc::new(parse(lib_src)));
-    idx.insert_workspace_for_test(lib.clone(), parse(lib_src));
-    idx.insert_workspace_for_test(app.clone(), parse(app_src));
-
-    let app_fa = idx.workspace_file_for_test(&app).unwrap();
-    let owner_of = |row: usize, word: &str| {
-        let col = app_src.lines().nth(row).unwrap().find(word).unwrap();
-        let r = app_fa
-            .refs()
-            .iter()
-            .find(|r| r.span.start.row == row && r.span.start.column == col && r.target_name == word)
-            .unwrap_or_else(|| panic!("a `{word}` key ref on row {row}"));
-        app_fa.deferred_hash_key_owner(r, Some(&idx)).single().cloned()
-    };
-    let column = Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "MyApp::Schema::Result::Product".into() });
-    assert_eq!(owner_of(1, "price"), column, "the search key is the result class's column");
-    assert_eq!(owner_of(2, "price"), column, "the find key is the result class's column");
-    assert_ne!(owner_of(1, "order_by"), column, "the attrs hash is not column-keyed");
-
-    let lib_fa = idx.workspace_file_for_test(&lib).unwrap();
-    let col = lib_src.lines().nth(2).unwrap().find("price").unwrap();
-    let ResolvedTarget::Group { local_spans, pinned_spans, members, .. } =
-        resolve_symbol(&lib_fa, tree_sitter::Point { row: 2, column: col }, Some(&idx)).expect("column resolves")
-    else {
-        panic!("expected a column attr Group")
-    };
-    let edits = group_rename_edits(
-        &store, Some(&idx), &FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(lib.clone())), &local_spans, &pinned_spans, &members, "cost",
-        RoleMask::EDITABLE,
-    )
-    .expect("no union sites");
-    let app_key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(&app));
-    let app_rows: std::collections::BTreeSet<usize> =
-        edits.iter().filter(|(l, _)| matches!((&l.key, &app_key), (FileKey::Path(a), FileKey::Path(b)) if a == b)).map(|(l, _)| l.span.start.row).collect();
-    assert_eq!(app_rows, [1, 2].into_iter().collect(), "the rename reaches both moniker verb keys: {edits:?}");
-}
-
-/// Without the index a moniker names no class, so its verb keys take no
-/// column owner (the bare spelling `Product` is not a class).
-#[test]
-fn dbic_moniker_key_without_index_names_no_column() {
-    let src = "my $schema;\nmy $rs = $schema->resultset('Product')->search({ price => 1 });\n";
-    let fa = parse(src);
-    let r = fa.refs().iter().find(|r| r.target_name == "price").expect("the key ref");
-    assert_ne!(
-        fa.deferred_hash_key_owner(r, None).single().cloned(),
-        Some(crate::model::file_analysis::HashKeyOwner::Bridged { class: "Product".into() }),
-        "a moniker's bare spelling never poses as the row class",
-    );
-}

@@ -6,7 +6,7 @@
 //!
 //!   * `--plugin-check <file.rhai>` — load the script, surface compile
 //!     errors, lint a few well-known footguns (reserved-keyword
-//!     dot-access on `ctx.call`, missing `id()`/`triggers()`).
+//!     dot-access on `ctx.call`, missing `id()`/`language()`/`triggers()`).
 //!   * `--plugin-run <file.rhai> --on <fixture.pl>` — apply ONLY this
 //!     plugin to a Perl fixture, dump the plugin's emissions as JSON.
 //!     Diff against a baseline build (no plugins) so the output reflects
@@ -25,11 +25,12 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::build::builder::build_with_plugins;
+use crate::build::builder::build_file_with_plugins;
 use crate::model::file_analysis::{FileAnalysis, Namespace, Symbol};
 use crate::index::module_resolver;
 use crate::build::plugin::rhai_host::{make_engine, RhaiPlugin};
-use crate::build::plugin::{FrameworkPlugin, PluginRegistry};
+use crate::build::language_driver::LanguageRegistry;
+use crate::build::plugin::{plugin_registry, FrameworkPlugin, PluginRegistry};
 
 // ---- Public entry points ----
 
@@ -166,14 +167,24 @@ pub fn cli_plugin_test(args: &[String]) {
 
 // ---- Plugin loading ----
 
+/// The plugin at `path`, to run on a Perl fixture.
 fn load_single_plugin(path: &Path) -> Result<RhaiPlugin, String> {
     let source = std::fs::read_to_string(path)
         .map_err(|e| format!("read {}: {}", path.display(), e))?;
     let engine = Arc::new(make_engine());
-    RhaiPlugin::from_source(&source, engine)
+    let plugin = RhaiPlugin::from_source(&source, engine)?;
+    if plugin.language() != crate::model::conventions::PERL_LANGUAGE {
+        return Err(format!(
+            "plugin `{}` is for language `{}`, and fixtures are read as Perl",
+            plugin.id(),
+            plugin.language()
+        ));
+    }
+    Ok(plugin)
 }
 
 fn run_plugin_on_fixture(plugin: RhaiPlugin, fixture: &Path) -> Value {
+    let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(fixture));
     let source = crate::util::text::read_source(fixture).unwrap_or_else(|e| {
         eprintln!("Cannot read {}: {}", fixture.display(), e);
         crate::lsp::cli::exit_with(1, "exit");
@@ -186,12 +197,12 @@ fn run_plugin_on_fixture(plugin: RhaiPlugin, fixture: &Path) -> Value {
 
     let bytes = source.as_bytes();
 
-    let baseline = build_with_plugins(&tree, bytes, Arc::new(PluginRegistry::new()));
+    let baseline = build_file_with_plugins(&file, &tree, bytes, Arc::new(PluginRegistry::new()));
 
     let mut reg = PluginRegistry::new();
     let plugin_id = plugin.id().to_string();
     reg.register(Box::new(plugin));
-    let with_plugin = build_with_plugins(&tree, bytes, Arc::new(reg));
+    let with_plugin = build_file_with_plugins(&file, &tree, bytes, Arc::new(reg));
 
     diff_emissions(&baseline, &with_plugin, &plugin_id)
 }
@@ -206,17 +217,17 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
     // Symbols — namespace-tagged, so filter by id.
     let symbols: Vec<Value> = with_plugin
         .symbols()
-        .iter()
+        .every()
         .filter(|s| matches!(&s.namespace, Namespace::Framework { id } if id == plugin_id))
-        .map(symbol_to_snapshot)
+        .map(|s| symbol_to_snapshot(with_plugin, s))
         .collect();
 
     // Refs — diff by (kind, span, target_name).
     let baseline_ref_keys: std::collections::HashSet<String> =
-        baseline.refs().iter().map(ref_key).collect();
+        baseline.refs().every().map(ref_key).collect();
     let refs: Vec<Value> = with_plugin
         .refs()
-        .iter()
+        .every()
         .filter(|r| !baseline_ref_keys.contains(&ref_key(r)))
         .map(ref_to_snapshot)
         .collect();
@@ -320,7 +331,7 @@ fn diff_emissions(baseline: &FileAnalysis, with_plugin: &FileAnalysis, plugin_id
     })
 }
 
-fn symbol_to_snapshot(s: &Symbol) -> Value {
+fn symbol_to_snapshot(analysis: &FileAnalysis, s: &Symbol) -> Value {
     let mut entry = json!({
         "name": s.name,
         "kind": format!("{:?}", s.kind),
@@ -336,16 +347,16 @@ fn symbol_to_snapshot(s: &Symbol) -> Value {
     }
     use crate::model::file_analysis::SymbolDetail;
     match &s.detail {
-        SymbolDetail::Sub { params, is_method, opaque_return, .. } => {
+        SymbolDetail::Sub { is_method, opaque_return, .. } => {
             // `return_type` was a `SymbolDetail` field; D1 of the
             // bag-residual refactor moved it to the bag. The snapshot
             // omits it from the symbol-shape dump — callers that
             // need return-type info can read the bag separately.
             entry["detail"] = json!({
                 "kind": "Sub",
-                "params": params.iter().map(|p| json!({
+                "params": analysis.params_of(s).iter().map(|p| json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                     "default": p.default,
                 })).collect::<Vec<_>>(),
@@ -362,7 +373,7 @@ fn symbol_to_snapshot(s: &Symbol) -> Value {
                 "dispatchers": dispatchers,
                 "params": params.iter().map(|p| json!({
                     "name": p.name,
-                    "is_invocant": p.is_invocant,
+                    "is_invocant": p.is_invocant(),
                     "is_slurpy": p.pass.is_rest(),
                 })).collect::<Vec<_>>(),
                 "display": format!("{:?}", s.presentation.display.unwrap_or_default()),
@@ -419,6 +430,7 @@ fn import_key(i: &crate::model::file_analysis::Import) -> String {
 #[derive(Default)]
 pub struct CheckReport {
     pub plugin_id: Option<String>,
+    pub language: Option<String>,
     pub triggers: Vec<String>,
     pub hooks: Vec<String>,
     pub overrides_count: usize,
@@ -433,6 +445,7 @@ impl CheckReport {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.plugin_id,
+            "language": self.language,
             "triggers": self.triggers,
             "hooks": self.hooks,
             "overrides": self.overrides_count,
@@ -446,6 +459,9 @@ impl CheckReport {
         match &self.plugin_id {
             Some(id) => eprintln!("  id:        {}", id),
             None => eprintln!("  id:        <not loaded>"),
+        }
+        if let Some(language) = &self.language {
+            eprintln!("  language:  {}", language);
         }
         if !self.triggers.is_empty() {
             eprintln!("  triggers:  {}", self.triggers.join(", "));
@@ -486,12 +502,28 @@ fn check_plugin_file(path: &Path) -> CheckReport {
     match RhaiPlugin::from_source(&source, engine) {
         Ok(p) => {
             report.plugin_id = Some(p.id().to_string());
+            report.language = Some(p.language().to_string());
+            if let Err(e) = p.language_is_served() {
+                report.errors.push(e);
+            }
+            if let Some(served) = LanguageRegistry::compiled().for_id(p.language()) {
+                let registry = plugin_registry(served.id());
+                for check in p.checks() {
+                    if let Some(other) = registry.check_shared_with(&p, &check.name) {
+                        report.warnings.push(format!(
+                            "{other} has a check called `{0}` too, so `ignore({0})` silences both",
+                            check.name
+                        ));
+                    }
+                }
+            }
             report.triggers = p.triggers().iter().map(|t| format!("{:?}", t)).collect();
             report.overrides_count = p.overrides().len();
             // Hooks are inferred from the source listing — RhaiPlugin
             // doesn't expose them publicly. Scan for `fn on_*`.
             for hook in &[
                 "on_match",
+                "on_check",
                 "on_use",
                 "on_signature_help",
                 "on_completion",
@@ -575,11 +607,14 @@ fn lint_source(source: &str, report: &mut CheckReport) {
     if !source.contains("fn id(") {
         report.warnings.push("no `fn id()` defined".to_string());
     }
+    if !source.contains("fn language(") {
+        report.warnings.push("no `fn language()` defined".to_string());
+    }
     if !source.contains("fn triggers(") {
         report.warnings.push("no `fn triggers()` defined".to_string());
     }
     // No emit or query hook present at all → plugin does nothing.
-    let has_any_hook = ["on_match", "on_use", "on_signature_help", "on_completion"]
+    let has_any_hook = ["on_match", "on_check", "on_use", "on_signature_help", "on_completion"]
         .iter()
         .any(|h| source.contains(&format!("fn {}", h)));
     if !has_any_hook {
@@ -852,6 +887,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [ #{ Always: () } ] }
                 fn on_use(ctx) { [] }
             "#,
@@ -870,6 +906,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [] }
                 fn on_signature_help(ctx) {
                     let frame = ctx.call;
@@ -895,6 +932,7 @@ mod tests {
             r#"
                 fn id() { "demo" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [] }
                 fn on_completion(ctx) {
                     let s = ctx.call_span;
@@ -908,6 +946,28 @@ mod tests {
             !report.warnings.iter().any(|w| w.contains("reserved word")),
             "false positive: {:?}",
             report.warnings,
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn check_warns_of_a_check_name_perl_lsp_has_too() {
+        let path = write_temp(
+            r#"
+                fn id() { "demo" }
+                fn api() { 2 }
+                fn language() { "perl" }
+                fn triggers() { [ #{ Always: () } ] }
+                fn checks() { [ #{ name: "todo-left" }, #{ name: "unresolved-method" } ] }
+                fn on_use(ctx) { [] }
+            "#,
+            ".rhai",
+        );
+        let report = check_plugin_file(&path);
+        assert_eq!(report.errors, [""; 0]);
+        assert_eq!(
+            report.warnings,
+            ["perl-lsp has a check called `unresolved-method` too, so `ignore(unresolved-method)` silences both"]
         );
         let _ = std::fs::remove_file(&path);
     }
@@ -930,6 +990,7 @@ mod tests {
             r#"
                 fn id() { "widget" }
                 fn api() { 2 }
+                fn language() { "perl" }
                 fn triggers() { [ #{ Always: () } ] }
                 fn patterns() {
                     [
@@ -941,7 +1002,7 @@ mod tests {
     arguments: (_) @args) @call
 (#eq? @fname "widget"))
 `,
-                            bind_args: #{ of: "args", names: ["arg"] },
+                            bind_args: #{ of: "args", names: #{ arg: #{ from_start: 0 } } },
                             projections: #{ arg: ["str"] },
                             expect: [
                                 #{ src: "widget('x');", matches: 1, captures: #{ arg: "x" } },
@@ -964,7 +1025,7 @@ mod tests {
                                 is_method: false,
                                 return_type: (),
                                 doc: (),
-                                on_class: (),
+                                owner: (),
                                 display: (),
                                 hide_in_outline: false,
                                 opaque_return: false,

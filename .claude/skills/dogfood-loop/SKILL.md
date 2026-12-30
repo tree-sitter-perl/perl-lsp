@@ -142,8 +142,8 @@ Before merging each agent branch:
    same-value merges hide incompatibility; reconcile to max+1).
 2. Steer in-flight when possible (SendMessage) — cheaper than post-merge
    rework.
-3. Merge, then the **full net**: `cargo test --release` both feature sets;
-   gold BOTH modes (default + `PERL_LSP_CPP_NO_FASTPATH=1`) cold — 
+3. Merge, then the **full net**: `cargo nextest run --release` both feature sets;
+   gold cold — 
    `perl-lsp --clear-cache` between; `./e2e/run.sh` + per-language e2e.
    All 0 FAIL / 0 XPASS / 0 CRASH. Rebuild `--features <lang>` LAST
    (a default-features test run leaves a langless binary on disk).

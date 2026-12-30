@@ -104,7 +104,7 @@ local function peel_diag(buf)
   return nil
 end
 
-t.test("Mode B: DEEP receiver peel hint on pp->width, show-only (no fix)", function()
+t.test("Mode B: DEEP receiver peel hint on pp->width, show-only (no fix but to ignore it)", function()
   local N = "deep-peel-diag"
   local d, lsp_d = peel_diag(buf)
   if not t.ok(N, d, "peel diagnostic present") then return end
@@ -112,17 +112,15 @@ t.test("Mode B: DEEP receiver peel hint on pp->width, show-only (no fix)", funct
   if not t.eq(N, diag_line, d.lnum, "peel diagnostic on the pp->width line") then return end
   -- The message names the peeled receiver spelling.
   if not t.ok(N, d.message:find("%(%*pp%)", 1), "message suggests `(*pp)`") then return end
-  -- Show-only: no quick-fix over its range.
+  -- Show-only: the one fix every finding has, and none for the code.
   local actions = lsp.request(buf, "textDocument/codeAction", {
     textDocument = { uri = vim.uri_from_bufnr(buf) },
     range = lsp_d.range,
     context = { diagnostics = { lsp_d } },
   }) or {}
-  local has_fix = false
-  for _, a in ipairs(actions) do
-    if a.edit then has_fix = true; break end
-  end
-  if t.eq(N, false, has_fix, "no auto-fix offered for the peel") then t.pass(N) end
+  local titles = {}
+  for _, a in ipairs(actions) do titles[#titles + 1] = a.title end
+  if t.eq(N, "Ignore `member-access-peel` here", table.concat(titles, ", "), "only the ignore is offered") then t.pass(N) end
 end)
 
 t.finish()

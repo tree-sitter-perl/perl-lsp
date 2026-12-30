@@ -130,7 +130,7 @@ fn a_text_receiver_completes_what_every_arm_has() {
          package main;\nmy $pet = rand() ? Cat->new : Bird->new;\n1;\n",
     );
     let labels: Vec<String> = fa
-        .complete_methods("$pet", tree_sitter::Point { row: 10, column: 0 }, None)
+        .complete_methods(Some(&fa.written_receiver_classes(Some(&crate::model::file_analysis::WrittenReceiver::name("$pet", tree_sitter::Point { row: 10, column: 0 })), None)), None)
         .into_iter()
         .map(|c| c.label)
         .collect();
@@ -224,8 +224,71 @@ fn hover_on_a_union_receiver_shows_every_arm() {
 fn signature_help_on_a_union_receiver_offers_every_arm() {
     let fa = parse(HOVER_PETS);
     let col = HOVER_PETS.lines().nth(10).unwrap().find('(').unwrap() + 1;
-    let sigs = fa.signatures_for_call("sound", true, Some("$pet"), tree_sitter::Point { row: 10, column: col }, None);
+    let sigs = fa.signatures_for_call("sound", true, Some(&crate::model::file_analysis::WrittenReceiver::name("$pet", tree_sitter::Point { row: 10, column: col })), tree_sitter::Point { row: 10, column: col }, None);
     let mut params: Vec<Vec<String>> = sigs.iter().map(|s| s.params.iter().map(|p| p.name.clone()).collect()).collect();
     params.sort();
     assert_eq!(params, vec![vec!["$loud".to_string()], vec!["$pitch".to_string()]]);
+}
+
+const READER: &str = "package Reader;\nsub new { bless {}, shift }\nsub fetch { 1 }\nsub close { 1 }\n1;\n";
+const WRITER: &str = "package Writer;\nsub new { bless {}, shift }\nsub put { 1 }\nsub close { 1 }\n1;\n";
+const PIPE: &str = "package Pipe;\nuse Reader;\nuse Writer;\nsub run {\nmy ($x) = @_;\n\
+if ($x->isa('Reader') && $x->isa('Writer')) {\n$x->fetch;\n$x->close;\n}\n}\n1;\n";
+
+/// An index over a reader, a writer and `$x`, which is both.
+fn pipe() -> (ModuleIndex, PathBuf, PathBuf, PathBuf) {
+    let idx = ModuleIndex::new_for_test();
+    let paths = ["/tmp/both_reader.pm", "/tmp/both_writer.pm", "/tmp/both_pipe.pm"].map(PathBuf::from);
+    for (p, src) in paths.iter().zip([READER, WRITER, PIPE]) {
+        idx.register_workspace_module(p.clone(), Arc::new(parse(src)));
+        idx.insert_workspace_for_test(p.clone(), parse(src));
+    }
+    let [reader, writer, pipe] = paths;
+    (idx, reader, writer, pipe)
+}
+
+/// The rows renaming the token at `row`, `col` of `path` edits, by file.
+fn renamed(idx: &ModuleIndex, path: &Path, row: usize, col: usize) -> Result<Vec<(String, usize)>, String> {
+    let store = OpenDocs::new();
+    let fa = idx.workspace_file_for_test(&path.to_path_buf()).unwrap();
+    let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path.to_path_buf()));
+    let edits = resolve(&store, &fa, key, tree_sitter::Point { row, column: col }, Some(idx), OverrideScope::default()).rename_edits("other")?;
+    let mut rows: Vec<(String, usize)> = edits
+        .into_iter()
+        .map(|(l, _)| match &l.key {
+            FileKey::Path(p) => (p.file_stem().unwrap().to_string_lossy().into_owned(), l.span.start.row),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    rows.sort();
+    Ok(rows)
+}
+
+#[test]
+fn a_method_one_class_of_an_object_has_renames_with_its_calls() {
+    let (idx, reader, _, pipe) = pipe();
+    let fetch = [("both_pipe".to_string(), 6), ("both_reader".to_string(), 2)];
+    assert_eq!(renamed(&idx, &reader, 2, 4).as_deref(), Ok(&fetch[..]));
+    assert_eq!(renamed(&idx, &pipe, 6, 4).as_deref(), Ok(&fetch[..]));
+}
+
+#[test]
+fn a_method_both_classes_of_an_object_have_renames_in_both() {
+    let (idx, reader, _, pipe) = pipe();
+    let close = [("both_pipe".to_string(), 7), ("both_reader".to_string(), 3), ("both_writer".to_string(), 3)];
+    assert_eq!(renamed(&idx, &pipe, 7, 4).as_deref(), Ok(&close[..]));
+    // Reader's alone would leave `$x->close` to Writer's.
+    let refused = renamed(&idx, &reader, 3, 4).expect_err("refuses");
+    assert!(refused.contains("Writer") && refused.contains("both_pipe.pm:8"), "{refused}");
+}
+
+#[test]
+fn completion_on_an_object_of_two_classes_offers_the_methods_of_each() {
+    let (idx, _, _, pipe) = pipe();
+    let fa = idx.workspace_file_for_test(&pipe).unwrap();
+    let receiver = crate::model::file_analysis::WrittenReceiver::name("$x", tree_sitter::Point { row: 7, column: 0 });
+    let mut labels: Vec<String> =
+        fa.complete_methods(Some(&fa.written_receiver_classes(Some(&receiver), Some(&idx))), Some(&idx)).into_iter().map(|c| c.label).collect();
+    labels.sort();
+    assert_eq!(labels, ["close", "fetch", "new", "put"]);
 }

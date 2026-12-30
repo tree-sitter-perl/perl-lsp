@@ -1,6 +1,6 @@
 # Epic 15 — Query paths at scale: the Tier 1 residual
 
-> **Status:** open (audited 2026-11-19; the board below still dates from
+> **Status:** open (audited 2026-12-27; the board below still dates from
 > 2026-08-17). **High priority by impact** — with
 > Epic 14 it is one of the two places the product is unusable rather
 > than incomplete, and it is the one that bounds the stated target
@@ -53,9 +53,8 @@ tree has moved, and a number without a fresh date is a hypothesis.
    gate) took the cross-file provider chase from 1,541 ms to 241 ms.
 4. `docs/adr/relational-ref-index.md` — the row store that made
    `references` return at all.
-5. `docs/adr/conclusion-layer.md` and `model/witnesses/closedness.rs` —
-   the persisted bake and the closedness certificate; both exist to
-   avoid decodes, and both are levers here.
+5. `docs/adr/stored-equations.md` — a key's system stored per file,
+   which exists to avoid decodes; a lever here.
 6. `docs/prompt-storage-residuals.md` — the known unbounded residuals,
    deliberately listed.
 7. `bench/MEASURE.md` and the `edit-bench` skill — the protocol.
@@ -82,16 +81,15 @@ and bounded — not yet fast.
    the name index, with **deliberately no occurrence `count` column** —
    a row count is a CANDIDATE count, and that over-approximation is what
    makes `unused_exported_syms` sound. Any speedup that adds a count
-   column breaks that. Use `PERL_LSP_REF_ROWS=0` and
-   `--refs-parity <root> [--sample=N]` as the A/B nets.
+   column breaks that. A/B against the commit below.
 3. **Reduce the whole-copy upgrades.** Every upgrade is a full decode.
-   The honest lever is making more verdicts bakeable — which is the
-   conclusion layer's job, and `OpenReason`'s tally exists to measure
-   exactly which population would convert.
+   The honest lever is making more keys storable — stored equations'
+   job, and the `stored.refused.*` counts measure exactly which
+   population would convert.
 4. **Acceptance:** the 138k hot-name reference query in **interactive
    time or with a declared, visible incompleteness** — and if it stays
    slow, an honest bound stated in the docs rather than a silent
-   timeout. Three runs, dated. `--refs-parity` clean.
+   timeout. Three runs, dated. References identical to the commit below.
 
 ### Phase B — the sweep-level provider decode dedup
 
@@ -104,12 +102,10 @@ FHEM shape, with the arithmetic:
 1. The relation is **semantically correct** — 534 files genuinely
    providing `package main` is what FHEM is — so narrowing it would be
    wrong. The fix is at the sweep level, not the relation level.
-2. **This interlocks hard with Epic 1**, which converts the remaining
-   consumers (30 non-test `get_cached` sites on 2026-11-12) from the
-   single winner to the candidate set. If Epic 1 lands first,
-   this phase's arithmetic gets worse before it gets better and its
-   value goes up correspondingly. Coordinate: Epic 1's PR reports the
-   FHEM numbers this phase then has to fix.
+2. **A question about one name does not sweep the relation.** Which file
+   declares `main::f` is read off the (package, name) index
+   (`declaring_files`, `docs/adr/program-boundaries.md`), so what is left to
+   deduplicate is the readers that need every provider.
 3. **Bounded, byte-accounted, and shared.** CLAUDE.md's residency
    discipline is not negotiable: a per-sweep dedup cache is a derived
    copy store and must be byte-accounted like `PackBagCache` and the
@@ -157,8 +153,7 @@ verified until the corpus that found the bug runs clean:
 
 1. **Cold cpan5k with every fix in** — OWED.
 2. **The differential sweep (main vs branch)** — OWED. This is the one
-   track the whole validation pass still owes; `--refs-parity` is the
-   template for what a differential net looks like.
+   track the whole validation pass still owes.
 3. **Re-soak `PackBagCache` on current tip** — OWED. The pack-language
    soak that ran was clean at 3h20m but **pre-rows-lane**, and the 4.65 h
    Perl soak was Perl-only, so `PackBagCache` was compiled in and never
@@ -175,10 +170,10 @@ cannot be closed gets its residual named.
 Each of these is OPEN and small; take them or decline them with a
 reason, but do not leave them unlabelled:
 
-- `query_rec` 512-depth cap — seen again during the Phase-A probe.
+- `query_rec` 512-depth cap — retired: the query's work and bytes budgets bound a chase.
 - Merge the two index families (Tier 3, structural — likely its own
-  arc, and Epic 11's ADR is asked to note the same debt from the
-  closure side).
+  arc; `docs/adr/program-boundaries.md` holds the closure side of the
+  same debt).
 - The grammar-kind tripwire — LANDED, accepting DECLARED future kinds so
   it cannot eat a forward-compat arm (`parenthesized_expression` was the
   live example until ts-parser-perl 2.0.0 landed it).
@@ -217,10 +212,10 @@ So:
    axis.** Do not merge them, and do not cite one's numbers as evidence
    about the other.
 2. **But the shared machinery is shared, and every fix here must be
-   proven not to hurt the pack side.** The row store, the conclusion
-   layer, the closedness certificate, the eviction/residency discipline,
+   proven not to hurt the pack side.** The row store, stored
+   equations, the eviction/residency discipline,
    and the warm-stub path all serve both. Every phase
-   runs `cargo test --features cpp` and the gold suite with
+   runs `cargo nextest run --features cpp,php,python` and the gold suite with
    `lang-skip 0`.
 3. **Phase C's startup row is settled by one language per process** —
    it existed because pack indexing dominated startup on a *Perl*
@@ -261,10 +256,10 @@ non-negotiable here more than anywhere:
 
 ## Verification gate
 
-`cargo test` (both feature sets) · gold 0 FAIL / 0 XPASS with
+`cargo nextest run` (both feature sets) · gold 0 FAIL / 0 XPASS with
 `lang-skip 0` · `./e2e/run.sh` · substrate audit at exact parity
 (**this epic must not change a single answer** — it changes what they
-cost) · `--refs-parity` clean for Phase A · the status board in
+cost) · references identical to the commit below for Phase A · the status board in
 `prompt-scale-validation-hitlist.md` updated, with every row this epic
 touched moved to CLOSED or given a named residual · `bench/RESULTS.md`
 appended · `bench/baselines.jsonl` re-seeded from a trusted sweep for
@@ -274,6 +269,6 @@ any KPI that moved.
 
 Large, and the least predictable on the slate — it is profiling work,
 and profiling work sizes itself. Phase A is the headline and should go
-first; B interlocks with Epic 1; C is the most user-visible; D is owed
+first; C is the most user-visible; D is owed
 regardless of whether anything else here happens, and could be done by
 itself in a day of machine time.

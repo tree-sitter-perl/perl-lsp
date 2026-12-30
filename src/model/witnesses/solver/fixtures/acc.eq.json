@@ -1,0 +1,485 @@
+{
+ "ir_version": 0,
+ "path": "fixtures/src/acc.pm",
+ "note": "s14a-3 hangs on this file (60 s); the engine answers here are s14b-3z's: go = mu P. {prev: ~P, v: ~Numeric}",
+ "unknowns": [
+  {
+   "id": 1,
+   "label": "Member Acc::acc Returns",
+   "attachment": "Member Acc::acc Returns",
+   "scc": 0,
+   "member": [
+    "Acc",
+    "acc"
+   ]
+  },
+  {
+   "id": 2,
+   "label": "Member Acc::go Returns",
+   "attachment": "Member Acc::go Returns",
+   "scc": 0,
+   "member": [
+    "Acc",
+    "go"
+   ]
+  },
+  {
+   "id": 3,
+   "label": "$acc of acc (every call's argument joined)",
+   "attachment": "$acc of acc (every call's argument joined)",
+   "scc": 0
+  },
+  {
+   "id": 4,
+   "label": "$s of acc",
+   "attachment": "$s of acc",
+   "scc": 0
+  },
+  {
+   "id": 5,
+   "label": "$s of go",
+   "attachment": "$s of go",
+   "scc": 0
+  }
+ ],
+ "sccs": [
+  {
+   "id": 0,
+   "unknowns": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "canonical_order": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ]
+  }
+ ],
+ "equations": [
+  {
+   "x": 3,
+   "term": {
+    "join": [
+     {
+      "hash": {
+       "keys": {
+        "v": {
+         "ty": "Numeric"
+        }
+       },
+       "rest": null
+      }
+     },
+     {
+      "hash": {
+       "keys": {
+        "prev": {
+         "x": 3
+        }
+       },
+       "rest": null
+      }
+     }
+    ]
+   }
+  },
+  {
+   "x": 1,
+   "term": {
+    "join": [
+     {
+      "x": 3
+     },
+     {
+      "send": [
+       {
+        "x": 4
+       },
+       "acc",
+       [],
+       null
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "x": 2,
+   "term": {
+    "send": [
+     {
+      "x": 5
+     },
+     "acc",
+     [],
+     null
+    ]
+   }
+  },
+  {
+   "x": 4,
+   "term": {
+    "ty": {
+     "ClassName": "Acc"
+    }
+   }
+  },
+  {
+   "x": 5,
+   "term": {
+    "ty": {
+     "ClassName": "Acc"
+    }
+   }
+  }
+ ],
+ "constants": [],
+ "asks": [
+  {
+   "x": 1,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "acc",
+     "owner": "Acc",
+     "space": 0
+    }
+   }
+  },
+  {
+   "x": 2,
+   "equiv_key": {
+    "Member": {
+     "aspect": "Returns",
+     "name": "go",
+     "owner": "Acc",
+     "space": 0
+    }
+   }
+  }
+ ],
+ "answers": {
+  "engine": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "acc",
+      "owner": "Acc",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Open": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "prev",
+           {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "Open": {
+                 "HashWithKeys": {
+                  "form": 0,
+                  "keys": {
+                   "Def": [
+                    [
+                     "prev",
+                     {
+                      "RecVar": 0
+                     }
+                    ]
+                   ]
+                  },
+                  "rest": null
+                 }
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "go",
+      "owner": "Acc",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "prev",
+          {
+           "Hopefully": {
+            "Rec": {
+             "defs": {
+              "Def": [
+               {
+                "HashWithKeys": {
+                 "form": 0,
+                 "keys": {
+                  "Def": [
+                   [
+                    "prev",
+                    {
+                     "Hopefully": {
+                      "RecVar": 0
+                     }
+                    }
+                   ],
+                   [
+                    "v",
+                    {
+                     "Hopefully": "Numeric"
+                    }
+                   ]
+                  ]
+                 },
+                 "rest": null
+                }
+               }
+              ]
+             },
+             "names": null,
+             "root": 0
+            }
+           }
+          }
+         ],
+         [
+          "v",
+          {
+           "Hopefully": "Numeric"
+          }
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ]
+  ],
+  "oracle": [
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "acc",
+      "owner": "Acc",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "Open": {
+       "HashWithKeys": {
+        "form": 0,
+        "keys": {
+         "Def": [
+          [
+           "prev",
+           null
+          ]
+         ]
+        },
+        "rest": null
+       }
+      }
+     }
+    }
+   ],
+   [
+    {
+     "Member": {
+      "aspect": "Returns",
+      "name": "go",
+      "owner": "Acc",
+      "space": 0
+     }
+    },
+    {
+     "type": {
+      "HashWithKeys": {
+       "form": 0,
+       "keys": {
+        "Def": [
+         [
+          "v",
+          "Numeric"
+         ]
+        ]
+       },
+       "rest": null
+      }
+     }
+    }
+   ]
+  ]
+ },
+ "expect": [
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "acc",
+     "owner": "Acc",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "prev",
+         {
+          "Hopefully": {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "prev",
+                   {
+                    "Hopefully": {
+                     "RecVar": 0
+                    }
+                   }
+                  ],
+                  [
+                   "v",
+                   {
+                    "Hopefully": "Numeric"
+                   }
+                  ]
+                 ]
+                },
+                "rest": null
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         }
+        ],
+        [
+         "v",
+         {
+          "Hopefully": "Numeric"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ],
+  [
+   {
+    "Member": {
+     "aspect": "Returns",
+     "name": "go",
+     "owner": "Acc",
+     "space": 0
+    }
+   },
+   {
+    "type": {
+     "HashWithKeys": {
+      "form": 0,
+      "keys": {
+       "Def": [
+        [
+         "prev",
+         {
+          "Hopefully": {
+           "Rec": {
+            "defs": {
+             "Def": [
+              {
+               "HashWithKeys": {
+                "form": 0,
+                "keys": {
+                 "Def": [
+                  [
+                   "prev",
+                   {
+                    "Hopefully": {
+                     "RecVar": 0
+                    }
+                   }
+                  ],
+                  [
+                   "v",
+                   {
+                    "Hopefully": "Numeric"
+                   }
+                  ]
+                 ]
+                },
+                "rest": null
+               }
+              }
+             ]
+            },
+            "names": null,
+            "root": 0
+           }
+          }
+         }
+        ],
+        [
+         "v",
+         {
+          "Hopefully": "Numeric"
+         }
+        ]
+       ]
+      },
+      "rest": null
+     }
+    }
+   }
+  ]
+ ]
+}

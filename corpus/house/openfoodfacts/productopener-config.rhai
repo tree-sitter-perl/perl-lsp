@@ -11,6 +11,7 @@
 fn id() { "house-productopener-config" }
 
 fn api() { 2 }
+fn language() { "perl" }
 
 fn triggers() { [ #{ UsesModule: "ProductOpener::Config" } ] }
 
@@ -42,7 +43,7 @@ fn exports() {
 }
 
 fn on_use(ctx) {
-    if ctx.module_name != "ProductOpener::Config" || !(":all" in ctx.imports) { return []; }
+    if ctx.module_name != "ProductOpener::Config" || !(":all" in words(ctx.args)) { return []; }
     [
         #{
             Import: #{

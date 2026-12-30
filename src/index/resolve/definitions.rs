@@ -1,7 +1,7 @@
 //! The `definitions()` projection and its ranking helpers (member/overload
 //! def locations, preferred-definition laddering).
+use crate::model::file_analysis::{declaration_of, Acquire, CachedModule, SymbolFlags};
 use super::*;
-use crate::model::file_analysis::SymbolFlags;
 
 impl<'a> CandidateSet<'a> {
     /// The def site of `member` on `class` — origin symbols first, then the
@@ -17,8 +17,8 @@ impl<'a> CandidateSet<'a> {
         let member_span_in = |fa: &crate::model::file_analysis::FileAnalysis| -> Option<Span> {
             let owners = pack_inline_owner_set(fa, class);
             fa.symbols()
-                .iter()
-                .find(|s| s.name == member && pack_member_of(fa, s, &owners))
+                .named(member)
+                .find(|s| pack_member_of(fa, s, &owners))
                 .map(|s| s.selection_span)
         };
         if let Some(span) = member_span_in(self.origin) {
@@ -32,12 +32,12 @@ impl<'a> CandidateSet<'a> {
         // Class-keyed cached module — the fast path when `class` names a
         // struct/class/enum that is itself a cache key. Every candidate
         // file declaring the class may hold the member.
-        for cached in idx.visible_def_candidates(class) {
+        for cached in idx.visible_def_candidates(class, Acquire::Land) {
             if let Some(span) = member_span_in(&idx.whole_present(&cached)) {
                 return loc_of(&cached, span);
             }
         }
-        let Some((self_path, visible)) = idx.visibility_scope() else {
+        let Some((self_path, visible)) = idx.include_scope() else {
             return None;
         };
         let self_str = self_path.to_string_lossy().into_owned();
@@ -49,7 +49,7 @@ impl<'a> CandidateSet<'a> {
         // Name-indexed def candidates first (a File-scope member the index
         // registered) — the cheap subset, path-sorted for determinism.
         {
-            let mut cands = idx.def_candidates(member);
+            let mut cands = idx.def_candidates(member, Acquire::Land);
             cands.sort_by(|a, b| a.path.cmp(&b.path));
             for cached in cands {
                 if !connected(&cached) {
@@ -85,36 +85,22 @@ impl<'a> CandidateSet<'a> {
     }
 
     /// Decl→def preference (Perl routing): a location on a bodiless
-    /// `sub NAME;` offers the bodied definition first, declaration kept.
-    /// The definition is the one every call lookup lands on — the file's
-    /// own (`definition_of_declaration`), else the index's ranked candidate
-    /// for the package (`candidate_defining_sub`, a body anywhere beating a
-    /// declaration anywhere) — so goto-def from the declaration and from a
-    /// call agree by construction.
+    /// `sub NAME;` offers the definition first, declaration kept. The
+    /// definition is the one a call lands on — the file's own
+    /// (`definition_of_declaration`), else the index's (`declaration_of`,
+    /// where a definition in any file answers before a declaration) — so
+    /// goto-def from the declaration and from a call agree by construction.
     fn bodiless_definitions(&self, decl: RefLocation, decl_fa: &FileAnalysis) -> Vec<RefLocation> {
-        let Some(sym) = decl_fa
-            .symbols()
-            .iter()
-            .find(|s| s.selection_span.start == decl.span.start && s.flags.contains(SymbolFlags::BODILESS))
-        else {
+        let Some(sym) = decl_fa.symbols().declared_at(decl.span.start).find(|s| s.flags.contains(SymbolFlags::BODILESS)) else {
             return vec![decl];
         };
         if let Some(def) = decl_fa.definition_of_declaration(sym) {
             let def = RefLocation::at(decl.key.clone(), def.selection_span, AccessKind::Declaration);
             return vec![def, decl];
         }
-        let (Some(idx), Some(pkg)) = (self.idx(), sym.package.as_deref()) else {
-            return vec![decl];
-        };
-        let Some(module) = idx.candidate_defining_sub(pkg, &sym.name) else {
-            return vec![decl];
-        };
-        let key = FileKey::Path(module.path.clone());
-        if file_key_eq(&key, &decl.key) {
-            return vec![decl];
-        }
-        match idx.symbols_present(&module).bodied_callable(&sym.name, Some(pkg)) {
-            Some(def) => vec![RefLocation::at(key, def.selection_span, AccessKind::Declaration), decl],
+        let package = sym.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+        match self.idx().and_then(|idx| declaration_of(idx, package, &sym.name)).filter(|at| !at.is_bodiless()) {
+            Some(at) => vec![RefLocation::at(FileKey::Path(at.module.path.clone()), at.span, AccessKind::Declaration), decl],
             None => vec![decl],
         }
     }
@@ -137,8 +123,8 @@ impl<'a> CandidateSet<'a> {
         }
         let Some(sym) = decl_fa
             .symbols()
-            .iter()
-            .find(|s| s.selection_span.start == decl.span.start)
+            .declared_at(decl.span.start)
+            .next()
         else {
             return vec![decl];
         };
@@ -195,14 +181,14 @@ impl<'a> CandidateSet<'a> {
             defs.push(RefLocation::at(key.clone(), span, AccessKind::Declaration));
         };
         // The decl's own file first (a static's forward decl and body).
-        for s in decl_fa.symbols().iter().filter(|s| cand_is_def(decl_fa, s)) {
+        for s in decl_fa.symbols().named(&sym.name).filter(|s| cand_is_def(decl_fa, s)) {
             push(&mut defs, &decl.key, s.selection_span);
         }
         // Cross-file: the full def-candidates table, closure-connected to the
         // origin, path-sorted so the ranking is deterministic across the
         // cache's randomized iteration order.
         if let Some(idx) = self.idx() {
-            if let Some((self_path, visible)) = idx.visibility_scope() {
+            if let Some((self_path, visible)) = idx.include_scope() {
                 let self_str = self_path.to_string_lossy().into_owned();
                 let decl_path = decl.key.canonical_path();
                 let decl_str = decl_path.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -223,7 +209,7 @@ impl<'a> CandidateSet<'a> {
                             || cached.analysis.pack.include_closure.contains(&self_str)
                             || cached.analysis.pack.include_closure.contains(&decl_str))
                 };
-                let mut cands = idx.def_candidates(&sym.name);
+                let mut cands = idx.def_candidates(&sym.name, Acquire::Land);
                 cands.sort_by(|a, b| a.path.cmp(&b.path));
                 for cached in &cands {
                     if !connected(cached) {
@@ -231,7 +217,7 @@ impl<'a> CandidateSet<'a> {
                     }
                     let key = FileKey::Path(cached.path.clone());
                     let whole = idx.whole_present(cached);
-                    for s in whole.symbols().iter().filter(|s| cand_is_def(&whole, s)) {
+                    for s in whole.symbols().named(&sym.name).filter(|s| cand_is_def(&whole, s)) {
                         push(&mut defs, &key, s.selection_span);
                     }
                 }
@@ -253,7 +239,7 @@ impl<'a> CandidateSet<'a> {
                         }
                         let key = FileKey::Path(cached.path.clone());
                         let whole = idx.whole_present(cached);
-                        for s in whole.symbols().iter().filter(|s| cand_is_def(&whole, s)) {
+                        for s in whole.symbols().named(&sym.name).filter(|s| cand_is_def(&whole, s)) {
                             if s.selection_span.start == decl.span.start
                                 && file_key_eq(&key, &decl.key)
                             {
@@ -314,7 +300,7 @@ impl<'a> CandidateSet<'a> {
     /// deterministic. `None` (fall through to single-def resolution) unless the
     /// call carries an arg count AND ≥2 same-name callables are in scope — so
     /// non-overloaded resolution is untouched. The arity FUEL is structural
-    /// (`Symbol::param_arity` / `Ref::arg_count`); the fit rule lives on
+    /// (`FileAnalysis::param_arity` / `Ref::arg_count`); the fit rule lives on
     /// `ParamArity::fit`.
     pub(super) fn overload_arity_definitions(&self) -> Option<Vec<RefLocation>> {
         if !self.pack {
@@ -332,17 +318,14 @@ impl<'a> CandidateSet<'a> {
             // An overload set is one class's; a union receiver falls through
             // to the member lane, which offers every arm's definition.
             RefKind::MethodCall { .. } => {
-                Some(analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).single()?.to_string())
+                Some(analysis.class_answering(r, Some(idx), ReceiverPolicy::Navigate)?)
             }
             RefKind::FunctionCall | RefKind::ImportedName => r.resolved_package().map(str::to_string).or_else(|| {
                 analysis.find_definition(self.point, Some(idx)).and_then(|sp| {
                     analysis
                         .symbols()
-                        .iter()
-                        .find(|s| {
-                            s.selection_span.start == sp.start
-                                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                        })
+                        .declared_at(sp.start)
+                        .find(|s| matches!(s.kind, SymKind::Sub | SymKind::Method))
                         .and_then(|s| s.package.clone())
                 })
             }),
@@ -392,12 +375,10 @@ impl<'a> CandidateSet<'a> {
                 RefLocation::at(key.clone(), span, AccessKind::Declaration),
             ));
         };
-        for s in analysis.symbols().iter().filter(|s| {
-            s.name == name
-                && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                && pkg_ok(s.package.as_deref())
+        for s in analysis.symbols().callables_named(&name).filter(|s| {
+            pkg_ok(s.package.as_deref())
         }) {
-            let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+            let fit = analysis.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
             push(owner_matched(s.package.as_deref()), fit, has_body(analysis, s), true, &self.origin_key, s.selection_span, &mut cands);
         }
         // The receiver class's OWN cached file. A member method is not
@@ -408,25 +389,23 @@ impl<'a> CandidateSet<'a> {
         // owner-matched member directly from `get_cached(class)` so the
         // ranking can float it above the frees.
         if let Some(p) = &pkg {
-            for cached in idx.visible_def_candidates(p) {
+            for cached in idx.visible_def_candidates(p, Acquire::Land) {
                 let key = FileKey::Path(cached.path.clone());
                 let whole = idx.whole_present(&cached);
-                for s in whole.symbols().iter().filter(|s| {
-                    s.name == name
-                        && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                        && pkg_ok(s.package.as_deref())
+                for s in whole.symbols().callables_named(&name).filter(|s| {
+                    pkg_ok(s.package.as_deref())
                 }) {
-                    let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+                    let fit = whole.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
                     push(owner_matched(s.package.as_deref()), fit, has_body(&whole, s), false, &key, s.selection_span, &mut cands);
                 }
             }
         }
         // Cross-file: the full def-candidates table, closure-connected to the
         // origin (same connectivity gate as the decl→def ranking).
-        if let Some((self_path, visible)) = idx.visibility_scope() {
+        if let Some((self_path, visible)) = idx.include_scope() {
             let self_str = self_path.to_string_lossy().into_owned();
             let origin_path = self.origin_key.canonical_path();
-            let mut cached_files = idx.def_candidates(&name);
+            let mut cached_files = idx.def_candidates(&name, Acquire::Land);
             cached_files.sort_by(|a, b| a.path.cmp(&b.path));
             for cached in cached_files {
                 if Some(&cached.path) == origin_path {
@@ -440,12 +419,10 @@ impl<'a> CandidateSet<'a> {
                 }
                 let key = FileKey::Path(cached.path.clone());
                 let whole = idx.whole_present(&cached);
-                for s in whole.symbols().iter().filter(|s| {
-                    s.name == name
-                        && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                        && pkg_ok(s.package.as_deref())
+                for s in whole.symbols().callables_named(&name).filter(|s| {
+                    pkg_ok(s.package.as_deref())
                 }) {
-                    let fit = s.param_arity().map(|a| a.fit(argc)).unwrap_or(0);
+                    let fit = whole.param_arity(s).map(|a| a.fit(argc)).unwrap_or(0);
                     push(owner_matched(s.package.as_deref()), fit, has_body(&whole, s), false, &key, s.selection_span, &mut cands);
                 }
             }
@@ -529,22 +506,37 @@ impl<'a> CandidateSet<'a> {
                 out.push(self.origin_decl(def.selection_span));
                 continue;
             }
-            let (Some(idx), Some(class)) = (idx, match owner {
+            // A level's keys are declared where its root's are.
+            let (Some(idx), Some(class)) = (idx, match owner.root() {
                 HashKeyOwner::Sub { package: Some(c), .. } | HashKeyOwner::Class(c) => Some(c.clone()),
                 HashKeyOwner::Input { package: Some(c), .. } => Some(c.to_string()),
                 _ => None,
             }) else {
                 continue;
             };
-            let there = idx.visible_def_candidates(&class).into_iter().find_map(|cached| {
+            let there = idx.visible_def_candidates(&class, Acquire::Land).into_iter().find_map(|cached| {
                 let fa = idx.whole_present(&cached);
-                let def = fa.hash_key_defs_for_owner(owner).into_iter().find(|d| d.name == r.target_name)?.selection_span;
+                let def = fa.key_defs_named(&r.target_name, owner).next()?.selection_span;
                 Some(RefLocation::at(FileKey::Path(cached.path.clone()), def, AccessKind::Declaration))
             });
             out.extend(there);
         }
         out.dedup_by(|a, b| file_key_eq(&a.key, &b.key) && a.span == b.span);
         out
+    }
+
+    /// Where the files sharing its package declare the global `r` uses.
+    fn global_declarations(&self, r: &crate::model::file_analysis::Ref) -> Vec<RefLocation> {
+        let (Some(idx), Some(var)) = (self.idx(), r.resolved_symbol().map(|id| self.origin.symbol(id))) else { return Vec::new() };
+        let package = var.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
+        self.origin
+            .global_declared_in(r, Some(idx))
+            .iter()
+            .filter_map(|file| {
+                let span = idx.symbols_present(file).package_wide_declaration(package, &var.name)?.selection_span;
+                Some(RefLocation::at(FileKey::Path(file.path.clone()), span, AccessKind::Declaration))
+            })
+            .collect()
     }
 
     /// Forward projection: goto-definition. Returns the winning path's
@@ -673,13 +665,12 @@ impl<'a> CandidateSet<'a> {
         if self.pack {
             if let Some(r) = analysis.ref_at(point) {
                 if let Some(inv) = r.member_site().and_then(|m| m.invocant_span) {
-                    if let Some(recv_ty) = analysis.expr_type_at_span(inv, self.idx()) {
-                        if recv_ty.as_parametric().is_some() {
+                    if let Some(recv_ty) = analysis.expr_top(inv, self.idx()) {
+                        let classes = recv_ty.template_classes(&analysis.classes_in_reach(self.idx()));
+                        if !classes.is_empty() {
                             let member = r.unqualified_target_name(analysis.names());
                             let mut out: Vec<RefLocation> = Vec::new();
-                            for (class, _) in
-                                analysis.dispatch_ladder_of(&recv_ty, self.idx())
-                            {
+                            for class in classes {
                                 let Some(loc) = self.member_def_location(&class, member)
                                 else {
                                     continue;
@@ -709,25 +700,20 @@ impl<'a> CandidateSet<'a> {
             if let (Some(source), Some(r)) = (self.source, analysis.ref_at(point)) {
                 if matches!(r.kind, RefKind::PackageRef) {
                     if let Some(spelling) = template_instance_spelling(source, r.span) {
-                        if let Some(p) =
-                            crate::model::file_analysis::ParametricType::instance_from_spelling(&spelling)
-                        {
-                            let t = crate::model::file_analysis::InferredType::Parametric(p);
-                            let mut out: Vec<RefLocation> = Vec::new();
-                            for (class, _) in analysis.dispatch_ladder_of(&t, self.idx()) {
-                                let Some(idx) = self.idx() else { break };
-                                let Some(loc) = self.type_def_location(&class, idx) else {
-                                    continue;
-                                };
-                                if !out.iter().any(|l| {
-                                    file_key_eq(&l.key, &loc.key) && l.span == loc.span
-                                }) {
-                                    out.push(loc);
-                                }
+                        let mut out: Vec<RefLocation> = Vec::new();
+                        for on in analysis.dispatch_ladder_spelled(&spelling, self.idx()) {
+                            let Some(idx) = self.idx() else { break };
+                            let Some(loc) = self.type_def_location(&on.class, idx) else {
+                                continue;
+                            };
+                            if !out.iter().any(|l| {
+                                file_key_eq(&l.key, &loc.key) && l.span == loc.span
+                            }) {
+                                out.push(loc);
                             }
-                            if !out.is_empty() {
-                                return out;
-                            }
+                        }
+                        if !out.is_empty() {
+                            return out;
                         }
                     }
                 }
@@ -751,6 +737,15 @@ impl<'a> CandidateSet<'a> {
                 if !defs.is_empty() {
                     return defs;
                 }
+            }
+        }
+
+        // A global another file declares for the package: this file's first
+        // use of it is no declaration.
+        if let Some(r) = analysis.ref_at(point) {
+            let declared = self.global_declarations(r);
+            if !declared.is_empty() {
+                return declared;
             }
         }
 
@@ -808,24 +803,17 @@ impl<'a> CandidateSet<'a> {
                     // `import.module_name` re-exports (Test::Most →
                     // Test::More's `ok`). Chase the edges to the defining
                     // module; fall back to the directly-`use`d path.
-                    let defining =
-                        idx.defining_module_cached(&import.module_name, &remote_name);
+                    let defining = declaration_of(idx, &import.module_name, &remote_name);
                     let module_path = defining
                         .as_ref()
-                        .map(|m| m.path.clone())
+                        .map(|at| at.module.path.clone())
                         .unwrap_or(module_path);
                     if Url::from_file_path(&module_path).is_ok() {
-                        // The defining sub's line in the .pm — `Some` only when
-                        // the module (or one it re-exports) defines the remote
-                        // name. One hop to it whenever known: landing on the
-                        // consumer's `use` line was never the goal.
-                        let def_line = defining.and_then(|cached| {
-                            idx.whole_present(&cached)
-                                .sub_info_view(&remote_name)
-                                .map(|s| s.def_line())
-                        });
-                        if let Some(line) = def_line {
-                            return vec![line_loc(module_path, line)];
+                        // The declaration, in the module or in one it
+                        // re-exports. One hop to it whenever known: landing
+                        // on the consumer's `use` line was never the goal.
+                        if let Some(at) = defining {
+                            return vec![line_loc(module_path, at.decl_span.start.row as u32)];
                         }
                         // Cursor on the import name with an unresolved def:
                         // jump to the top of the .pm (better than the
@@ -843,42 +831,26 @@ impl<'a> CandidateSet<'a> {
                 // lives in another module.
                 Some(FunctionBinding::Qualified { package: pkg }) => {
                     let bare = r.unqualified_target_name(analysis.names());
-                    // `pkg` may be declared in several files (a Perl package
-                    // reopens anywhere; C linkage is flat). The query names a
-                    // SYMBOL, and that is the disambiguator: the right file
-                    // is the one that defines `bare` — package-attributed
-                    // first (a reopened package's sub lives under `pkg`),
-                    // then any-package (cross-package installs), smallest
-                    // path among several definers so repeat runs are
-                    // byte-identical. The candidate SET is scope-narrowed by
-                    // `visible_def_candidates` (`CandidateSet::scoped` /
-                    // `ScopedLookup` — the ONE visibility seam; Perl's own
-                    // ranking tier plugs in there, never in a second filter
-                    // here).
-                    if let Some(cached) = idx.candidate_defining_sub(pkg, bare) {
-                        if Url::from_file_path(&cached.path).is_ok() {
-                            if let Some(line) = idx
-                                .symbols_present(&cached)
-                                .sub_info_view(bare)
-                                .map(|s| s.def_line())
-                            {
-                                return vec![line_loc(cached.path.clone(), line)];
-                            }
+                    // `pkg` may be declared in several files and one file may
+                    // declare several packages: the query names a SYMBOL, and
+                    // that is what says which.
+                    if let Some(at) = declaration_of(idx, &pkg, bare) {
+                        if Url::from_file_path(&at.module.path).is_ok() {
+                            return vec![line_loc(at.module.path.clone(), at.decl_span.start.row as u32)];
                         }
                     }
-                    // No candidate defines `bare`. Fail safe for a pack
+                    // Nothing declares `bare`. Fail safe for a pack
                     // `Scope::member` miss: the owner-anchored member lookup
                     // already ran (and missed), so `pkg::bare` is NOT a
-                    // module path — manufacturing a file-top `1:1` location
-                    // is a confidently-wrong answer (abseil's every-header
+                    // module path — landing on the package is a
+                    // confidently-wrong answer (abseil's every-header
                     // `namespace absl` would land on an arbitrary file).
-                    // Perl keeps the file-top fallback — landing on the
-                    // `.pm` top is meaningful there.
+                    // Perl lands on the package it names, in every file
+                    // that writes it.
                     if !self.pack {
-                        if let Some(cached) = idx.get_cached(pkg) {
-                            if Url::from_file_path(&cached.path).is_ok() {
-                                return vec![line_loc(cached.path.clone(), 0)];
-                            }
+                        let landings = package_landings(idx, &pkg, idx.visible_def_candidates(&pkg, Acquire::Land));
+                        if !landings.is_empty() {
+                            return landings;
                         }
                     }
                 }
@@ -893,7 +865,7 @@ impl<'a> CandidateSet<'a> {
                 // Same candidate discipline as the FQ-call arm: the
                 // declaring file is whichever of `pkg`'s files defines the
                 // global, not the name-slot winner.
-                let mut cands = idx.visible_def_candidates(pkg);
+                let mut cands = idx.visible_def_candidates(pkg, Acquire::Land);
                 cands.sort_by(|a, b| a.path.cmp(&b.path));
                 for cached in &cands {
                     if Url::from_file_path(&cached.path).is_ok() {
@@ -920,52 +892,12 @@ impl<'a> CandidateSet<'a> {
             // not a declaration of it: the labeled widening lane lands those.
             let named_class = matches!(r.kind, RefKind::PackageRef)
                 .then(|| analysis.spelled_identity(r))
-                .and_then(|name| match idx.visible_def_candidates_widening(&name) {
+                .and_then(|name| match idx.visible_def_candidates_widening(&name, Acquire::Land) {
                     (_, crate::model::file_analysis::CandidateVerdict::Widened) => None,
                     (cands, verdict) => Some((verdict.identity(&name).to_string(), cands)),
                 });
             if let Some((name, cands)) = named_class {
-                // EVERY file declaring the package is a legitimate landing —
-                // a reopened package surfaces as a multi-location picker.
-                // Two tiers: files whose symbol lives in TYPE space
-                // (Package/Class/Module) arbitrate over value-shape
-                // fallbacks — a same-named macro/value file must not join
-                // the picker when a real type declaration exists.
-                let mut type_hits: Vec<RefLocation> = Vec::new();
-                let mut value_hits: Vec<RefLocation> = Vec::new();
-                for cached in cands {
-                    if Url::from_file_path(&cached.path).is_ok() {
-                        let whole = idx.whole_present(&cached);
-                        let loc = |span| RefLocation::at(FileKey::Path(cached.path.clone()), span, AccessKind::Declaration);
-                        if let Some(s) = whole.symbols().iter().find(|s| {
-                            s.name == name
-                                && matches!(
-                                    s.kind,
-                                    SymKind::Package | SymKind::Class | SymKind::Module
-                                )
-                        }) {
-                            type_hits.push(loc(s.selection_span));
-                        // Type space missed: a pack grammar's TYPE guess in
-                        // a type/value-ambiguous slot (template argument)
-                        // can name a VALUE the pack index registered under
-                        // this same bare name — land on ITS decl, not the
-                        // file top. Pack-only structural gates; Perl module
-                        // lookups keep the file-top fallback.
-                        } else if let Some(s) = whole.symbols().iter().find(|s| {
-                            s.name == name
-                                && (whole.symbol_is_class_content(s)
-                                    || whole.symbol_is_file_scope_value(s))
-                        }) {
-                            value_hits.push(loc(s.selection_span));
-                        } else {
-                            value_hits.push(loc(Span {
-                                start: tree_sitter::Point::new(0, 0),
-                                end: tree_sitter::Point::new(0, 0),
-                            }));
-                        }
-                    }
-                }
-                let out = if !type_hits.is_empty() { type_hits } else { value_hits };
+                let out = package_landings(idx, &name, cands);
                 if !out.is_empty() {
                     return out;
                 }
@@ -992,14 +924,13 @@ impl<'a> CandidateSet<'a> {
             // through the index, walking the family the use's syntax names.
             if let Some(want) = MemberKind::of_ref(&r.kind) {
                 use crate::model::file_analysis::MethodResolution;
-                let namespace = analysis.member_spaces();
                 // A union receiver dispatches on every arm: each arm's
                 // definition is offered.
                 let mut found: Vec<RefLocation> = Vec::new();
-                for cn in analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate) {
+                for cn in analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere() {
                     // FQ `$o->Foo::Bar::m` dispatches the bare `m` on the named
                     // class; a construction calls its class's constructor.
-                    let Some(called) = analysis.called_member(r, &cn, Some(idx)) else { continue };
+                    let Some(called) = analysis.called_member(r, cn, Some(idx)) else { continue };
                     let method: &str = &called;
                     let on_class = |cn: String| -> Vec<RefLocation> {
                         // The invocant resolved (e.g. a plugin-bridged route token
@@ -1010,97 +941,29 @@ impl<'a> CandidateSet<'a> {
                         // re-resolve here.
                         let resolution = analysis.resolve_member_in_ancestors(&cn, method, Some(idx), want);
                         if let Some(MethodResolution::Local { sym_id, .. }) = resolution {
-                            if let Some(sym) = analysis.symbols().iter().find(|s| s.id == sym_id) {
+                            if let Some(sym) = analysis.symbols().get(sym_id.0 as usize) {
                                 return vec![self.origin_decl(sym.selection_span)];
                             }
                         }
-                        if let Some(MethodResolution::CrossFile { ref class, ref def_module, .. }) =
-                            resolution
-                        {
-                            // One path for both: a real inherited method lives in
-                            // `class`'s own module; a plugin-bridged helper lives
-                            // in `def_module` (the bridging file). Same lookup
-                            // either way.
-                            let module = def_module.as_deref().unwrap_or(class);
-                            // The class's package may span files (Perl reopens
-                            // packages anywhere) — pick the candidate that
-                            // declares `method` under `class`, then a name-level
-                            // match (bridged/materialized copies attribute
-                            // synthesized methods loosely), smallest path among
-                            // several definers; the name-slot winner only as the
-                            // last resort (data-member reads below).
-                            let chosen = idx
-                                .candidate_defining_sub_in_package(module, class, method)
-                                .or_else(|| idx.get_cached(module));
-                            if let Some(cached) = chosen {
-                                // A cross-file DBIC accessor is a deferred emission
-                                // (`GatedEmission`) the view applies, so the whole
-                                // view carries it — no per-query enrichment.
-                                let whole = idx.whole_present(&cached);
-                                // A stored member of the class: a data field or
-                                // an enum constant, not a sub. Legal namespaces
-                                // first, the illegal ones only as the fallback,
-                                // as the resolution itself walks.
-                                let stored_member = || {
-                                    std::iter::once(want.legal()).chain(want.illegal_only()).find_map(|ask| {
-                                        whole.symbols().iter().find(|s| {
-                                            ask.admits_decl(s.kind, s.member_space, namespace)
-                                                && MemberKind::of_symbol(s).mode == MemberMode::Value
-                                                && s.name == method
-                                                && s.package.as_deref() == Some(class.as_str())
-                                                && whole.symbol_is_class_content(s)
-                                        })
-                                    })
+                        if let Some(MethodResolution::CrossFile { at: Some(at), .. }) = resolution {
+                            if Url::from_file_path(&at.module.path).is_ok() {
+                                let named = RefLocation::at(FileKey::Path(at.module.path.clone()), at.span, AccessKind::Declaration);
+                                return match at.is_callable() {
+                                    // A pack member call lands on the class
+                                    // module's DECLARATION; hop to the
+                                    // out-of-line body (decl→def axis) like
+                                    // the free-function tail.
+                                    true if self.pack => self.prefer_member_defs(named),
+                                    true => vec![line_loc(at.module.path.clone(), at.decl_span.start.row as u32)],
+                                    // A stored member of the class: a data
+                                    // field or an enum constant.
+                                    false => vec![named],
                                 };
-                                let stored_loc = |sym: &crate::model::file_analysis::Symbol| {
-                                    Url::from_file_path(&cached.path).is_ok().then(|| RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
-                                };
-                                // A value read lands on the stored member first.
-                                if want.mode == MemberMode::Value {
-                                    if let Some(loc) = stored_member().and_then(stored_loc) {
-                                        return vec![loc];
-                                    }
-                                }
-                                let callable = want.admits_decl(SymKind::Sub, None, namespace)
-                                    .then(|| whole.sub_info_view(method))
-                                    .flatten();
-                                if let Some(sub_info) = callable {
-                                    if Url::from_file_path(&cached.path).is_ok() {
-                                        // A pack member call lands on the class
-                                        // module's DECLARATION; hop to the
-                                        // out-of-line body (decl→def axis) like the
-                                        // free-function tail. The decl's own symbol
-                                        // span (not just `def_line`) is what the
-                                        // axis matches on. Perl subs keep the
-                                        // `def_line` jump (`prefer_member_defs` is a
-                                        // no-op off-pack anyway).
-                                        if self.pack {
-                                            if let Some(sym) = whole.symbols().iter().find(|s| {
-                                                s.name == method
-                                                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                                                    && pkg_agrees(self.origin_analysis().names(), true, s.package.as_deref(), Some(class))
-                                            }) {
-                                                return self.prefer_member_defs(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration));
-                                            }
-                                        }
-                                        return vec![line_loc(
-                                            cached.path.clone(),
-                                            sub_info.def_line(),
-                                        )];
-                                    }
-                                }
-                                // A call reaches a stored member where the
-                                // language keeps one member namespace.
-                                if want.admits_decl(SymKind::Field, None, namespace) {
-                                    if let Some(loc) = stored_member().and_then(stored_loc) {
-                                        return vec![loc];
-                                    }
-                                }
                             }
                         }
                         Vec::new()
                     };
-                    for loc in on_class(cn) {
+                    for loc in on_class(cn.to_string()) {
                         if !found.iter().any(|l| file_key_eq(&l.key, &loc.key) && l.span == loc.span) {
                             found.push(loc);
                         }
@@ -1135,19 +998,19 @@ impl<'a> CandidateSet<'a> {
             if let Some(table) = r.free_name_table() {
                 let identities = analysis.free_name_identities(r);
                 let (decls, widened) = crate::model::file_analysis::callee_declarations(idx, table, &identities, analysis.names());
-                let mut decls = decls.into_iter().filter(|d| Url::from_file_path(&d.module.path).is_ok()).peekable();
+                let mut decls = decls.into_iter().filter(|d| Url::from_file_path(&d.at.module.path).is_ok()).peekable();
                 if !widened {
                     if let Some(d) = decls.next() {
                         // A call resolving to a header PROTOTYPE offers the
                         // bodied definition first (decl→def ranking).
-                        let loc = RefLocation::at(FileKey::Path(d.module.path.clone()), d.span, AccessKind::Declaration);
-                        return self.preferred_definitions(loc, &idx.whole_present(&d.module));
+                        let loc = RefLocation::at(FileKey::Path(d.at.module.path.clone()), d.at.span, AccessKind::Declaration);
+                        return self.preferred_definitions(loc, &idx.whole_present(&d.at.module));
                     }
                 } else if decls.peek().is_some() {
                     let named = identities.first().map(String::as_str).unwrap_or_default();
                     return decls
                         .map(|d| {
-                            RefLocation::at(FileKey::Path(d.module.path.clone()), d.span, AccessKind::Declaration)
+                            RefLocation::at(FileKey::Path(d.at.module.path.clone()), d.at.span, AccessKind::Declaration)
                                 .with_rewrite(SiteRewrite::Skip)
                                 .with_label(Some(format!("widened: `{}` stands in for `{}`", d.identity, named)))
                         })
@@ -1156,11 +1019,10 @@ impl<'a> CandidateSet<'a> {
             }
             if matches!(r.kind, RefKind::Variable) {
                 let name = r.unqualified_target_name(analysis.names());
-                for cached in idx.visible_def_candidates(name) {
+                for cached in idx.visible_def_candidates(name, Acquire::Land) {
                     let whole = idx.whole_present(&cached);
-                    if let Some(sym) = whole.symbols().iter().find(|s| {
-                        s.name == name
-                            && matches!(s.kind, SymKind::Sub | SymKind::Variable | SymKind::Enumerator)
+                    if let Some(sym) = whole.symbols().named(name).find(|s| {
+                        matches!(s.kind, SymKind::Sub | SymKind::Variable | SymKind::Enumerator)
                     }) {
                         if Url::from_file_path(&cached.path).is_ok() {
                             // A call resolving to a header PROTOTYPE offers
@@ -1257,7 +1119,7 @@ impl<'a> CandidateSet<'a> {
                     if let Some(span) = raw_word_def(analysis, word) {
                         return vec![self.origin_decl(span)];
                     }
-                    for cached in idx.visible_def_candidates(word) {
+                    for cached in idx.visible_def_candidates(word, Acquire::Land) {
                         if let Some(span) = raw_word_def(&idx.symbols_present(&cached), word) {
                             if Url::from_file_path(&cached.path).is_ok() {
                                 return vec![RefLocation::at(
@@ -1279,7 +1141,7 @@ impl<'a> CandidateSet<'a> {
 /// the file has one (the macro lane carries its span), else the earliest
 /// same-named symbol.
 fn raw_word_def(analysis: &FileAnalysis, word: &str) -> Option<Span> {
-    let named = || analysis.symbols().iter().filter(|s| s.name == word);
+    let named = || analysis.symbols().named(word);
     named()
         .find(|s| {
             analysis
@@ -1290,4 +1152,35 @@ fn raw_word_def(analysis: &FileAnalysis, word: &str) -> Option<Span> {
         })
         .or_else(|| named().min_by_key(|s| s.selection_span.start.row))
         .map(|s| s.selection_span)
+}
+
+/// Where the class `name` lands among `cands`, the files said to declare it:
+/// every one that does, since a package may be written in several. A file
+/// whose symbol lives in TYPE space (Package/Class/Module) comes before the
+/// value-shaped fallbacks — a same-named macro or value file must not join
+/// the picker when a real type declaration exists.
+fn package_landings(idx: &dyn CrossFileLookup, name: &str, cands: Vec<std::sync::Arc<CachedModule>>) -> Vec<RefLocation> {
+    let mut type_hits: Vec<RefLocation> = Vec::new();
+    let mut value_hits: Vec<RefLocation> = Vec::new();
+    for cached in cands {
+        if Url::from_file_path(&cached.path).is_err() {
+            continue;
+        }
+        let whole = idx.whole_present(&cached);
+        let loc = |span| RefLocation::at(FileKey::Path(cached.path.clone()), span, AccessKind::Declaration);
+        if let Some(s) = whole.symbols().named(name).find(|s| matches!(s.kind, SymKind::Package | SymKind::Class | SymKind::Module)) {
+            type_hits.push(loc(s.selection_span));
+        // Type space missed: a pack grammar's TYPE guess in a type/value-
+        // ambiguous slot (template argument) can name a VALUE the pack index
+        // registered under this same bare name — land on ITS decl, not the
+        // file top. Pack-only structural gates; Perl module lookups keep the
+        // file-top fallback.
+        } else if let Some(s) = whole.symbols().named(name).find(|s| whole.symbol_is_class_content(s) || whole.symbol_is_file_scope_value(s)) {
+            value_hits.push(loc(s.selection_span));
+        } else {
+            let top = tree_sitter::Point::new(0, 0);
+            value_hits.push(loc(Span { start: top, end: top }));
+        }
+    }
+    if type_hits.is_empty() { value_hits } else { type_hits }
 }

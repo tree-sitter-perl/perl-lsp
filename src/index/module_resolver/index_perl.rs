@@ -81,6 +81,7 @@ pub fn index_workspace_with_index(
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    let _walking = idx.walking();
     static PERL: crate::build::language_driver::PerlDriver = crate::build::language_driver::PerlDriver;
     // The dependency map first: its tier roots (carton's `local/`) are the
     // tier's, so the walk leaves them out whether or not the project
@@ -109,17 +110,6 @@ pub fn index_workspace_with_index(
 
     let count = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
-    // Paths whose surface CHANGED during this bulk — the re-stamp gate's
-    // seeds, collected through the walk and acted on once at the drain.
-    //
-    // Paths, not consumer sets. The reverse-dep answer is only correct once
-    // every file is registered, so asking `dirty_consumers` from inside the
-    // parallel walk would return a partial set for every file that happened
-    // to be indexed early — and would pay an O(corpus) reverse-dep walk on
-    // the hot lane to do it. Deferring to the drain is both the cheaper and
-    // the only correct time: the H9-2 defer/reconcile shape.
-    let surface_changed: std::sync::Mutex<Vec<std::path::PathBuf>> =
-        std::sync::Mutex::new(Vec::new());
     let total = paths.len();
 
     // Perl workspace persistence (`docs/adr/relational-ref-index.md`,
@@ -143,18 +133,16 @@ pub fn index_workspace_with_index(
         );
         // Beside the plugin gate, and for the same reason: a cached artifact
         // that describes a derivation we no longer run. This one clears
-        // conclusions only — the blobs stay, because the repair is a re-bake.
-        let _ = module_cache::validate_conclusion_fingerprint(
+        // stored systems only — the blobs stay, and each key is solved again.
+        let _ = module_cache::validate_derivation_fingerprint(
             conn,
-            module_cache::conclusion_fingerprint(),
+            module_cache::derivation_fingerprint(),
         );
     }
-    // Persistence and eviction are independent: blobs + rows are written
-    // whenever a DB exists (the parity harness runs under PERL_LSP_NO_EVICT
-    // and still needs the relational side populated); only the resident
-    // STRIP obeys the eviction switch.
+    // A copy strips once its blob and rows can rehydrate it: whenever a DB
+    // exists.
     let persist = conn.is_some();
-    let strip = persist && eviction_enabled();
+    let strip = persist;
 
     // The walk's canonical membership set: warm rows are admitted only for
     // files the CURRENT walk still includes — a path newly gitignored (or
@@ -186,6 +174,12 @@ pub fn index_workspace_with_index(
                     return;
                 }
                 let path_str = path.to_string_lossy();
+                // What the bag says of the file is read off the surface the
+                // cold lane stored: this copy comes without its bag. A row
+                // that can't say is stale, and the file is parsed again below.
+                let Some(surface) = module_cache::workspace_surface(conn, &path_str) else {
+                    return;
+                };
                 // Refs strip ONLY when their rows are known present — an
                 // evicted copy without rows is invisible to the backward
                 // walk (rows name candidates; the blob rehydrates).
@@ -202,20 +196,12 @@ pub fn index_workspace_with_index(
                 // stripped arc is stored (feeds must never see an emptied
                 // `symbols`).
                 // The ladder that used to be `strip_rows = strip_bag && rows_ok`.
-                let level = crate::model::file_analysis::Residency::for_strip(
-                    eviction_enabled(),
-                    rows_ok,
-                );
+                let level = crate::model::file_analysis::Residency::for_strip(rows_ok);
                 idx.register_workspace_stripping(
                     path.clone(),
                     fa,
                     level,
-                    // The cold lane's projection, when the store holds one
-                    // at this projection version. Without it the warm lane
-                    // records a bag-less twin and every cross-boundary
-                    // comparison asks a different question than the cold
-                    // run answered.
-                    module_cache::load_surface(conn, &path_str),
+                    surface,
                 );
                 count.fetch_add(1, Ordering::Relaxed);
                 warmed.insert(path);
@@ -318,7 +304,7 @@ pub fn index_workspace_with_index(
         // the parallel build below. Otherwise the first `build()` to trigger
         // the registry's OnceLock stalls every other Rayon worker on it,
         // charging ~1s of one-time compile to whichever files happen to block.
-        let _ = crate::build::plugin::default_plugin_registry();
+        let _ = crate::build::plugin::plugin_registry(crate::model::conventions::PERL_LANGUAGE);
 
         paths.par_iter().for_each(|path| {
             // Blobs are keyed canonical (matches the warm rows + the CLI's
@@ -333,7 +319,7 @@ pub fn index_workspace_with_index(
                 return;
             }
             crate::util::timings::trace_file(&canon);
-            crate::util::timings::set_current_file(Some(&canon));
+            let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(path));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 analyze_stamped(path, || {
                     // Per-file segments accumulate rather than print: a
@@ -346,10 +332,9 @@ pub fn index_workspace_with_index(
                     let tree = crate::util::ghost_stats::timed("walk.parse", || parser.parse(&source, None))?;
                     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
                     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-                    let mut analysis = crate::util::ghost_stats::timed("walk.build", || {
-                        crate::build::builder::build(&tree, source.as_bytes())
+                    let analysis = crate::util::ghost_stats::timed("walk.build", || {
+                        crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[])
                     });
-                    analysis.set_origin(Some(path));
                     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
                     if timing {
                         crate::util::timings::record_built(
@@ -367,7 +352,7 @@ pub fn index_workspace_with_index(
                 // read/parse and a changed-under-us stamp — the watcher (or
                 // next warm) owns the fresher truth either way.
                 Ok(Some((analysis, stamp))) => {
-                    // The bake and both Surface projections ask the finished
+                    // The bake and the Surface projection ask the finished
                     // analysis, index withheld, the same questions; one memo
                     // answers each once. Keyed by the bag's generation, so it
                     // survives the analysis moving into its parts.
@@ -378,7 +363,7 @@ pub fn index_workspace_with_index(
                         idx.record_workspace_projections(&canon, &analysis)
                     });
                     let payload = if persist {
-                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis(&analysis)).map(|blob| {
+                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved)).map(|(blob, surface)| {
                             // One tag over both seed shreds so the sample
                             // count stays one-per-file and the average reads
                             // as "seed cost per file".
@@ -407,32 +392,26 @@ pub fn index_workspace_with_index(
                                 crate::util::qual_dump::append(&buf);
                             }
                             let closure = analysis.pack.include_closure.clone();
-                            (blob, seeds, closure)
+                            ((blob, seeds, closure), surface)
                         })
                     } else {
                         None
                     };
+                    // The row's own surface is the one registered.
+                    let (payload, surface) = payload.unzip();
+                    let surface = surface.unwrap_or_else(|| crate::model::surface::Surface::project(&analysis));
                     if strip && payload.is_some() {
                         // Stripped copy: feed half now (whole analysis),
                         // residency in the writer AFTER its chunk commits.
                         // Until then the file reads as "not yet indexed" —
                         // never wrong-empty.
                         let mut parts = crate::util::ghost_stats::timed("walk.prepare_parts", || {
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton)
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Skeleton, surface)
                         });
                         // Takes the surface out rather than cloning it: the
                         // writer's registration half discards it, so it would
                         // otherwise ride the queue only to be dropped.
-                        let verdict = crate::util::ghost_stats::timed("walk.record_surface", || parts.record_surface(idx, &canon));
-                        // The record half already happened here; what was
-                        // missing is the routing the record exists to feed.
-                        // `Changed` is the only verdict that names stale
-                        // consumers.
-                        if matches!(verdict, crate::model::surface::SurfaceVerdict::Changed) {
-                            if let Ok(mut q) = surface_changed.lock() {
-                                q.push(canon.clone());
-                            }
-                        }
+                        crate::util::ghost_stats::timed("walk.record_surface", || parts.record_surface(idx, &canon));
                         let (blob, seeds, closure) = payload.unwrap();
                         send_to_writer(&fresh_tx, WsFresh {
                             path: canon.clone(),
@@ -447,23 +426,18 @@ pub fn index_workspace_with_index(
                         // register immediately (no strip — the whole-copy door);
                         // still persist when a blob exists.
                         let mut parts =
-                            idx.prepare_workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole);
+                            idx.workspace_parts(&canon, analysis, crate::model::file_analysis::Residency::Whole, surface);
                         // Record here too. Whether a file's surface is
                         // recorded must not depend on which residency
                         // lane it took — that would make the freshness
                         // engine's coverage a function of whether the
                         // cache DB happened to open, so a workspace
                         // running unpersisted or under NO_EVICT would
-                        // silently have no bulk records and no marks.
+                        // silently have no bulk records.
                         // The projection is already in `parts` and is
                         // otherwise dropped; `Background` writes for an
                         // open path suppress themselves.
-                        let verdict = parts.record_surface(idx, &canon);
-                        if matches!(verdict, crate::model::surface::SurfaceVerdict::Changed) {
-                            if let Ok(mut q) = surface_changed.lock() {
-                                q.push(canon.clone());
-                            }
-                        }
+                        parts.record_surface(idx, &canon);
                         idx.register_workspace_residency(canon.clone(), parts);
                         // Deliberate whole pin (unpersistable /
                         // degraded / NO_EVICT) — accounted for the
@@ -492,7 +466,7 @@ pub fn index_workspace_with_index(
                     );
                 }
             }
-            crate::util::timings::set_current_file(None);
+            drop(file);
             if let Some(cb) = progress {
                 let d = done.fetch_add(1, Ordering::Relaxed) + 1;
                 cb(d, total);
@@ -515,61 +489,12 @@ pub fn index_workspace_with_index(
     });
 
     // Workspace-tier residency tripwire, mirroring the pack indexer's:
-    // gated off under NO_EVICT (everything is deliberately whole there).
     // Timed alongside the drain: it sweeps every registered file, so it is a
     // second O(corpus) term between the walk and the readiness gate, and the
     // window is only the drain's if the other terms are measured too.
-    {
-        if eviction_enabled() {
-            crate::util::timings::phase("index.residency_tripwire", || {
-                residency_tripwire(
-                    "workspace",
-                    idx.count_fully_resident(),
-                    expected_whole.load(Ordering::Relaxed),
-                );
-            });
-        }
-    }
-
-    // End-of-bulk drain: the re-stamp gate's mark, once.
-    //
-    // Once, and here, for two reasons that point the same way. The reverse-dep
-    // answer is only complete now — every file is registered, so
-    // `dirty_consumers` finally returns the whole consumer set rather than
-    // whichever consumers happened to be indexed before the asker. And a
-    // per-file mark during the walk would mint one epoch per file, so a stamp
-    // taken mid-bulk could satisfy an early file's mark while a later file's
-    // change went unaccounted; one epoch for the whole bulk cannot express
-    // that.
-    //
-    // Deliberately a MARK and not a flush wave. The wave's product is a diff
-    // — which files' answers moved — and a bulk has no before-state to diff
-    // against: the persist writer has already written each seed's new map at
-    // the current generation, so the frozen map a wave would compare against
-    // IS the new one, and every surface would compare equal. Marking the
-    // consumers is the whole of what the gate needs, and it is the part a
-    // bulk can actually answer.
-    {
-        let seeds = surface_changed
-            .into_inner()
-            .unwrap_or_else(|e| e.into_inner());
-        if !seeds.is_empty() {
-            crate::util::timings::phase("index.restamp_mark", || {
-                let mut consumers: std::collections::HashSet<std::path::PathBuf> =
-                    Default::default();
-                for p in &seeds {
-                    consumers.extend(idx.dirty_consumers(p));
-                }
-                crate::util::ghost_stats::count_by(
-                    "bulk.surface_changed",
-                    seeds.len() as u64,
-                );
-                if !consumers.is_empty() {
-                    idx.mark_provider_diff(consumers);
-                }
-            });
-        }
-    }
+    crate::util::timings::phase("index.residency_tripwire", || {
+        residency_tripwire("workspace", idx.count_fully_resident(), expected_whole.load(Ordering::Relaxed));
+    });
 
     count.load(Ordering::Relaxed)
 }

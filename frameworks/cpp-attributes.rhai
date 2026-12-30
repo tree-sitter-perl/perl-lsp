@@ -19,6 +19,7 @@
 fn id() { "cpp-attributes" }
 
 fn api() { 2 }
+fn language() { "cpp" }
 
 // No emit/query hooks — this plugin is purely a declarative manifest, read
 // trigger-independently like overrides/dispatch_verbs. So no triggers fire.

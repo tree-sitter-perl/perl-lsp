@@ -254,14 +254,14 @@ end)
 
 t.test("inlay hint: $db_config shows its keyed shape", function()
   local N = "inlay hint: $db_config shows its keyed shape"
-  local line, _ = b.find_pos(buf, "my $db_config = get_config")
+  local line, _ = b.find_pos(buf, "my $db_config = Calculator::get_config")
   if not t.ok(N, line, "couldn't find '$db_config' declaration") then return end
   local hints = lsp.inlay_hints(buf, line, line)
   if not t.ok(N, #hints > 0, "no inlay hints returned") then return end
   local found = false
   for _, h in ipairs(hints) do
     local label = lsp.hint_label(h)
-    if label:find("{ host, port, name }", 1, true) then found = true; break end
+    if label:find("{ host, name, port }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no hint spelling the shape") then t.pass(N) end
 end)
@@ -275,7 +275,7 @@ t.test("inlay hint: sub get_config shows → its keyed shape", function()
   local found = false
   for _, h in ipairs(hints) do
     local label = lsp.hint_label(h)
-    if label:find("{ host, port, name }", 1, true) then found = true; break end
+    if label:find("{ host, name, port }", 1, true) then found = true; break end
   end
   if t.ok(N, found, "no return type hint for get_config") then t.pass(N) end
 end)

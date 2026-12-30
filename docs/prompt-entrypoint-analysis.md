@@ -1,6 +1,6 @@
 # Entrypoint / program-boundary analysis
 
-**Status: partial (a conservative fallback is landed); the real analysis is
+**Status: `main` across a program's files is landed; the per-instance half is
 forward work.**
 
 A workspace can hold more than one independent *program*: several entrypoint
@@ -17,13 +17,8 @@ namespace is global by spelling*. Two distinct concerns fall out of this one gap
    NOT the same variable. A cross-file rename keyed on the global name would
    rewrite one script's `$x` from another's.
 
-   *Landed fallback* (`resolve.rs`, the `package == "main"` arm of
-   `resolve_symbol_scoped`): a `main` global resolves **file-local** — its rename
-   group is just this file's spellings (`our` decl + bare reads + `$main::x` /
-   `$::x`). A real package (`Foo::x`) still fans out cross-file. This is
-   deliberately conservative: it under-reaches (a genuinely-shared `main::`
-   helper across a program's files won't fan out) rather than over-reaching
-   (renaming an unrelated script's global).
+   *Landed*: `main` is one package per program, and a program is what files
+   load (`docs/adr/program-boundaries.md`).
 
 2. **Multi-app / per-instance dispatch.** Two Mojo::Lite apps in one workspace
    shouldn't see each other's helpers; `$app->minion` and `$app->other_minion`
@@ -33,27 +28,10 @@ namespace is global by spelling*. Two distinct concerns fall out of this one gap
 
 ## The forward work
 
-Assign each file to the program(s) it participates in — an **entrypoint set** —
-so namespace resolution scopes per-program instead of per-spelling:
-
-- a `main::` global fans out across exactly the files of *its* program, and stays
-  out of other programs' `main::`;
-- per-app helper/instance dispatch (the instance brands) keys on the program, not
-  a syntactic accessor name.
-
-Entrypoint discovery already has a seam: `scan_entrypoint_scripts` (the shallow
-shebang scan over root + `bin/` + `script/`, with the `extra: &[String]` param
-reserved for a future workspace-config `entrypoint_dirs`). What's missing is the
-**file→program assignment**: walk each entrypoint's `use`/`require`/`do` closure
-to the set of files it pulls in, so a file knows its program(s). A file reachable
-from two entrypoints belongs to both; a library `use`d everywhere belongs to all.
-
-Once a file knows its program, the `resolve.rs` `main`-global fallback lifts (fan
-out within the program), and the instance-brand work gets its scoping key.
+Per-app helper and instance dispatch (the instance brands) keys on the program,
+not a syntactic accessor name. The relation to key on exists: which files run
+together (`CrossFileLookup::program_of`).
 
 ## Why it's parked
 
-Cross-cutting (touches workspace indexing, resolve, and the plugin instance
-model) and not blocking any landed feature — the conservative fallbacks are
-correct, just narrow. Sequenced after the value-provenance tier that the
-instance-brand half depends on.
+Sequenced after the value-provenance tier the instance brands depend on.

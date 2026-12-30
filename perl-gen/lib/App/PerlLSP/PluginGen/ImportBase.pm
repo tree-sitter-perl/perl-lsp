@@ -88,7 +88,7 @@ sub _read_tables ($kit_class) {
 # --- Walking + sigil classification --------------------------------
 
 # Yield a normalized record per logical entry:
-#   { kind => 'synthetic_use',  module, args, imports, priority }
+#   { kind => 'synthetic_use',  module, args, priority }
 #   { kind => 'package_parent', parent }
 #   { kind => 'todo_unimport',  module, args, via }
 #   { kind => 'todo_coderef',   file, line, error }
@@ -161,7 +161,6 @@ sub _classify_pair ( $name, $args ) {
         kind     => 'synthetic_use',
         module   => $module,
         args     => [@$args],
-        imports  => [@$args],   # mirror real path's dual-fill
         priority => $prefix eq '<' ? 'early' : 'normal',
     };
 }
@@ -212,7 +211,7 @@ sub _probe_coderef ( $cv, $bundles_ref ) {
     # the probe's stringified sentinel). Reduce each to a bare `use MOD`:
     # the module's default exports resolve normally and we don't fabricate
     # an import list we can't actually know.
-    @{$_}{qw(args imports)} = ( [], [] )
+    $_->{args} = []
         for grep { $_->{kind} eq 'synthetic_use' } @returned;
     push @records, @returned;
 
@@ -286,14 +285,13 @@ sub _render_entry ( $entry, $indent ) {
     if ( $kind eq 'synthetic_use' ) {
         my $mod  = _rhai_quote( $entry->{module} );
         my $args = _list_lit( @{ $entry->{args} } );
-        my $imps = _list_lit( @{ $entry->{imports} } );
         # Quote every map key. Rhai reserves a long list of words
         # (`module`, `package`, `class`, `import`, `export`, `super`,
         # `default`, `with`, ...) — quoting universally sidesteps the
         # game of "is this field name reserved?" as the generator grows
         # support for more EmitAction variants. The serde deserializer
         # on the LSP side accepts quoted keys transparently.
-        return qq(${indent}out += #{ "SyntheticUse": #{ "module": $mod, "args": $args, "imports": $imps, "span": ctx.span }};);
+        return qq(${indent}out += #{ "SyntheticUse": #{ "module": $mod, "args": $args, "span": ctx.span }};);
     }
     if ( $kind eq 'probe_note' ) {
         my $loc = "$entry->{file}:$entry->{line}";
@@ -342,6 +340,8 @@ sub _render_rhai (%args) {
     push @lines, "// DO NOT EDIT BY HAND — rerun the generator when the kit changes.";
     push @lines, "";
     push @lines, qq(fn id() { ) . _rhai_quote($plugin_id) . q( }) ;
+    push @lines, q(fn api() { 2 });
+    push @lines, q(fn language() { "perl" });
     push @lines, q(fn triggers() { [ #{ Always: () } ] });
     push @lines, "";
     push @lines, q(fn on_use(ctx) {);
@@ -349,7 +349,7 @@ sub _render_rhai (%args) {
     push @lines, "";
     push @lines, q(    let out = [];);
     push @lines, "";
-    push @lines, q(    // First non-dash arg in raw_args is the bundle name —);
+    push @lines, q(    // First word of the list is the bundle name —);
     push @lines, q(    // matches Import::Base's `_parse_args` semantics: every);
     push @lines, q(    // leading non-`-` arg is a bundle, the loop stops at the);
     push @lines, q(    // first `-flag`. We accept the dash-prefixed form too);
@@ -357,7 +357,7 @@ sub _render_rhai (%args) {
     push @lines, q(    // are documented that way even though Import::Base itself);
     push @lines, q(    // wouldn't recognize it as a bundle.);
     push @lines, q(    let bundle = "";);
-    push @lines, q(    for arg in ctx.raw_args {);
+    push @lines, q(    for arg in words(ctx.args) {);
     push @lines, q(        if arg == "" { continue; });
     push @lines, q(        bundle = if arg.starts_with("-") { arg.sub_string(1) } else { arg };);
     push @lines, q(        break;);

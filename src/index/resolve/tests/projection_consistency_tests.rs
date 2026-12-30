@@ -184,7 +184,7 @@ fn check_cursor_contracts(
 }
 
 #[test]
-fn projection_contracts_hold_at_every_corpus_cursor() {
+fn fuzz_projection_contracts_hold_at_every_corpus_cursor() {
     let files = corpus_files();
     assert!(files.len() >= 20, "corpus went missing: {} files", files.len());
 
@@ -255,7 +255,7 @@ fn projection_contracts_hold_at_every_corpus_cursor() {
 /// the backward walk sees every queried origin there.
 #[cfg(feature = "cpp")]
 #[test]
-fn projection_contracts_hold_at_every_pack_cursor() {
+fn fuzz_projection_contracts_hold_at_every_pack_cursor() {
     let reg = crate::build::language_driver::LanguageRegistry::compiled();
     let driver = reg.for_id("cpp").expect("cpp driver");
 

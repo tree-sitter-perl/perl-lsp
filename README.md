@@ -119,6 +119,8 @@ No annotations needed. perl-lsp infers types from how your code uses values:
 - Method chains propagate: `$self->get_config()->{host}` resolves through return types
 - Cross-file: return types and parameter types flow across module boundaries
 
+[Reading and writing types](docs/TYPES.md) explains the types you see in hover and how to give perl-lsp one.
+
 ### Framework Intelligence
 
 | Framework | What perl-lsp understands |
@@ -195,7 +197,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 
 | Capability | Highlights |
 |-----------|-----------|
-| **Completion** | Variables, methods (type-inferred), hash keys, auto-import, module names on `use` lines, import lists in `qw()` |
+| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names on `use` lines, import lists in `qw()` |
 | **Go-to-definition** | Scope-aware variables, cross-file methods via inheritance, hash keys through expression chains |
 | **Go to type definition** | `$obj` jumps to the definition of its inferred class; answers nothing rather than guessing when nothing infers |
 | **Find references** | Scope-aware variables, cross-file functions/methods/packages |
@@ -203,7 +205,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 | **Type hierarchy** | Supertypes and subtypes, one inheritance level per request |
 | **Rename** | Variables (scope-aware), functions/methods/packages (cross-file via workspace index) |
 | **Hover** | Types, POD docs (tree-sitter-pod AST), signatures, class provenance |
-| **Signature help** | Parameter names with inferred types, cross-file parameter types |
+| **Signature help** | Parameter names with inferred types, cross-file parameter types, Perl's built-ins, and calls without parentheses |
 | **Semantic tokens** | 10 types (variable, parameter, `$self`, function, method, macro, property, namespace, regexp, constant), 9 modifiers |
 | **Inlay hints** | Variable type annotations, sub return types |
 | **Diagnostics** | Unresolved function/method hints with framework awareness (low-severity by design — dynamic Perl is common) |
@@ -230,10 +232,16 @@ perl-lsp --check [<root>] [--severity error|warning] [--format json|human]
 #   Opt-in flow-narrowing lints (default off; LSP: initializationOptions.diagnostics):
 #     --optional-deref               unguarded Optional<T> dereference  (optionalDeref)
 #     --redundant-guard              always-true / always-false guard   (redundantGuard)
+#     --misspelled-class             class test naming no class, beside a near name (misspelledClass)
 #     --deref-shape                  hash deref on a guarded array/code ref (derefShape)
+#     --override-breaks-parent       a child returns what its parent's own code dies on (overrideBreaksParent)
+#     --unchecked-index              unguarded deref of a value an index may not reach (uncheckedIndex)
+#     --unchecked-key                unguarded deref of a value a key may lack (uncheckedKey)
 #     --unresolved-method-cross-file extend unresolved-method cross-file (unresolvedMethodCrossFile)
 #   Opt-out of a default-on lint:
 #     --disable-missing-declaration  no missing-declaration warnings    (disableMissingDeclaration)
+#     --disable-sub-defined-again    no sub-defined-again warnings      (disableSubDefinedAgain)
+#     --disable-argument-breaks-sub  no argument-breaks-sub warnings    (disableArgumentBreaksSub)
 
 # Code exploration
 perl-lsp --outline <root> <file>
@@ -244,6 +252,8 @@ perl-lsp --references <root> <file> <line> <col>
 
 # Refactoring
 perl-lsp --rename <root> <file> <line> <col> <new_name>
+#     --override-scope dispatch  only the calls that reach the method at the cursor,
+#                                not its overrides  (rename.overrideScope)
 perl-lsp --workspace-symbol <root> <query>
 ```
 
@@ -252,6 +262,32 @@ perl-lsp --workspace-symbol <root> <query>
 ```bash
 perl-lsp --check . --severity warning
 ```
+
+## Ignoring a warning
+
+Name the check in a comment. The name is what the editor and `--check` print
+beside the warning; the rest of the comment is yours.
+
+```perl
+# perl-lsp: ignore(unresolved-method) kids are always nodes here
+push @atoms, @{ $kids[0]->query_atoms },
+    @{ $kids[1]->query_atoms };
+
+return $kids[0]->query_atoms;    # perl-lsp: ignore(unresolved-method)
+```
+
+On its own line the comment covers the next statement, however many lines it
+takes; after code, the statement it follows; beside one item of a list, that
+item. On a `sub`, an `if` or a loop it covers the opening part, not the lines
+inside. `# perl-lsp: ignore-file(unresolved-function)` above the first
+statement covers the file, and `ignore(one, two)` names two checks. PHP, Python
+and C++ comments work the same way.
+
+Your editor's quick fix "Ignore `unresolved-method` here" writes the comment for
+you.
+
+A name that is no check is a warning. An ignore with nothing left to hide is a
+hint, which `--check` does not report by default.
 
 ## Server Options
 
@@ -264,12 +300,18 @@ Editor-agnostic settings, passed to the server via LSP `initializationOptions`
 | `diagnostics.unresolvedDispatch` | `false` | Enables the `unresolved-dispatch` diagnostic — flags string-dispatched calls (Mojo events, etc.) whose handler can't be resolved. A QA / plugin-author channel. |
 | `diagnostics.optionalDeref` | `false` | `optional-deref` (D2) — a method/key/index deref on a receiver that's `Optional<T>` at an unguarded point (the strictNullChecks analog). Comes with a guard-insertion quick-fix. "May be undef", so opt-in. |
 | `diagnostics.redundantGuard` | `false` | `redundant-guard` / `contradictory-guard` (D3/D4) — a `defined`/`isa` guard whose outcome is constant given the subject's already-known type. Needs confident prior types + MRO relatedness, so it earns trust before default-on. |
+| `diagnostics.misspelledClass` | `false` | `misspelled-class` — a class test (`$x->isa('PPI::Token::Subscript')`, `ref $x eq '...'`, `$x isa ...`) naming a class nothing declares while one with nearly its name exists (`PPI::Structure::Subscript`): the test can only fail. The object's type is not needed. |
 | `diagnostics.derefShape` | `false` | `deref-shape-mismatch` (D6) — a deref whose form demands one container rep while a `ref … eq` guard proved another (`$x->{k}` on an array/code ref, etc.) — a guaranteed runtime die. Guard-narrowed reps only. |
+| `diagnostics.overrideBreaksParent` | `false` | `override-breaks-parent` — (Perl) a method returns something its parent class's own code dies on (`$self->render->{html}` in the parent, `return []` in the child). Shown on the child's `return` |
+| `diagnostics.uncheckedIndex` | `false` | `unchecked-index` — a deref of a value read at an index the list may not reach (`Hopefully<T>`: past a list's known prefix), with no `defined` guard. The guard-insertion quick-fix applies. Hover prints `Hopefully<T>` whether or not this is on. |
+| `diagnostics.uncheckedKey` | `false` | `unchecked-key` — a deref of a value read at a key the hash may lack (through a map's rest, or a key only some paths write), with no `defined` guard. Same quick-fix. |
 | `diagnostics.unresolvedMethodCrossFile` | `false` | Extends `unresolved-method` (D8) past locally-defined classes to any cross-file-resolvable class with a complete ancestor chain. Cross-file classes carry codegen/XS methods the static walker can't see, so it's opt-in. |
 | `diagnostics.disableMissingDeclaration` | `false` | Turns off `missing-declaration`, the default-on warning on each use of a variable nothing declares where `strict 'vars'` is in force (`use strict`, `use v5.12`+, or a module that turns strict on, until a `no strict` block). `$a`/`$b`, special variables, qualified names and imported variables never fire. |
+| `diagnostics.disableSubDefinedAgain` | `false` | Turns off `sub-defined-again`, the default-on warning on a named sub that never runs because the same package defines it again further down the file. Perl keeps the last definition even when each sits in its own branch of an `if`. A later definition under `no warnings` or `no warnings 'redefine'` never fires, and neither do generated methods. |
+| `diagnostics.disableArgumentBreaksSub` | `false` | Turns off `argument-breaks-sub`, the default-on warning (Perl) on an argument the sub's body dies on every time (`show('ann')` where `show` does `$h->{name}`), also when the sub hands it on to another one. |
 
 The provably-`undef` deref lint (D1) is always on — it's a definite bug, not a
-lint that needs trust. All the toggles above default off (`disableMissingDeclaration` is an opt-out); flip them per project
+lint that needs trust. All the toggles above default off (the `disable…` ones are opt-outs); flip them per project
 as each earns its keep. (CLI batch mode mirrors them as `--optional-deref` etc.,
 see `--help`.)
 
@@ -325,7 +367,7 @@ cargo build --release --features cpp   # + C/C++ (beta)
 ## Testing
 
 ```bash
-cargo test --features cpp                     # 1,704 unit tests
+cargo nextest run --features cpp              # unit tests, each under a budget (cargo test refuses)
 cargo build --release --features cpp
 ./e2e/run.sh                                  # 11 nvim-driven Perl suites (121 tests)
 ./e2e/run-cpp.sh                              # 8 pack-language suites (24 tests)

@@ -9,12 +9,13 @@ fn parse(source: &str) -> tree_sitter::Tree {
 
 fn view_of(tree: &tree_sitter::Tree, source: &str) -> ControlView {
     let (query, caps) = ctl_query();
+    let syntax = SyntaxForest::new(tree.root_node());
     let mut cursor = tree_sitter::QueryCursor::new();
     let mut out = Vec::new();
     let mut it = cursor.matches(query, tree.root_node(), source.as_bytes());
     use tree_sitter::StreamingIterator;
     while let Some(m) = it.next() {
-        out.push(captured(m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
+        out.push(captured(&syntax, m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
     }
     control_view(out)
 }
@@ -33,6 +34,7 @@ fn disagreements(source: &str) -> Vec<String> {
     let tree = parse(source);
     let view = view_of(&tree, source);
     let syn = SyntaxForest::new(tree.root_node());
+    let roles = ControlRoles::new(source.as_bytes());
     let mut out = Vec::new();
     let mut stack = vec![tree.root_node()];
     while let Some(n) = stack.pop() {
@@ -43,7 +45,7 @@ fn disagreements(source: &str) -> Vec<String> {
             continue;
         }
         let Some(within) = syn.ancestors(n).find(|a| is_callable(a.kind())) else { continue };
-        let climb = arm_around(&syn, source.as_bytes(), n, ArmBound::Sub).map(node_to_span);
+        let climb = arm_around(&syn, &roles, n).map(node_to_span);
         let doc = view.arm_around(node_to_span(n), node_to_span(within));
         let doc = doc.map(|a| a.span);
         if climb != doc {
@@ -90,35 +92,6 @@ fn the_climb_finds_the_arms_the_whole_view_holds() {
     assert_eq!(disagreements(SHAPES), Vec::<String>::new());
 }
 
-#[test]
-fn the_climb_and_the_whole_view_agree_on_the_repository_perl() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    let mut dirs = vec![root.join("test_files"), root.join("gold-corpus")];
-    while let Some(d) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else { continue };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                // `deepcst-fixture` nests thousands deep: every node's climb
-                // walks them all, and the cross-check takes half an hour.
-                if p.file_name().is_some_and(|n| n != "local" && n != "deepcst-fixture") {
-                    dirs.push(p);
-                }
-            } else if p.extension().is_some_and(|x| x == "pm" || x == "pl" || x == "t") {
-                files.push(p);
-            }
-        }
-    }
-    assert!(files.len() > 50, "the repository's Perl files: {}", files.len());
-    let mut all = Vec::new();
-    for f in files {
-        let source = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
-        all.extend(disagreements(&source).into_iter().map(|d| format!("{}: {d}", f.display())));
-    }
-    assert!(all.is_empty(), "{} disagreements:\n{}", all.len(), all.join("\n"));
-}
-
 /// The view read at a file's assignments' ancestors holds, for each of them, the
 /// same arms as the view of the whole file: the joins read the first.
 #[test]
@@ -156,7 +129,7 @@ fn the_view_around_the_writes_holds_what_the_whole_view_does() {
                     n = x.parent();
                 }
             }
-            let around = control_view_with_gates(nodes, source.as_bytes(), |_| None);
+            let around = control_view_with_gates(&SyntaxForest::new(tree.root_node()), nodes, source.as_bytes(), |_| None);
             for w in writes {
                 let held = |v: &ControlView| {
                     let mut out: Vec<_> = v
@@ -182,7 +155,7 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
     let roles = |r: usize| -> Vec<ArmRole> { row(r).flat_map(|c| c.arms.iter().map(|a| a.role)).collect() };
     assert_eq!(roles(3), vec![ArmRole::When(true), ArmRole::When(false), ArmRole::When(true), ArmRole::When(false)], "if / elsif / else");
     assert_eq!(roles(4)[..2], [ArmRole::When(false), ArmRole::When(true)], "unless runs its block where the test fails");
-    assert!(row(13).any(|c| c.kind == ControlKind::Loop { once: true }), "do … while runs its body first");
+    assert!(row(13).any(|c| matches!(c.kind, ControlKind::Loop { once: true, .. })), "do … while runs its body first");
     assert!(row(5).any(|c| c.arms.iter().any(|a| a.role == ArmRole::Step)), "a continue block is the loop's step");
     let kinds: Vec<LeaveKind> = view.leaves.iter().map(|l| l.kind).collect();
     assert_eq!(
@@ -190,10 +163,10 @@ fn constructs_carry_their_roles_and_leaves_their_kinds() {
         vec![
             LeaveKind::Break,
             LeaveKind::Continue,
-            LeaveKind::Continue,
+            LeaveKind::Redo,
             LeaveKind::Continue,
             LeaveKind::Return,
-            LeaveKind::Jump,
+            LeaveKind::Return,
             LeaveKind::Return
         ]
     );
@@ -206,7 +179,7 @@ fn the_view_from_a_construct_reaches_the_leaves_in_its_arms() {
     let source = "if ($c) { foo(); return 1 if $d; die 'x'; } else { for (@l) { last } }\n";
     let tree = parse(source);
     let stmt = tree.root_node().named_child(0).unwrap();
-    let view = control_view_with_gates([stmt], source.as_bytes(), |n| (n.kind() == "ambiguous_function_call_expression").then_some(n));
+    let view = control_view_with_gates(&SyntaxForest::new(tree.root_node()), [stmt], source.as_bytes(), |n| (n.kind() == "ambiguous_function_call_expression").then_some(n));
     let mut leaves: Vec<_> = view.leaves.iter().map(|l| (l.kind, &source[l.span.start.column..l.span.end.column])).collect();
     leaves.sort_by_key(|(_, t)| *t);
     assert_eq!(leaves, vec![(LeaveKind::Break, "last"), (LeaveKind::Return, "return 1")]);

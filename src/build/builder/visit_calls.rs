@@ -4,6 +4,15 @@
 use super::*;
 use crate::cst::LiteralShape;
 
+/// What a write of a whole array or hash puts in it.
+pub(super) enum Assigned<'a> {
+    Nothing,
+    /// The list `Expr` of this node gives, as the target's sigil reads it.
+    Values(Node<'a>),
+    /// Values the file does not follow.
+    Unseen,
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn visit_var_ref(&mut self, node: Node<'a>) {
         // Skip if parent is a variable_declaration (handled by visit_variable_decl)
@@ -101,17 +110,37 @@ impl<'a> Builder<'a> {
             let access = self.determine_access(node);
             // A scalar READ anywhere but an element-access base hands the
             // reference to code that may mutate the referent (call arg,
-            // alias, invocant, deref). An escape IS an unknown-key write:
+            // alias, invocant). A call that only asks (`ref $x`,
+            // `blessed $x`) keeps nothing of it. An escape IS an unknown-key write:
             // record it as an open-switching KeyWrite at the escape span,
             // and the mutation-extension pass widens the shape from that
             // point on — temporal, so reads BEFORE the first escape keep
-            // their closed shape. One site per variable suffices.
+            // their closed shape. One site per variable suffices
+            // (`first_escape_of`: one per scope it opens).
+            // A deref reads or edits the referent where it stands: the
+            // reference escapes only when the deref is itself taken a
+            // reference of (`\@$r`).
+            let derefs_in_place = crate::cst::deref_of(self.syntax, node)
+                .is_some_and(|d| !self.syntax.parent(d).is_some_and(|p| p.is(Kind::RefgenExpression)));
+            // A deref that flattens copies the referent's values out
+            // (`for (@$rows)`), each to a second name.
+            if let Some(tail) = crate::cst::deref_of(self.syntax, node)
+                .filter(|d| !self.syntax.parent(*d).is_some_and(|p| p.is(Kind::RefgenExpression)))
+                .and_then(|d| self.deref_copies(d))
+            {
+                let mut hops = tail.into_iter();
+                if let Some(key) = hops.next() {
+                    self.record_copy_out(text.to_string(), key, hops.collect(), super::extract::Handed::read(node));
+                }
+            }
+            // A returned owned lexical is moved, not shared (`moves_out`).
             if access == AccessKind::Read
                 && text.starts_with('$')
                 && !crate::cst::is_element_access_base(self.syntax, node)
-                && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
+                && !derefs_in_place
+                && !self.argument_of(node).is_some_and(|(call, ..)| self.only_asks(call))
             {
-                self.record_escape_write(text.to_string(), node);
+                self.hand_on_scalar(text, super::extract::Handed::read(node));
             }
             // Write with the variable itself as assignment target =
             // reassignment. An element write (`$v->{k} = …`, where this
@@ -121,15 +150,31 @@ impl<'a> Builder<'a> {
             let reassigns = access == AccessKind::Write
                 && (text.starts_with('$') || text.starts_with('%'))
                 && !crate::cst::is_element_access_base(self.syntax, node);
-            // Hash variables escape only by reference-taking (`\%h`):
-            // a bare `%h` in a call or list FLATTENS TO COPIES — the
+            // Hashes and arrays escape only by reference-taking (`\%h`,
+            // `\@a`): a bare `%h` in a call or list FLATTENS TO COPIES — the
             // callee can't add keys to the original, so it's not an
             // escape (unlike a scalar, whose value IS the shared ref).
-            if text.starts_with('%')
-                && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
-                && self.escape_recorded.insert(self.binding_key_here(text, node.start_position()))
+            // Read whole, an array or hash copies each value out
+            // (`for (@rows)`, `my ($a) = @rows`, `values %h`).
+            if (text.starts_with('%') || text.starts_with('@'))
+                && access == AccessKind::Read
+                && !self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
+                && !crate::cst::is_element_access_base(self.syntax, node)
+                && self.copies_values_out(node)
             {
-                self.record_escape_write(text.to_string(), node);
+                let each = match text.starts_with('@') {
+                    true => crate::model::file_analysis::WriteKey::AnyIndex,
+                    false => crate::model::file_analysis::WriteKey::AnyKey,
+                };
+                self.record_copy_out(text.to_string(), each, vec![crate::model::file_analysis::WriteKey::Unknown], super::extract::Handed::read(node));
+            }
+            if (text.starts_with('%') || text.starts_with('@'))
+                && self.syntax.parent(node).is_some_and(|p| p.is(Kind::RefgenExpression))
+            {
+                let binding = self.binding_key_here(text, node.start_position());
+                if !self.moves_out(&binding, node) && self.first_escape_of(binding, node) {
+                    self.record_escape_write(text.to_string(), node);
+                }
             }
             // Fully-qualified read (`$Foo::Bar::x`): the span is the bare
             // tail (rule #7) so rename rewrites only `x` and the qualifier
@@ -143,6 +188,7 @@ impl<'a> Builder<'a> {
                     self.add_qualifier_ref(node, raw);
                 }
             }
+            self.record_call_out_write(text, super::extract::Handed::read(node), |b| b.binding_key_here(text, node.start_position()));
             if reassigns {
                 self.reassigning_refs.push(self.refs.len());
             }
@@ -181,7 +227,7 @@ impl<'a> Builder<'a> {
                     .flatten();
                 (values, node_to_span(expr), source)
             }
-            _ => match crate::cst::plain_string_literal_text(expr, self.source) {
+            _ => match crate::cst::string_content_text(expr, self.source) {
                 Some(value) => (vec![value], crate::cst::string_content_span(expr), None),
                 None => return Vec::new(),
             },
@@ -346,12 +392,10 @@ impl<'a> Builder<'a> {
                 // name (`&{...}` derefs and `&$var` are handled / skipped
                 // above — only a static `&name` reaches here). `raw` keeps the
                 // node-aligned text for span math.
-                let name = raw
-                    .strip_prefix('&')
-                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':'))
-                    .unwrap_or(raw);
-                let resolved_package = self.resolve_call_package(name, node.start_position());
-                if let Some(pkg) = resolved_package.clone().or_else(|| self.current_package.clone()) {
+                let name = crate::cst::sub_by_sigil(node, self.source).unwrap_or(raw);
+                let qualifier = qualifier_of(name);
+                let builtin = self.runs_over_own_sub(raw, node);
+                if let Some(pkg) = qualifier.clone().or_else(|| self.current_package.clone()).filter(|_| !builtin) {
                     self.plain_called_subs.insert((pkg, bare_name(name).to_string()));
                 }
                 // Narrowest span (rule #7): for a qualified call
@@ -369,9 +413,7 @@ impl<'a> Builder<'a> {
                     ref_span,
                     name.to_string(),
                     AccessKind::Read,
-                    resolved_package
-                        .clone()
-                        .map(|package| RefBinding::Function { package }),
+                    qualifier.or_else(|| builtin.then(|| crate::model::conventions::PERL_CORE.to_string())).map(|package| RefBinding::Function { package }),
                 );
                 self.call_refs.entry(node.id()).or_default().push(self.refs.len() - 1);
                 // Even-position stringy args → HashKeyAccess refs
@@ -383,15 +425,16 @@ impl<'a> Builder<'a> {
                     let here = self.current_package.clone();
                     self.pending_call_arg_keys.push((args, self.refs.len() - 1, bare_name(name).to_string(), here));
                 }
-                // Push type constraints on arguments of known builtins
-                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(name) {
+                // A builtin's row is asked with `raw`: `&push(...)` and `&eval;`
+                // call the file's own sub of that name, never the builtin.
+                if let Some(obs) = crate::model::builtins::builtin_first_arg_use(raw) {
                     if let Some(first_arg) = self.first_call_arg(node) {
                         self.observe(first_arg, node, obs);
                     }
                 }
                 // `bless $self, $class` promotes $self to ClassName($class)
                 // so post-bless `$self->method` resolves (H4).
-                if name == "bless" {
+                if crate::model::conventions::core_function(raw) == "bless" {
                     self.visit_bless_call(node);
                 }
                 // Framework accessor synthesis: `has` calls in Moo/Moose/Mojo::Base packages
@@ -446,37 +489,11 @@ impl<'a> Builder<'a> {
                 }
                 // push @EXPORT, 'foo', 'bar' / push @EXPORT_OK, 'foo';
                 // push / unshift / splice @ISA, ...
-                if matches!(name, "push" | "unshift" | "splice") {
-                    self.visit_array_edit_call(node, name);
+                if let Some(edit) = crate::model::builtins::list_end_edit(raw) {
+                    self.visit_array_edit_call(node, edit);
                 }
 
-                // Call-wrapped `%EXPORT_TAGS` table:
-                // `Readonly::Hash our %EXPORT_TAGS => ( tag => [...], ... )`
-                // (and Const::Fast / any wrapper). The args are
-                // `<%EXPORT_TAGS declaration> => <table list>`; we recognize the
-                // declared variable, not the wrapper function (rule #10), and
-                // fold the trailing table list the same as a plain assignment.
-                self.fold_call_wrapped_export_tags(node);
-
-                // Moose/Moo method modifiers: `around`/`before`/`after foo => sub {...}`.
-                // The anonymous sub body is a method body — its invocant parameter needs to
-                // be typed as the enclosing class. `around` takes `($orig, $self, @args)`,
-                // so the invocant is at position 1; `before`/`after` take `($self, @args)`,
-                // position 0. Set `modifier_invocant_pos` so `visit_anonymous_sub` (called
-                // when `visit_children` descends into the sub arg) marks the right param.
-                // Only applies in Moo/Moose contexts; other frameworks/plain-Perl `around`
-                // calls aren't affected because `framework_modes` won't contain the package.
-                let is_modifier = matches!(name, "around" | "before" | "after");
-                if is_modifier {
-                    if let Some(pkg) = self.current_package.as_ref() {
-                        if matches!(
-                            self.framework_modes.get(pkg),
-                            Some(FrameworkMode::Moo | FrameworkMode::Moose)
-                        ) {
-                            self.modifier_invocant_pos = Some(if name == "around" { 1 } else { 0 });
-                        }
-                    }
-                }
+                self.note_call_wrapped_write(node);
 
                 // Runtime-exporter setup in function-call form:
                 // `Sub::Exporter::setup_exporter({ exports => [...] })`.
@@ -534,10 +551,7 @@ impl<'a> Builder<'a> {
                 self.topic_verb_calls.push(node_to_span(node));
             }
         }
-        // If `modifier_invocant_pos` wasn't consumed by a nested `visit_anonymous_sub`
-        // (malformed or modifier-without-sub-body code), clear it so it doesn't leak
-        // to the next anonymous sub in the file.
-        self.queue_children_then(node, |b| b.modifier_invocant_pos = None);
+        self.queue_children(node);
     }
 
     /// True when `node` is the bareword-filehandle argument of a
@@ -599,61 +613,48 @@ impl<'a> Builder<'a> {
     /// Handle `push` / `unshift` / `splice` on an array: `@ISA` edits
     /// extend the package's parents; `push @EXPORT, 'foo', 'bar'` appends
     /// to the export lists.
-    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, verb: &str) {
-        let args = match node.field(Field::Arguments) {
-            Some(a) => a,
-            None => return,
-        };
-        // First arg should be the array, rest are values
-        // `push (@a), (x, y)` is `push @a, x, y`: groups splice.
+    pub(super) fn visit_array_edit_call(&mut self, node: Node<'a>, edit: WriteKey) {
+        // The array, then the values: `push (@a), (x, y)` is
+        // `push @a, x, y`, groups splice.
+        let Some(args) = crate::cst::argument_list(node) else { return };
         let children: Vec<Node> = if crate::cst::is_list_literal(args) {
             crate::cst::list_elements(args)
         } else {
-            return;
+            vec![args]
         };
-        if children.is_empty() { return; }
-        let first = children[0];
+        let Some(&first) = children.first() else { return };
+        self.record_list_edit(node, first, edit.clone(), &children[1..]);
         if !first.is(Kind::Array) { return; }
         let arr_name = match first.utf8_text(self.source) {
             Ok(t) => t,
             Err(_) => return,
         };
         let rest = &children[1..];
-        let edit = match verb {
-            "push" => super::visit_use::IsaEdit::Append,
-            "unshift" => super::visit_use::IsaEdit::Prepend,
-            _ => {
+        let adds_only = matches!(edit, WriteKey::Append | WriteKey::Prepend);
+        let edit = match edit {
+            WriteKey::Append => super::visit_use::IsaEdit::Append,
+            WriteKey::Prepend => super::visit_use::IsaEdit::Prepend,
+            WriteKey::Insert(_) => {
                 let operand = |i: usize| {
                     rest.get(i).map(|n| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<i64>().ok()))
                 };
                 super::visit_use::IsaEdit::Splice { offset: operand(0), length: operand(1) }
             }
+            // An end taken off adds no parent and no export.
+            _ => return,
         };
         let values = match edit {
             super::visit_use::IsaEdit::Splice { .. } => rest.get(2..).unwrap_or_default(),
             _ => rest,
         };
         self.record_isa_write(arr_name, first, edit, values);
-        if verb != "push" { return; }
-        // Generic array contribution — `push @arr, X, Y` extends
-        // `@arr`'s `Sequence` shape, one slot per pushed value.
-        self.emit_array_push_contribution(arr_name, &children[1..]);
-
-        let is_export = arr_name.ends_with("@EXPORT") && !arr_name.ends_with("@EXPORT_OK");
-        let is_export_ok = arr_name.ends_with("@EXPORT_OK");
-        if !is_export && !is_export_ok { return; }
-
-        // Extract string values from remaining args
-        let mut values = Vec::new();
-        for child in &children[1..] {
-            values.extend(self.extract_string_names(*child));
-        }
-        if !values.is_empty() {
-            if is_export {
-                self.export.extend(values);
-            } else {
-                self.export_ok.extend(values);
+        if let Some(list) = super::name_lists::ExportList::named(arr_name) {
+            for value in values {
+                self.note_export_write(super::name_lists::ExportWrite::List(list, *value));
             }
+        }
+        if adds_only {
+            self.note_table_push(first, node, values);
         }
     }
 
@@ -704,7 +705,7 @@ impl<'a> Builder<'a> {
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
         ) {
             if let Some(func) = node.field(Field::Function) {
-                if func.utf8_text(self.source) == Ok("push") {
+                if func.utf8_text(self.source).ok().and_then(crate::model::builtins::list_end_edit) == Some(WriteKey::Append) {
                     if let Some(args) = node.field(Field::Arguments) {
                         if self.push_args_reexport_export(args, loop_var_bare) {
                             return true;
@@ -867,77 +868,21 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// Fold `%EXPORT_TAGS` membership into the export surface. A tag table is
-    /// a `tag => [ name, ... ], ...` literal: a flat list alternating tag-name
-    /// keys (`autoquoted_bareword`/string at even positions) with member-array
-    /// values (`anonymous_array_expression` at odd positions). Only the *member*
-    /// names are exports — the tag names are selectors, not subs — so we pull
-    /// names from the value arrays only and feed them into `export_ok` (same
-    /// surface as `@EXPORT_OK`; `exports_name` / `find_exporters` then answer
-    /// `true`). Recognized by shape, so the plain `our %EXPORT_TAGS = (...)`
-    /// assignment and the call-wrapped `Readonly::Hash our %EXPORT_TAGS => (...)`
-    /// (and Const::Fast and friends) ride the same path — `table` is just the
-    /// list literal, whatever produced it.
-    pub(super) fn fold_export_tags_table(&mut self, table: Node<'a>) {
-        let mut names = Vec::new();
-        // Track the most recent tag-name key so each value array attributes its
-        // members to the right tag for the `:tag` consumer selector. The table
-        // is a flat `key => [..], key2 => [..]` list, so the key precedes its
-        // array in named-child order.
-        let mut pending_tag: Option<String> = None;
-        for child in crate::cst::list_elements(table) {
-            // Member names live in the value arrays (after each tag key); the
-            // bareword/string keys are selectors, not subs, so they're skipped.
-            if child.is(Kind::AnonymousArrayExpression) {
-                let members = Self::keep_sub_export_names(self.extract_string_names(child));
-                if let Some(tag) = pending_tag.take() {
-                    self.export_tags.entry(tag).or_default().extend(members.iter().cloned());
-                }
-                names.extend(members);
-                self.record_export_member_sites(child);
-            } else if let Ok(text) = child.utf8_text(self.source) {
-                // A tag-name key: a bareword/string before its member array.
-                // `:DEFAULT` is the Exporter alias for `@EXPORT`, synthesized in
-                // `ExportSurface`, so don't store it as a literal tag here.
-                let tag = text.trim().trim_matches(|c| c == '\'' || c == '"').trim_start_matches([':', '-']);
-                if !tag.is_empty() {
-                    pending_tag = Some(tag.to_string());
-                }
-            }
-        }
-        // Tag members are sub names exactly like `@EXPORT_OK` entries; drop
-        // sigil'd globals / nested tag refs the array might have contributed.
-        let names = Self::keep_sub_export_names(names);
-        self.record_runtime_exports(names);
-    }
-
-    /// Recognize a call whose args declare `%EXPORT_TAGS` and fold the trailing
-    /// table — the `Readonly::Hash our %EXPORT_TAGS => (...)` shape (Const::Fast
-    /// and any other wrapper ride the same path). The wrapper function is not
-    /// load-bearing; the witness is the declared variable. The args are a flat
-    /// list `<%EXPORT_TAGS declaration>, <table list>`; fold every following
-    /// list once we've seen the declaration.
-    pub(super) fn fold_call_wrapped_export_tags(&mut self, node: Node<'a>) {
+    /// A call that declares a container and fills it (`Readonly::Hash our
+    /// %EXPORT_TAGS => (tag => [...])`, `Readonly::Array our @EXPORT_OK =>
+    /// qw(...)`) writes it like an assignment. The declared variable says so,
+    /// not the wrapper's name.
+    pub(super) fn note_call_wrapped_write(&mut self, node: Node<'a>) {
         let Some(args) = node.field(Field::Arguments) else { return };
-        let mut saw_export_tags_decl = false;
-        for i in 0..args.named_child_count() {
-            let Some(child) = args.named_child(i) else { continue };
-            if !saw_export_tags_decl {
-                if child.is(Kind::VariableDeclaration)
-                    && child
-                        .utf8_text(self.source)
-                        .map_or(false, |t| t.trim_end().ends_with("%EXPORT_TAGS"))
-                {
-                    saw_export_tags_decl = true;
-                }
-                continue;
+        let mut args = crate::cst::NodeExt::elements(&args);
+        let Some(declared) = args.next().filter(|n| n.is(Kind::VariableDeclaration)) else { return };
+        let Some(variable) = declared.field(Field::Variable) else { return };
+        if let Some(list) = variable.utf8_text(self.source).ok().and_then(super::name_lists::ExportList::named) {
+            for value in args {
+                self.note_export_write(super::name_lists::ExportWrite::List(list, value));
             }
-            if matches!(
-                crate::cst::literal_shape(child),
-                Some(LiteralShape::List | LiteralShape::ArrayRef)
-            ) {
-                self.fold_export_tags_table(child);
-            }
+        } else if let Some(list) = args.next().filter(|n| crate::cst::literal_shape(*n) == Some(LiteralShape::List)) {
+            self.note_table_write(declared, node, list);
         }
     }
 
@@ -947,39 +892,38 @@ impl<'a> Builder<'a> {
     /// and `-tag` / `:group` selectors aren't subs and never get a ref.
     pub(super) fn record_export_member_sites(&mut self, node: Node<'a>) {
         let pkg = self.current_package.clone();
-        for (text, span) in self.extract_string_list(node) {
-            if text
-                .chars()
-                .next()
-                .map_or(false, |c| c == '_' || c.is_ascii_alphabetic())
-            {
-                self.export_member_sites.push((text, span, pkg.clone()));
+        // The names written here: one a variable holds is written elsewhere.
+        for (text, mut span) in crate::cst::string_list(node, self.source, &mut |_| vec![]) {
+            let Some(name) = crate::model::conventions::exported_name(&text) else { continue };
+            if name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic()) {
+                // `&foo`: the site is the name.
+                span.start.column += text.len() - name.len();
+                self.note_export_member(name.to_string(), span, pkg.clone());
             }
         }
     }
 
-    /// Emit a `FunctionCall` ref for each recorded export-member site whose
-    /// name matches a local `Sub`/`Method` symbol in the same package. Runs
+    /// One export-list member of `pkg`: its token site for the ref pass and
+    /// the package's export of the sub.
+    pub(super) fn note_export_member(&mut self, name: String, span: Span, pkg: Option<String>) {
+        self.exported_subs.insert((pkg.clone(), name.clone()));
+        self.export_member_sites.push((name, span, pkg));
+    }
+
+    /// A ref for each name an export list writes: a use of the package's own
+    /// sub, else the name of one the package has from elsewhere. Runs
     /// post-walk so forward-declared subs (the export list precedes them) are
-    /// visible. A member that names no local sub (or a tag-name key, which is
-    /// never recorded) produces no ref — so references/goto-def stay clean.
+    /// visible.
     pub(super) fn emit_export_member_refs(&mut self) {
         let sites = std::mem::take(&mut self.export_member_sites);
         for (name, span, pkg) in sites {
-            let is_local_sub = self.symbols.iter().any(|s| {
-                s.name == name
-                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                    && s.package == pkg
-            });
-            if !is_local_sub {
-                continue;
-            }
+            let is_local_sub = self.symbols.callables_in(&name, pkg.as_deref()).next().is_some();
             // Post-walk: the scope stack is empty, so `add_ref`'s
             // `current_scope()` would panic. The file scope is the right home
             // for an export-list ref anyway (it sits at package top level).
             let scope = self.scopes.first().map(|s| s.id).unwrap_or(ScopeId(0));
             self.refs.push(Ref {
-                kind: RefKind::FunctionCall,
+                kind: if is_local_sub { RefKind::FunctionCall } else { RefKind::ImportedName },
                 span,
                 scope,
                 target_name: name,
@@ -989,54 +933,6 @@ impl<'a> Builder<'a> {
                 arg_count: None,
                 evaluated_before: self.evaluated_before_span(span),
             });
-        }
-    }
-
-    /// Pin FunctionCall refs the walk left unresolved (`resolved_package:
-    /// None`) to a local sub of the same name in the call's enclosing package.
-    /// The walk-time `resolve_call_package` only sees subs declared *before*
-    /// the call (it scans `self.symbols` as-collected), so a forward reference
-    /// — a call above its `sub` — never pinned. That made goto-def /
-    /// references / rename silently miss every forward call, while diagnostics
-    /// (post-walk name lookup) did not — a resolution asymmetry. This
-    /// post-walk pass closes it so forward and backward calls resolve
-    /// identically; order-independent by construction (every sub + ref exists).
-    pub(super) fn pin_unresolved_call_packages(&mut self) {
-        use std::collections::HashMap;
-        // Local sub/method name → the package(s) that define it.
-        let mut sub_pkgs: HashMap<&str, Vec<&str>> = HashMap::new();
-        for s in &self.symbols {
-            if matches!(s.kind, SymKind::Sub | SymKind::Method) {
-                if let Some(pkg) = s.package.as_deref() {
-                    sub_pkgs.entry(s.name.as_str()).or_default().push(pkg);
-                }
-            }
-        }
-        if sub_pkgs.is_empty() {
-            return;
-        }
-        let mut pins: Vec<(usize, String)> = Vec::new();
-        for (i, r) in self.refs.iter().enumerate() {
-            if !matches!(r.kind, RefKind::FunctionCall | RefKind::Bareword) || r.binding.is_some() {
-                continue;
-            }
-            if crate::model::file_analysis::split_qualified(&r.target_name, &crate::model::conventions::PERL_SPELLINGS).0.is_some() {
-                continue; // qualified calls already pin at walk time (step 1)
-            }
-            let Some(pkgs) = sub_pkgs.get(r.target_name.as_str()) else { continue };
-            // Pin ONLY to a local sub in the call's OWN enclosing package
-            // (`package_at_pos` is the canonical span-containment query — block-
-            // scoped `{ package X; }` aware). A same-named sub in a DIFFERENT
-            // local package is NOT this call's target: it may be an imported sub
-            // of that name, which cross-file resolution owns. (An earlier
-            // unique-local fallback pinned to it and hijacked the import.)
-            let Some(encl) = self.package_at_pos(r.span.start) else { continue };
-            if pkgs.iter().any(|p| *p == encl) {
-                pins.push((i, encl.to_string()));
-            }
-        }
-        for (i, pkg) in pins {
-            self.refs[i].bind_function_package(pkg);
         }
     }
 
@@ -1128,7 +1024,7 @@ impl<'a> Builder<'a> {
         let Some(args) = node.field(Field::Arguments) else { return };
         // First named child is the export name (bareword or string).
         let Some(first) = crate::cst::nth_element(args, 0) else { return };
-        let names: Vec<String> = self.extract_node_string(first).into_iter().collect();
+        let names: Vec<String> = self.extract_node_string(first).into_iter().map(String::from).collect();
         self.record_runtime_exports(Self::keep_sub_export_names(names));
     }
 
@@ -1196,62 +1092,153 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Queue an array contribution for `emit_array_push_witnesses`,
-    /// which runs after the fold's passes.
-    pub(super) fn emit_array_push_contribution(&mut self, arr_name: &str, args: &[Node<'a>]) {
-        if args.is_empty() { return; }
-        let scope = self.current_scope();
-        // Emit the Expr(span) witness for each arg now; the post-fold
-        // pass looks them up by span.
-        let spans: Vec<Span> = args
-            .iter()
-            .map(|n| {
-                self.emit_expr_witness(*n);
-                node_to_span(*n)
-            })
-            .collect();
-        self.pending_array_pushes
-            .push((scope, arr_name.to_string(), spans));
+    /// An edit of an end of an array (`push @q, v`, `shift @q`, `pop @q`) is
+    /// a write to a part of it: one delta per pushed value, in order, each
+    /// value read where the list is read, or where one of them may give a
+    /// list (`push @q, f(), 3`), one delta of the list they are written as.
+    /// A `splice` at the front is the shifts and the `unshift` it stands for
+    /// (its offset 0, its length a literal). The array is a named one, the
+    /// array a scalar refers to (`@$r`, `@{$r}`), or the one an element holds
+    /// (`@{ $h->{k} }`, `$h->{k}->@*`), which the edit writes below.
+    pub(super) fn record_list_edit(&mut self, call: Node<'a>, array: Node<'a>, key: crate::model::file_analysis::WriteKey, values: &[Node<'a>]) {
+        use crate::model::file_analysis::{EntryGives, WriteKey};
+        use crate::model::witnesses::WrittenValue;
+        for v in values {
+            self.emit_expr_witness(*v);
+        }
+        let (mut edits, key, added) = match key {
+            // Its values follow its offset and length.
+            WriteKey::Insert(_) => {
+                let added = values.get(2..).unwrap_or_default();
+                match self.splice_written(values) {
+                    (Some(0), Taken::Count(n)) if n <= super::visit_decl::MAX_UNPACKED_PLACES => (vec![(WriteKey::Shift, None); n], WriteKey::Prepend, added),
+                    (Some(0), Taken::Rest) => (vec![(WriteKey::Clear, None)], WriteKey::Prepend, added),
+                    (offset, _) => {
+                        let key = WriteKey::Insert(offset.and_then(|n| u32::try_from(n).ok()).unwrap_or(0));
+                        (if added.is_empty() { vec![(key.clone(), None)] } else { Vec::new() }, key, added)
+                    }
+                }
+            }
+            WriteKey::Append | WriteKey::Prepend if !values.is_empty() => (Vec::new(), key, values),
+            key => (vec![(key.clone(), None)], key, &[][..]),
+        };
+        let entries: Vec<_> = added.iter().map(|v| self.list_entry(*v)).collect();
+        // One delta per value, in the order the values stand once added:
+        // `unshift @a, 1, 2` puts 2 in front first.
+        if entries.iter().all(|e| e.gives == EntryGives::One) {
+            let mut ones: Vec<_> = entries.into_iter().map(|e| (key.clone(), Some(WrittenValue::Of(e.value)))).collect();
+            if key == WriteKey::Prepend {
+                ones.reverse();
+            }
+            edits.extend(ones);
+        } else {
+            edits.push((key, Some(WrittenValue::List(entries))));
+        }
+        self.record_container_edits(call, array, self.current_scope(), edits);
     }
 
-    /// Drain `pending_array_pushes`'s queued contributions into one
-    /// `Variable{arr_name, scope} → Tuple(Expr(arg)…)` witness per array:
-    /// the pushed values, each read at query time, a slot per value.
-    pub(super) fn emit_array_push_witnesses(&mut self) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        self.bag.remove_by_source_tag("array_push");
-        // Group by (scope, arr_name) so successive pushes accumulate into one
-        // Sequence, keeping first-appearance order. Iterating the grouping
-        // map directly would emit in hash order, which differs between two
-        // builds of the same file — the rest of the bag is in document order,
-        // and a nondeterministic bag means a nondeterministic cache blob.
-        let mut order: Vec<(ScopeId, String)> = Vec::new();
-        let mut grouped: std::collections::HashMap<(ScopeId, String), Vec<Span>> =
-            std::collections::HashMap::new();
-        for (scope, name, spans) in &self.pending_array_pushes {
-            let key = (*scope, name.clone());
-            if !grouped.contains_key(&key) {
-                order.push(key.clone());
+    /// Where a `splice` whose operands after the array are `operands` starts
+    /// and what it takes, `None` and `Computed` where that is computed: an
+    /// offset left out is 0, a length left out takes the rest.
+    fn splice_written(&self, operands: &[Node<'a>]) -> (Option<usize>, Taken) {
+        let literal = |n: &Node<'a>| n.utf8_text(self.source).ok().and_then(|t| t.trim().parse::<usize>().ok());
+        let offset = operands.first().map_or(Some(0), literal);
+        let taken = operands.get(1).map_or(Taken::Rest, |n| literal(n).map_or(Taken::Computed, Taken::Count));
+        (offset, taken)
+    }
+
+    /// Record edits of a whole array or hash as writes to a part of what
+    /// names it, each with the value it stores: a named one, the one a
+    /// scalar refers to (`@$r`, `$r->%*`), one an element holds, or one an
+    /// accessor hands out. `write` makes them, and all land as it ends, in
+    /// this order.
+    pub(super) fn record_container_edits(
+        &mut self,
+        write: Node<'a>,
+        container: Node<'a>,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        let lands = super::extract::past_node(self.syntax, write);
+        let name = match crate::cst::container_reference(container) {
+            Some(elem) if matches!(elem.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) => {
+                for (key, value) in edits {
+                    self.record_key_write_through(elem, value, false, scope, Some(super::extract::ContainerEdit { key: Some(key), write }));
+                }
+                return;
             }
-            grouped.entry(key).or_default().extend(spans.iter().copied());
-        }
-        for key in order {
-            let spans = grouped.remove(&key).expect("keyed on insert");
-            let (scope, name) = key;
-            // Zero-span "applies forever after this point" — matches
-            // the chain-assignment / TC-mirror convention. A
-            // non-zero scoped span would get filtered out by
-            // `FrameworkAwareTypeFold`'s narrowing rule for any
-            // query point outside the span.
-            let last = *spans.last().expect("non-empty by construction");
-            let zero = Span { start: last.end, end: last.end };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Variable { name, scope },
-                source: WitnessSource::Builder("array_push".into()),
-                payload: WitnessPayload::Tuple(spans.iter().map(|sp| WitnessAttachment::Expr(*sp)).collect()),
-                span: zero,
+            Some(r) if crate::cst::is_plain_scalar(r) => r.utf8_text(self.source).ok().map(str::to_string),
+            // An accessor's result (`push @{ $self->items }, $x`): the
+            // values land in the slot it reads.
+            Some(r) => {
+                if let Some(root) = self.stored_root(r) {
+                    for (key, value) in edits {
+                        self.record_stored_write(root.clone(), vec![key], value, false, lands);
+                    }
+                }
+                return;
+            }
+            None => match container.kind_of() {
+                Kind::Array | Kind::Hash => container.utf8_text(self.source).ok().map(str::to_string),
+                Kind::SliceExpression | Kind::KeyvalExpression => container
+                    .field(Field::Hash)
+                    .or_else(|| container.field(Field::Array))
+                    .and_then(|c| crate::cst::canonical_container_name(self.syntax, c, self.source)),
+                _ => crate::cst::canonical_container_name(self.syntax, container, self.source),
+            },
+        };
+        let Some(var_text) = name else { return };
+        self.record_named_edits(write, var_text, scope, edits);
+    }
+
+    /// `record_container_edits` of the array or hash `var_text` names.
+    pub(super) fn record_named_edits(
+        &mut self,
+        write: Node<'a>,
+        var_text: String,
+        scope: crate::model::file_analysis::ScopeId,
+        edits: Vec<(crate::model::file_analysis::WriteKey, Option<crate::model::witnesses::WrittenValue>)>,
+    ) {
+        use crate::model::file_analysis::KeyWrite;
+        let lands = super::extract::past_node(self.syntax, write);
+        let in_place = edits.iter().any(|(key, _)| *key == crate::model::file_analysis::WriteKey::Clear);
+        let since = self.key_writes.len();
+        for (key, rhs) in edits {
+            self.key_writes.push(KeyWrite {
+                var_text: var_text.clone(),
+                key,
+                path: Vec::new(),
+                scope,
+                span: lands,
+                rhs,
+                replaces: false,
+                written_by: None,
             });
         }
+        self.place_rewritten(&var_text, &[], in_place, write, lands.start);
+        self.note_part_write(write, var_text, since);
+    }
+
+    /// What a whole array or hash behind a reference holds once `write`
+    /// assigns it: nothing it held, then what is assigned.
+    pub(super) fn record_referent_write(&mut self, write: Node<'a>, target: Node<'a>, assigned: Assigned<'a>, scope: crate::model::file_analysis::ScopeId) {
+        use crate::model::conventions::Sigil;
+        use crate::model::file_analysis::{EntryGives, WriteKey};
+        use crate::model::witnesses::{ListEntry, WitnessAttachment, WrittenValue};
+        let Some(sigil) = crate::cst::whole_referent(target) else { return };
+        let mut edits = vec![(WriteKey::Clear, None)];
+        match assigned {
+            Assigned::Nothing => {}
+            Assigned::Values(list) => {
+                let value = WitnessAttachment::Expr(node_to_span(list));
+                edits.push(match sigil {
+                    Sigil::Hash => (WriteKey::Merge, Some(WrittenValue::Of(value))),
+                    _ => (WriteKey::Append, Some(WrittenValue::List(vec![ListEntry { value, gives: EntryGives::List }]))),
+                });
+            }
+            Assigned::Unseen => edits.push((WriteKey::Unknown, None)),
+        }
+        self.record_container_edits(write, target, scope, edits);
     }
 
     /// Extract exported function name(s) from a glob assignment in `sub import`.
@@ -1294,11 +1281,11 @@ impl<'a> Builder<'a> {
             return;
         }
         let names = self.glob_install_names(glob_node, assign_node);
-        // `\&name` installs `name`'s sub: pair each installed name with the
+        // `\&name` and `Pkg->can('name')` install `name`'s sub: pair each installed name with the
         // name it reads, one loop iteration at a time.
         let pairs: Vec<(String, String)> = self
             .per_iteration(assign_node, |b| {
-                match (b.glob_install_names(glob_node, assign_node).as_slice(), b.extract_names_from_refgen(right).as_slice()) {
+                match (b.glob_install_names(glob_node, assign_node).as_slice(), b.handed_sub_names(right).as_slice()) {
                     ([installed], [source]) => Some((installed.clone(), source.clone())),
                     _ => None,
                 }
@@ -1309,6 +1296,10 @@ impl<'a> Builder<'a> {
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
         let sel_span = node_to_span(glob_node);
         let def_span = node_to_span(assign_node);
+        let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
+            let params = self.extract_params(sub);
+            self.ensure_anon_sub_symbol(sub, &params)
+        });
         for name in names {
             let source = pairs.iter().find(|(installed, _)| *installed == name).map(|(_, source)| source.clone());
             // Glob into another package (`*Other::foo = ...`) installs `foo`;
@@ -1340,18 +1331,22 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                     prototype: None,
                 },
                 Namespace::Language,
                 target_pkg,
             );
+            self.glob_installs.insert(alias);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
                     (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
                     _ => (at_package.clone(), source),
                 };
-                self.glob_aliases.push((alias, pkg, sub));
+                self.glob_aliases.push((alias, super::GlobSource::Named(pkg, sub, assign_node)));
+            } else if let Some(written) = written {
+                self.glob_aliases.push((alias, super::GlobSource::Written(written)));
             }
         }
     }
@@ -1379,9 +1374,7 @@ impl<'a> Builder<'a> {
             .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
             .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
         let declared = imported.is_none()
-            && self.symbols.iter().any(|s| {
-                s.kind == SymKind::Sub && s.name == src_local && s.package.as_deref() == Some(&*src_pkg)
-            });
+            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
         if imported.is_none() && !declared {
             return;
         }
@@ -1402,7 +1395,7 @@ impl<'a> Builder<'a> {
                     dst_pkg,
                 )),
                 None => {
-                    self.add_symbol_in_package(
+                    let alias = self.add_symbol_in_package(
                         local,
                         SymKind::Sub,
                         def_span,
@@ -1415,11 +1408,13 @@ impl<'a> Builder<'a> {
                             is_constant: false,
                             lexical: false,
                             returns_own_keys: false,
+                            installs: None,
                             prototype: None,
                         },
                         Namespace::Language,
                         Some(dst_pkg),
                     );
+                    self.glob_installs.insert(alias);
                 }
             }
         }
@@ -1456,6 +1451,36 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// `*{"get_$x"} = sub {…}`, `*{$name} = make($name)`: a sub nothing names,
+    /// or a value that may be one. What `synthesize_glob_assigned_sub` names
+    /// has a symbol.
+    pub(super) fn record_computed_glob(&mut self, glob: Node<'a>, assign: Node<'a>) {
+        let Some(right) = self.assignment_rhs(assign) else { return };
+        let sub = self.glob_rhs_is_sub(right);
+        if !sub && !crate::cst::may_yield_code(right) {
+            return;
+        }
+        let written_in = self.import_scope_at(assign.start_position()).package().to_string();
+        for name in self.glob_patterns(glob) {
+            if name.complete().is_none() || !sub {
+                self.computed_subs.push(ComputedSub::new(&name, written_in.clone(), NamedBy::Glob, node_to_span(assign)));
+            }
+        }
+    }
+
+    /// The names a glob may spell, each as far as the source fixes it.
+    fn glob_patterns(&self, glob: Node<'a>) -> Vec<StringPattern> {
+        let Some(head) = glob.elements().next() else { return vec![] };
+        match head.elements().next() {
+            None => vec![StringPattern::text(head.utf8_text(self.source).unwrap_or_default())],
+            Some(block) if block.is(Kind::Block) => {
+                let expr = block.elements().next().and_then(|statement| statement.elements().next());
+                expr.map_or_else(Vec::new, |e| self.string_patterns(e))
+            }
+            Some(name) => self.string_patterns(name),
+        }
+    }
+
     /// Does this method call yield a coderef? Today: the universal `->can(NAME)`
     /// (UNIVERSAL::can returns the method's coderef or undef). Invocant must be a
     /// class-ish receiver (`Pkg`, `__PACKAGE__`, a bareword/package node) — not a
@@ -1470,6 +1495,22 @@ impl<'a> Builder<'a> {
             Some(Kind::Package | Kind::Bareword | Kind::Func0opCallExpression) => true,
             _ => false,
         }
+    }
+
+    /// The subs a glob's right side names: `\&name`'s, or the one
+    /// `Pkg->can('name')` answers with, as `Pkg::name`.
+    fn handed_sub_names(&self, right: Node<'a>) -> Vec<String> {
+        if !right.is(Kind::MethodCallExpression) || !self.method_call_yields_coderef(right) {
+            return self.extract_names_from_refgen(right);
+        }
+        let class = right.field(Field::Invocant).filter(|n| !n.is(Kind::Func0opCallExpression));
+        let class = class.and_then(|n| n.utf8_text(self.source).ok());
+        let names = crate::cst::call_arg(right, 0).map(|name| self.enumerate_string_values(name)).unwrap_or_default();
+        names.into_iter().map(String::from).map(|name| match class {
+            Some(class) => crate::model::conventions::join_qualified(class, &name, crate::model::conventions::PERL_SEP),
+            // `__PACKAGE__->can`: the package the assignment is in.
+            None => name,
+        }).collect()
     }
 
     /// Resolve the statically-derivable name(s) the glob LHS installs into.
@@ -1508,12 +1549,7 @@ impl<'a> Builder<'a> {
 
     /// `*$m` — resolve the scalar to concrete name(s) via constant folding.
     pub(super) fn glob_name_from_scalar(&self, scalar: Node<'a>) -> Vec<String> {
-        let Some(varname) = scalar.named_child(0) else { return vec![] };
-        let bare = varname.utf8_text(self.source).unwrap_or("");
-        if bare.is_empty() {
-            return vec![];
-        }
-        self.resolve_constant_strings(&format!("${}", bare), scalar).unwrap_or_default()
+        self.scalar_strings(scalar).into_iter().map(String::from).collect()
     }
 
     /// `*{ EXPR }` — derive name(s) from the block's single expression.
@@ -1523,7 +1559,7 @@ impl<'a> Builder<'a> {
             stmt.named_child(0)
         })();
         let Some(expr) = inner else { return vec![] };
-        self.enumerate_string_values(expr)
+        self.enumerate_string_values(expr).into_iter().map(String::from).collect()
     }
 
     /// The statically enumerable string values an expression can take, or
@@ -1536,55 +1572,8 @@ impl<'a> Builder<'a> {
     /// partial guess). Consumers structurally project these into symbols:
     /// glob-install name derivation (`*{"…"} = sub`) and dynamic helper /
     /// plugin registration names (`$app->helper("get_$name" => …)`).
-    pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<String> {
-        match (crate::cst::literal_shape(expr), expr.kind_of()) {
-            // An interpolating string folds its parts; a plain one is its text.
-            (Some(LiteralShape::Str), Kind::InterpolatedStringLiteral) => {
-                self.try_fold_interpolated_string(expr)
-            }
-            (Some(LiteralShape::Str), _) => crate::cst::string_content_text(expr, self.source).into_iter().collect(),
-            (Some(LiteralShape::List), _) => crate::cst::nth_element(expr, 0)
-                .map(|c| self.enumerate_string_values(c))
-                .unwrap_or_default(),
-            (None, Kind::BinaryExpression) => self.try_fold_string_concat(expr),
-            (None, Kind::Scalar | Kind::Array | Kind::Hash | Kind::Bareword) => self
-                .resolve_constant_strings(expr.utf8_text(self.source).unwrap_or(""), expr)
-                .unwrap_or_default(),
-            _ => vec![],
-        }
-    }
-
-    /// Fold a `.`-concatenation of constant-resolvable operands into name(s).
-    /// Returns empty if any operand can't be resolved to a concrete string —
-    /// the "don't fabricate a partial name" boundary.
-    pub(super) fn try_fold_string_concat(&self, node: Node<'a>) -> Vec<String> {
-        // Cartesian product across operands so a loop-var operand expands.
-        let mut acc: Vec<String> = vec![String::new()];
-        for child in crate::cst::NodeExt::elements(&node) {
-            let pieces: Vec<String> = match child.kind_of() {
-                Kind::StringLiteral => crate::cst::string_content_text(child, self.source).into_iter().collect(),
-                Kind::InterpolatedStringLiteral => self.try_fold_interpolated_string(child),
-                Kind::BinaryExpression => self.try_fold_string_concat(child),
-                Kind::Scalar => {
-                    let varname = child.named_child(0);
-                    match varname.and_then(|v| v.utf8_text(self.source).ok()) {
-                        Some(bare) if !bare.is_empty() => self
-                            .resolve_constant_strings(&format!("${}", bare), child)
-                            .unwrap_or_default(),
-                        _ => vec![],
-                    }
-                }
-                _ => vec![],
-            };
-            if pieces.is_empty() {
-                return vec![]; // unresolvable operand → don't guess
-            }
-            acc = acc
-                .iter()
-                .flat_map(|prefix| pieces.iter().map(move |p| format!("{}{}", prefix, p)))
-                .collect();
-        }
-        acc.into_iter().filter(|s| !s.is_empty()).collect()
+    pub(super) fn enumerate_string_values(&self, expr: Node<'a>) -> Vec<KnownText> {
+        KnownText::all(&self.string_patterns(expr)).unwrap_or_default()
     }
 
     /// Walk the glob's interpolated string AST to find the exported name(s) after "::".
@@ -1632,16 +1621,8 @@ impl<'a> Builder<'a> {
             None => return vec![],
         };
         if last_child.is(Kind::Scalar) && last_child.start_byte() >= content.start_byte() + after_colons {
-            // The name is a variable like $imported or $name — resolve via constant folding.
-            // Use scalar > varname to get the canonical name (without ${} braces).
-            if let Some(varname_node) = last_child.named_child(0) {
-                let bare_name = varname_node.utf8_text(self.source).unwrap_or("");
-                let lookup_key = format!("${}", bare_name);
-                if let Some(values) = self.resolve_constant_strings(&lookup_key, last_child) {
-                    return values;
-                }
-            }
-            return vec![];
+            // The name is a variable like $imported or $name.
+            return self.glob_name_from_scalar(last_child);
         }
 
         // The name is literal text after "::"
@@ -1668,13 +1649,7 @@ impl<'a> Builder<'a> {
         if let Some(code_deref) = code_deref_in(func) {
             if let Some(operand) = code_deref_operand(code_deref) {
                 if operand.is(Kind::Scalar) {
-                    if let Some(scalar_varname) = operand.named_child(0) {
-                        let bare_name = scalar_varname.utf8_text(self.source).unwrap_or("");
-                        let lookup_key = format!("${}", bare_name);
-                        if let Some(values) = self.resolve_constant_strings(&lookup_key, operand) {
-                            return values;
-                        }
-                    }
+                    return self.glob_name_from_scalar(operand);
                 }
             }
             return vec![];
@@ -1686,15 +1661,7 @@ impl<'a> Builder<'a> {
         };
         if let Some(scalar) = varname.named_child(0) {
             if scalar.is(Kind::Scalar) {
-                // \&$name — resolve variable via scalar > varname (canonical, no ${} braces)
-                if let Some(scalar_varname) = scalar.named_child(0) {
-                    let bare_name = scalar_varname.utf8_text(self.source).unwrap_or("");
-                    let lookup_key = format!("${}", bare_name);
-                    if let Some(values) = self.resolve_constant_strings(&lookup_key, scalar) {
-                        return values;
-                    }
-                }
-                return vec![];
+                return self.glob_name_from_scalar(scalar);
             }
         }
         // Bare name like \&np — varname text is the function name
@@ -1703,4 +1670,12 @@ impl<'a> Builder<'a> {
             Err(_) => vec![],
         }
     }
+}
+
+/// How many values a `splice` is written to take out.
+enum Taken {
+    Count(usize),
+    /// Everything from its offset on: no length is written.
+    Rest,
+    Computed,
 }

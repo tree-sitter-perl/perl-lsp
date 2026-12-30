@@ -15,6 +15,8 @@ mod completion;
 pub use completion::*;
 mod gates;
 use gates::*;
+mod index_handle;
+use index_handle::IndexHandle;
 mod indexing;
 use indexing::*;
 mod lifecycle;
@@ -27,21 +29,19 @@ mod server;
 /// awaiting completion, then resolves warm; 0 opts out. Overridable via
 /// `initializationOptions.coldWaitMs`.
 const DEFAULT_COLD_WAIT_MS: u64 = 400;
+/// The protocol's `RequestFailed`: the request was valid and could not be
+/// done. A client shows its message, where it drops a `ContentModified`.
+const REQUEST_FAILED: tower_lsp::jsonrpc::ErrorCode = tower_lsp::jsonrpc::ErrorCode::ServerError(-32803);
 
 /// Slice-2 bag-rehydration LRU cap in MiB, from `initializationOptions.
-/// maxCacheMb`. ~180 abseil bags at ~700 KB each; `0` disables retention
-/// (rehydrate-and-drop). See `docs/adr/memory-slice-2-lru.md`.
-pub const DEFAULT_MAX_CACHE_MB: u64 = 128;
+/// maxCacheMb`. ~180 abseil bags at ~700 KB each. See `docs/adr/memory-slice-2-lru.md`.
+pub const DEFAULT_MAX_CACHE_MB: usize = 128;
 
 /// Startup default for the rehydration cap: `PERL_LSP_MAX_CACHE_MB` overrides
-/// `DEFAULT_MAX_CACHE_MB` when set (a QA/measurement knob — `0` forces every
-/// cross-file type query to re-decode, the completeness-under-forced-rehydration
-/// mode). `initializationOptions.maxCacheMb` still wins over this at `initialize`.
-pub fn max_cache_mb_default() -> u64 {
-    std::env::var("PERL_LSP_MAX_CACHE_MB")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_CACHE_MB)
+/// `DEFAULT_MAX_CACHE_MB` when set. `initializationOptions.maxCacheMb` still
+/// wins over this at `initialize`.
+pub fn max_cache_mb_default() -> usize {
+    crate::util::settings::Cap::MaxCache.or_stock(DEFAULT_MAX_CACHE_MB)
 }
 
 /// The workspace root an `initialize` URI names, resolved the way a CLI root
@@ -69,19 +69,19 @@ impl Drop for IndexDoneGuard {
 pub struct Backend {
     client: Client,
     open_docs: Arc<OpenDocs>,
-    module_index: Arc<ModuleIndex>,
+    module_index: IndexHandle,
     /// Per-document rebuild debounce (`DebouncedLatest`): each `did_change`
     /// fires it, and only the fire that survives the settle window rebuilds —
     /// so a burst of keystrokes triggers ONE analysis (~0.7s on a big
     /// macro-heavy C file) after typing settles, not one per keystroke.
     /// Pack languages only; Perl rebuilds synchronously (cheap).
     change_debounce: Arc<dashmap::DashMap<Url, Arc<ChangeGate>>>,
-    /// Per-document DIAGNOSTICS debounce (`schedule_diag_refresh`): the
-    /// enrich+collect+republish sequence runs off the message pipeline,
-    /// debounced and serialized per URI. Separate from `change_debounce` —
-    /// sharing one `DebouncedLatest` would let a diagnostics fire supersede
-    /// a pending pack rebuild (and vice versa).
-    diag_debounce: Arc<dashmap::DashMap<Url, Arc<ChangeGate>>>,
+    /// Diagnostics: the enrich+collect+publish sequence, off the message
+    /// pipeline, debounced and serialized per URI by gates of its own.
+    /// Separate from `change_debounce` — sharing one `DebouncedLatest` would
+    /// let a diagnostics fire supersede a pending pack rebuild (and vice
+    /// versa).
+    diag: DiagCtx,
     /// Workspace indexing is LAZY: it runs on the first `did_open`, not
     /// eagerly at `initialized`. The KICKOFF latch — one-shot, swap-guarded.
     indexed: Arc<std::sync::atomic::AtomicBool>,
@@ -122,12 +122,17 @@ pub struct Backend {
     /// never behind a OpenDocs guard — so the wait is deadlock-safe by
     /// construction.
     index_ready: Arc<ReadyGate>,
+    index_progress: Arc<IndexProgress>,
     /// Bounded-wait cap (ms) for the cold-open pull-verb heal; 0 disables it.
     /// Set from `initializationOptions.coldWaitMs`, default `DEFAULT_COLD_WAIT_MS`.
     cold_wait_ms: Arc<std::sync::atomic::AtomicU64>,
+    /// The client fills a completion row's `detail` in when it shows the row,
+    /// so a list leaves return types to `completion_resolve`. Set in
+    /// `initialize` from `completionItem.resolveSupport`.
+    method_types_per_row: Arc<std::sync::atomic::AtomicBool>,
     /// Slice-2 rehydration LRU cap in MiB, from `initializationOptions.
-    /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`, `0` disables retention).
-    max_cache_mb: Arc<std::sync::atomic::AtomicU64>,
+    /// maxCacheMb` (default `DEFAULT_MAX_CACHE_MB`).
+    max_cache_mb: Arc<std::sync::atomic::AtomicUsize>,
     /// URIs whose initial `did_open` build is in flight (running off the message
     /// loop). A read verb that finds the doc still absent bounded-waits on the
     /// per-URI `ReadyGate` instead of racing an empty store — the same heal
@@ -238,6 +243,7 @@ impl GatherRegistry {
 pub(super) struct PullRefresh {
     semantic_tokens: std::sync::atomic::AtomicBool,
     inlay_hints: std::sync::atomic::AtomicBool,
+    settle: Arc<DebouncedLatest>,
 }
 
 impl PullRefresh {
@@ -253,15 +259,22 @@ impl PullRefresh {
     /// The store moved under the open documents (a slow open landed,
     /// dependencies landed, the workspace index finished): ask the client
     /// to pull again every verb it holds an answer to. Diagnostics are
-    /// pushed, so they need none.
-    pub(super) async fn nudge(&self, client: &Client) {
+    /// pushed, so they need none. One request covers every document, so
+    /// documents that move together share it.
+    pub(super) fn nudge(&self, client: &Client) {
         use std::sync::atomic::Ordering;
-        if self.semantic_tokens.load(Ordering::Relaxed) {
-            let _ = client.semantic_tokens_refresh().await;
-        }
-        if self.inlay_hints.load(Ordering::Relaxed) {
-            let _ = client.inlay_hint_refresh().await;
-        }
+        let tokens = self.semantic_tokens.load(Ordering::Relaxed);
+        let hints = self.inlay_hints.load(Ordering::Relaxed);
+        let client = client.clone();
+        let handle = tokio::runtime::Handle::current();
+        self.settle.fire(&handle, std::time::Duration::from_millis(50), move |_| async move {
+            if tokens {
+                let _ = client.semantic_tokens_refresh().await;
+            }
+            if hints {
+                let _ = client.inlay_hint_refresh().await;
+            }
+        });
     }
 }
 
@@ -271,9 +284,9 @@ impl PullRefresh {
 #[derive(Clone)]
 struct PackHealCtx {
     open_docs: Arc<OpenDocs>,
-    module_index: Arc<ModuleIndex>,
+    module_index: IndexHandle,
     client: Client,
-    options: symbols::DiagnosticOptions,
+    diag: DiagCtx,
     degraded_open: Arc<dashmap::DashMap<Url, Arc<ReadyGate>>>,
     degraded_progress: Arc<dashmap::DashMap<Url, NumberOrString>>,
     gather_reg: Arc<GatherRegistry>,
@@ -284,18 +297,69 @@ struct PackHealCtx {
 /// How long a verb is willing to wait for in-flight state
 /// (`docs/open-forks.md` "Answer honesty under index/enrichment
 /// windows"). The policy is DATA at each call site: a verb whose answer
-/// is act-on-able (rename edits, a references sweep) declares
-/// `Complete`; latency-critical interactive verbs stay `Interactive`.
+/// is act-on-able (a references sweep) declares `Complete`, one that writes
+/// `Whole`; latency-critical interactive verbs stay `Interactive`. What a
+/// verb does when its wait runs out is `Backend::fell_short`, for all of them.
 /// Redirecting a verb later is a one-word change at its call site.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WaitPolicy {
 /// Bounded by `cold_wait_ms` (~400 ms default): serve best-effort
 /// fast, heal via refresh channels where they exist.
 Interactive,
+/// The same short wait, for a list worth having early and nothing would
+/// correct later (symbol search, the call and type trees): it answers with
+/// what there is and tells the reader that it is incomplete.
+Partial,
 /// Wait for the in-flight build/index to actually land (generous
-/// ceiling so a wedged task can't hang the verb forever). Answers
-/// must not be silently partial.
+/// ceiling so a wedged task can't hang the verb forever), and tell the
+/// reader when it did not.
 Complete,
+/// Wait like `Complete`, and refuse when it did not land: a rename that
+/// missed a file leaves the project broken.
+Whole,
+}
+
+/// What an answer went without.
+#[derive(Clone, Copy)]
+enum Missing {
+    /// The workspace index is still being built.
+    Index,
+    /// The open file's own includes are still being read.
+    Includes,
+    /// Modules outside the project the answer reads are still loading.
+    Dependencies,
+}
+
+impl Missing {
+    fn still(self, progress: &IndexProgress) -> String {
+        match self {
+            Missing::Index => format!("still reading this project{}", progress.counted()),
+            Missing::Includes => "still reading what this file includes".into(),
+            Missing::Dependencies => "still loading modules this answer needs".into(),
+        }
+    }
+}
+
+/// How far the workspace index is, for the readers who are told they got a
+/// partial answer.
+#[derive(Default)]
+struct IndexProgress {
+    done: std::sync::atomic::AtomicUsize,
+    total: std::sync::atomic::AtomicUsize,
+    /// A reader was told: told once per index, and told again when it lands.
+    told: std::sync::atomic::AtomicBool,
+}
+
+impl IndexProgress {
+    fn counted(&self) -> String {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (done, total) = (self.done.load(Relaxed), self.total.load(Relaxed));
+        // All read and not landed yet: it is being saved.
+        if done >= total {
+            return String::new();
+        }
+        format!(" ({done} of {total} files)")
+    }
 }
 
 #[cfg(test)]

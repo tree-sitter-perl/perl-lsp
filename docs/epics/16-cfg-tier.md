@@ -1,6 +1,6 @@
 # Epic 16 — The CFG tier: path sensitivity on the witness bag
 
-> **Status:** Phases A–C landed (audited 2026-11-19); Phase D — the
+> **Status:** Phases A–C landed (audited 2026-12-27); Phase D — the
 > diagnostics the tier exists for — is open. The contract is
 > `docs/adr/cfg-tier.md`; it departs from the original ladder where the
 > anchors moved (joins are bag edges and nothing is persisted as a
@@ -33,8 +33,8 @@ monotone** (a kill is "a newer def reaches you", never a deletion).
 | Phase | Landed as | Evidence |
 |---|---|---|
 | A — typed control regions + exit facts | Reshaped: control structure is the `@ctl.*` capture vocabulary read through a tree-free `ControlView` (leaves, gates, bodies), and exits are the effect lane's `Ends` (`COMPLETES`/`UNWINDS`/`EXITS`) rather than an `ExitFact` | `queries/perl/ctl.scm` and the `@ctl.*` captures in `queries/{php,python,cpp}/skeleton.scm`; `ControlView` in `model/file_analysis/control.rs` (`control_tests.rs`); `Ends` in `model/witnesses/types.rs`; `EffectFold` registered in `model/witnesses/registry.rs`; `MethodSurface.ends` in `model/surface.rs` |
-| B — `Place` | `Place { root: Binding, path: Vec<PathStep> }` | `model/file_analysis/place.rs`; `FileAnalysis::place_type_at` / `subject_type_at` (`queries.rs`) |
-| C — joins, `JoinFold`, cycle handling | Joins are `Edge(Join{place, of, role})` bag witnesses minted after variable binding; `JoinFold` folds arms with `types::join`; a loop's recurrence is chased to a fixed point at query time (`rechase_recurring`, `pass_round_loop`, `MAX_LOOP_PASSES`) instead of a cycle-cut marker; arms carry their condition as `(Span, bool)` and gates | `build/builder/joins.rs`, `JoinPlan` (`control.rs`), `JoinFold` in `model/witnesses/registry.rs`; `docs/adr/cfg-tier.md` §Joins, §Loops, §Try, §Effects |
+| B — `Place` | `Place { root: Binding, path: Vec<PathStep> }` | `model/file_analysis/place.rs`; `FileAnalysis::place_type_whole` / `subject_value_top` (`queries.rs`) |
+| C — joins, `JoinFold`, cycle handling | Joins are `Edge(Join{place, of, role})` bag witnesses minted after variable binding; `JoinFold` folds arms with `types::join`; a loop's recurrence is an equation of its head, solved at query time (`close_recurring`, `solve_loop_head`) instead of a cycle-cut marker; arms carry their condition as `(Span, bool)` and gates | `build/builder/joins.rs`, `JoinPlan` (`control.rs`), `JoinFold` in `model/witnesses/registry.rs`; `docs/adr/cfg-tier.md` §Joins, §Loops, §Try, §Effects |
 
 `PredicateAtom`, `place_state_at`, `ExitFact`, `ControlRegion` and
 `unreachable_regions` do not exist as named: the ADR's shapes replaced them
@@ -45,7 +45,9 @@ pack lane `use-after-move` reads.
 
 Wire the facts to the diagnostics that were waiting:
 
-1. **D9 unreachable arms.** Needs an `unreachable` projection over the
+1. **D9 unreachable arms.** One slice is there: `never-runs`, under the
+   opt-in `--deref-shape`, reports a branch whose test no value of its
+   subject reaches. The rest needs an `unreachable` projection over the
    joins and gates (nothing named `unreachable_regions` exists). The
    claim is "no path reaches this block", read from the same `JoinPlan`
    verdicts the narrowing uses, never a second reachability pass.
@@ -87,7 +89,7 @@ fixture per region kind it reads, the correlated-branch case
 The pack languages are the motivating consumers: the cpp D-codes and the
 C++ `use-after-move` channel are what the tier is for.
 
-1. **Every phase-D change runs `cargo test --features cpp` and the gold
+1. **Every phase-D change runs `cargo nextest run --features cpp,php,python` and the gold
    suite built with it, `lang-skip 0` confirmed.** A tier whose motivating
    consumer is C++ cannot be validated on Perl tests.
 2. **The `@ctl.*` vocabulary is how a language gets control structure**
@@ -118,7 +120,7 @@ asks.
 
 ## Verification gate
 
-`cargo test` and `cargo test --features cpp` · gold 0 FAIL / 0 XPASS built
+`cargo nextest run` and `cargo nextest run --features cpp,php,python` · gold 0 FAIL / 0 XPASS built
 `--features cpp` with `lang-skip 0` · `./e2e/run.sh` · per-code audited
 deltas on the substrate · per-file blob-size delta on Koha · `--check`
 wall + peak RSS, three runs, dated.

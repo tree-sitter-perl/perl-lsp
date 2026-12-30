@@ -1,6 +1,7 @@
 //! The completion projections: candidate SOURCES only (`complete`,
 //! `complete_modules`, qualified-path and pack-qualified gathering) —
 //! cursor-context slot detection stays in the LSP layer.
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 impl<'a> CandidateSet<'a> {
@@ -13,19 +14,19 @@ impl<'a> CandidateSet<'a> {
         if let Some(sym) = self
             .origin
             .symbols()
-            .iter()
-            .find(|s| s.name == type_name && wanted(&s.kind))
+            .named(type_name)
+            .find(|s| wanted(&s.kind))
         {
             return Some(self.origin_decl(sym.selection_span));
         }
         // Whichever candidate file declares the type symbol — not the
         // name-slot winner.
-        idx.visible_def_candidates(type_name).iter().find_map(|cached| {
+        idx.visible_def_candidates(type_name, Acquire::Land).iter().find_map(|cached| {
             let whole = idx.whole_present(cached);
             let sym = whole
                 .symbols()
-                .iter()
-                .find(|s| s.name == type_name && wanted(&s.kind))?;
+                .named(type_name)
+                .find(|s| wanted(&s.kind))?;
             Some(RefLocation::at(FileKey::Path(cached.path.clone()), sym.selection_span, AccessKind::Declaration))
         })
     }
@@ -107,8 +108,6 @@ impl<'a> CandidateSet<'a> {
                             .clone();
                         let Some(sym) = whole
                             .symbols_named(&name)
-                            .iter()
-                            .map(|id| whole.symbol(*id))
                             .find(|s| whole.is_linkage_visible(s))
                         else {
                             continue;
@@ -129,7 +128,7 @@ impl<'a> CandidateSet<'a> {
                             label: name.clone(),
                             is_static: false,
                             kind: sym.kind.clone(),
-                            detail: Some(detail),
+                            detail: Some(detail.into()),
                             insert_text: None,
                             sort_priority: crate::model::file_analysis::PRIORITY_CLOSURE,
                             additional_edits: vec![],
@@ -157,7 +156,7 @@ impl<'a> CandidateSet<'a> {
                     label: name.to_string(),
                     is_static: false,
                     kind: SymKind::Sub,
-                    detail: Some("perl builtin".to_string()),
+                    detail: Some("perl builtin".into()),
                     insert_text: None,
                     sort_priority: crate::model::file_analysis::PRIORITY_BUILTIN,
                     additional_edits: vec![],
@@ -214,7 +213,7 @@ impl<'a> CandidateSet<'a> {
                     label: name,
                     is_static: false,
                     kind: SymKind::Module,
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority,
                     additional_edits: vec![],
@@ -226,16 +225,51 @@ impl<'a> CandidateSet<'a> {
             .collect()
     }
 
+    /// The classes an expression can name whole (`Data::Pr|` typed from its
+    /// first letter), each with the `use` it still needs: every loadable
+    /// module the typed `prefix` starts. A project file's package no `use`
+    /// reaches (a script's) is left out, and so is one the origin declares,
+    /// which `complete()` already offers.
+    pub fn complete_classes(&self, prefix: &str) -> Vec<CompletionCandidate> {
+        let Some(idx) = self.module_index else { return Vec::new() };
+        self.complete_module_candidates(prefix)
+            .into_iter()
+            .filter(|c| self.origin.symbols().types_named(&c.label).next().is_none())
+            .filter_map(|mut c| {
+                if self.origin.has_package_loaded(&c.label) {
+                    c.sort_priority = crate::model::file_analysis::PRIORITY_BARE_IMPORT;
+                    return Some(c);
+                }
+                let module = loader_of(idx, &c.label)?;
+                c.sort_priority = c.sort_priority.max(crate::model::file_analysis::PRIORITY_UNIMPORTED);
+                self.needs_load(module, &mut c);
+                Some(c)
+            })
+            .collect()
+    }
+
+    /// Say on `c` that accepting it needs `module` loaded, unless the origin
+    /// has it.
+    fn needs_load(&self, module: String, c: &mut CompletionCandidate) {
+        if !self.origin.has_package_loaded(&module) {
+            c.detail = Some(format!("{module} (auto-import)").into());
+            c.import_fact = Some(crate::model::file_analysis::ImportFact::Load { module });
+        }
+    }
+
     /// Candidates for a `Package::<cursor>` drill: the subs declared in (or
     /// inherited by) `package` — bare-name inserts so the typed prefix stays
     /// put (tier 10) — plus the sub-packages nested under it, both the
     /// loadable modules the set's module universe knows and the in-file
     /// `package Package::Other` names its OPEN tier holds (tier 20, labelled
     /// by the suffix so the client's `Package::<typed>` filter matches).
+    /// `import_slot` is as in `complete`: with it, a sub-package the origin
+    /// has not loaded carries the `use` it needs.
     pub fn complete_qualified_path(
         &self,
         module_index: &dyn CrossFileLookup,
         package: &str,
+        import_slot: bool,
     ) -> Vec<CompletionCandidate> {
         // Pack routing: the qualifier names a namespace/class owner; the
         // candidates are its members, gathered through the SAME
@@ -255,7 +289,7 @@ impl<'a> CandidateSet<'a> {
                 label: c.label.clone(),
                 is_static: false,
                 kind: SymKind::Sub,
-                detail: c.detail.or_else(|| Some(format!("from {}", package))),
+                detail: c.detail.or_else(|| Some(format!("from {}", package).into())),
                 insert_text: Some(c.label),
                 sort_priority: 10,
                 additional_edits: vec![],
@@ -276,7 +310,7 @@ impl<'a> CandidateSet<'a> {
                 label: name.to_string(),
                 is_static: false,
                 kind: SymKind::Sub,
-                detail: Some("perl builtin".to_string()),
+                detail: Some("perl builtin".into()),
                 insert_text: Some(name.to_string()),
                 sort_priority: 10,
                 additional_edits: vec![],
@@ -305,18 +339,24 @@ impl<'a> CandidateSet<'a> {
             if !seen.insert(suffix.clone()) {
                 continue;
             }
-            out.push(CompletionCandidate {
+            let mut c = CompletionCandidate {
                 label: suffix.clone(),
                 is_static: false,
                 kind: SymKind::Module,
-                detail: Some(hint.to_string()),
+                detail: Some(hint.into()),
                 insert_text: Some(suffix),
                 sort_priority: 20,
                 additional_edits: vec![],
                 import_fact: None,
                 display_override: None,
                 member_rank: None,
-            });
+            };
+            if import_slot && !self.origin.has_package_loaded(&name) {
+                if let Some(module) = loader_of(module_index, &name) {
+                    self.needs_load(module, &mut c);
+                }
+            }
+            out.push(c);
         }
         out
     }
@@ -345,7 +385,7 @@ impl<'a> CandidateSet<'a> {
                       seen: &mut std::collections::HashSet<String>,
                       out: &mut Vec<CompletionCandidate>| {
             let owners = pack_inline_owner_set(fa, owner);
-            for s in fa.symbols() {
+            for s in fa.symbols().every() {
                 let nested_container = matches!(s.kind, SymKind::Package | SymKind::Class)
                     && s.package.as_deref().is_some_and(|p| owners.iter().any(|o| o == p));
                 if !nested_container && !pack_member_of(fa, s, &owners) {
@@ -368,7 +408,7 @@ impl<'a> CandidateSet<'a> {
                     label: s.name.clone(),
                     is_static: false,
                     kind: s.kind.clone(),
-                    detail,
+                    detail: detail.map(Into::into),
                     insert_text: None,
                     sort_priority: if nested_container { 20 } else { 10 },
                     additional_edits: vec![],
@@ -382,7 +422,7 @@ impl<'a> CandidateSet<'a> {
             gather(self.origin, None, &mut seen, &mut out);
         }
         if mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY) {
-            if let Some((self_path, visible)) = module_index.visibility_scope() {
+            if let Some((self_path, visible)) = module_index.include_scope() {
                 let self_str = self_path.to_string_lossy().into_owned();
                 module_index.for_each_cached_file(&mut |cached| {
                     if !mask.contains(super::refs::index_role(module_index, &cached.path)) {
@@ -405,4 +445,15 @@ impl<'a> CandidateSet<'a> {
         }
         out
     }
+}
+
+/// The module whose load brings the class `name`: read off the file that
+/// declares it (`CachedModule::loader_of`), or `name` itself while the
+/// dependency map only lists it.
+fn loader_of(idx: &dyn CrossFileLookup, name: &str) -> Option<String> {
+    let held = idx.visible_def_candidates(name, Acquire::Held);
+    if held.is_empty() {
+        return Some(name.to_string());
+    }
+    held.iter().find_map(|c| c.loader_of(name)).map(str::to_string)
 }

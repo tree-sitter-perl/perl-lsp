@@ -1,3 +1,4 @@
+use crate::model::file_analysis::ObjectOf;
 use super::*;
 
 #[test]
@@ -38,7 +39,7 @@ fn test_detect_method_context() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            invocant_text: "$obj".to_string(),
+            receiver: WrittenReceiver::name("$obj", Point::new(0, 20)),
         }
     );
 }
@@ -52,7 +53,7 @@ fn test_detect_method_context_mid_word() {
         ctx,
         CursorContext::Method {
             invocant_type: None,
-            invocant_text: "$p".to_string(),
+            receiver: WrittenReceiver::name("$p", Point::new(0, 0)),
         }
     );
 }
@@ -64,8 +65,8 @@ fn test_detect_method_context_class_mid_word() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "Foo".to_string(),
+            invocant_type: Some(InferredType::ClassName("Foo".into())),
+            receiver: WrittenReceiver::name("Foo", Point::new(0, 0)),
         }
     );
 }
@@ -80,7 +81,7 @@ fn test_detect_hashkey_arrow() {
             owner_type: None,
             var_text: "$self".to_string(),
             source_sub: None,
-            held: Default::default(),
+            held: None,
         }
     );
 }
@@ -95,7 +96,7 @@ fn test_detect_hashkey_arrow_midword() {
             owner_type: None,
             var_text: "$self".to_string(),
             source_sub: None,
-            held: Default::default(),
+            held: None,
         }
     );
 }
@@ -110,7 +111,7 @@ fn test_detect_hashkey_direct_midword() {
             owner_type: None,
             var_text: "$hash".to_string(),
             source_sub: None,
-            held: Default::default(),
+            held: None,
         }
     );
 }
@@ -125,7 +126,7 @@ fn test_detect_hashkey_direct() {
             owner_type: None,
             var_text: "$hash".to_string(),
             source_sub: None,
-            held: Default::default(),
+            held: None,
         }
     );
 }
@@ -144,8 +145,8 @@ fn test_detect_class_method_context() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Calculator".to_string())),
-            invocant_text: "Calculator".to_string(),
+            invocant_type: Some(InferredType::ClassName("Calculator".into())),
+            receiver: WrittenReceiver::name("Calculator", Point::new(0, 0)),
         }
     );
 }
@@ -329,8 +330,9 @@ $calc->get_self->get_config->{";
     let cursor = Point::new(11, 30); // after "{"
     let ctx = detect_cursor_context_tree(&tree, source.as_bytes(), cursor, &fa);
     assert!(
-        matches!(ctx, Some(CursorContext::HashKey { ref owner_type, ref source_sub, .. })
-                if owner_type.as_ref().is_some_and(|t| t.is_hash_shaped()) && *source_sub == Some("get_config".to_string())),
+        matches!(ctx, Some(CursorContext::HashKey { ref owner_type, held: Some(ref held), .. })
+                if owner_type.as_ref().is_some_and(|t| t.is_hash_shaped())
+                    && held.single() == Some(&crate::model::file_analysis::HashKeyOwner::Sub { package: Some("Calculator".into()), name: "get_config".into() })),
         "expected HashKey with HashRef type and get_config source, got {:?}",
         ctx,
     );
@@ -345,8 +347,8 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         Some(CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "$obj".to_string(),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
+            receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         })
     );
 
@@ -355,8 +357,8 @@ fn test_tree_context_simple_var_method() {
     assert_eq!(
         ctx,
         CursorContext::Method {
-            invocant_type: Some(InferredType::ClassName("Foo".to_string())),
-            invocant_text: "$obj".to_string(),
+            invocant_type: Some(InferredType::ClassName(ObjectOf::exactly("Foo"))),
+            receiver: WrittenReceiver::name("$obj", Point::new(1, 0)),
         }
     );
 }

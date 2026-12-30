@@ -1,6 +1,7 @@
 //! Import/export surfaces: Types::Standard vocabulary, unresolved-method ancestry,
 //! %EXPORT_TAGS, import bindings, transitive re-exports, workspace-symbol gating.
 
+use crate::model::file_analysis::Acquire;
 use super::*;
 
 // ---- Types::Standard / Types::Common import-scoped vocabulary ----
@@ -58,6 +59,33 @@ fn types_standard_all_flag_suppresses_diagnostic() {
     );
 }
 
+/// A `-tag` and a `:tag` bring the same part of a type library, and `+X` the
+/// constraint with its companions; what they leave out is still reported.
+#[test]
+fn a_type_library_tag_brings_its_part() {
+    for (list, missing) in [
+        ("-types", vec!["is_Int"]),
+        ("qw(-types)", vec!["is_Int"]),
+        ("qw(:types)", vec!["is_Int"]),
+        ("qw(-types is_Int)", vec![]),
+        ("qw(+Int)", vec!["ArrayRef"]),
+        ("qw(-is)", vec!["ArrayRef", "Int"]),
+        ("qw(-lexical Int)", vec!["ArrayRef", "is_Int"]),
+    ] {
+        let source = format!("use Types::Standard {list};\nmy $x = ArrayRef [Int()];\nis_Int(1);\n");
+        let analysis = parse_analysis(&source);
+        let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+        // Installed, so a name it doesn't bring is known to be missing.
+        module_index.insert_cache("Types::Standard", Some(super::chain_tests::cached_under("Types::Standard", "package Types::Standard;\n1;\n")));
+        let reported: Vec<String> = collect_diagnostics(&analysis, &module_index, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-function"))
+            .map(|d| d.message.split('\'').nth(1).unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(reported, missing, "{list}");
+    }
+}
+
 /// Types::Common::String and Types::Common::Numeric vocabularies are similarly
 /// suppressed when explicitly imported.
 #[test]
@@ -102,7 +130,7 @@ fn types_standard_instanceof_constraint_typing_still_works() {
     // Accessor `x` must return Foo (constraint-projection)
     assert_eq!(
         analysis.sub_return_type_at_arity("x", Some(0)),
-        Some(InferredType::ClassName("Foo".to_string())),
+        Some(InferredType::ClassName("Foo".into())),
         "InstanceOf['Foo'] isa must give the accessor a Foo return type",
     );
     // No unresolved-function diagnostics for Str, Int, InstanceOf
@@ -813,7 +841,7 @@ fn as_rename_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "the -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
@@ -835,7 +863,7 @@ fn as_rename_plain_comma_binds_local_to_origin() {
     assert!(
         renamed.map_or(false, |s| s.remote() == "always_here"),
         "plain-comma -as rename must bind local `here` to origin `always_here`; imports: {:?}",
-        analysis.imports.iter().map(|i| i.imported_symbols().clone()).collect::<Vec<_>>(),
+        analysis.imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
     );
     assert!(!flags_fn(src, "here", &idx), "renamed local `here` is bound — no FP");
     assert!(gd_resolves(src, "here", &idx), "goto-def on `here` reaches origin sub");
@@ -844,12 +872,15 @@ fn as_rename_plain_comma_binds_local_to_origin() {
 #[test]
 fn empty_import_binds_nothing_flags_export_name() {
     let idx = modx_index();
-    // `use ModX ();` — explicit empty list suppresses even @EXPORT.
-    let src = "use ModX ();\nalways_here();\n";
-    assert!(
-        flags_fn(src, "always_here", &idx),
-        "empty `()` import binds nothing — @EXPORT name must flag (honest)",
-    );
+    // An explicit empty list suppresses even @EXPORT, however it is spelled.
+    for list in ["()", "qw()", "qw( )", "(qw())", "(())", "1.2 ()"] {
+        let src = format!("use ModX {list};\nalways_here();\n");
+        assert!(flags_fn(&src, "always_here", &idx), "`use ModX {list}` binds nothing");
+    }
+    for list in ["", "1.2", "@names", "{ -as => 'x' }", "names()"] {
+        let src = format!("use ModX {list};\nalways_here();\n");
+        assert!(!flags_fn(&src, "always_here", &idx), "`use ModX {list}` may bring it");
+    }
 }
 
 #[test]
@@ -1003,8 +1034,8 @@ fn reexport_loop_push_samefile_array_binds() {
 
 #[test]
 fn reexport_loop_push_dynamic_list_mints_no_edge() {
-    // Form 2 honesty: a dynamic/unresolvable module list mints NO edge — the
-    // re-exported name stays unresolved (we don't fabricate).
+    // A module list that can't be read mints no edge, and leaves the default
+    // list open: any name may be on it.
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     register_module(&idx, "A", "package A;\nour @EXPORT = qw(a_fn);\nsub a_fn { 1 }\n1;\n");
     register_module(
@@ -1013,15 +1044,16 @@ fn reexport_loop_push_dynamic_list_mints_no_edge() {
         "package M;\nour @EXPORT = ();\nfor my $m (@dynamic_runtime_list) {\n    push @EXPORT, @{\"${m}::EXPORT\"};\n}\n1;\n",
     );
     // Confirm no edge was minted on M.
-    let m = idx.get_cached("M").expect("M cached");
+    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
     assert!(
         m.analysis.reexport_modules.is_empty(),
         "dynamic list must mint no re-export edge, got: {:?}",
         m.analysis.reexport_modules,
     );
 
-    let src = "use M;\na_fn();\n";
-    assert!(flags_fn(src, "a_fn", &idx), "dynamic list → a_fn stays unresolved (honest)");
+    assert!(m.analysis.unread_exports.default);
+    assert!(!flags_fn("use M;\na_fn();\n", "a_fn", &idx), "`use M` may bring a_fn");
+    assert!(flags_fn("use M ();\na_fn();\n", "a_fn", &idx), "an empty list brings nothing");
 }
 
 #[test]
@@ -1034,7 +1066,7 @@ fn reexport_declarative_also_binds() {
         "M",
         "package M;\nuse Moose::Exporter;\nMoose::Exporter->setup_import_methods( also => [ 'Base' ] );\n1;\n",
     );
-    let m = idx.get_cached("M").expect("M cached");
+    let m = idx.get_cached("M", Acquire::Land).expect("M cached");
     assert!(
         m.analysis.reexport_modules.contains(&"Base".to_string()),
         "also => ['Base'] mints a re-export edge, got: {:?}",
@@ -1076,7 +1108,7 @@ fn a_module_exporting_nothing_answers_with_its_parents_surface_at_query_time() {
     register_module(&idx, "Printer", "package Printer;\nsub import { }\nour @EXPORT = qw(p);\nsub p { 1 }\n1;\n");
     register_module(&idx, "Shortcut", "package Shortcut;\nour @ISA = ('Printer');\n1;\n");
     register_module(&idx, "Shortcut::Kid", "package Shortcut::Kid;\nour @ISA = ('Shortcut');\n1;\n");
-    let kid = idx.get_cached("Shortcut").expect("Shortcut cached");
+    let kid = idx.get_cached("Shortcut", Acquire::Land).expect("Shortcut cached");
     assert!(kid.analysis.export.is_empty(), "the child's own analysis exports nothing");
 
     let surface = kid.analysis.export_surface_with_index("Shortcut", &idx);
@@ -1102,48 +1134,29 @@ fn a_class_inheriting_exporters_import_exports_only_its_own_lists() {
         "package My::Base;\nuse Exporter 'import';\nour @EXPORT_OK = qw(helper);\nsub helper { 1 }\n1;\n",
     );
     register_module(&idx, "My::Child", "package My::Child;\nuse parent -norequire, 'My::Base';\n1;\n");
-    let kid = idx.get_cached("My::Child").expect("My::Child cached");
+    let kid = idx.get_cached("My::Child", Acquire::Land).expect("My::Child cached");
     let surface = kid.analysis.export_surface_with_index("My::Child", &idx);
     assert!(surface.optional_set().is_empty(), "lent: {:?}", surface.optional_set());
     assert_eq!(idx.find_exporters("helper"), ["My::Base"]);
 }
 
+/// A bare `use` binds what the module re-exports as well as its own names:
+/// both are on the surface the reader is handed.
 #[test]
-fn reexport_imported_names_evaluator_unchanged() {
-    // Consumer-unchanged guard: `imported_names` is NOT special-cased for
-    // re-exports — it binds whatever the surface reports. A surface built
-    // WITHOUT the index walk (own-only) sees just M's own @EXPORT; built WITH
-    // the index it sees the transitive set. Same evaluator, different surface.
+fn a_bare_use_binds_reexported_names() {
+    use crate::model::file_analysis::{CrossFileLookup, ModuleExports};
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     register_module(&idx, "Base", "package Base;\nour @EXPORT = qw(base_fn);\nsub base_fn { 1 }\n1;\n");
-    register_module(
-        &idx,
-        "M",
-        "package M;\nour @EXPORT = ('own_fn', @Base::EXPORT);\nsub own_fn { 2 }\n1;\n",
-    );
-    let m = idx.get_cached("M").expect("M cached");
-
-    // A real bare `use M;` import, parsed from source (no Default on Import).
+    register_module(&idx, "M", "package M;\nour @EXPORT = ('own_fn', @Base::EXPORT);\nsub own_fn { 2 }\n1;\n");
     let consumer = parse_analysis("use M;\n");
-    let import = consumer.imports.in_scope(consumer.import_scope_at(tree_sitter::Point::new(0, 0))).find(|i| i.module_name == "M").expect("use M import");
+    let import = consumer.imports.in_scope(consumer.import_scope_at(tree_sitter::Point::new(0, 0))).next().unwrap();
 
-    // Own-only surface: just M's own @EXPORT — base_fn NOT visible.
-    let own = m.analysis.export_surface();
-    let bound_own = crate::model::file_analysis::imported_names(import, &own);
-    assert!(bound_own.iter().any(|(l, _)| l == "own_fn"));
-    assert!(
-        !bound_own.iter().any(|(l, _)| l == "base_fn"),
-        "own-only surface must not include the re-exported name",
-    );
+    let mut own = ModuleExports::default();
+    own.add(&idx.get_cached("M", Acquire::Land).unwrap().analysis.export_surface());
+    assert_eq!((import.binds("own_fn", Some(&own)), import.binds("base_fn", Some(&own))), (Some("own_fn"), None));
 
-    // Index-walked surface: same evaluator, transitive surface — base_fn binds.
-    let walked = m.analysis.export_surface_with_index("M", &idx);
-    let bound_walked = crate::model::file_analysis::imported_names(import, &walked);
-    assert!(bound_walked.iter().any(|(l, _)| l == "own_fn"));
-    assert!(
-        bound_walked.iter().any(|(l, _)| l == "base_fn"),
-        "transitive surface includes the re-exported name — via the SAME evaluator",
-    );
+    let walked = idx.exports_of("M").unwrap();
+    assert_eq!((import.binds("own_fn", Some(&walked)), import.binds("base_fn", Some(&walked))), (Some("own_fn"), Some("base_fn")));
 }
 
 /// Consumer-side ctor key navigation through the deferred owner: in a
@@ -1194,7 +1207,8 @@ class Point {
 /// Closed-shape hash-key typo diagnostic: a READ of a key the closed
 /// literal doesn't define is hinted. An unconditional write EXTENDS
 /// the shape (the written key reads silently; other unknowns still
-/// hint); a conditional write opens it; an escape (call arg / alias /
+/// hint); past a conditional write the key is one some path holds and
+/// other unknowns still hint; an escape (call arg / alias /
 /// invocant / sigil deref) opens it AT the escape span — reads before
 /// it still hint. Reassignment suppresses (the one remaining gate
 /// clause); open shapes and known keys stay silent.
@@ -1236,8 +1250,8 @@ my $maybe = $open->{whatever};
         .collect();
     assert_eq!(
         keys.len(),
-        3,
-        "the typo, the post-extension unknown, and the pre-escape typo: {:?}",
+        5,
+        "the typo, the post-extension unknown, the unknown past a conditional write, the pre-escape typo, and the key a merge lacks: {:?}",
         keys,
     );
     assert!(keys[0].contains("'typo'"), "{:?}", keys);
@@ -1248,11 +1262,15 @@ my $maybe = $open->{whatever};
         "extended shape names the written key: {:?}",
         keys,
     );
+    assert!(keys[2].contains("'anything'") && keys[2].contains("maybe"), "{:?}", keys);
     assert!(
-        keys[2].contains("'typo_pre'"),
+        keys[3].contains("'typo_pre'"),
         "read BEFORE the escape still hints: {:?}",
         keys,
     );
+    // A spread merges what it spreads: `{ %$base, extra => 1 }` holds `a`
+    // and `extra` and no other key.
+    assert!(keys[4].contains("'whatever'") && keys[4].contains("a, extra"), "{:?}", keys);
 }
 
 /// The literal-hash spelling gets the same diagnostic: container-form
@@ -1293,7 +1311,7 @@ my $silent = $taken{anything};
 /// re-keyed to the grandparent — a hop the candidate fan-out's on-path skip
 /// must not take with it.
 #[test]
-fn test_unknown_key_diagnostic_through_parent_file_ancestry() {
+fn a_slot_shape_reads_open_through_parent_file_ancestry() {
     let module = |name: &str, src: &str| {
         Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
             crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{name}.pm"))),
@@ -1322,18 +1340,20 @@ sub new { my $class = shift; my $self = Grand->new(); $self->{_area} = { _layout
         "\
 package Kid;
 our @ISA = qw(Base);
-sub draw { my $self = shift; return $self->{_area}->{_typo} }
+sub draw { my $self = shift; my $area = $self->{_area}; return $area->{_typo} }
 1;
 ",
     );
+    let area = analysis.inferred_type_via_bag_ctx("$area", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 60 }), Some(&idx));
+    assert_eq!(area.as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("{ _layout?: Numeric|…, … }|…"));
+    // A slot is open to writes no file in hand makes, so a key Base
+    // never wrote is not a typo.
     let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());
-    let keys: Vec<&str> = diags
-        .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key"))
-        .map(|d| d.message.as_str())
-        .collect();
-    assert_eq!(keys.len(), 1, "the typo against Base's slot shape: {:?}", keys);
-    assert!(keys[0].contains("'_typo'") && keys[0].contains("_layout"), "{:?}", keys);
+    assert!(
+        !diags.iter().any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key")),
+        "{:?}",
+        diags
+    );
 }
 
 /// Expression-base spelling: `cfg()->{kye}` hints off the producer's
@@ -1463,7 +1483,7 @@ sub real_method { 1 }
 ";
     let analysis = parse_analysis(src);
     // `$unknown` doesn't resolve to a class → the file-subs fallback path.
-    let cands = analysis.complete_methods("$unknown", Point::new(2, 0), None);
+    let cands = analysis.complete_methods(None, None);
     let labels: Vec<&str> = cands.iter().map(|c| c.label.as_str()).collect();
     assert!(
         !labels.iter().any(|l| l.contains("anon")),
@@ -1604,4 +1624,204 @@ fn a_glob_alias_binds_a_declared_sub_but_not_a_non_code_name() {
         .collect();
     assert!(subs.contains(&"alias"), "got {:?}", subs);
     assert!(!subs.contains(&"VERSION"), "an alias to an unknown name is not a sub; got {:?}", subs);
+}
+
+/// The functions `use M LIST` leaves unknown, of those called.
+fn unknown_after(list: &str, calls: &[&str]) -> Vec<String> {
+    unknown_calls(&format!("use M {list};"), calls)
+}
+
+/// The functions unknown after `code`, of those called.
+fn unknown_calls(code: &str, calls: &[&str]) -> Vec<String> {
+    let producer = "package M;\nour @EXPORT = qw(plan ok);\nour @EXPORT_OK = qw(extra);\nour %EXPORT_TAGS = (t => ['extra']);\nsub plan {}\nsub ok {}\nsub extra {}\n1;\n";
+    let body: String = calls.iter().map(|c| format!("{c}();\n")).collect();
+    let analysis = parse_analysis(&format!("{code}\n{body}"));
+    let index = crate::index::module_index::ModuleIndex::new_for_test();
+    index.insert_cache("M", Some(cached_from_source("/usr/lib/perl5/M.pm", producer)));
+    let diags = collect_diagnostics(&analysis, &index, Default::default());
+    calls.iter().filter(|c| diags.iter().any(|d| d.message.contains(&format!("'{c}'")))).map(|c| c.to_string()).collect()
+}
+
+#[test]
+fn a_use_list_brings_what_exporter_would() {
+    for (list, unknown) in [
+        ("'&extra'", vec!["ok"]),
+        ("qw(:DEFAULT extra)", vec![]),
+        ("qw(!ok)", vec!["ok", "extra"]),
+        ("qw(:DEFAULT :t !ok)", vec!["ok"]),
+        ("qw(/^e/)", vec![]),
+        ("qw(t)", vec!["ok"]),
+        // Arguments of its `import`, not names. With no string among them the
+        // line reads as a bare `use`, which may bring any exported name.
+        ("tests => 3", vec![]),
+        ("'no_plan'", vec!["extra"]),
+        ("'1.02'", vec!["extra"]),
+    ] {
+        assert_eq!(unknown_after(list, &["ok", "extra"]), unknown, "use M {list};");
+    }
+}
+
+/// `'1.02'` and `'.'` name no sub, so nothing says one is missing.
+#[test]
+fn an_import_argument_is_no_call() {
+    let analysis = parse_analysis("use M '1.02', '.', '&ok';\n");
+    let calls: Vec<_> = analysis.refs().iter().filter(|r| matches!(r.kind, crate::model::file_analysis::RefKind::FunctionCall)).map(|r| (r.target_name.as_str(), r.span.start.column)).collect();
+    assert_eq!(calls, [("ok", 21)]);
+}
+
+/// An import run by something other than a `use` line binds like one.
+#[test]
+fn an_import_outside_a_use_line_is_read() {
+    for (code, unknown) in [
+        ("require M; M->import('extra');", vec!["ok"]),
+        ("require M; M->import;", vec![]),
+        ("require M; M->import(@wanted);", vec![]),
+        ("require M; import M qw(extra);", vec!["ok"]),
+        ("use if $] > 5, M => qw(extra);", vec!["ok"]),
+        ("eval \"use M qw(extra); 1\" or die;", vec!["ok"]),
+        ("eval 'require M; M->import(\"extra\"); 1';", vec!["ok"]),
+        ("eval \"use M qw($which)\";", vec![]),
+        ("eval \"package Other; use M;\";", vec!["ok", "extra"]),
+        ("eval \"no M;\";", vec!["ok", "extra"]),
+        ("use Test::More; BEGIN { use_ok('M', qw(extra)) }", vec!["ok"]),
+        ("use Test::More; BEGIN { use_ok($_) for qw(M) }", vec![]),
+        ("use ok 'M';", vec![]),
+        ("my $m = 'M'; $m->import('extra');", vec!["ok", "extra"]),
+    ] {
+        assert_eq!(unknown_calls(code, &["ok", "extra"]), unknown, "{code}");
+    }
+}
+
+/// `use base Foo;` spells its parent without quotes.
+#[test]
+fn a_bareword_parent_is_a_parent() {
+    for line in ["use base Base;", "use parent -norequire, My::Base;", "use base qw(Base);"] {
+        let fa = parse_analysis(&format!("package Kid;\n{line}\n1;\n"));
+        let parent = if line.contains("My::") { "My::Base" } else { "Base" };
+        assert_eq!(fa.declared_parents("Kid"), [parent.to_string()], "{line}");
+    }
+}
+
+// ---- An imported sub called as a method: an import lands in the package
+// beside its own subs, so `$self->escape` runs it. ----
+
+const IMPORTED_METHODS_PRODUCER: &str = "package My::Util;\nuse My::Deep;\nour @EXPORT = qw(dflt);\n\
+our @EXPORT_OK = qw(escape shout);\nour %EXPORT_TAGS = (all => [qw(escape)]);\n\
+sub escape { 1 }\nsub dflt { 1 }\nsub hidden { 1 }\n1;\n";
+
+fn imported_methods_index() -> crate::index::module_index::ModuleIndex {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "My::Deep", "package My::Deep;\nour @EXPORT = qw(shout);\nsub shout { 1 }\n1;\n");
+    register_module(&idx, "My::Util", IMPORTED_METHODS_PRODUCER);
+    register_module(&idx, "Importing", "package Importing;\nuse My::Util qw(escape);\nsub mine { 1 }\n1;\n");
+    register_module(&idx, "Declaring", "package Declaring;\nsub escape { 1 }\n1;\n");
+    idx
+}
+
+#[test]
+fn a_method_call_runs_a_sub_its_class_imported() {
+    let idx = imported_methods_index();
+    let flagged = |header: &str| {
+        let calls = "sub go { my $self = shift; $self->escape; $self->dflt; $self->shout; $self->hidden; $self->esc; return }\n";
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\n{calls}1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-method"))
+            .filter_map(|d| d.message.split('\'').nth(1).map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(flagged("use My::Util qw(escape dflt);"), ["shout", "hidden", "esc"], "by name");
+    assert_eq!(flagged("use My::Util qw(:all);"), ["dflt", "shout", "hidden", "esc"], "by tag");
+    assert_eq!(flagged("use My::Util qw(shout);"), ["escape", "dflt", "hidden", "esc"], "taken from a third module");
+    assert_eq!(flagged("use My::Util escape => { -as => 'esc' };"), ["escape", "dflt", "shout", "hidden"], "renamed");
+    assert_eq!(flagged("use parent 'Importing';"), ["dflt", "shout", "hidden", "esc"], "by a parent class");
+    // No file shows what the module makes; the `use` alone says the name exists.
+    assert_eq!(flagged("use Not::Installed qw(escape);"), ["dflt", "shout", "hidden", "esc"], "unseen module");
+}
+
+#[test]
+fn goto_def_on_an_imported_method_lands_on_the_sub_that_runs() {
+    let idx = imported_methods_index();
+    let lands = |header: &str, method: &str| {
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\nsub go {{ my $self = shift; $self->{method}; return }}\n1;\n");
+        let column = src.lines().nth(3).unwrap().find(&format!("->{method}")).unwrap() + 3;
+        let uri = Url::parse("file:///consumer.pl").unwrap();
+        let docs = crate::index::open_docs::OpenDocs::new();
+        match find_definition(&docs, &parse_analysis(&src), Position { line: 3, character: column as u32 }, &uri, &idx) {
+            Some(GotoDefinitionResponse::Scalar(l)) => {
+                (l.uri.path().rsplit('/').next().unwrap().to_string(), l.range.start.line)
+            }
+            other => panic!("{header} {method}: {other:?}"),
+        }
+    };
+    let util = ("perl_lsp_re_My_Util.pm".to_string(), 5);
+    assert_eq!(lands("use My::Util qw(escape);", "escape"), util);
+    assert_eq!(lands("use My::Util escape => { -as => 'esc' };", "esc"), util);
+    assert_eq!(lands("use parent 'Importing';", "escape"), util);
+    assert_eq!(lands("use My::Util qw(shout);", "shout"), ("perl_lsp_re_My_Deep.pm".to_string(), 2));
+    // The class's import runs before the method it inherits, and is gone
+    // from the class once something cleans it.
+    let base = ("perl_lsp_re_Declaring.pm".to_string(), 1);
+    for (header, answer) in [
+        ("use parent 'Declaring'; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use My::Util qw(:all);", &util),
+        ("use parent 'Declaring'; use My::Util;", &base),
+        ("use parent 'Importing', 'Declaring';", &util),
+        ("use parent 'Declaring'; use namespace::autoclean; use My::Util qw(escape);", &base),
+        ("use parent 'Declaring'; use namespace::autoclean (); use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::autoclean -except => 'escape'; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::autoclean -except => [qw(other escape)]; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use namespace::clean; use My::Util qw(escape);", &util),
+        ("use parent 'Declaring'; use My::Util qw(escape); use namespace::clean;", &base),
+        ("use parent 'Declaring'; use My::Util qw(escape dflt); use namespace::clean qw(dflt);", &util),
+        ("use parent 'Declaring'; use My::Util qw(escape); no My::Util;", &util),
+        // A word the module's lists don't hold may be an option of its `import`.
+        ("use parent 'Declaring'; use My::Deep qw(escape);", &base),
+    ] {
+        assert_eq!(&lands(header, "escape"), answer, "{header}");
+    }
+}
+
+#[test]
+fn an_import_that_hides_an_inherited_method_is_flagged_at_its_word() {
+    let idx = imported_methods_index();
+    let flagged = |header: &str| {
+        let src = format!("package K;\n{header}\nsub new {{ bless {{}}, shift }}\n1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "import-hides-method"))
+            .map(|d| (src.lines().nth(1).unwrap()[d.range.start.character as usize..d.range.end.character as usize].to_string(), d.message))
+            .collect::<Vec<_>>()
+    };
+    let says = "'escape' imported from My::Util hides the method Declaring::escape: calling it on K runs the import".to_string();
+    assert_eq!(flagged("use parent 'Declaring'; use My::Util qw(dflt escape);"), [("escape".to_string(), says.clone())]);
+    assert_eq!(flagged("use parent 'Declaring'; use My::Util qw(:all);"), [("use My::Util qw(:all);".to_string(), says)]);
+    register_module(&idx, "My::Asked", "package My::Asked;\nsub escape { 1 }\nsub import {\n  my $to = caller;\n  if ($_[1]) { *{\"$to\\::escape\"} = \\&escape }\n}\n1;\n");
+    for quiet in [
+        "use My::Util qw(escape);",
+        // Installed only when the `use` asks for it.
+        "use parent 'Declaring'; use My::Asked;",
+        "use parent 'Declaring'; use My::Util qw(dflt);",
+        "use parent 'Declaring'; use namespace::autoclean; use My::Util qw(escape);",
+        "use parent 'Declaring'; use My::Util qw(escape); sub escape { 2 }",
+        // The parent's is an import too: a function in both, no method.
+        "use parent 'Importing'; use My::Util qw(escape);",
+    ] {
+        assert_eq!(flagged(quiet), [], "{quiet}");
+    }
+}
+
+#[test]
+fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "Txt", "package Txt;\nour @EXPORT_OK = qw(size);\nsub size { return { of => 'txt' } }\n1;\n");
+    register_module(&idx, "Base", "package Base;\nsub size { return [1] }\n1;\n");
+    register_module(&idx, "Kid", "package Kid;\nuse parent 'Base';\nuse Txt qw(size);\nsub new { bless {}, shift }\n1;\n");
+    register_module(&idx, "Tidy", "package Tidy;\nuse parent 'Base';\nuse Txt qw(size);\nuse namespace::autoclean;\nsub new { bless {}, shift }\n1;\n");
+    let ty = |class: &str| {
+        let src = format!("package main;\nmy $x = {class}->new->size;\n$x;\n");
+        let fa = parse_analysis(&src);
+        crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx)).unwrap())
+    };
+    assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of?: 'txt'|…, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
 }

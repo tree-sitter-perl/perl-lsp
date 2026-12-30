@@ -32,7 +32,7 @@ impl<'a> CandidateSet<'a> {
     /// The origin-scoped index — every forward resolution (identity,
     /// goto-def, implementations) reads through the closure scope built at
     /// construction. Backward walks take `self.module_index` (the base):
-    /// `collect_from_analysis` re-scopes per scanned file.
+    /// the walk re-scopes per scanned file.
     pub(super) fn idx(&self) -> Option<&dyn CrossFileLookup> {
         self.scoped
             .as_ref()
@@ -56,17 +56,31 @@ impl<'a> CandidateSet<'a> {
                 if self.pack {
                     if let Some(ResolvedTarget::Target(t)) = &mut r {
                         if matches!(t.kind, TargetKind::Sub { .. }) && t.def_paths.is_empty() {
-                            let origin_defines = self.origin.symbols().iter().any(|s| {
-                                s.name == t.name
-                                    && matches!(s.kind, SymKind::Sub | SymKind::Method)
-                            });
+                            let origin_defines = self.origin.symbols().callables_named(&t.name).next().is_some();
                             t.def_paths = pack_def_paths(&t.name, origin_defines, self.idx());
                         }
                     }
                 }
+                match &mut r {
+                    Some(ResolvedTarget::Target(t)) => self.in_program(t),
+                    Some(ResolvedTarget::Group { members, .. }) => {
+                        members.iter_mut().for_each(|m| self.in_program(&mut m.target))
+                    }
+                    Some(ResolvedTarget::Local) | None => {}
+                }
                 r
             })
             .as_ref()
+    }
+
+    /// Say whose `main` a target of `main` is in: the origin's.
+    fn in_program(&self, target: &mut TargetRef) {
+        if target.kind.package().is_some_and(|p| target.names.root_package.as_deref() == Some(p)) {
+            target.main_of = Some(MainOf {
+                file: self.origin_key.clone(),
+                program: self.scoped.as_ref().and_then(|s| s.program()),
+            });
+        }
     }
 
     /// The set-level visibility for a `Target` resolution: the override when
@@ -93,26 +107,46 @@ impl<'a> CandidateSet<'a> {
             return self.includer_sites(header);
         }
         match self.resolution() {
-            Some(ResolvedTarget::Target(t)) => {
-                let mask = self.target_visibility(t);
-                refs_to(self.files, self.module_index, t, mask)
+            Some(ResolvedTarget::Target(t)) => refs_to(self.files, self.module_index, t, self.target_visibility(t)),
+            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => {
+                let members = self.masked(members).into_iter().map(|(t, mask)| refs_to(self.files, self.module_index, t, mask)).collect::<Vec<_>>();
+                group_union(self.group_spans(local_spans, pinned_spans), members.iter().map(Vec::as_slice))
             }
-            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => group_refs(
-                self.files,
-                self.module_index,
-                &self.origin_key,
-                local_spans,
-                pinned_spans,
-                members,
-                self.visibility_override,
-            ),
-            Some(ResolvedTarget::Local) | None => self
-                .origin
-                .find_occurrences(self.point, self.idx())
-                .into_iter()
-                .map(|(span, access)| RefLocation::at(self.origin_key.clone(), span, access))
-                .collect(),
+            Some(ResolvedTarget::Local) | None => self.local_references(),
         }
+    }
+
+    /// `references()`, counted, reading each name's sites from `shared`.
+    pub fn reference_image(&self, shared: &SharedWalks<'_>) -> std::sync::Arc<ReferenceImage> {
+        let _session = crate::model::witnesses::ResolutionSession::enter(self.module_index);
+        match self.resolution().filter(|_| self.include_target().is_none()) {
+            Some(ResolvedTarget::Target(t)) => shared.target(t, self.target_visibility(t)),
+            Some(ResolvedTarget::Group { local_spans, pinned_spans, members, .. }) => {
+                shared.group(self.group_spans(local_spans, pinned_spans), &self.masked(members))
+            }
+            Some(ResolvedTarget::Local) | None => std::sync::Arc::new(ReferenceImage::of(self.references())),
+        }
+    }
+
+    fn local_references(&self) -> Vec<RefLocation> {
+        self.origin
+            .find_occurrences(self.point, self.idx())
+            .into_iter()
+            .map(|(span, access)| RefLocation::at(self.origin_key.clone(), span, access))
+            .collect()
+    }
+
+    /// A group's file-local spellings, each with the file it is in.
+    fn group_spans(&self, local: &[Span], pinned: &[(CanonicalPath, Span)]) -> Vec<(FileKey, Span)> {
+        let local = local.iter().map(|span| (self.origin_key.clone(), *span));
+        local.chain(pinned.iter().map(|(path, span)| (FileKey::Path(path.clone()), *span))).collect()
+    }
+
+    /// A group's members, each with the roles its walk covers: the override
+    /// when present, else its own `references_mask_for`.
+    fn masked<'m>(&self, members: &'m [GroupMember]) -> Vec<(&'m TargetRef, RoleMask)> {
+        let mask = |t| self.visibility_override.unwrap_or_else(|| references_mask_for(self.files, self.module_index, t));
+        members.iter().map(|m| (&m.target, mask(&m.target))).collect()
     }
 
     /// documentHighlight: the origin-file-narrowed image of `references()`,
@@ -206,7 +240,7 @@ impl<'a> CandidateSet<'a> {
                     .filter(|m| matches!(m.rename, MemberRename::Bare))
                     .chain(members.iter().filter(|m| !matches!(m.rename, MemberRename::Bare)));
                 for m in ordered {
-                    // Per-member masks, exactly as `group_refs` picks them;
+                    // Per-member masks, exactly as `masked` picks them;
                     // a mask excluding the origin's tier excludes the member.
                     let mask = self.visibility_override.unwrap_or_else(|| {
                         references_mask_for(self.files, self.module_index, &m.target)
@@ -294,16 +328,15 @@ impl<'a> CandidateSet<'a> {
         };
         for owner in owners.iter() {
             match super::identity::key_target(new, owner, analysis) {
-                Some(t) => {
+                Some(mut t) => {
+                    self.in_program(&mut t);
                     if let Some(loc) = refs_to(self.files, self.module_index, &t, RoleMask::EDITABLE).into_iter().next() {
                         return Some(at(&loc.key, loc.span, owner));
                     }
                 }
                 None => {
                     let site = analysis
-                        .refs()
-                        .iter()
-                        .filter(|r| r.target_name == new && matches!(r.kind, RefKind::HashKeyAccess { .. }))
+                        .key_refs_named(new)
                         .find(|r| analysis.key_owner(r, self.idx()).contains(owner));
                     if let Some(r) = site {
                         return Some(at(&self.origin_key, r.span, owner));

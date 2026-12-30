@@ -121,3 +121,78 @@ fn qualified_and_our_spellings_are_one_package_variable() {
     );
     assert_eq!(call_rows(&fa, "x"), vec![2]);
 }
+
+/// The events `on` wires up, each a string a plugin was handed.
+fn events(body: &str) -> Vec<String> {
+    let fa = build_fa(&format!("package A;\nuse parent 'Mojo::EventEmitter';\nsub f {{ my ($self, $x) = @_; {body} }}\n"));
+    fa.symbols().every().filter(|s| matches!(s.kind, SymKind::Handler)).map(|s| s.name.clone()).collect()
+}
+
+#[test]
+fn a_plugin_is_handed_an_interpolated_string_whole() {
+    assert_eq!(events(r#"my $type = 'user'; $self->on("copy_$type" => sub {});"#), ["copy_user"]);
+    assert_eq!(events(r#"my $type = 'user'; $self->on('copy_' . $type => sub {});"#), ["copy_user"]);
+}
+
+#[test]
+fn a_plugin_is_handed_nothing_for_a_half_known_string() {
+    assert!(events(r#"$self->on("copy_$x" => sub {});"#).is_empty());
+    assert!(events(r#"my $type = 'user'; $self->on("copy_${type}_$x" => sub {});"#).is_empty());
+    assert!(events(r#"$self->on('copy_' . $x => sub {});"#).is_empty());
+}
+
+#[test]
+fn a_plugin_is_handed_every_string_a_loop_names() {
+    assert_eq!(events(r#"$self->on("copy_$_" => sub {}) for qw(a b);"#), ["copy_a", "copy_b"]);
+    assert_eq!(events(r#"$self->on("${_}_to_$_" => sub {}) for qw(a b);"#), ["a_to_a", "b_to_b"]);
+}
+
+#[test]
+fn a_plugin_is_handed_escapes_read() {
+    assert_eq!(events(r"$self->on('it\'s' => sub {});"), ["it's"]);
+    assert_eq!(events(r#"$self->on("a\$b" => sub {});"#), ["a$b"]);
+    assert!(events(r#"$self->on("\x41" => sub {});"#).is_empty());
+}
+
+/// The named methods `Lib` has after `body`, sorted.
+fn installed(body: &str) -> Vec<String> {
+    let fa = build_fa(&format!("package Lib;\nmy %h = (get => 1, 'put', 2);\nmy $r = {{ get => 'got', put => 'set' }};\n{body}\n"));
+    let mut names: Vec<String> =
+        fa.symbols().iter().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method) && s.name != "(anon)").map(|s| s.name.clone()).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_loop_over_a_literal_hash_installs_each_name() {
+    let both = ["get", "put"];
+    assert_eq!(installed("for my $m (keys %h) { *$m = sub { 1 } }"), both);
+    assert_eq!(installed("for my $m (reverse sort { $a cmp $b } keys(%h)) { *{\"Lib::$m\"} = sub { 1 } }"), both);
+    assert_eq!(installed("*$_ = sub { 1 } for keys %$r;"), both);
+    assert_eq!(installed("my @names = keys %h; for my $m (@names) { *$m = sub { 1 } }"), both);
+    assert_eq!(installed("for my $m (values %{$r}) { *$m = sub { 1 } }"), ["got", "set"]);
+    assert_eq!(installed("my %w = qw(a 1 b 2); for my $m (keys %w) { *$m = sub { 1 } }"), ["a", "b"]);
+}
+
+#[test]
+fn a_computed_key_and_a_hash_written_again_name_nothing() {
+    assert_eq!(installed("my %c = (name() => 1, %h, last => 2); for my $m (keys %c) { *$m = sub { 1 } }"), ["get", "last", "put"]);
+    assert!(installed("%h = load(); for my $m (keys %h) { *$m = sub { 1 } }").is_empty());
+    assert!(installed("for my $m (scalar keys %h) { *$m = sub { 1 } }").is_empty());
+}
+
+/// Each role is linked where it is written, whatever builds the list.
+#[test]
+fn a_role_named_through_a_list_is_linked_at_its_own_word() {
+    for (with, spans) in [
+        ("with 'Role::A';", vec![("Role::A", 6)]),
+        ("with map { \"Role::$_\" } qw(A B);", vec![("Role::A", 27), ("Role::B", 29)]),
+        ("with(reverse 'Role::A', 'Role::B');", vec![("Role::A", 14), ("Role::B", 25)]),
+    ] {
+        let fa = build_fa(&format!("package C;\nuse Moo;\n{with}\n"));
+        let mut linked: Vec<(&str, usize)> =
+            fa.refs().every().filter(|r| r.span.start.row == 2 && matches!(r.kind, RefKind::PackageRef)).map(|r| (r.target_name.as_str(), r.span.start.column)).collect();
+        linked.sort();
+        assert_eq!(linked, spans, "{with}");
+    }
+}

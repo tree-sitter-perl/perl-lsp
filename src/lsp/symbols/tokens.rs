@@ -53,10 +53,9 @@ pub fn inlay_hints(
                 uri: Url::from_file_path(&site.file).ok()?,
                 range: span_to_range(site.span),
             }),
-            LabelTarget::Class(ty) => {
-                let class = analysis.dispatch_class_of(ty, module_index)?;
+            LabelTarget::Class(class) => {
                 classes
-                    .entry(class)
+                    .entry(class.clone())
                     .or_insert_with_key(|class| {
                         let def = crate::index::resolve::class_definitions(analysis, origin, module_index, class).into_iter().next()?;
                         Some(Location { uri: def.to_url()?, range: span_to_range(def.span) })

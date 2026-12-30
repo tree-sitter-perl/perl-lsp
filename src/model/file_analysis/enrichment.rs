@@ -2,11 +2,16 @@
 //! gated emissions, dispatch/guard resolution, enrichment indices.
 
 use super::*;
+use crate::model::witnesses::{BagType, Reads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::solver::value::questions::verdicts::IsA;
+
+/// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
+const MAX_HOPED_COPIES: usize = 8;
 
 impl FileAnalysis {
     /// The enrichment half of loader-config param typing
-    /// (`prompt-long-distance.md`): for each `from_loader_config`
-    /// marker, gather the config-arg shapes from every caller's
+    /// (`prompt-long-distance.md`): for each parameter a
+    /// load's config goes to, gather the config-arg shapes from every caller's
     /// `PluginLoad` facts and push the agreed type as a TC. Honesty
     /// gate: callers here are ENUMERABLE BY CONSTRUCTION (the loader
     /// facts name this module); when they agree on no one shape (or there
@@ -20,7 +25,7 @@ impl FileAnalysis {
         // (name, leaf): a loader may name a package by either.
         let my_packages: Vec<(String, String)> = self
             .symbols
-            .iter()
+            .every()
             .filter(|s| matches!(s.kind, SymKind::Package | SymKind::Class))
             .map(|s| (s.name.clone(), split_qualified(&s.name, self.names()).1.to_string()))
             .collect();
@@ -35,22 +40,23 @@ impl FileAnalysis {
             // path checks at query time)
             let pkg = self.scopes.get(m.scope.0 as usize).and_then(|sc| sc.package.clone());
             let Some(pkg) = pkg else { continue };
-            if !self.class_isa(&pkg, &m.in_role, module_index) {
+            if !self.class_isa(&pkg, &m.slot.class, module_index) {
                 continue;
             }
             let mut shapes: Vec<InferredType> = Vec::new();
-            idx.for_each_loader_shape(&mut |load_name, t| {
-                if matches_me(load_name) {
+            idx.for_each_loader_shape(&mut |load_name, slot, t| {
+                if *slot == m.slot && matches_me(load_name) {
                     shapes.push(t.clone());
                 }
             });
             // Every caller's shape, joined: keyed hashes keep every key any
-            // caller passes. Callers that agree on no one shape leave the
-            // rule's static type.
-            let agreed = match crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index)) {
-                Some(InferredType::Union(_) | InferredType::Open(_) | InferredType::Unknown) | None => m.fallback.clone(),
-                Some(t) => t,
-            };
+            // caller passes. Callers that agree on no one shape leave what
+            // the rule states.
+            let agreed: Option<WitnessPayload> = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
+                .filter(InferredType::is_settled)
+                .map(|t| WitnessPayload::InferredType(BagType::of(t)))
+                .or_else(|| m.fallback.clone().map(Into::into));
+            let Some(agreed) = agreed else { continue };
             // Anchored at the parameter's binding token (a write marker at
             // its declaration retires what lies strictly before it), else
             // the scope's start.
@@ -59,11 +65,11 @@ impl FileAnalysis {
                 .or_else(|| self.scopes.get(m.scope.0 as usize).map(|sc| sc.span.start))
                 .unwrap_or(Point { row: 0, column: 0 });
             let span = Span { start: at, end: at };
-            self.push_type_constraint(TypeConstraint {
-                variable: m.variable.clone(),
-                scope: m.scope,
-                constraint_span: span,
-                inferred_type: agreed,
+            self.push_bound_witness(Witness {
+                attachment: WitnessAttachment::Variable { name: m.variable.clone(), scope: m.scope },
+                source: WitnessSource::Builder("type_constraint".into()),
+                payload: agreed,
+                span,
             });
         }
     }
@@ -108,9 +114,9 @@ impl FileAnalysis {
     /// Whether the value at `gate.at` isa `gate.class` under `module_index`:
     /// any arm of its type passing does. An untyped value does not.
     pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        let Some(t) = self.expr_type_at_span(gate.at, module_index) else { return false };
-        self.dispatch_classes_of(&t, module_index)
-            .iter()
+        let Some(t) = self.expr_top(gate.at, module_index) else { return false };
+        t.classes(&self.classes_in_reach(module_index))
+            .anywhere()
             .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
     }
 
@@ -125,17 +131,18 @@ impl FileAnalysis {
             .filter(|l| l.receiver.as_ref().is_none_or(|r| self.receiver_isa(r, module_index)))
             .map(|l| SettledLoad {
                 name: l.name.clone(),
-                config: l.config_span.and_then(|at| self.expr_type_at_span(at, module_index)),
+                config: l.config.as_ref().and_then(|c| Some((c.to.clone(), self.expr_type_whole(c.at, module_index)?))),
             })
             .collect()
     }
 
     fn receiver_class_at(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<String> {
-        self.expr_type_at_span(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
+        self.expr_top(span, module_index).and_then(|t| t.class_name_lenient().map(str::to_string))
     }
 
     /// Both halves of a reader's copy under `module_index`: the gates, and
     /// the receiver owners settled.
+    #[cfg(test)]
     pub fn view_verdicts(&self, module_index: Option<&dyn CrossFileLookup>) -> ViewVerdicts {
         ViewVerdicts { gates: self.gate_verdicts(module_index), receivers: Some(self.receiver_owner_classes(module_index)) }
     }
@@ -222,6 +229,7 @@ impl FileAnalysis {
         let mut copy = self.clone();
         copy.apply_view_verdicts(verdicts);
         copy.rebuild_enrichment_indices();
+        copy.settle_bag(true);
         copy
     }
 
@@ -233,15 +241,39 @@ impl FileAnalysis {
     }
 
     fn apply_gated_emissions(&mut self, verdicts: &[GateVerdict]) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        if self.plugin.gated_emissions.is_empty() {
+            return;
+        }
+        let built = self.symbols.len();
         let mint = self.mint_gated(|i| verdicts.get(i).copied().unwrap_or(GateVerdict::Held));
         for sym in mint.symbols {
-            self.symbols.push(sym);
+            self.symbols.push(sym, &self.scopes);
+        }
+        // Where a minted callable takes its name over from one the build
+        // declared, the name's member answers with it.
+        let mut answers: Vec<Witness> = Vec::new();
+        for sym in self.symbols.since(built) {
+            let callable = matches!(sym.kind, SymKind::Method | SymKind::Sub) && !sym.flags.stands_behind();
+            let Some(class) = sym.package.as_deref().filter(|_| callable) else { continue };
+            if self.symbols.callables_in(&sym.name, Some(class)).nth(1).is_some() {
+                answers.push(Witness {
+                    attachment: WitnessAttachment::returns_of(class.to_string(), sym.name.clone()),
+                    source: WitnessSource::Builder("gated_declaration".into()),
+                    payload: WitnessPayload::Edge(WitnessAttachment::Symbol(sym.id)),
+                    span: sym.span,
+                });
+            }
         }
         for r in mint.refs {
             self.refs.push(r);
         }
-        for w in mint.witnesses {
-            self.witnesses.push(w);
+        for w in mint.witnesses.into_iter().chain(answers) {
+            let behind = matches!((&w.attachment, &w.payload), (WitnessAttachment::Member { .. }, WitnessPayload::Edge(WitnessAttachment::Symbol(id)))
+                if self.symbol(*id).flags.stands_behind());
+            if !behind {
+                self.witnesses.push(w);
+            }
         }
     }
 
@@ -252,6 +284,7 @@ impl FileAnalysis {
     fn mint_gated(&self, verdict: impl Fn(usize) -> GateVerdict) -> GatedMint {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let mut mint = GatedMint::default();
+        let mut minted: HashSet<(&str, SymKind, Option<String>, &str, Option<Span>)> = HashSet::new();
         for (i, em) in self.plugin.gated_emissions.iter().enumerate() {
             let verdict = verdict(i);
             if !verdict.fires() {
@@ -261,11 +294,15 @@ impl FileAnalysis {
             let scope = self.scope_at(em.scope_point).unwrap_or(ScopeId(0));
             let ns = Namespace::framework(em.plugin_id.clone());
             for gs in symbols {
-                let pkg = gs.on_class.clone().or_else(|| Some(em.package.clone()));
-                let same = |s: &Symbol| {
-                    s.name == gs.name && s.kind == gs.kind && s.package == pkg && s.namespace == ns
-                };
-                if self.symbols.iter().any(same) || mint.symbols.iter().any(same) {
+                let pkg = gs.home.clone().or_else(|| Some(em.package.clone()));
+                // A callable's name may be declared again, and the last one
+                // holds it: only the same site's is a copy.
+                let site = matches!(gs.kind, SymKind::Method | SymKind::Sub).then_some(gs.span);
+                let held = self
+                    .symbols
+                    .named_in(&gs.name, pkg.as_deref())
+                    .any(|s| s.kind == gs.kind && s.namespace == ns && site.is_none_or(|at| s.span == at));
+                if held || !minted.insert((&gs.name, gs.kind, pkg.clone(), &em.plugin_id, site)) {
                     continue;
                 }
                 let id = SymbolId((self.symbols.len() + mint.symbols.len()) as u32);
@@ -283,7 +320,7 @@ impl FileAnalysis {
                     attributes: Vec::new(),
                     // A plugin names what it emits as Perl names it, so the
                     // name says what the builder's mint says it does.
-                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail),
+                    flags: crate::model::conventions::sub_flags(gs.kind, &gs.name, &gs.detail) | gs.installed,
                     member_space: None,
                     declared_with: None,
                     deref_stack: Vec::new(),
@@ -291,7 +328,7 @@ impl FileAnalysis {
                     in_force: None,
                 });
                 if let Some(rt) = &gs.return_type {
-                    // Plugin-priority `Symbol(sid) → InferredType`, matching
+                    // Plugin-priority `Symbol(sid) → Code`, matching
                     // the builder's Method emit, plus the
                     // `Member{package,name}` mirror the fold writeback
                     // would have pushed so cross-file return-type queries
@@ -299,7 +336,7 @@ impl FileAnalysis {
                     mint.witnesses.push(Witness {
                         attachment: WitnessAttachment::Symbol(id),
                         source: WitnessSource::Plugin(em.plugin_id.clone()),
-                        payload: WitnessPayload::InferredType(rt.clone()),
+                        payload: rt.clone().into(),
                         span: gs.span,
                     });
                     if matches!(gs.kind, SymKind::Method | SymKind::Sub) {
@@ -327,12 +364,12 @@ impl FileAnalysis {
                         payload: WitnessPayload::Invoke {
                             callee: crate::model::witnesses::Callee::Method {
                                 constructs: crate::model::conventions::is_constructor_name(&name),
-                                aspect: crate::model::witnesses::MemberAspect::Returns,
                                 name,
                                 lookup: crate::model::witnesses::Lookup::Named(class.clone()),
                             },
                             receiver: None,
                             args: None,
+                            demand: None,
                         },
                         span: gr.span,
                     });
@@ -355,90 +392,34 @@ impl FileAnalysis {
 
 }
 
-/// Score every re-stamp the gate skipped, by running it anyway and comparing.
-///
-/// The gate's soundness is inherited, not proved: it is exactly as sound as
-/// the freshness edges that feed `dirty_consumers`, and a provider whose change
-/// never reaches them marks nobody. A wrong skip is silent — the frozen
-/// `MethodTarget` simply stays as it was, and goto-def keeps answering it — so
-/// the assumption ships with the switch that checks it, the same discipline as
-/// `PERL_LSP_CONCL_EQUIV` and `PERL_LSP_FLUSH_EQUIV`.
-///
-/// Costs strictly more than not gating at all, by design. It is a measurement
-/// mode, not a safety net for production.
-fn restamp_gate_equiv() -> bool {
-    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var("PERL_LSP_RESTAMP_EQUIV").is_ok())
-}
-
 impl FileAnalysis {
-    /// Run the skipped re-stamp and report whether it would have changed an
-    /// answer. `PERL_LSP_RESTAMP_EQUIV` only.
-    fn score_restamp_gate_skip(
-        &mut self,
-        module_index: Option<&dyn CrossFileLookup>,
-        path: Option<&std::path::Path>,
-    ) {
-        let arms = |r: &Ref| r.frozen_receiver().map(|f| f.targets().to_vec());
-        let before: Vec<Option<Vec<MethodTarget>>> = self.refs.iter().map(arms).collect();
-        self.stamp_method_call_targets(module_index);
-        let diverged = self
-            .refs
-            .iter()
-            .map(arms)
-            .zip(before.iter())
-            .filter(|(now, was)| now != *was)
-            .count();
-        if diverged > 0 {
-            crate::util::ghost_stats::count_by("restampequiv.break", diverged as u64);
-            log::warn!(
-                "restamp equiv: the gate skipped {} target(s) that WOULD have \
-                 changed in {:?} — a provider moved without marking this file, \
-                 so the freshness edge that should have covered it does not",
-                diverged,
-                path
-            );
-        } else {
-            crate::util::ghost_stats::count("restampequiv.agreed");
-        }
-    }
-
-    /// Resolve call bindings for imported functions: return-type TCs plus
-    /// hash-key owner stamps on their accesses (the producer's real
-    /// HashKeyDef is the single source — no consumer-side stub). Call after
-    /// building, when the module index is available. This spelling enriches
-    /// without saying which file this is.
-    ///
-    /// The re-stamp gate needs a path — a `FileAnalysis` does not know its own
-    /// — so this spelling always fails the gate open and re-stamps, which is
-    /// the behavior every caller had before the gate existed. Production
-    /// enrichment writers, which do hold the path, call
-    /// `enrich_imported_types_with_keys_for`.
+    /// What an editor is served: the type enrichment plus the receiver
+    /// owners settled. Call after building, when the module index is
+    /// available.
     pub fn enrich_imported_types_with_keys(
         &mut self,
         module_index: Option<&dyn CrossFileLookup>,
     ) {
-        self.enrich_imported_types_with_keys_for(module_index, None);
+        self.enrich_types(module_index);
         self.settle_receivers_with(module_index);
     }
 
-    /// Enrich as `path`, so the re-stamp gate can ask whether any provider of
-    /// this file has moved since it last stamped.
-    pub fn enrich_imported_types_with_keys_for(
-        &mut self,
-        module_index: Option<&dyn CrossFileLookup>,
-        path: Option<&std::path::Path>,
-    ) {
+    /// The type half of enrichment alone: what the overlay's copies, read
+    /// only by type queries, need.
+    pub fn enrich_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
+        self.push_enriched_types(module_index);
+        self.settle_bag(true);
+    }
+
+    fn push_enriched_types(&mut self, module_index: Option<&dyn CrossFileLookup>) {
         crate::util::ghost_stats::count("enrich_imported_types_with_keys");
         // Enrichment is a walk (`docs/adr/resolution-session.md`): every
         // caller gets the candidate memo and the budget, nested callers ride
         // the outer session.
         let _session = crate::model::witnesses::ResolutionSession::enter(module_index);
         // Truncate back to baseline so repeated enrichment doesn't
-        // accumulate duplicates. Enrichment pushes Variable witnesses
-        // via `push_type_constraint` and synthetic symbols + witnesses
-        // for imported-hash-key completion.
-        self.symbols.truncate_to_baseline();
+        // accumulate duplicates.
+        self.symbols.truncate_to_baseline(&self.scopes);
         self.witnesses.truncate(self.base_witness_count);
         self.refs.truncate_to_baseline();
 
@@ -447,7 +428,7 @@ impl FileAnalysis {
         // surfaces by the receiver's type whether or not its file is open.
         // See `docs/adr/receiver-gated-dispatch.md`.
 
-        // Re-fire plugin pattern emissions whose `ClassIsa` trigger the
+        // Re-fire plugin pattern emissions whose class trigger the
         // build couldn't confirm against LOCAL ancestry (DBIC result classes
         // reaching `DBIx::Class` through a cross-file intermediate base).
         // Runs first so the synthesized symbols exist for the rest of the
@@ -459,24 +440,6 @@ impl FileAnalysis {
         // markers with caller-side `PluginLoad` facts across the index.
         self.apply_loader_config_params(module_index);
 
-        // Imported return types for the variables this file binds to a
-        // function call; other imported return types are reached lazily by
-        // `query_sub_return_type` walking `module_index.find_exporters(name)`.
-        let mut imported_returns: HashMap<String, InferredType> = HashMap::new();
-        // NEED-driven: both maps are consumed only through `call_bindings`
-        // lookups (the return-TC push and the hash-key owner fixup below), so
-        // only names this file actually binds are worth querying. Scanning
-        // every exported symbol instead runs a cross-file registry chase per
-        // export — and each raw-bag miss force-builds the exporter's enriched
-        // overlay, whose own enrichment recurses into ITS imports: one warm
-        // didOpen cascaded into deep-copying + enriching the entire dep
-        // closure (~340 overlay builds, ~146k overlay consults on crm) for
-        // answers nothing consumed.
-        let needed_names: std::collections::HashSet<&str> = self
-            .variable_function_calls(module_index)
-            .flat_map(|(_, func, _)| [func, split_qualified(func, self.names()).1])
-            .collect();
-        // A file with no call bindings needs no provider walk at all.
         // Does an IMPORT ever collide with an ancestor's method of the
         // same name? That is the one case where folding imports into the
         // package-symbol chase would be actively WRONG rather than merely
@@ -517,227 +480,20 @@ impl FileAnalysis {
                 }
             }
         }
-        if let Some(idx) = module_index.filter(|_| !needed_names.is_empty()) {
-            let _chase = crate::util::ghost_stats::ScopedNs::start("chase.total");
-            let _attrib = crate::util::ghost_stats::Attribute::start("chase");
-            crate::util::ghost_stats::count("chase.file");
-            for import in &self.imports {
-                crate::util::ghost_stats::count("chase.import");
-                crate::util::ghost_stats::count_distinct(
-                    "chase.import", &import.module_name);
-                // A split exporter's subs live across its candidate files.
-                for cached in idx.visible_def_candidates(&import.module_name) {
-                    crate::util::ghost_stats::count("chase.candidate");
-                    crate::util::ghost_stats::count_distinct(
-                        "chase.candidate", &cached.path.display().to_string());
-                // Return-shape reads go through the bag — the resident index
-                // copy may be bag-evicted (workspace tier included), so take
-                // the bag-present view for the whole scan.
-                // The scan below only does work for a symbol that is BOTH
-                // needed here and exported there, so a candidate exporting
-                // none of `needed_names` contributes nothing — and the
-                // expensive part of finding that out is fetching a view.
-                //
-                // `export_lookup` (@EXPORT u @EXPORT_OK) is not an evictable
-                // axis and is rebuilt by `build_indices` on every copy, so this
-                // reads the RESIDENT analysis: no rehydrate, no decode, no LRU
-                // traffic. Measured on the substrate: it drops the per-candidate
-                // bag fetch from 7,829 to 332 (95.8% of them were for providers
-                // that matched nothing). Do not "simplify" this to a
-                // symbols-axis probe — `symbols_present` rehydrates too, and
-                // doing that made the chase SLOWER, not faster.
-                if !needed_names.iter().any(|n| cached.analysis.exports_name(n)) {
-                    crate::util::ghost_stats::count("chase.candidate_skipped");
-                    continue;
-                }
-                crate::util::ghost_stats::count_distinct(
-                    "chase.fetched", &cached.path.display().to_string());
-                let whole = crate::util::ghost_stats::timed(
-                    "chase.bag_present", || idx.bag_present(&cached));
-                crate::util::ghost_stats::count("chase.fetched");
-                crate::util::ghost_stats::add_n(
-                    "chase.witnesses_rehydrated", whole.witnesses.len() as u64);
-                crate::util::ghost_stats::add_n(
-                    "chase.symbols_rehydrated", whole.symbols.len() as u64);
-                // Fetched on the first return-type MISS (fallback-on-miss): the
-                // exporter's own return may chain through ITS imports (A→B→C),
-                // materialized only after the exporter is itself enriched — the
-                // transitive-enrichment case. `enriched_present` is ENRICHING-
-                // guarded, so a mutual A↔B import declines to the raw bag rather
-                // than looping, and the tainted copy is never cached.
-                let mut enriched: Option<std::sync::Arc<FileAnalysis>> = None;
-                for sym in &whole.symbols {
-                    if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                        continue;
-                    }
-                    if !needed_names.contains(sym.name.as_str()) {
-                        continue;
-                    }
-                    if !whole.exports_name(&sym.name) {
-                        continue;
-                    }
-                    crate::util::ghost_stats::count("chase.sym_matched");
-                    if matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                        crate::util::ghost_stats::count("chase.return_query");
-                        let mut ty = crate::util::ghost_stats::timed(
-                            "chase.symbol_return_type_stated",
-                            || whole.symbol_return_type_stated(sym.id, None),
-                        );
-                        if ty.is_none() {
-                            crate::util::ghost_stats::count("chase.return_miss");
-                            if idx.serves_enriched() {
-                                let en = enriched.get_or_insert_with(|| {
-                                    crate::util::ghost_stats::count("chase.enriched_present");
-                                    crate::util::ghost_stats::timed(
-                                        "chase.enriched_present",
-                                        || idx.enriched_present(&cached),
-                                    )
-                                });
-                                if !std::sync::Arc::ptr_eq(en, &whole) {
-                                    ty = en.symbol_return_type_stated(sym.id, None);
-                                }
-                            }
-                        }
-                        if let Some(ty) = ty {
-                            imported_returns.insert(sym.name.clone(), ty);
-                        }
-                    }
-                }
-                }
-            }
-        }
+        // Nothing of an imported sub is copied here. What a call to it gives
+        // is the call's `Expr`, read with the index and the call's own
+        // arguments, and whose keys that value has is `key_owner`'s.
 
-        // Push call-binding TCs for imports whose return type the
-        // cross-file scan resolved. A local sub's value reaches the
-        // variable through its flow edge to the call instead.
-        let mut to_push: Vec<TypeConstraint> = Vec::new();
-        for (variable, func, binding) in self.variable_function_calls(module_index) {
-            if self.sub_return_type_local(func).is_some()
-                || crate::model::builtins::builtin_return_type(func).is_some()
-            {
-                continue;
-            }
-            if let Some(rt) = imported_returns.get(func) {
-                to_push.push(TypeConstraint {
-                    variable: variable.to_string(),
-                    scope: binding.scope,
-                    constraint_span: binding.span,
-                    inferred_type: rt.clone(),
-                });
-            }
-        }
-        for tc in to_push {
-            self.push_type_constraint(tc);
-        }
-
-        // No synthetic HashKeyDef is materialized for imported keys: the
-        // producer's real def is the single source, reached at query time
-        // through `key_owner` with the index in hand.
-
-        // Cross-file inheritance edges. Local writeback emits
-        // `Member(child, m) → Edge(Member(parent, m))`
-        // for every method `m` declared on a *local* parent. When
-        // the parent class lives in another file (or its methods
-        // do, via further parent chaining), we read the cached
-        // analysis here and project the same edge shape into the
-        // local bag. The registry's edge-chase then follows
-        // `Member(child, m) → Member(parent_cross, m)`
-        // and re-enters the cached parent's bag via the existing
-        // cross-file primary lookup in `query_rec`.
-        if let Some(idx) = module_index {
-            use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-            let zero = Span {
-                start: Point { row: 0, column: 0 },
-                end: Point { row: 0, column: 0 },
-            };
-            // Snapshot to avoid double-mutable-borrow when pushing.
-            let parents_snapshot: Vec<(String, Vec<String>)> = self
-                .package_parent_edges()
-                .map(|(c, ps)| (c.clone(), ps.to_vec()))
-                .collect();
-            for (child, parents) in &parents_snapshot {
-                // First-parent-wins per method, mirroring Perl's
-                // default DFS-MRO. Aligned with the local-parent
-                // edge emission in `write_back_sub_return_types`.
-                // Same override seed as the local writeback — see
-                // `own_method_names`. The two must agree, or a child gets one
-                // answer at build and another after enrichment.
-                let mut emitted_for_child: std::collections::HashSet<String> =
-                    super::own_method_names(self.symbols(), child).collect();
-                for parent in parents {
-                    if parent == child {
-                        continue;
-                    }
-                    // The parent's methods may span its candidate files.
-                    for cached in idx.visible_def_candidates(parent) {
-                    let whole = idx.whole_present(&cached);
-                    for sym in &whole.symbols {
-                        if sym.package.as_deref() != Some(parent.as_str()) {
-                            continue;
-                        }
-                        if !matches!(sym.kind, SymKind::Sub | SymKind::Method) {
-                            continue;
-                        }
-                        if !emitted_for_child.insert(sym.name.clone()) {
-                            continue;
-                        }
-                        self.witnesses.push(Witness {
-                            attachment: WitnessAttachment::returns_of(child.clone(), sym.name.clone()),
-                            source: WitnessSource::Enrichment("inheritance_cross".to_string()),
-                            payload: WitnessPayload::Edge(WitnessAttachment::returns_of(parent.clone(), sym.name.clone())),
-                            span: zero,
-                        });
-                    }
-                    }
-                }
-            }
-        }
-
-        // Re-stamp the receivers now that the bag carries enriched
-        // cross-file invocant types: every receiver consumer reads this
-        // freeze (`receiver_classes`), never re-derives at query time.
-        //
-        // The GATE is the freshness question: a re-stamp re-derives what the
-        // build already froze unless some provider of this file has moved,
-        // and the flush is what knows that — see
-        // `CrossFileLookup::restamp_owed`. Every unknown fails open.
-        let owed = match (path, module_index) {
-            (Some(p), Some(idx)) => idx.restamp_owed(p, self.stamped_at),
-            _ => true,
-        };
-        if owed {
-            self.stamp_method_call_targets(module_index);
-            if let Some(idx) = module_index {
-                // Recorded only for a stamp that ran WITH the index: a
-                // build-time stamp resolved nothing cross-file, so
-                // treating it as a stamp would license skipping the very
-                // first enrichment re-stamp — the one with the most to
-                // add. The clock is read AFTER the stamp, so a wave that
-                // lands mid-stamp is not credited to it.
-                self.stamped_at = Some(idx.flush_epoch());
-            }
-        } else if restamp_gate_equiv() {
-            self.score_restamp_gate_skip(module_index, path);
-        }
         self.rebuild_enrichment_indices();
     }
 
-    /// Push a `TypeConstraint` shape into the witness bag — a Variable
-    /// `InferredType` witness plus a class-assertion observation when
-    /// the type is a class identity. The bag is the single store; this
-    /// helper exists so callers can keep the legible "I'm seeding a
-    /// type constraint on $X" call shape rather than open-coding the
-    /// witness construction. Builder has a parallel helper that does
-    /// the same thing during the walk.
+    #[cfg(test)]
     pub(crate) fn push_type_constraint(&mut self, tc: TypeConstraint) {
-        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let TypeConstraint { variable, scope, constraint_span: span, inferred_type: ty } = tc;
-        let mut w = Witness {
-            attachment: WitnessAttachment::Variable { name: variable, scope },
-            source: WitnessSource::Builder("type_constraint".into()),
-            payload: WitnessPayload::InferredType(ty),
-            span: Span { start: span.start, end: span.start },
-        };
+        self.push_bound_witness(tc.witness(WitnessSource::Builder("type_constraint".into())));
+    }
+
+    /// Push a witness, a variable's keyed to its binding.
+    fn push_bound_witness(&mut self, mut w: Witness) {
         bind_variable_witness(&mut w, &self.scopes, |n, at, sc| self.variable_binding_of(n, at, sc));
         self.witnesses.push(w);
     }
@@ -758,8 +514,8 @@ impl FileAnalysis {
     ) -> GateResult<&'a DispatchCandidate> {
         // A union receiver applies the handler when any arm passes the gate.
         let mut out = GateResult::ReceiverUntyped;
-        for recv in self.dispatch_receiver_classes(gated, module_index) {
-            match gated.resolve_for(Some(&recv), &self.packages, module_index) {
+        for recv in self.dispatch_receiver_classes(gated, module_index).anywhere() {
+            match gated.resolve_for(Some(recv), &self.packages, module_index) {
                 applies @ GateResult::Applies(_) => return applies,
                 other => out = other,
             }
@@ -778,14 +534,14 @@ impl FileAnalysis {
     ) -> ReceiverClasses {
         if let Some(span) = gated.receiver() {
             return self
-                .expr_type_at_span(span, module_index)
-                .map(|t| self.dispatch_classes_of(&t, module_index))
+                .expr_top(span, module_index)
+                .map(|t| t.classes(&self.classes_in_reach(module_index)))
                 .unwrap_or_default();
         }
         let call_span = gated.call_span();
         let dispatcher = gated.dispatcher();
         self.refs
-            .iter()
+            .starting_at(call_span.start)
             .find(|r| {
                 r.span == call_span
                     && r.target_name == dispatcher
@@ -810,7 +566,7 @@ impl FileAnalysis {
         // as a real `DispatchCall` ref (files whose triggers fired).
         let materialized: HashSet<(Point, Point, String)> = self
             .refs
-            .iter()
+            .every()
             .filter_map(|r| match &r.kind {
                 RefKind::DispatchCall { dispatcher, .. } => {
                     Some((r.span.start, r.span.end, dispatcher.clone()))
@@ -827,7 +583,7 @@ impl FileAnalysis {
                 out.push(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
@@ -863,10 +619,57 @@ impl FileAnalysis {
                 return Some(AppliedDispatch {
                     name: c.name.clone(),
                     span: c.span,
-                    owner: HandlerOwner::Class(c.owner_class.clone()),
+                    owner: c.owner.clone(),
                     qualifier: c.qualifier.clone(),
                 });
             }
+        }
+        None
+    }
+
+    /// Which read left the hoped-for value a deref's receiver holds: the
+    /// subject's own last step where it is a part (`$x->[3]->m`), else the
+    /// read the variable was last assigned from (`my $u = $users->[0]`).
+    /// `None` when the value came from anywhere else (a call's return).
+    pub fn hoped_read(&self, subject: &Place, at: Point) -> Option<HopedRead> {
+        use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
+        // A copy (`my $y = $x`) hands on the read it was copied from, so
+        // the walk follows copies back, as far as `MAX_HOPED_COPIES`.
+        let (mut subject, mut at) = (subject.clone(), at);
+        for _ in 0..=MAX_HOPED_COPIES {
+            if let Some(step) = subject.path.iter().rev().find(|s| !matches!(s, PathStep::Deref)) {
+                return match step {
+                    PathStep::Array(_) => Some(HopedRead::Index),
+                    PathStep::Hash(_) | PathStep::Member(_) => Some(HopedRead::Key),
+                    PathStep::Deref => None,
+                };
+            }
+            let Binding::Lexical(sid) = &subject.root else { return None };
+            let sym = self.symbols().get(sid.0 as usize)?;
+            let edge = self
+                .flow_edges
+                .iter()
+                .filter(|e| e.target_name == sym.name && e.target_scope == sym.scope && e.target_at <= at)
+                .max_by_key(|e| e.target_at)?;
+            let from = match &edge.extraction {
+                Extraction::Positional(_) | Extraction::Slurpy(_) => return Some(HopedRead::Index),
+                Extraction::KeyOf(_) => return Some(HopedRead::Key),
+                Extraction::Cleared | Extraction::Rebind => return None,
+                Extraction::Whole => {
+                    let mut copied = None;
+                    for w in self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)) {
+                        match &w.payload {
+                            WitnessPayload::Projected { step: ProjectionStep::ArrayIndex(_) | ProjectionStep::Slot(_) | ProjectionStep::Tail(_), .. } => return Some(HopedRead::Index),
+                            WitnessPayload::Projected { step: ProjectionStep::HashKey(_) | ProjectionStep::ValueHop { .. }, .. } => return Some(HopedRead::Key),
+                            WitnessPayload::Edge(WitnessAttachment::Place(p)) if copied.is_none() => copied = Some((**p).clone()),
+                            _ => {}
+                        }
+                    }
+                    copied?
+                }
+            };
+            at = edge.source.start;
+            subject = from;
         }
         None
     }
@@ -891,23 +694,31 @@ impl FileAnalysis {
     ) -> Vec<DerefSite> {
         use crate::model::conventions::InvocantText;
         let mut out = Vec::new();
-        for r in self.refs() {
+        for r in self.refs().every() {
             let (receiver, form, place, dies_on_undef) = match &r.kind {
                 RefKind::MethodCall { invocant, .. } | RefKind::FieldAccess { invocant, .. } => {
                     // Only a scalar invocant can be undef/Optional; a
                     // bareword/`__PACKAGE__`/chain/bridged receiver never
                     // narrows here.
+                    // TODO(element-receiver-lints): a call on a part of a
+                    // variable (`$u[3]->name`, `$h{b}->name`) keeps its place
+                    // only where a narrowing values it (`pipeline.rs`), so it
+                    // is never a site here and `unchecked-index` /
+                    // `unchecked-key` miss it. Rule: such a receiver is a
+                    // site, typed by its invocant's `Expr` witness, its read
+                    // named by its last place step as `hoped_read` does.
                     let Some(name) = invocant.as_name() else { continue };
                     if !matches!(name.classify(), InvocantText::Scalar(_)) {
                         continue;
                     }
                     let place = invocant.place().cloned();
-                    (invocant.text().to_string(), DerefForm::Method(r.target_name.clone()), place, true)
+                    (name.to_string(), DerefForm::Method(r.target_name.clone()), place, true)
                 }
                 // A scalar `var_text` is the arrow form `$x->{k}`; the direct
                 // `$h{k}` form's base is the named hash, which can't be an
                 // undef *receiver* (and won't type as Undef/Optional anyway).
-                RefKind::HashKeyAccess { var_text, dies_on_undef } if var_text.starts_with('$') => {
+                // A literal's key reaches nothing through the variable.
+                RefKind::HashKeyAccess { var_text, dies_on_undef, literal: false } if var_text.starts_with('$') => {
                     (var_text.clone(), DerefForm::HashKey, None, *dies_on_undef)
                 }
                 _ => continue,
@@ -919,11 +730,12 @@ impl FileAnalysis {
                     Place::variable(self.variable_binding_of(&receiver, r.span.start, scope).0)
                 }
             };
-            if let Some(ty) = self.subject_type_at(&subject, r.read_point(), module_index) {
+            if let Some(ty) = self.place_type_reading(&subject, r.read_point(), module_index, Reads::Top) {
                 out.push(DerefSite {
                     span: r.span,
                     receiver,
                     subject,
+                    point: r.read_point(),
                     receiver_ty: ty,
                     form,
                     dies_on_undef,
@@ -934,11 +746,12 @@ impl FileAnalysis {
         // records them so they join the same stream.
         for s in &self.arrow_deref_sites {
             let subject = (*s.place).clone();
-            if let Some(ty) = self.subject_type_at(&subject, s.read_point(), module_index) {
+            if let Some(ty) = self.place_type_reading(&subject, s.read_point(), module_index, Reads::Top) {
                 out.push(DerefSite {
                     span: s.span,
                     receiver: s.receiver.clone(),
                     subject,
+                    point: s.read_point(),
                     receiver_ty: ty,
                     form: s.form.clone(),
                     dies_on_undef: s.dies_on_undef,
@@ -948,25 +761,63 @@ impl FileAnalysis {
         out
     }
 
-    /// True if `ancestor` is on `descendant`'s inheritance chain (or they are
-    /// the same class) — the relatedness test D4 uses to avoid flagging a
-    /// legitimate downcast as a contradiction.
-    fn is_ancestor_of(
-        &self,
-        ancestor: &str,
-        descendant: &str,
-        module_index: Option<&dyn CrossFileLookup>,
-    ) -> bool {
-        let mut found = false;
-        self.for_each_ancestor_class(descendant, module_index, |c| {
-            if c == ancestor {
-                found = true;
-                std::ops::ControlFlow::Break(())
-            } else {
-                std::ops::ControlFlow::Continue(())
+    /// Each class test ([`AccessKind::Test`]) naming a class nothing
+    /// declares, where a class that is declared has nearly its name: the
+    /// same but for case (`B::Special`, `B::SPECIAL`), or the same last part
+    /// at the same depth under the same top (`PPI::Token::Subscript`,
+    /// `PPI::Structure::Subscript`). An undeclared name with no such
+    /// neighbour is most often a module not installed or a class made at run
+    /// time, so it says nothing (`docs/adr/class-tests.md`).
+    pub fn misspelled_class_tests(&self, module_index: Option<&dyn CrossFileLookup>) -> Vec<MisspelledClass> {
+        use super::split_qualified;
+        use crate::model::conventions::nearly_same_name;
+        use std::collections::{BTreeMap, HashMap};
+        let names = self.names();
+        let declared = |c: &str| super::ancestry::class_declared(c, self.symbols(), module_index);
+        // The namespace is asked first: its file is often what declares the
+        // class, and asking lands it.
+        let missing: Vec<&Ref> = self
+            .refs()
+            .every()
+            .filter(|r| r.access == AccessKind::Test)
+            .filter(|r| split_qualified(&r.target_name, names).0.is_some_and(|ns| !ns.is_empty() && declared(ns)))
+            .filter(|r| !declared(&r.target_name))
+            .collect();
+        let Some(index) = module_index.filter(|_| !missing.is_empty()) else { return Vec::new() };
+        let leaf = |name: &str| split_qualified(name, names).1.to_lowercase();
+        // One pass over the names, however many tests ask. A class given its
+        // parents by name (`@B::SPECIAL::ISA = ...`) has no `package` to be
+        // declared by, and is there all the same.
+        let mut alike: HashMap<String, BTreeMap<String, bool>> =
+            missing.iter().map(|r| (leaf(&r.target_name), Default::default())).collect();
+        let mut meet = |name: &str, extends: bool| {
+            if let Some(alike) = alike.get_mut(&leaf(name)) {
+                *alike.entry(name.to_string()).or_default() |= extends;
             }
-        });
-        found
+        };
+        index.for_each_class_name(&mut |name| meet(name, false));
+        let mut extending = |fa: &FileAnalysis| {
+            fa.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).for_each(|(c, _)| meet(c, true))
+        };
+        extending(self);
+        index.for_each_cached_file(&mut |file| extending(&file.analysis));
+        missing
+            .into_iter()
+            .filter_map(|r| {
+                let alike = alike.get(&leaf(&r.target_name))?;
+                // Installed though nothing landed it, or made by its `@ISA`.
+                if alike.contains_key(&r.target_name) {
+                    return None;
+                }
+                let near: Vec<String> = alike
+                    .iter()
+                    .filter(|(c, _)| nearly_same_name(&r.target_name, c, names))
+                    .filter(|(c, extends)| **extends || declared(c))
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                (!near.is_empty()).then(|| MisspelledClass { span: r.span, name: r.target_name.clone(), near })
+            })
+            .collect()
     }
 
     /// D3/D4: each recorded guard whose outcome is constant given its
@@ -980,6 +831,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
+        use crate::solver::value::questions::verdicts::Undefness;
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -995,34 +847,41 @@ impl FileAnalysis {
                 }
             }
             let Some(prior) = self
-                .subject_type_at(&g.subject, crate::model::witnesses::ReadPoint::position(g.before_point), module_index)
-                .filter(InferredType::is_known)
+                .subject_value_top(&g.subject, crate::model::witnesses::ReadPoint::position(g.read_at), module_index)
+                .filter(Top::is_known)
             else {
                 continue;
             };
+            // A method's own invocant is a guess until a caller says what
+            // it passes: the sub may be called as a plain function
+            // (`&$sorter($a, $b)`), and a subclass may answer any `isa`.
+            if prior.is_invocant() {
+                continue;
+            }
             // (definitely satisfies the raw predicate, definitely contradicts it)
             let (satisfied, contradicted) = match &g.predicate {
-                GuardPredicate::Defined => match &prior {
-                    InferredType::Undef => (false, true),
-                    // The genuine "maybe undef" — the guard is doing its job.
-                    InferredType::Optional(_) => continue,
-                    // Any other concrete type is definitely defined.
-                    _ => (true, false),
+                GuardPredicate::Defined => match prior.undefness() {
+                    Undefness::Undef => (false, true),
+                    Undefness::Defined => (true, false),
+                    // The guard is doing its job.
+                    Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
-                GuardPredicate::IsType(InferredType::ClassName(target)) => {
-                    let Some(prior_cls) = prior.class_name() else { continue };
-                    if prior_cls == target
-                        || self.is_ancestor_of(target, prior_cls, module_index)
-                    {
-                        (true, false) // prior is-a target
-                    } else if self.is_ancestor_of(prior_cls, target, module_index) {
-                        continue; // target is a subclass of prior — a legit downcast
-                    } else {
-                        (false, true) // unrelated concrete classes
+                // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
+                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
+                    match self.answer_to_isa(&prior, target, &ctx, module_index) {
+                        IsA::Always => (true, false),
+                        IsA::Never => (false, true),
+                        IsA::Unsaid => continue,
                     }
                 }
-                // Rep `ref…eq` guards (HASH/ARRAY/CODE) — residual.
-                GuardPredicate::IsType(_) => continue,
+                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
+                    if !prior.is_never_exactly(target, &ctx) {
+                        continue;
+                    }
+                    (false, true)
+                }
             };
             let always_true =
                 (satisfied && g.asserts_when_true) || (contradicted && !g.asserts_when_true);
@@ -1046,37 +905,89 @@ impl FileAnalysis {
         out
     }
 
-    /// The rep a value fact holding over a REGION around `point` gives
-    /// `subject` — a `ref…eq` / `isa` guard's narrowed arm. A witness's span is
-    /// the site of the fact it states (rule #14), so a region-spanning
-    /// `InferredType` is a fact that holds across that region, while a
-    /// deref's own demanded-rep belief is a point at its use and would mask
-    /// the guard under the merged query. Innermost region wins. `None` when
-    /// no region fact types the subject here, so D6 fires only on narrowed
-    /// reps.
-    pub fn guard_narrowed_rep(&self, subject: &Place, point: Point) -> Option<InferredType> {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let place = subject.clone();
-        let mut best: Option<&crate::model::witnesses::Witness> = None;
-        for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
-            let region = (w.span.start.row, w.span.start.column) < (w.span.end.row, w.span.end.column);
-            if !region || !contains_point(&w.span, point) {
-                continue;
-            }
-            if !matches!(&w.payload, WitnessPayload::InferredType(_)) {
-                continue;
-            }
-            let innermost = match best {
-                None => true,
-                Some(b) => (w.span.start.row, w.span.start.column) >= (b.span.start.row, b.span.start.column),
-            };
-            if innermost {
-                best = Some(w);
-            }
+    /// What `value->isa($class)` answers, as far as the project tells. No is
+    /// said only where nothing below its classes could make it yes.
+    pub(super) fn answer_to_isa(
+        &self,
+        value: &Top,
+        class: &str,
+        order: &dyn super::TypeOrder,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> IsA {
+        let classes = value.classes(&self.classes_in_reach(module_index));
+        if self.answers_isa_itself(&classes, module_index) {
+            return IsA::Unsaid;
         }
-        match best.map(|w| &w.payload) {
-            Some(WitnessPayload::InferredType(t)) => Some(t.clone()),
-            _ => None,
+        match value.isa(class, order) {
+            // Its own class may be one below, under both; a method's own
+            // invocant may be of one nobody here wrote.
+            IsA::Never if value.is_invocant() || self.one_below_isa(&classes, class, module_index) => IsA::Unsaid,
+            said => said,
+        }
+    }
+
+    /// Whether some known class below one of `classes` inherits from `class`.
+    fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes
+            .anywhere()
+            .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
+    }
+
+    /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
+    /// don't say what the method answers.
+    fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        classes.anywhere().any(|c| {
+            crate::model::conventions::INSTANCE_TESTS
+                .iter()
+                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
+        })
+    }
+
+    /// What the deref at `site` makes of its receiver ([`DerefVerdict`]):
+    /// whether it is undef there, and which of its arms the use dies on.
+    pub fn deref_verdict(&self, site: &DerefSite, module_index: Option<&dyn CrossFileLookup>) -> DerefVerdict {
+        use crate::solver::value::questions::verdicts::Undefness;
+        let undef = match site.receiver_ty.undefness() {
+            _ if !site.dies_on_undef => None,
+            Undefness::Undef => Some(UndefAtDeref::Is),
+            Undefness::MayBeUndef => Some(UndefAtDeref::MayBe),
+            Undefness::MayBeMissing => self.hoped_read(&site.subject, site.span.start).map(UndefAtDeref::Unproven),
+            Undefness::Defined | Undefness::Unsaid => None,
+        };
+        // The top decides whether there is anything to say; the arms a
+        // message names are read whole.
+        let takes = match self.arms_taking(site, &site.receiver_ty) {
+            top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
+                self.place_type_whole(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
+            }
+            v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
+        };
+        DerefVerdict { undef, takes }
+    }
+
+    /// The arms of `ty` the deref at `site` dies on
+    /// (`InferredType::admitted`), judged on the defined part (an undef
+    /// receiver is [`UndefAtDeref`]'s), and never on an open value, whose
+    /// `…` may be anything the use takes. A string names a package variable
+    /// inside `no strict 'refs'`, so there it dies on nothing.
+    fn arms_taking(&self, site: &DerefSite, ty: &InferredType) -> UseVerdict {
+        use crate::model::witnesses::{UndefAtUse, UseNeeds};
+        if ty.is_never() {
+            return UseVerdict::NeverRuns;
+        }
+        let Some(rep) = site.form.demands_rep() else { return UseVerdict::Takes };
+        if ty.receiver_is_open() || !ty.is_known() {
+            return UseVerdict::Takes;
+        }
+        let scope = self.scope_at(site.span.start).unwrap_or(ScopeId(0));
+        let strings = self.hint_at(scope, site.span.start, crate::model::file_analysis::LexicalHint::SymbolicRefs);
+        let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
+        let arms = ty.receiver_arms();
+        let dropped: Vec<_> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
+        match dropped.len() {
+            0 => UseVerdict::Takes,
+            n if n == arms.len() => UseVerdict::Dies(dropped),
+            _ => UseVerdict::MayDie(dropped),
         }
     }
 
@@ -1088,6 +999,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<UntypedDispatch> {
+        crate::util::ghost_stats::count_by("rows.dispatches", self.provisional_dispatches.len() as u64);
         let mut out = Vec::new();
         for gated in &self.provisional_dispatches {
             if let GateResult::ReceiverUntyped =
@@ -1104,7 +1016,7 @@ impl FileAnalysis {
     }
 
 
-    /// Rebuild the indices affected by enrichment (symbols, the ref
+    /// Rebuild the indices affected by enrichment (the ref
     /// name/target lookups, HashKeyAccess linkage).
     ///
     /// Enrichment re-owns HashKeyAccess refs (dropping their stale
@@ -1113,292 +1025,10 @@ impl FileAnalysis {
     /// `build_indices` uses, so the ref→target index stays accurate after a
     /// cross-file hash-key binding resolves.
     fn rebuild_enrichment_indices(&mut self) {
-        self.symbols.rebuild_indices();
-
         self.link_hash_key_defs();
 
-        self.refs.refresh_name_target_indices(&self.pack.names);
+        self.refs.rebuild_indices(&self.pack.names);
     }
 
 
-}
-
-#[cfg(test)]
-mod restamp_gate_tests {
-    use crate::model::file_analysis::CrossFileLookup;
-    use std::path::{Path, PathBuf};
-
-    /// A lookup that answers only the gate, so the gate's rules can be tested
-    /// without an index. Everything else takes the trait's defaults.
-    struct Marks {
-        epoch: u64,
-        marks: Vec<(PathBuf, u64)>,
-    }
-    /// The required-method boilerplate every `CrossFileLookup` double pays.
-    /// None of it participates in the gate — the gate's inputs are the path
-    /// and the file's own `stamped_at`, by design.
-    macro_rules! inert_lookup {
-        () => {
-            fn get_cached(
-                &self,
-                _m: &str,
-            ) -> Option<std::sync::Arc<crate::model::file_analysis::CachedModule>> {
-                None
-            }
-            fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
-                Vec::new()
-            }
-            fn find_exporters(&self, _n: &str) -> Vec<String> {
-                Vec::new()
-            }
-            fn defining_module_cached(
-                &self,
-                _e: &str,
-                _n: &str,
-            ) -> Option<std::sync::Arc<crate::model::file_analysis::CachedModule>> {
-                None
-            }
-            fn module_declaring_method_in_package(
-                &self,
-                _p: &str,
-                _m: &str,
-            ) -> Option<String> {
-                None
-            }
-            fn for_each_cached(
-                &self,
-                _f: &mut dyn FnMut(&str, &std::sync::Arc<crate::model::file_analysis::CachedModule>),
-            ) {
-            }
-            fn for_each_reexport_module(
-                &self,
-                _s: Vec<String>,
-                _v: &mut dyn FnMut(
-                    &std::sync::Arc<crate::model::file_analysis::CachedModule>,
-                ) -> std::ops::ControlFlow<()>,
-            ) {
-            }
-            fn for_each_entity_bridged_to(
-                &self,
-                _c: &str,
-                _f: &mut dyn FnMut(
-                    &str,
-                    &std::sync::Arc<crate::model::file_analysis::CachedModule>,
-                    &crate::model::file_analysis::Symbol,
-                ) -> std::ops::ControlFlow<()>,
-            ) {
-            }
-            fn direct_children_of(&self, _p: &str) -> Vec<(String, String)> {
-                Vec::new()
-            }
-            fn for_each_loader_shape(
-                &self,
-                _f: &mut dyn FnMut(&str, &crate::model::file_analysis::InferredType),
-            ) {
-            }
-        };
-    }
-
-    impl CrossFileLookup for Marks {
-        crate::model::file_analysis::lookup_defaults!(
-            identity,
-            resolution_epoch,
-            class_is_bridged_to,
-            surface_fingerprint_of,
-            closedness_certificate,
-            store_closedness_certificate,
-            conclusions_for,
-            callable_ends,
-            member_ends,
-            get_cached_scoped,
-            def_candidates,
-            leaf_def_candidates,
-            module_member_target,
-            visible_def_candidates,
-            visible_def_candidates_widening,
-            candidate_defining_sub,
-            candidate_defining_sub_in_package,
-            bag_present,
-            enriched_present,
-            serves_enriched,
-            whole_present,
-            symbols_present,
-            sweep_consult_answer,
-            remember_sweep_consult,
-            candidate_may_declare,
-            candidate_bag_may_answer,
-            refs_present,
-            ref_candidate_paths,
-            ref_indexed_paths,
-            prefetch_refs,
-            cached_by_path,
-            parents_cached,
-            module_has_symbol,
-            search_roots,
-            file_role,
-            workspace_root_path,
-            module_path_cached,
-            is_scoped,
-            visibility_scope,
-            flat_scope,
-            for_each_cached_file,
-            for_each_workspace_file,
-            for_each_entity_bridged_to_named,
-            for_each_handler_bridged_to,
-            direct_specializations_of,
-            includers_of,
-            complete_module_names,
-            visible_defs_with_prefix,
-            defs_with_prefix,
-        );
-        inert_lookup!();
-        fn flush_epoch(&self) -> u64 {
-            self.epoch
-        }
-        fn restamp_owed(&self, path: &Path, stamped_at: Option<u64>) -> bool {
-            let Some(stamped_at) = stamped_at else { return true };
-            match self.marks.iter().find(|(p, _)| p == path) {
-                Some((_, m)) => stamped_at < *m,
-                None => true,
-            }
-        }
-    }
-
-    fn p(s: &str) -> PathBuf {
-        PathBuf::from(s)
-    }
-
-    /// Every unknown fails OPEN — to a re-stamp, never away from one.
-    ///
-    /// This is the property that lets the gate land before the flush is the
-    /// standing path: with no marks written, it says "owed" everywhere and
-    /// behaviour is what it was before the gate existed. A gate whose default
-    /// were "skip" would silently freeze stale dispatch targets across a whole
-    /// session and look like a speedup.
-    #[test]
-    fn every_unknown_fails_open_to_a_re_stamp() {
-        let none = Marks { epoch: 7, marks: Vec::new() };
-        assert!(
-            none.restamp_owed(&p("/A.pm"), Some(5)),
-            "no mark means no wave has spoken about this file — which is also \
-             what a lost mark and an uncovered freshness edge look like"
-        );
-        assert!(
-            none.restamp_owed(&p("/A.pm"), None),
-            "never stamped is owed unconditionally: a rehydrated copy always \
-             reads None, because `stamped_at` is serde(skip)"
-        );
-        let marked = Marks { epoch: 7, marks: vec![(p("/A.pm"), 6)] };
-        assert!(
-            marked.restamp_owed(&p("/A.pm"), None),
-            "never stamped beats any mark — the very first enrichment re-stamp \
-             is the one with the most to add"
-        );
-        assert!(
-            marked.restamp_owed(&p("/B.pm"), Some(5)),
-            "a mark on A says nothing about B"
-        );
-    }
-
-    /// The gate skips only on positive evidence: this file stamped at or after
-    /// the last epoch a provider of it moved.
-    #[test]
-    fn a_stamp_at_or_after_the_mark_skips() {
-        let m = Marks { epoch: 9, marks: vec![(p("/A.pm"), 4)] };
-        assert!(!m.restamp_owed(&p("/A.pm"), Some(4)), "stamped AT the mark: covered");
-        assert!(!m.restamp_owed(&p("/A.pm"), Some(9)), "stamped after it: covered");
-        assert!(
-            m.restamp_owed(&p("/A.pm"), Some(3)),
-            "stamped before the provider moved: the frozen targets predate the \
-             change and must be re-derived"
-        );
-    }
-
-    /// Clock reading 0 is a REAL stamp, not "never".
-    ///
-    /// Every stamp taken before the first flush records 0. Collapsing that
-    /// into the never-stamped sentinel makes it compare equal to the first
-    /// wave's mark — which is 1 — only if the sentinel is bumped to 1 to stay
-    /// distinguishable, and then the pre-flush stamp silently satisfies a mark
-    /// that postdates it. `Option` is what keeps the two apart; this is the
-    /// case that fails without it.
-    #[test]
-    fn a_stamp_taken_before_any_flush_is_still_owed_after_the_first_one() {
-        let m = Marks { epoch: 1, marks: vec![(p("/A.pm"), 1)] };
-        assert!(
-            m.restamp_owed(&p("/A.pm"), Some(0)),
-            "the stamp read the clock as 0, the wave marked at 1: the stamp \
-             predates the provider move and the re-stamp is owed"
-        );
-    }
-
-    /// The trait's own default is fail-open.
-    ///
-    /// Every `CrossFileLookup` that does not implement the gate — the test
-    /// doubles, the scoped wrappers, anything added later — must re-stamp. An
-    /// implementor that silently inherited "skip" would disable the re-stamp
-    /// for a whole class of lookups and nothing would fail.
-    #[test]
-    fn the_trait_default_re_stamps() {
-        struct Bare;
-        impl CrossFileLookup for Bare {
-            crate::model::file_analysis::lookup_defaults!(
-                identity,
-                resolution_epoch,
-                restamp_owed,
-                flush_epoch,
-                class_is_bridged_to,
-                surface_fingerprint_of,
-                closedness_certificate,
-                store_closedness_certificate,
-                conclusions_for,
-                callable_ends,
-                member_ends,
-                get_cached_scoped,
-                def_candidates,
-                leaf_def_candidates,
-                module_member_target,
-                visible_def_candidates,
-                visible_def_candidates_widening,
-                candidate_defining_sub,
-                candidate_defining_sub_in_package,
-                bag_present,
-                enriched_present,
-                serves_enriched,
-                whole_present,
-                symbols_present,
-                sweep_consult_answer,
-                remember_sweep_consult,
-                candidate_may_declare,
-                candidate_bag_may_answer,
-                refs_present,
-                ref_candidate_paths,
-                ref_indexed_paths,
-                prefetch_refs,
-                cached_by_path,
-                parents_cached,
-                module_has_symbol,
-                search_roots,
-                file_role,
-                workspace_root_path,
-                module_path_cached,
-                is_scoped,
-                visibility_scope,
-                flat_scope,
-                for_each_cached_file,
-                for_each_workspace_file,
-                for_each_entity_bridged_to_named,
-                for_each_handler_bridged_to,
-                direct_specializations_of,
-                includers_of,
-                complete_module_names,
-                visible_defs_with_prefix,
-                defs_with_prefix,
-            );
-            inert_lookup!();
-        }
-        assert!(Bare.restamp_owed(&p("/A.pm"), Some(42)));
-        assert!(Bare.restamp_owed(&p("/A.pm"), None));
-        assert_eq!(Bare.flush_epoch(), 0);
-    }
 }

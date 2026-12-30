@@ -1,0 +1,167 @@
+# ADR: `main` belongs to a program, and a program is what files load
+
+## The problem
+
+A Perl package is filled by every file that opens it. For a package with a
+name that is harmless: `package Shop::Cart;` in two files is one package,
+whoever loads them. `main` is different. Every script fills it, and two
+scripts that never load each other share nothing, though both say `main`.
+
+Asking only the file being read makes every function another part of the
+program declares an unknown one: FHEM is one program of hundreds of files, all
+in `main`, and a Webmin script gets most of what it calls from the library it
+`require`s. Asking the whole workspace is worse: a rename in one script
+rewrites another, and a call to a function only an unrelated script declares
+looks fine.
+
+## The decision
+
+1. **A load is a fact.** `do FILE` and `require FILE` land as
+   `FileAnalysis::file_loads`, the path kept as far as the source fixes it
+   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`). A
+   path that fixes no letter of any file or folder name says nothing and
+   records nothing. Module loads are already facts: the imports, and the
+   parents a package declares.
+2. **The load graph is derived** (`index/module_index/load_graph.rs`), over
+   the project's own files, and lives beside the files it is read from
+   (`HeldFiles`): a file that comes, goes or changes what it loads drops it,
+   and the next asker builds it. Nothing of it is stored.
+3. **Two files run together when some starting file reaches both.** A file
+   nothing loads starts a program; files that load each other in a circle
+   start together. A library two scripts load runs with each of them, and that
+   does not make the two scripts run together.
+4. **Only `main` is narrowed by it.** `ScopedLookup` keeps the files of a
+   package that run with the asker when the package is `main`; a named package
+   stays one package, asked nearest first (below). Go to definition, the unknown-function warning, and
+   everything else that reads the asker's scope inherit it.
+5. **A file with no `package` line is in its loader's package.** Perl compiles
+   it there: `package WebminCore; do "web-lib.pl";` puts every sub of
+   `web-lib.pl` in `WebminCore`, and what `web-lib.pl` loads in turn too. The
+   file is stored under `main`, all that its own text says, and the graph
+   (`joined_packages.rs`) keeps which named packages it joins.
+6. **References and rename take the tied files.** From a file, the sites of a
+   `main` name are the ones a chain of shared programs reaches, each link a
+   file that itself holds the name (`Program::tied`). Two scripts calling
+   `header()` from one library are tied through the library, because renaming
+   it under one breaks the other. Two scripts that each declare `usage()` are
+   not, unless a file both load calls `usage()` too, where one spelling
+   already serves both.
+
+## Several files that only open a package
+
+`package Bar;` in three scripts fills one package, and nothing says which of
+the scripts another file runs with. One of them may define `new` as `die`,
+another as a real constructor. Taking the first file's answer called every
+line after `Bar->new` dead in a file that never sees that script.
+
+So the files declaring a package come in two kinds (`Declarers`):
+
+- **Copies** of the module, at the module's path. A load finds one of them,
+  so the first that answers is the answer.
+- **Openers**, which only say `package Bar;`. Those that run with the asker
+  are asked first, together, and the others only when these don't have the
+  member. A group's answer is the join of what each of its files says; a file
+  that defines the member with a body nothing types leaves the answer open.
+
+A package's own copies come before its openers. A helper several files bridge
+to a class (`$app->helper(pick => ...)`) is read the same way. How a call ends
+(`member_ends`) joins every file that declares the member, whichever program
+it is in: it can keep a line alive that this program never reaches, and never
+the reverse.
+
+In the languages that find a class by a table, each file declaring a name is a
+copy (`FileIdentity::loads_from`), so nothing there is joined.
+
+## Which file a path names
+
+A complete relative path is looked for beside the loader, then in the loader's
+`use lib` directories, the search roots, and the workspace root; a module name
+in the same places with the loader's own directory last. The first base that
+has the file wins. When none has it, the program is started from a directory
+the source does not name, and every file whose path ends that way is taken: a
+missed edge is a page of false warnings, a spare one hides a warning. A path
+that starts with a gap takes every file that ends that way, and an absolute
+one only itself.
+
+An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
+typing the `require` line is enough for its functions to be known.
+
+## Who is checked again
+
+A saved file changes what other files see through its package, not only through
+its name. So when a save changes a file's surface, the open files checked again
+are the ones that name a package it fills, and for `main` the ones that run in
+a program with it, before the save or after: a new `require` line joins two
+programs, and a deleted one parts them. Typing alone moves nobody else, because
+other files read the copy on disk.
+
+## Who declares it
+
+`ModuleEdgeIndexes::declaring(package, name)` answers which files declare a
+callable of a package from the registration records, without reading a file.
+The table for a package is built the first time a reader asks and dropped when
+a file changes which callables it declares, never written per file added:
+filing every name of `main` again for each file that joins it is quadratic in
+the size of FHEM (`stress/shapes` `OnePackage`).
+
+`use vars qw(%modules)` declares its variable the same way, for the package in
+every file, where `our` declares for its own block alone.
+
+## Who imports it
+
+`use POSIX;` in one file of a package puts `floor` in the package, so every
+file filling it can call `floor`. The load graph keeps each package's distinct
+`use` statements with the files that write them (`shared_imports.rs`), and
+`CrossFileLookup::imported_elsewhere` answers what one of them makes a name:
+for `main` a file that runs with the asker, for a named package any project
+file. A name is looked up in the file's own `use` lines, then in what the
+package declares, then here (`FileAnalysis::package_callable`).
+
+## One declarer per name
+
+A package can hold a name it does not declare: it imported it, or a file
+loaded into it declares it. `declaring_package` follows the name from package
+to package until one declares it, and `FileAnalysis::call_package` answers
+with that one. So `Core::read_file()`, where `Core` hands on what it imported
+from `Files`, is a call of `Files::read_file`: go to definition lands on the
+sub, and renaming it rewrites the call, the `use` line and the word in
+`Core`'s `@EXPORT`. A name an import renames has two spellings, and the walk
+stops there.
+
+A scanned file asks through its own scope (`callee_scope` in
+`resolve/collect.rs`), because its `main` and its joined packages are its own.
+
+## A symbol, not a file
+
+A package lives in any number of files and a file holds any number of
+packages, so neither says which symbol a name runs: `Two::Inner->make` is not
+the first `make` of Two.pm, and `Split->b_one` is not in the first file that
+opens `Split`. Whoever finds the symbol hands it on as a `Declared` (the file,
+and which of its symbols), and every reader reads that one: go to definition,
+hover, signature help, completion, a call's arguments.
+
+- `declaration_of(package, name)` is where a call lands: the package's own
+  declaration, one a module it re-exports has, or the one `declaring_package`
+  leads to.
+- `declared_in_package` asks one package, through the scope of the asker, so a
+  test that says `use lib 't/lib'` reads `t/lib/Dup.pm` and an app file reads
+  `lib/Dup.pm`. The files come from the (package, name) table, in memory: a
+  name nobody declares costs no file read, however many files the package has.
+- A name no file declares lands on the package, in every file that opens it.
+
+A sub a typeglob hands a name (`*DateTime::_ymd2rd = \&_ymd2rd`,
+`= __PACKAGE__->can('_ymd2rd')`) is that sub under a second name.
+`SymbolDetail::Sub` keeps which one (`installs`), and `FileAnalysis::body_of` reads it: its
+line, its parameters and its documentation are the name's.
+
+`get_cached(name)`, one file of a package, is the index's own. The readers left
+are counted, with why any file of the package will do, by
+`layering_tests::a_file_is_never_picked_by_its_package_name`.
+
+## The C++ sibling
+
+A header's include closure (`VisibilityAxis::IncludeClosure`) is the same
+idea with another edge: reachability over per-file load facts, asked when a
+name is resolved. The two stay apart because C's rule is one-way (a file sees
+what it includes) and Perl's is mutual (the loaded file sees its loader's
+names). A merge would need the closure to answer both.

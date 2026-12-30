@@ -1,7 +1,8 @@
+use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
-pub(super) fn parse_analysis(source: &str) -> FileAnalysis {
+pub(in crate::lsp::symbols) fn parse_analysis(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_parser_perl::LANGUAGE.into())
@@ -142,6 +143,26 @@ fn unresolved_dispatch_silent_on_does_not_apply() {
     );
 }
 
+/// A class put in for the unknown part of a constructor's answer is never
+/// warned about, and one that has the method speaks for the rest.
+#[test]
+fn a_constructor_known_in_part_raises_no_guess() {
+    let source = "package Kid1;\nsub new { my $class = shift; return Thing::Unseen::build($class) }\nsub title { return [1] }\n\
+        package Kid2;\nsub new { my $class = shift; return Meta2->new->mk($class) }\nsub title { return [1] }\n\
+        package Meta2;\nsub new { my $c = shift; return bless {}, $c }\nsub mk { my ($s, $k) = @_; return $s->{x} if $s->{y}; return Meta2->new }\nsub describe { return 'd' }\n\
+        package Lib;\nsub new { my $c = shift; return bless {}, $c }\npackage Holder;\nuse Moo;\nuse Types::Standard qw(InstanceOf);\nhas lib => (is => 'ro', isa => InstanceOf['Lib']);\n\
+        package Part;\nour @ISA = ('Lib');\nsub new { my ($class, $o) = @_; return Thing::Unseen::f() if $o; return Holder->new->lib }\nsub only { return [1] }\n\
+        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\nmy $part = Part->new;\n$part->only;\n";
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(lacking, ["'nowhere' is not defined in Meta2, which $two may be"]);
+}
+
 #[test]
 fn test_diagnostics_skips_local_sub() {
     let source = "sub helper { 1 }\nhelper();\n";
@@ -256,6 +277,73 @@ sub f {
     assert_eq!(diags.len(), 1, "exactly the else-arm deref fires: {:?}", diag_codes(&undef_deref_diags(src)));
     assert_eq!(diags[0].severity, Some(DiagnosticSeverity::WARNING));
     assert!(diags[0].message.contains("$x"), "{}", diags[0].message);
+}
+
+/// A `use` line's list is `Module->import(LIST)`'s arguments: what it
+/// references or aliases may come back written, as through any call
+/// (Test2::API's `my $INST; use Test2::API::Instance(\$INST);`).
+#[test]
+fn a_use_line_hands_its_list_to_import() {
+    for (handed, label) in [
+        ("use Some::Mod(\\$x);", "reference"),
+        ("use Some::Mod { into => \\$x };", "reference in a hash"),
+        ("use Some::Mod $x;", "aliased scalar"),
+    ] {
+        let src = format!("package P;\nmy $x;\nsub peek {{ $x->name }}\n{handed}\nmy $n = $x->name;\n1;\n");
+        assert_eq!(diag_codes(&undef_deref_diags(&src)), Vec::<String>::new(), "{label}: {src}");
+    }
+    // Nothing handed: the deref past the use line still reads undef.
+    let src = "package P;\nmy $x;\nuse Some::Mod qw(a);\nmy $n = $x->name;\n1;\n";
+    assert_eq!(undef_deref_diags(src).len(), 1, "{src}");
+}
+
+/// A list a constructor leaves empty and another method pushes onto is
+/// not the empty list where a third reads it, whatever is pushed.
+#[test]
+fn d1_a_list_pushed_onto_elsewhere_proves_no_element_undef() {
+    let src = r#"
+package H;
+use strict; use warnings;
+sub new { my $c = shift; return bless { list => [] }, $c }
+sub add { my ($self, $x) = @_; push @{$self->{list}}, $x; return $self }
+sub first { my $self = shift; my $k = $self->{list}[0]; $k->baz; return }
+1;
+"#;
+    assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
+}
+
+/// Nor is a list one path pushed a value nothing types onto: the path
+/// that left it empty does not say what the other holds.
+#[test]
+fn d1_an_untyped_element_on_one_path_proves_no_element_undef() {
+    let src = r#"
+package H;
+use strict; use warnings;
+sub f { my ($c, $x) = @_; my @f; if ($c) { push @f, $x } my $k = $f[0]; $k->baz; return }
+sub g { my ($c, $x) = @_; my $g = []; if ($c) { $g = [$x] } my $k = $g->[0]; $k->baz; return }
+1;
+"#;
+    assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
+}
+
+/// A floor written against a value nothing types (`$o->zork // []`) says
+/// the value is a list, not that it is the empty one: its first element
+/// is no proven `undef` (Conch LegacyValidationResult.pm).
+#[test]
+fn d1_a_list_floor_against_an_unseen_value_proves_no_element_undef() {
+    let src = r#"
+package P;
+sub f {
+    my ($self) = @_;
+    if (my $v = ($self->zork // [])->[0]) {
+        return $v->name;
+    }
+    my $w = ($self->zork || [])->[0];
+    return $w->name;
+}
+1;
+"#;
+    assert!(undef_deref_diags(src).is_empty(), "{:?}", diag_codes(&undef_deref_diags(src)));
 }
 
 #[test]
@@ -409,10 +497,7 @@ sub f {
 #[test]
 fn d1_a_postfix_condition_reads_none_of_its_statements_writes() {
     // `$c->ping` runs before the statement writes `$c`: its receiver is the
-    // `my $c` the analysis holds no value for, never the `Foo` written.
-    // TODO(narrowing-cutoff-read-order): with `return if defined $c` ahead,
-    // the exit's `Undef` region is cut at the statement's write, which
-    // precedes the read in the source, so the die still goes unreported.
+    // undef `my $c` starts with, never the `Foo` written.
     let src = r#"
 package P;
 sub f {
@@ -422,13 +507,14 @@ sub f {
 1;
 "#;
     let analysis = parse_analysis(src);
-    let typed: Vec<_> = analysis
+    let undef: Vec<_> = analysis
         .deref_receiver_sites(None)
         .into_iter()
         .filter(|s| matches!(&s.form, crate::model::file_analysis::DerefForm::Method(m) if m == "ping"))
-        .map(|s| s.receiver_ty)
+        .map(|s| analysis.deref_verdict(&s, None).undef)
         .collect();
-    assert!(typed.is_empty(), "{typed:?}");
+    // A bare `my $c` holds undef until the statement writes it.
+    assert_eq!(undef, [Some(crate::model::file_analysis::UndefAtDeref::Is)]);
 }
 
 // D8 — extend `unresolved-method` to cross-file-resolvable classes. A
@@ -452,6 +538,22 @@ pub(super) fn cached_class(module: &str, methods: &[&str]) -> std::sync::Arc<cra
         crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{}.pm", module.replace("::", "/")))),
         std::sync::Arc::new(parse_analysis(&src)),
     ))
+}
+
+/// A call's receiver is not what the sub holding the call was called on: a
+/// chain that starts at `$self` is one step per call, however long.
+#[test]
+fn a_chain_on_self_is_walked_once() {
+    let mut src: String = (0..8)
+        .map(|i| format!("package S{i}; sub new {{ bless {{}}, shift }} sub step {{ return S{}->new }}\n", i + 1))
+        .collect();
+    src.push_str(
+        "package S8; sub new { bless {}, shift }\npackage S0;\n\
+         sub go { my $self = shift; $self->step->step->step->nope; return }\n",
+    );
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = unresolved_method_diags(&src, &idx, DiagnosticOptions::default());
+    assert_eq!(diags, ["'nope' is not defined in S3"]);
 }
 
 fn unresolved_method_diags(
@@ -637,6 +739,34 @@ sub use_it {
 }
 
 #[test]
+fn an_assignment_tested_for_truth_narrows_what_it_wrote() {
+    // The test reads the value the assignment stored: where it held, the
+    // scalar it wrote is defined, a `my` declared in the test included.
+    let src = r#"
+package Foo;
+sub new { return rand() ? bless({}, shift) : undef }
+sub name { "foo" }
+package P;
+sub use_it {
+    my $l = Foo->new or die;
+    $l->name;
+    my $m;
+    $m = Foo->new or die;
+    $m->name;
+    (my $n = Foo->new) || die;
+    $n->name;
+    if (my $p = Foo->new) { $p->name }
+    my $q = Foo->new;
+    $q->name;
+}
+1;
+"#;
+    let diags = optional_deref_diags(src);
+    let messages: Vec<&String> = diags.iter().map(|d| &d.message).collect();
+    assert!(messages.len() == 1 && messages[0].contains("'$q'"), "only the untested `$q` warns: {messages:?}");
+}
+
+#[test]
 fn d2_quick_fix_inserts_defined_guard() {
     let analysis = parse_analysis(OPTIONAL_SRC);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -658,6 +788,82 @@ fn d2_quick_fix_inserts_defined_guard() {
     );
 }
 
+// misspelled-class — a class test naming a class nothing declares, beside one
+// with nearly its name.
+const SHAPES: &str = "package My::Token; sub new { bless {}, shift }\npackage My::Shape; sub new { bless {}, shift }\n\
+    package My::Shape::Square; our @ISA = 'My::Shape';\npackage main;\n";
+
+/// The diagnostics on `test`, each as the text it is on and its message.
+fn class_test_diags(test: &str) -> Vec<(String, String)> {
+    let source = format!("{SHAPES}{test}");
+    let analysis = parse_analysis(&source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/shapes.pl"), std::sync::Arc::new(parse_analysis(SHAPES)));
+    let on = DiagnosticOptions { misspelled_class: true, ..Default::default() };
+    collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "misspelled-class"))
+        .map(|d| {
+            let line = source.lines().nth(d.range.start.line as usize).unwrap();
+            (line[d.range.start.character as usize..d.range.end.character as usize].to_string(), d.message)
+        })
+        .collect()
+}
+
+#[test]
+fn a_class_test_naming_no_class_says_which_was_meant() {
+    let said = |name: &str| vec![(name.to_string(), format!("no class is named '{name}'; did you mean 'My::Shape::Square'?"))];
+    // The same last part under a sibling namespace, in every spelling of the
+    // test and wherever it stands.
+    for test in [
+        "print 1 if $x->isa('My::Token::Square');",
+        "my $is = $x->DOES(\"My::Token::Square\");",
+        "while ($x->isa('My::Token::Square')) { $x = $x->next }",
+        "f()->isa('My::Token::Square') ? 1 : 0;",
+        "UNIVERSAL::isa($x, 'My::Token::Square');",
+        "UNIVERSAL::isa($x => 'My::Token::Square');",
+        "print 1 if ref($x) eq 'My::Token::Square';",
+        "print 1 if 'My::Token::Square' ne ref $_[0];",
+        "print 1 if CORE::ref($x) eq 'My::Token::Square';",
+        "print 1 if $x isa My::Token::Square;",
+    ] {
+        assert_eq!(class_test_diags(test), said("My::Token::Square"), "{test}");
+    }
+    assert_eq!(class_test_diags("$x->isa('My::Shape::square');"), said("My::Shape::square"), "case");
+}
+
+#[test]
+fn a_class_test_is_quiet_without_a_near_name() {
+    for test in [
+        "$x->isa('My::Shape::Square');",
+        // Nothing declares the namespace: a module not installed.
+        "$x->isa('My::Other::Square');",
+        "use My::Other; $x->isa('My::Other::Square');",
+        "$x->isa('Your::Shape::Square');",
+        // No declared class is close.
+        "$x->isa('My::Shape::Circle');",
+        "$x->isa('Shape');",
+        // Made by its `@ISA`, with no `package` of its own.
+        "@My::Token::Square::ISA = ('My::Token'); $x->isa('My::Token::Square');",
+        // A reference type, not a class; and no class test at all.
+        "print 1 if ref($x) eq 'HASH';",
+        "print 1 if $x->kind eq 'My::Token::Square';",
+        "$x->isa($class);",
+        "$x->isa(\"My::Token::$kind\");",
+    ] {
+        assert!(class_test_diags(test).is_empty(), "{test}: {:?}", class_test_diags(test));
+    }
+}
+
+#[test]
+fn a_misspelled_class_is_off_by_default() {
+    let analysis = parse_analysis(&format!("{SHAPES}$x->isa('My::Shape::square');"));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.register_workspace_module(std::path::PathBuf::from("/fake/shapes.pl"), std::sync::Arc::new(parse_analysis(SHAPES)));
+    let diags = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default());
+    assert!(!diags.iter().any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "misspelled-class")));
+}
+
 // D3 (redundant-guard) / D4 (contradictory-guard) — a guard whose outcome
 // the lattice already fixes, given the subject's prior type.
 fn guard_diags(source: &str) -> Vec<(String, String)> {
@@ -675,6 +881,19 @@ fn guard_diags(source: &str) -> Vec<(String, String)> {
             _ => None,
         })
         .collect()
+}
+
+/// `use Missing` asks for a class and declares none, so a parent only it
+/// names stays unknown: the object may be an `Other` through it.
+#[test]
+fn a_used_parent_nothing_declares_leaves_the_guard_open() {
+    for load in ["", "use Missing; "] {
+        let source = format!(
+            "package Other; sub new {{ bless {{}}, shift }}\npackage K; {load}our @ISA = ('Missing'); sub new {{ bless {{}}, shift }}\n\
+             package main;\nmy $k = K->new;\nif ($k->isa('Other')) {{ print 1 }}\n"
+        );
+        assert!(guard_diags(&source).is_empty(), "{load:?}: {:?}", guard_diags(&source));
+    }
 }
 
 #[test]
@@ -718,6 +937,350 @@ sub g {
         "defined guard on a proven-undef subject is contradictory: {:?}",
         diags,
     );
+}
+
+#[test]
+fn defined_guard_on_open_value_is_no_verdict() {
+    // A string or number use reads an open value as `String|…`/`Numeric|…`;
+    // the `…` may still be undef, so neither guard is decided.
+    let src = r#"
+package Main;
+sub g {
+    my ($c) = @_;
+    my $out = $c;
+    my $y = $out . "a";
+    if (!defined($out)) { return 1; }
+    my $z = $c + 1;
+    return 2 unless defined $c;
+    return 3;
+}
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "an open value proves nothing: {:?}", diags);
+}
+
+#[test]
+fn a_guessed_invocant_proves_nothing_to_a_guard() {
+    // `default_sorter` is a sort callback, called through a code ref with
+    // plain values: its first parameter is no `T`, whatever the package says.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless { sorter => \&default_sorter }, $c }
+sub sort_rows { my ($self, $a, $b) = @_; my $f = $self->{sorter}; return &$f($a, $b) }
+sub default_sorter {
+    my ($value1, $value2) = @_;
+    if (ref($value1) && $value1->isa("T::Action")) { return 0 }
+    return 1 if defined $value1;
+    return lc($value1) cmp lc($value2);
+}
+package T::Action;
+sub new { bless {}, shift }
+1;
+"#;
+    let diags = guard_diags(src);
+    assert!(diags.is_empty(), "a guessed invocant proves nothing: {:?}", diags);
+}
+
+/// A string is a symbolic reference under `no strict 'refs'`: what it names
+/// is a package variable nothing here types, so nothing read through it is
+/// surely missing. From Attribute::Handlers.
+#[test]
+fn a_symbolic_reference_reads_values_nothing_types() {
+    for read in [
+        "for my $x (@{ $n . '::ISA' }) { $x->can('m') }",
+        "for my $x (@$n) { $x->can('m') }",
+        "for my $x (@{ 'Foo::ISA' }) { $x->can('m') }",
+        "$_->can('m') for map { $_ } @{ \"${n}::ISA\" };",
+        "for my $x (keys %{ $n . '::' }) { $x->can('m') }",
+        "my $x = ($n . '::h')->{a}; if ($x) { $x->can('m') }",
+        "my $x = $n->[1]; if ($x) { $x->can('m') }",
+        "$n->[0] = 1; for my $x (@$n) { $x->can('m') }",
+    ] {
+        let src = format!("package main;\nuse strict;\nsub f {{ no strict 'refs'; my $n = 'Foo'; {read} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{read}");
+    }
+}
+
+/// What takes a sub without calling it looks a string up as the sub's name,
+/// under `strict refs` too, so the string goes on past it. A call dies on
+/// one. Each answer was checked against perl 5.38.
+#[test]
+fn a_string_passes_what_names_its_sub_and_dies_where_it_is_called() {
+    for (used, dies) in [
+        ("my $r = \\&$n;", false),
+        ("my $r = \\&{ $n };", false),
+        ("my @r = \\(&$n);", false),
+        ("my @r = \\(&$n, &$n);", false),
+        ("my $ok = defined &$n;", false),
+        ("my $ok = defined(&{ $n });", false),
+        ("my $ok = exists &$n;", false),
+        ("undef &$n;", false),
+        ("goto &$n if $_[0];", false),
+        ("&$n;", true),
+        ("&{ $n }();", true),
+        ("$n->();", true),
+        ("my $r = \\&$n();", true),
+        ("my $ok = defined &$n();", true),
+    ] {
+        let src = format!("use strict;\nsub f {{ my $n = 'main'; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
+/// Naming a sub takes an undef too, and leaves it one; `goto` and a call
+/// die on it.
+#[test]
+fn an_undef_passes_what_names_its_sub() {
+    for (used, dies) in [("my $r = \\&$n;", false), ("my $ok = defined &$n;", false), ("undef &$n;", false), ("goto &$n;", true), ("&$n;", true)] {
+        let src = format!("use strict;\nsub f {{ my $n; {used}\n$n->can('m') }}\n");
+        assert_eq!(never_runs_lines(&src), if dies { vec![2] } else { vec![] }, "{used}");
+    }
+}
+
+/// The `never-runs` warnings a file raises, by 0-based line.
+fn never_runs_lines(source: &str) -> Vec<u32> {
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    collect_diagnostics(&analysis, &idx, Default::default())
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "never-runs"))
+        .map(|d| d.range.start.line)
+        .collect()
+}
+
+/// A block a prototype reads as a sub runs when its callee calls it, so it
+/// sees what the code past the call wrote, as `cv sub { … }` does. Read as
+/// opening where the sub is made, it saw `@res` as it stood there, empty,
+/// and its loop never ran. From AnyEvent::Socket.
+#[test]
+fn a_block_first_argument_sees_what_is_written_after_the_call() {
+    let run = "my @res;\nmy $done = CALL { for my $r (@res) { print $r->[0] } };\npush @res, [1];\n$done->();\n";
+    for (declared, call) in [
+        ("sub cv(&) { $_[0] }", "cv"),
+        ("sub cv(;&) { $_[0] }", "cv"),
+        ("sub cv { $_[0] }", "cv sub"),
+        ("use AnyEvent;", "AE::cv"),
+    ] {
+        let src = format!("{declared}\n{}", run.replace("CALL", call));
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{declared} {call}");
+    }
+}
+
+/// `grep` may find nothing, and an index or a key may not be there: a false
+/// test of the value leaves undef. Read as a value always there, it left
+/// nothing, and the branch never ran. From Webmin.
+#[test]
+fn a_false_test_of_a_value_that_may_be_missing_leaves_undef() {
+    let src = r#"use strict;
+my @jobs = map { { command => $_ } } @ARGV;
+my ($job) = grep { $_->{command} eq 'x' } @jobs;
+if (!$job) {
+    $job->{user} = 'root';
+}
+my $first = $jobs[0];
+unless ($first) {
+    print $first->{command};
+}
+my $fixed = { command => 1 };
+if (!$fixed) {
+    print $fixed->{command};
+}
+"#;
+    assert_eq!(never_runs_lines(src), vec![12], "only the hash written out is always there");
+    let analysis = parse_analysis(src);
+    let held = |name: &str, line| analysis.variable_type_whole(name, crate::model::witnesses::ReadPoint::position(Point::new(line, 4)), None);
+    assert_eq!(held("$job", 4), Some(InferredType::Undef));
+    assert_eq!(held("$first", 8), Some(InferredType::Undef));
+}
+
+/// A test kept in a variable speaks of an argument, an element or a key as
+/// it does of a variable. The value there was read as none at all, so both
+/// branches never ran. From Webmin.
+#[test]
+fn a_kept_test_of_an_element_leaves_both_branches() {
+    for part in ["$_[0]", "$_[0]{a}", "$_[0]->{a}[1]", "$l[1]", "$h{a}", "$h{a}{b}", "$r->{a}", "$r->{$k}"] {
+        let src = format!(
+            "my (@l, %h, $r, $k) = @ARGV;\nsub f {{\nmy $new = !{part};\nif ($new) {{\nprint {part}->{{x}} }} else {{\nprint {part}->{{x}} }} }}\nf({{ a => {{ b => {{}} }} }}); f();\n"
+        );
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{part}");
+    }
+    let always = "my @l = ({ x => 1 });\nmy $new = !$l[0];\nif ($new) {\nprint $l[0]->{x} } else {\nprint $l[0]->{x} }\n";
+    assert_eq!(never_runs_lines(always), vec![3], "the element is always there");
+}
+
+/// Using an undef as a hash or an array makes one, so where the kept test
+/// is read the variable holds a value the test never saw.
+#[test]
+fn a_kept_test_says_nothing_of_a_value_made_since() {
+    for (test, made) in [
+        ("!$v", "$v->{k} = 1"),
+        ("!$v", "print $v->{k}"),
+        ("!$v->{a}", "$v->{a}{k} = 1"),
+        ("!$v->{a}", "push @{$v->{a}{l}}, 2"),
+        ("!ref $v", "$v->{k} = 1"),
+        ("!defined $v", "$v->{k} = 1"),
+    ] {
+        let used = if test.contains("{a}") { "$v->{a}" } else { "$v" };
+        let src = format!("my $v = @ARGV ? {{ a => {{ k => 1 }} }} : undef;\nmy $new = {test};\n{made};\nif ($new) {{\nprint {used}->{{k}} }}\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{test}; {made}");
+    }
+}
+
+/// The `continue` block fills `$prev` for the next pass.
+#[test]
+fn a_variable_filled_in_a_continue_block_is_filled_on_the_next_pass() {
+    let src = "sub f { my $prev;\nfor my $x (@_) { if ($prev) {\nprint $prev->{n} } } continue { $prev = { n => $x } } }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+/// `d(@_)` may pass nothing, and then answers the object. Read as passing
+/// something, only the call itself was left, and its use never ran.
+#[test]
+fn a_call_of_unknown_count_leaves_its_use_reachable() {
+    let src = "package C;\nsub new { return bless {}, shift }\nsub ok { return 1 }\nsub d { return C->new unless @_; return d(@_) }\nsub f { my $v = d(@_);\n$v->ok if $v;\nreturn 5 }\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+/// `bless $o, $o->class` reads what `$o` was before it is an object of that
+/// class. Read as the new object, its class hung on itself and nothing was
+/// left. From Bugzilla::BugUrl.
+#[test]
+fn a_bless_reads_its_arguments_before_it_blesses() {
+    for class in ["$o->class", "$o->{class}", "ref($o)", "'A', $o->class"] {
+        let src = format!("package A;\nsub f {{ my ($l) = @_; my $o = $l->[0];\nbless $o, {class};\nreturn $o }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{class}");
+    }
+}
+
+/// `STMT if TEST` tests before it runs: the test reads nothing the statement
+/// writes. Read there, a write the statement makes fed the value it grows
+/// from, and nothing was left. From IO::Socket::SSL.
+#[test]
+fn a_test_spelled_after_its_statement_reads_none_of_its_writes() {
+    for body in [
+        "h($l->[0]) if $l->[0];",
+        "my $z = $l->{a} if $l->{a};",
+        "my $z = $l->[0] if $l->[1] || r();",
+        "h($l->[0]) unless !$l->[0];",
+        "h($l->[0]) while $l->[0];",
+    ] {
+        let src = format!("sub f {{ my $l = g(); d($l); {body} }}\nsub d {{ }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
+/// A C-style `for` spells its step ahead of the body but runs it after: the
+/// body reads what the test left. Read from the step, the body read only
+/// itself, and nothing was left. From Font::TTF::Cmap.
+#[test]
+fn a_body_reads_nothing_from_the_step_spelled_before_it() {
+    let src = "sub f { my $h = shift;\n{ $h->[0]; if ($h->[1]) { $h->[3]; $h->[2] } }\nfor (; $h->[1]; $l) { $h->[3]; $h->[2] if $h->[0] }\n}\n1;\n";
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+/// `ok my $x = X->new;`: the store is done where the call is. Read there,
+/// what the call left in `$x` hung on itself, and nothing was left.
+#[test]
+fn a_store_that_ends_the_call_it_is_handed_to_leaves_its_value() {
+    for call in [
+        "ok my $x = X->new;",
+        "my $x; ok $x = X->new;",
+        "my $x; ok $x ||= X->new;",
+        "my $x; ok $x //= X->new;",
+        "ok 1, my $x = X->new;",
+        "ok \\(my $x = X->new);",
+        "ok \\my $x;",
+    ] {
+        let src = format!("package X; sub new {{ return bless {{}}, shift }} sub m {{ 1 }}\npackage main;\nsub ok {{ 1 }}\n{call} $x->m;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{call}");
+    }
+}
+
+/// A hash or array handed on by reference is filled by whoever holds it, and
+/// a sub runs after that wherever it is written. From Astro::Coord::ECI.
+#[test]
+fn a_hash_handed_on_below_the_sub_that_reads_it_is_filled_there() {
+    for (hash, read, after) in [
+        ("my %s;", "$s{sun} and $s{sun}->clone;", "fill(\\%s);"),
+        ("my %s = (a => 1);", "ref $s{sun} and $s{sun}->clone;", "sub get { my ($r) = @_; fill(\\%s); }"),
+        ("my %s = (a => 1);", "if (ref $s{sun}) { $s{sun}->clone; }", "sub get { my $r = \\%s; $r->{sun} = shift; }"),
+        ("my @s;", "$s[0] and $s[0]->clone;", "push @q, \\@s;"),
+        ("my $s = {};", "$s->{sun} and $s->{sun}->clone;", "fill($s);"),
+    ] {
+        let src = format!("{hash}\nsub n {{ {read} }}\n{after}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{src}");
+    }
+}
+
+/// The first argument is guessed to be an object of the class. A test of its
+/// kind that leaves or goes on tests what was passed, as an `if` does: read
+/// against the guess, nothing passed it. From Mason::Request.
+#[test]
+fn a_kind_test_that_leaves_tests_what_was_passed() {
+    for body in [
+        "ref($c) eq 'CODE' or die; $c->();",
+        "die unless ref($c) eq 'HASH'; $c->{a};",
+        "die if ref($c) ne 'ARRAY'; $c->[0];",
+        "return unless defined $c && ref $c eq 'CODE'; $c->();",
+    ] {
+        let src = format!("package A;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
+/// The same guess through a join: where one arm hands the argument on, the
+/// other starts from a join, and what it holds is still the guess. From
+/// AI::MXNet::NDArray::Sparse.
+#[test]
+fn a_kind_test_holds_in_the_arm_beside_one_that_hands_the_value_on() {
+    for body in [
+        "if (ref $c eq 'ARRAY') { if ($n) { foo($c); } else { $c->[0] } }",
+        "if (ref $c eq 'ARRAY') { if ($n) { return K->empty($c); } else { if (not ref $c->[0]) { return 1 } } }",
+        "if (ref $c eq 'ARRAY') { my $x = $n ? foo($c) : $c->[0]; }",
+    ] {
+        let src = format!("package K;\nsub new {{ return bless {{}}, shift }}\nsub f {{ my ($c) = @_; {body} }}\n1;\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{body}");
+    }
+}
+
+#[test]
+fn a_guard_on_a_guessed_invocant_tests_what_was_passed() {
+    // CPAN::Meta::Converter: a sub of a class package, used only as a code
+    // ref, so the package's guess calls `$element` the invocant. The guard
+    // tests what a caller passed, which the guess does not say.
+    let src = r#"
+package T;
+sub new { my ($c) = @_; return bless {}, $c }
+sub downgrade {
+    my ($element) = @_;
+    if (ref $element eq 'ARRAY') {
+        if (@$element > 1) { return 'many' }
+        elsif (@$element == 1) { return $element->[0] }
+    }
+    return 'none';
+}
+sub by_name { my ($self) = @_; if (ref $self eq 'HASH') { return $self->{a} } 0 }
+sub shifted { my $self = shift; if (ref $self eq 'ARRAY') { return $self->[0] } 0 }
+sub direct { if (ref $_[0] eq 'ARRAY') { return $_[0][0] } 0 }
+my %table = (license => \&downgrade);
+1;
+"#;
+    assert_eq!(never_runs_lines(src), Vec::<u32>::new());
+}
+
+#[test]
+fn a_guard_under_a_methods_own_receiver_still_meets_it() {
+    // `method` supplies its receiver: an object of the class, so a test for
+    // an unblessed array can never pass.
+    let src = r#"
+use v5.38;
+use experimental 'class';
+class T {
+    method f { if (ref $self eq 'ARRAY') { return $self->[0] } 0 }
+}
+"#;
+    assert_eq!(never_runs_lines(src), vec![4]);
 }
 
 #[test]
@@ -780,6 +1343,107 @@ sub g {
 }
 
 #[test]
+fn an_isa_past_what_is_declared_is_not_decided() {
+    let guard = |decls: &str, class: &str, tested: &str| {
+        guard_diags(&format!(
+            "{decls}\npackage Main;\nsub g {{\n    my $x = {class}->new;\n    if ($x->isa('{tested}')) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+    };
+    let new = "sub new { bless {}, shift }";
+    // Foo's own parent is nowhere to be read, so Bar may be above it.
+    assert_eq!(guard(&format!("package Foo;\nour @ISA = ('Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![]);
+    // Nor is the tested class: it may be a child of Foo.
+    assert_eq!(guard(&format!("package Foo;\n{new}"), "Foo", "Not::Installed"), vec![]);
+    // Both are declared, and so is a class below both.
+    assert_eq!(
+        guard(&format!("package Foo;\n{new}\npackage Bar;\npackage Both;\nour @ISA = ('Foo', 'Bar');"), "Foo", "Bar"),
+        vec![]
+    );
+    // An edge that is declared decides, whatever else is missing.
+    let above = guard(&format!("package Foo;\nour @ISA = ('Bar', 'Not::Installed');\n{new}\npackage Bar;"), "Foo", "Bar");
+    assert_eq!(above.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(), ["redundant-guard"]);
+    // Parents worked out at run time, here or for a parent, may be anything.
+    for parents in ["our @ISA = (make_parent());", "our @ISA; sub add { push @ISA, $_[0] }", "use Moo; extends $main::Parent;"] {
+        assert_eq!(guard(&format!("package Foo;\n{parents}\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+        assert_eq!(guard(&format!("package Up;\n{parents}\npackage Foo;\nour @ISA = ('Up');\n{new}\npackage Bar;"), "Foo", "Bar"), vec![], "{parents}");
+    }
+    // A class with an `isa` of its own answers as it likes.
+    assert_eq!(guard(&format!("package Foo;\n{new}\nsub isa {{ 1 }}\npackage Bar;"), "Foo", "Bar"), vec![]);
+    // Every class inherits from UNIVERSAL.
+    assert_eq!(guard(&format!("package Foo;\n{new}\npackage UNIVERSAL;"), "Foo", "UNIVERSAL"), vec![]);
+}
+
+#[test]
+fn an_isa_is_decided_when_every_class_the_value_may_be_agrees() {
+    let guard = |tested: &str| {
+        let codes: Vec<String> = guard_diags(&format!(
+            "package Base;\nsub new {{ bless {{}}, shift }}\npackage A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage Other;\npackage Main;\nsub g {{\n    my ($c) = @_;\n    my $x = $c ? A->new : B->new;\n    if ($x->isa('{tested}')) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect();
+        codes
+    };
+    assert_eq!(guard("Base"), ["redundant-guard"]);
+    assert_eq!(guard("Other"), ["contradictory-guard"]);
+    assert_eq!(guard("A"), Vec::<String>::new());
+}
+
+/// `ref($x) eq 'Base'` holds only on an object blessed into Base itself, so
+/// every arm being below Base makes it never true, where `isa` always is. An
+/// arm of Base may be of a class below it, so nothing is always exactly Base.
+#[test]
+fn a_ref_test_asks_for_the_very_class() {
+    let guard = |value: &str, test: &str| -> Vec<String> {
+        guard_diags(&format!(
+            "use Scalar::Util qw(blessed);\npackage Base;\nsub new {{ bless {{}}, shift }}\npackage A;\nour @ISA = ('Base');\npackage B;\nour @ISA = ('Base');\npackage main;\nsub g {{\n    my ($c) = @_;\n    my $x = {value};\n    if ({test}) {{ return 1; }}\n    return;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+    };
+    let none = Vec::<String>::new();
+    for test in ["ref($x) eq 'Base'", "blessed($x) eq 'Base'", "'Base' eq ref $x"] {
+        assert_eq!(guard("$c ? A->new : B->new", test), ["contradictory-guard"], "{test}");
+        assert_eq!(guard("$c ? A->new : Base->new", test), none, "{test}");
+        assert_eq!(guard("Base->new", test), none, "{test}");
+    }
+    assert_eq!(guard("$c ? A->new : B->new", "ref($x) eq 'A'"), none);
+    assert_eq!(guard("Base->new", "ref($x) eq 'A'"), none, "a Base may be an A");
+    assert_eq!(guard("A->new", "ref($x) eq 'Not::Declared'"), none, "it may be below A");
+}
+
+/// A guard is judged on the value it reads, which a part of the condition
+/// that runs before it may have written or tested.
+#[test]
+fn a_guard_is_judged_where_it_reads_its_subject() {
+    let guard = |test: &str| -> Vec<String> {
+        guard_diags(&format!(
+            "package Block;\nsub new {{ bless {{}}, shift }}\npackage Leaf;\nsub new {{ bless {{}}, shift }}\npackage main;\nsub g {{\n    my ($e) = @_;\n    my $p = Leaf->new;\n    {test}\n    return $p;\n}}\n1;\n"
+        ))
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+    };
+    let none = Vec::<String>::new();
+    for test in [
+        "$p = $e->parent and $p->isa('Block') or return;",
+        "($p = $e->parent) && $p->isa('Block') or return;",
+        "return unless ($p = $e->parent) && $p->isa('Block');",
+        "if ($p = $e->parent and $p->isa('Block')) { return 1 }",
+        "if ($e) { 1 } elsif (($p = $e->parent) && $p->isa('Block')) { return 1 }",
+        "return if ($p = $e->parent) && ref($p) eq 'Block';",
+    ] {
+        assert_eq!(guard(test), none, "{test}");
+    }
+    assert_eq!(guard("$p = undef; return unless defined($p = $e->next);"), none, "judged on what it stored");
+    assert_eq!(guard("return unless defined($p = Leaf->new);"), ["redundant-guard"]);
+    assert_eq!(guard("if ($p = Leaf->new and $p->isa('Block')) { return 1 }"), ["contradictory-guard"]);
+    assert_eq!(guard("if ($p->isa('Block') and $p = $e->parent) { return 1 }"), ["contradictory-guard"]);
+    assert_eq!(guard("$p = $e ? Leaf->new : undef; if (defined $p && defined $p) { return 1 }"), ["redundant-guard"], "the second");
+}
+
+#[test]
 fn d3_d4_off_by_default() {
     let src = r#"
 package Foo;
@@ -801,9 +1465,9 @@ sub g {
     );
 }
 
-// D6 — hash deref on a guard-narrowed array/code-shaped receiver. Reads the
-// guard's rep specifically (the deref self-infers HashRef otherwise), so it
-// fires only when a `ref…eq` guard proved the non-hash rep.
+// D6 — a deref whose receiver holds nothing the deref takes dies there. The
+// value the deref reads is the receiver's before the use, so a guard's proof
+// and a literal both say what it holds.
 fn deref_shape_diags(source: &str) -> Vec<String> {
     let analysis = parse_analysis(source);
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -830,7 +1494,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "hash deref on a ref-eq-ARRAY-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("array ref"), "{}", diags[0]);
+    assert!(diags[0].contains("ArrayRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -848,13 +1512,11 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "{:?}", diags);
-    assert!(diags[0].contains("code ref"), "{}", diags[0]);
+    assert!(diags[0].contains("CodeRef") && diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
-fn d6_no_guard_does_not_fire() {
-    // Not guard-narrowed → D6 stays silent (the literal's rep is masked by the
-    // deref's own HashRef belief; firing here is out of scope by design).
+fn d6_a_hash_deref_of_an_array_literal_fires() {
     let src = r#"
 package Main;
 sub g {
@@ -863,7 +1525,9 @@ sub g {
 }
 1;
 "#;
-    assert!(deref_shape_diags(src).is_empty(), "non-guard deref is the documented residual");
+    let diags = deref_shape_diags(src);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    assert!(diags[0].contains("hash deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -920,10 +1584,14 @@ sub f {
 }
 1;
 "#;
+    // The element read vivifies `$x` into an array, so the call dies on an
+    // array, not on undef.
     let diags = undef_deref_diags(src);
-    assert_eq!(diags.len(), 1, "the code deref fires; the array deref autovivifies: {:?}",
+    assert!(diags.is_empty(), "the array deref autovivifies: {:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>());
-    assert!(diags[0].message.contains("call"), "{}", diags[0].message);
+    let shape = deref_shape_diags(src);
+    assert_eq!(shape.len(), 1, "{shape:?}");
+    assert!(shape[0].contains("call"), "{}", shape[0]);
 }
 
 #[test]
@@ -992,7 +1660,7 @@ sub g {
 "#;
     let diags = deref_shape_diags(src);
     assert_eq!(diags.len(), 1, "array deref on a HASH-narrowed receiver fires: {:?}", diags);
-    assert!(diags[0].contains("hash ref") && diags[0].contains("array deref"), "{}", diags[0]);
+    assert!(diags[0].contains("HashRef") && diags[0].contains("array deref"), "{}", diags[0]);
 }
 
 #[test]
@@ -1125,6 +1793,55 @@ fn a_method_no_arm_answers_names_every_arm() {
     assert_eq!(union_pet_diags("bark"), ["'bark' is not defined in Bird or Cat, which $pet may be"]);
 }
 
+/// The warnings on `$pet->{call}` where `$pet` passed a test for each class.
+fn both_pets_diags(call: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}sub g {{ my ($pet) = @_; if ($pet->isa('Cat') && $pet->isa('Bird')) {{ $pet->{call}; }} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn an_object_of_two_classes_has_a_method_either_has() {
+    assert!(both_pets_diags("purr").is_empty());
+}
+
+#[test]
+fn a_method_neither_class_of_an_object_has_names_both() {
+    assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
+/// What warns on `$pet`, a `Cat`, over the statement `code`.
+fn cat_diags(code: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}use Scalar::Util qw(blessed reftype); sub g {{ my $pet = Cat->new; {code} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn a_pattern_that_picked_the_class_may_have_picked_a_child() {
+    for code in [
+        "$pet->bark if ref($pet) =~ /Loud$/;",
+        "$pet->bark if blessed $pet && blessed($pet) =~ $re;",
+        "return unless ref($pet) =~ /Loud$/; $pet->bark;",
+        "return if ref($pet) !~ /Loud$/; $pet->bark;",
+    ] {
+        assert!(cat_diags(code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_speaks_only_for_the_value_it_was_asked_of_where_it_matched() {
+    let warned = ["'bark' is not defined in Cat"];
+    for code in [
+        "$pet->bark if ref($other) =~ /Loud$/;",
+        "$pet->bark if ref($pet) !~ /Loud$/;",
+        "if (ref($pet) =~ /Loud$/) { 1 } $pet->bark;",
+        "$pet->bark if reftype($pet) =~ /HASH/;",
+    ] {
+        assert_eq!(cat_diags(code), warned, "{code}");
+    }
+}
+
 /// `use strict;` and `use Moo;` are bare imports: until their producers are
 /// cached the valve keeps the file silent, so the lint's tests seed them the
 /// way @INC resolution does in the server.
@@ -1145,7 +1862,7 @@ fn pragma_index() -> crate::index::module_index::ModuleIndex {
 fn missing_declarations(diags: &[Diagnostic]) -> Vec<(u32, String)> {
     diags
         .iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .map(|d| (d.range.start.line, d.message.clone()))
         .collect()
 }
@@ -1165,7 +1882,7 @@ fn missing_declaration_flags_each_undeclared_use() {
     assert!(found[0].1.contains("'$abel'"), "{found:?}");
     let d = diags
         .iter()
-        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == codes::MISSING_DECLARATION))
+        .find(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == Check::MissingDeclaration.name()))
         .unwrap();
     assert_eq!(d.severity, Some(DiagnosticSeverity::WARNING));
 }
@@ -1180,6 +1897,18 @@ fn missing_declaration_ignores_deref_element_access() {
     let module_index = pragma_index();
     let found = missing_declarations(&collect_diagnostics(&analysis, &module_index, Default::default()));
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// `catch ($e)` declares `$e` in its block, and `for my ($k, $v)` declares
+/// each name it takes a pass; neither is declared past its block.
+#[test]
+fn missing_declaration_knows_catch_and_multi_name_for() {
+    let source = "use strict; use feature 'try';\ntry { die 1 } catch ($error) { warn $error }\nmy %h = (a => 1);\nfor my ($k, $v) (%h) { print \"$k $v\" }\nprint $error, $k;\n";
+    let analysis = parse_analysis(source);
+    let module_index = pragma_index();
+    let found = missing_declarations(&collect_diagnostics(&analysis, &module_index, Default::default()));
+    let lines: Vec<u32> = found.iter().map(|(l, _)| *l).collect();
+    assert_eq!(lines, vec![4, 4], "only the uses past the blocks: {found:?}");
 }
 
 /// A global used inside a sub before a file-level `my` of the same name is
@@ -1225,6 +1954,38 @@ fn missing_declaration_silent_while_a_bare_import_is_unresolved() {
     let module_index = pragma_index();
     let found = missing_declarations(&collect_diagnostics(&analysis, &module_index, Default::default()));
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// `use CGI;` with CGI nowhere: `header()` may be CGI's, so it is quiet, and
+/// the `use` line says what is missing, once. A line that lists its names, or
+/// takes none, explains nothing and still reports the call. While the ask is
+/// open, no hint.
+#[test]
+fn a_module_nobody_installed_is_said_at_its_use_line() {
+    use crate::build::dependency_map::Ask;
+    use crate::model::checks::Check;
+    let read = |source: &str, idx: &ModuleIndex| {
+        let found = collect_diagnostics(&parse_analysis(source), idx, Default::default());
+        let of = |check: Check| {
+            let is = |d: &&Diagnostic| matches!(&d.code, Some(NumberOrString::String(c)) if c == check.name());
+            found.iter().filter(is).map(|d| (d.range.start.line, d.range.start.character)).collect::<Vec<_>>()
+        };
+        (of(Check::ModuleNotInstalled), of(Check::UnresolvedFunction))
+    };
+    let bare = "use NotHere;\nuse NotHere qw(:all);\nprint header();\n";
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[std::env::temp_dir()]);
+    idx.set_workspace_root(None);
+    assert_eq!(read(bare, &idx), (vec![], vec![]), "nobody looked yet");
+    idx.request(Ask::Name("NotHere".into()));
+    idx.wait_idle();
+    assert_eq!(read(bare, &idx), (vec![(0, 4)], vec![]));
+    assert_eq!(read("use strict;\nuse NotHere;\n$header = 1;\n", &idx).0, [(1, 4)], "a variable too");
+    assert_eq!(read("use NotHere;\nNotHere->new;\n", &idx), (vec![], vec![]), "it explains nothing here");
+    assert_eq!(read("use NotHere qw(param);\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("use NotHere ();\nprint header();\n", &idx), (vec![], vec![(1, 6)]));
+    assert_eq!(read("package A;\nuse NotHere;\npackage B;\nprint header();\n", &idx).1, [(3, 6)], "another package's line");
 }
 
 /// `disableMissingDeclaration` turns the default-on lint off.
@@ -1420,4 +2181,483 @@ fn nothing_is_reported_inside_unreadable_text() {
     let readable = parse_analysis("handler(xs_install => 1);\n");
     let diags = collect_diagnostics(&readable, &module_index, Default::default());
     assert!(diags.iter().any(|d| d.message.contains("handler")));
+}
+
+// `unchecked-index` / `unchecked-key` (opt-in): an unguarded deref of a
+// value read where the list or hash may not hold one (`Hopefully<T>`).
+fn unchecked_diags(source: &str, on: DiagnosticOptions) -> Vec<Diagnostic> {
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c.starts_with("unchecked-")))
+        .collect()
+}
+
+const UNCHECKED_SRC: &str = r#"
+package Foo;
+sub new { bless {}, shift }
+sub name { "foo" }
+package P;
+sub foos {
+    my ($self) = @_;
+    return [Foo->new] if $self->{a};
+    return [Foo->new, Foo->new] if $self->{b};
+    return [Foo->new, Foo->new, Foo->new] if $self->{c};
+    return [Foo->new, Foo->new, Foo->new, Foo->new] if $self->{d};
+    return [Foo->new, Foo->new, Foo->new, Foo->new, Foo->new];
+}
+sub by_name {
+    my ($self) = @_;
+    return { a => Foo->new } if $self->{a};
+    return { a => Foo->new, b => Foo->new };
+}
+sub use_it {
+    my ($self) = @_;
+    my $first = $self->foos->[0];
+    my $third = $self->foos->[2];
+    my $b = $self->by_name->{b};
+    $first->name;
+    $third->name;
+    $b->name;
+    return unless defined $third;
+    return $third->name;
+}
+1;
+"#;
+
+#[test]
+fn unchecked_reads_fire_only_when_enabled_and_unguarded() {
+    assert!(unchecked_diags(UNCHECKED_SRC, DiagnosticOptions::default()).is_empty());
+    let index = unchecked_diags(UNCHECKED_SRC, DiagnosticOptions { unchecked_index: true, ..Default::default() });
+    let codes: Vec<_> = index.iter().map(|d| (d.code.clone(), d.range.start.line)).collect();
+    assert_eq!(index.len(), 1, "only the rest index, before its guard: {codes:?}");
+    assert_eq!(index[0].range.start.line, 24);
+    let key = unchecked_diags(UNCHECKED_SRC, DiagnosticOptions { unchecked_key: true, ..Default::default() });
+    assert_eq!(key.len(), 1, "{:?}", key.iter().map(|d| &d.message).collect::<Vec<_>>());
+    assert_eq!(key[0].range.start.line, 25);
+}
+
+#[test]
+fn an_unchecked_read_is_found_through_a_copy() {
+    // `my $y = $x` hands on the value read at the index, so the deref of
+    // the copy is the same unguarded read.
+    let src = r#"
+package Foo;
+sub new { bless {}, shift }
+sub name { "foo" }
+package P;
+sub use_it {
+    my @u = map { Foo->new } @_;
+    my $x = $u[3];
+    my $y = $x;
+    my $z = $y;
+    $z->name;
+}
+1;
+"#;
+    let index = unchecked_diags(src, DiagnosticOptions { unchecked_index: true, ..Default::default() });
+    assert_eq!(index.iter().map(|d| d.range.start.line).collect::<Vec<_>>(), vec![10]);
+}
+
+/// A list or hash read out of a stored place is open to writes no file in
+/// hand makes: its length is a lower bound, its keys a subset.
+const STORED_READS_SRC: &str = r#"package Basket;
+use Mojo::Base -base;
+has items => sub { [] };
+sub new_conf { my $class = shift; return bless { conf => { a => 1 } }, $class }
+sub first_name {
+    my ($self) = @_;
+    $self->items->[0]->name;
+    my $items = $self->items;
+    $items->[0]->name;
+    my $h = $self->{conf};
+    my $missing = $h->{nokey};
+    my @l = (1);
+    my $past = $l[3];
+    return $past->w;
+}
+1;
+"#;
+
+#[test]
+fn a_read_past_a_stored_list_or_hash_is_not_a_proven_miss() {
+    let analysis = parse_analysis(STORED_READS_SRC);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<(String, u32)> = diags
+        .iter()
+        .filter_map(|d| match &d.code {
+            Some(NumberOrString::String(c)) if c == "undef-deref" || c == "unknown-hash-key" => Some((c.clone(), d.range.start.line)),
+            _ => None,
+        })
+        .collect();
+    // Only the list written where it is read is known to end.
+    assert_eq!(found, [("undef-deref".to_string(), 13)]);
+}
+
+/// A slice write through a variable declared bare (`my $h; @$h{qw(a b)} =
+/// …`) vivifies a hash that may hold any key, so a later key write does not
+/// make the keys the slice wrote misses.
+#[test]
+fn a_slice_write_through_an_undef_variable_vivifies_an_open_hash() {
+    let src = "package P;\nsub f {\n    my ($b, $h);\n    @$h{qw(a b)} = (1, 2);\n    $h->{c} = 3;\n    return $h->{a};\n}\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// `my $x->{k} = …` writes through what it declares: no bare undef, and the
+/// key it writes is no miss. `state $s;` holds what the last call left.
+#[test]
+fn a_declaration_written_through_or_kept_across_calls_is_not_undef() {
+    let src = "package P;\nsub a { my $x->{k} = 1; $x->{j} = 2; return $x->{k}; }\nsub b { state $s; if ($s) { $s->go } $s = P->new; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A list assignment's target off a list that may lack its position is
+/// open beside the arms that have it, never just the typed arm.
+#[test]
+fn an_untyped_arm_keeps_a_join_open() {
+    let src = "package P;\nsub m1 { my ($p) = @_; my $fh = ext(); if ($p) { return ($fh, $p); } return (); }\nsub u { my ($fh, $t) = m1('x'); $fh->close; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unknown-hash-key" || c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// An untyped entry whose syntax can give a list — of a list written out or
+/// of a call's arguments — leaves the positions after it unknown, so no
+/// index past it reads a proven `undef`, nor does an `undef` placed by the
+/// guess that a call before it gives one value; one whose syntax gives one
+/// value keeps the list's length.
+#[test]
+fn d1_no_undef_deref_past_an_untyped_list_entry() {
+    let src = r#"
+package User; sub new { bless {}, shift } sub name { 'n' }
+package main;
+sub t4 { my ($n) = @_; my ($a, $b, $c) = (@$n, User->new); $c->name }
+sub t5 { my ($o) = @_; my @d = ($o->list, User->new); my $x = $d[2]; $x->name }
+sub t6 { my ($f) = @_; my @d = ($f->(), User->new); my $x = $d[2]; $x->name }
+sub t7 { my @d = (ext_fn(), User->new); my $x = $d[2]; $x->name }
+sub t8 { my ($h) = @_; my @d = (@$h{qw(a b)}, User->new); my $x = $d[2]; $x->name }
+sub t9 { my ($h) = @_; my @d = ($h->@*, User->new); my $x = $d[2]; $x->name }
+sub t10 { my ($s) = @_; my @d = (split(/,/, $s), User->new); my $x = $d[2]; $x->name }
+sub t11 { my @d = (localtime(), User->new); my $x = $d[2]; $x->name }
+our @G; sub t12 { my @f = (@G, User->new); my $x = $f[2]; $x->name }
+sub t13 { my ($n) = @_; my $r = [ @$n ]; $r->[3]->name }
+sub t14 { my ($s) = @_; my @d = ($s, User->new); my $y = $d[2]; $y->name }
+sub third { my ($a, $b, $c) = @_; return $c }
+sub t15 { my ($o) = @_; my $r = third($o->list, User->new); $r->name }
+sub t16 { my $r = third(ext_fn(), User->new); $r->name }
+sub t17 { my ($s) = @_; my $r = third($s, User->new); $r->name }
+sub t18 { my @d = (ext_fn(), undef); my $x = $d[1]; $x->name }
+sub t19 { my ($a, $b) = (ext_fn(), undef); $b->name }
+sub t20 { my $r = third(ext_fn(), 1, undef); $r->name }
+"#;
+    let lines: Vec<u32> = undef_deref_diags(src).iter().map(|d| d.range.start.line).collect();
+    assert_eq!(lines, [13, 17], "only the reads past `($s, User->new)` are undef");
+}
+
+/// A call that may write a scalar it is handed writes it as an assignment
+/// does: the write stays in its arm, so the arm's narrowing does not leak
+/// past an early return or into a sibling arm.
+#[test]
+fn a_call_write_in_an_arm_stays_in_its_arm() {
+    let src = "package E;\nsub f { my ($a) = @_; return 1 }\nsub r1 { my ($self, $arg) = @_; if (!defined($arg)) { f($arg); return; } $arg->Identity; }\nsub r2 { my ($self, $t, $arg) = @_; if (!defined($arg)) { f($arg); } elsif ($t) { $arg->Identity; } }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A callable written inside an arm runs where it is called: a `die` in
+/// its body neither ends the arm nor unwinds the `try` around it.
+#[test]
+fn a_death_in_a_callable_written_in_a_try_is_its_own() {
+    let src = "package E;\nsub r1 { my ($ses) = @_; my $bib; try { local $SIG{ALRM} = sub { die \"T\\n\" }; $bib = $ses->r; } catch { 1 }; return unless $bib; $bib->m; }\n\
+               sub r2 { my ($ses) = @_; my $bib; eval { my $f = sub { die 'x' }; $bib = $ses->r; }; return unless $bib; $bib->m; }\n\
+               sub r3 { my ($ses, $x) = @_; my $bib; if ($x) { my $f = sub { if ($ses) { return 1 } else { return 2 } }; $bib = $ses->r; } return unless $bib; $bib->m; }\n1;\n";
+    let analysis = parse_analysis(src);
+    let module_index = crate::index::module_index::ModuleIndex::new_for_test();
+    let diags = collect_diagnostics(&analysis, &module_index, Default::default());
+    let found: Vec<&Diagnostic> = diags.iter().filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "undef-deref")).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn d6_a_string_or_number_use_says_nothing_about_refs() {
+    // A reference stringifies and numifies without dying (an object may
+    // overload both), so neither use makes the value a non-reference.
+    let src = r#"
+package Main;
+sub s {
+    my ($c, $x) = @_;
+    return if $c eq $x;
+    return $x->{k};
+}
+sub n {
+    my ($x) = @_;
+    my $addr = $x + 0;
+    return $x->[0];
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
+fn d6_a_topic_holds_nothing_of_another_binding() {
+    // Each `map`/`grep`/`for` binds `$_` afresh and restores it at its
+    // end: a use of one binding says nothing of the next, nested or not.
+    let src = r#"
+package Main;
+sub f {
+    my ($rows, $frames) = @_;
+    my @pre = map $_->[1], @$rows;
+    my @keys = map { join(',', $_->@{qw(a b)}) } @$frames;
+    my @ids = map { my $r = $_; grep { $_->{id} } @{ $r->[0] } } @$rows;
+    for (@$frames) { $_->{seen} = 1 }
+    my @found = map { my $id = $_; grep { $_->{id} eq $id } @{ $rows->[0]{items} } } qw(a b);
+    return (@pre, @keys, @ids, @found);
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
+fn d6_a_topic_loop_binds_each_pass_afresh() {
+    // `for (@xs)` binds `$_` on every pass: what a use before the loop said
+    // of `$_` holds nothing inside it.
+    let src = r#"
+package Main;
+sub f {
+    my ($rows, $frames) = @_;
+    my $x = $_->[1];
+    for (@$frames) { $_->{seen} = 1 }
+    return $x;
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+#[test]
+fn d6_a_use_its_own_statement_rebinds_holds_nothing_past_it() {
+    // The use reads `$item` as an array, and the statement then rebinds it
+    // to a hash: past the statement `$item` is what the rebind wrote. Under
+    // a modifier (`m`, `k`) the path that skips the write reads the value
+    // entering the statement, so the guard's narrowing stays on its arm,
+    // and the literal's key `label` is the new hash's, no deref of the
+    // array.
+    let src = r#"
+package Main;
+sub g {
+    my ($item) = @_;
+    $item = { label => $item->[0] };
+    return $item->{label};
+}
+sub m {
+    my ($item) = @_;
+    $item = { label => $item->[0] } if ref($item) eq 'ARRAY';
+    return $item->{label};
+}
+sub h {
+    my ($n) = @_;
+    $n = $n->[0];
+    return $n->{k};
+}
+sub k {
+    my ($n) = @_;
+    $n = $n->[0] if ref($n) eq 'ARRAY';
+    return $n->{k};
+}
+1;
+"#;
+    assert!(deref_shape_diags(src).is_empty(), "{:?}", deref_shape_diags(src));
+}
+
+/// `new Form::Thing(1)` inside a class with its own `new`, under a bare
+/// `use`: Perl reads a method call where `Form::Thing` is a package, which
+/// only the index knows, and the call `new(Form::Thing(1))` where a `use`
+/// exported a sub named like the class. `Page::new` blesses into its own
+/// package, so the call reading shows as a `Page`: `bless {}, shift` would
+/// bless into what `Gizmo(3)` returns.
+#[test]
+fn an_indirect_site_only_the_index_reads_takes_the_reading_it_decides() {
+    let src = r#"
+package Page;
+use Lib;
+sub new {
+    my $form = new Form::Thing(1);
+    $form->set_input(2);
+    my $gadget = new Gizmo(3);
+    $gadget->set_input(4);
+    return bless {}, __PACKAGE__;
+}
+1;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_cache("Form::Thing", Some(cached_class("Form::Thing", &["new", "set_input"])));
+    idx.insert_cache(
+        "Lib",
+        Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+            crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/fake/Lib.pm")),
+            std::sync::Arc::new(parse_analysis(
+                "package Lib;\nuse Exporter 'import';\nour @EXPORT = qw(Gizmo);\nsub Gizmo { 1 }\n1;\n",
+            )),
+        ))),
+    );
+    let opts = DiagnosticOptions { unresolved_method_cross_file: true, ..Default::default() };
+    let lines: Vec<u32> = collect_diagnostics(&parse_analysis(src), &idx, opts)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "unresolved-method"))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(lines, [7], "only `$gadget`, which `new(Gizmo(3))` makes a Page: {lines:?}");
+}
+
+// ---- override-breaks-parent: what a parent's own code does with
+// `$self->m`, held against each class below that answers it.
+
+/// `line: message` of each finding, over a file that opens with `use strict`
+/// and a `Base` whose constructor every class shares.
+fn override_diags(classes: &str) -> Vec<String> {
+    let src = format!("use strict;\npackage Base; sub new {{ my $c = shift; return bless {{}}, $c }}\n{classes}");
+    let analysis = parse_analysis(&src);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let on = DiagnosticOptions { override_breaks_parent: true, ..Default::default() };
+    let mut found: Vec<String> = collect_diagnostics(&analysis, &idx, on)
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "override-breaks-parent"))
+        .map(|d| {
+            let line = src.lines().nth(d.range.start.line as usize).unwrap();
+            let at: String = line.chars().skip(d.range.start.character as usize).take((d.range.end.character - d.range.start.character) as usize).collect();
+            format!("{at}: {}", d.message)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_child_whose_return_the_parents_code_cannot_use_is_flagged_at_the_return() {
+    let family = |show: &str| {
+        format!(
+            "sub render {{ die 'override me' }}\n{show}\n\
+             package Page; our @ISA = ('Base'); sub render {{ return {{ html => 'p' }} }}\n\
+             package Unread; our @ISA = ('Base'); sub render {{ return Settings->load }}\n\
+             package Raw; our @ISA = ('Base'); sub render {{ my ($s, $n) = @_; return {{ html => 1 }} if $n; return 42 }}\n\
+             package Rawer; our @ISA = ('Raw');\n"
+        )
+    };
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; my $out = $self->render; return $out->{html} }")),
+        ["42: Base::show uses what render returns as a hash (`$out`), but this is Numeric"],
+    );
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; return $self->render->{html} }")),
+        ["42: Base::show uses what render returns as a hash (`$self->render`), but this is Numeric"],
+    );
+    assert_eq!(
+        override_diags(&family("sub show { my $self = shift; my $out = $self->render; return keys %$out }")),
+        ["42: Base::show uses what render returns as a hash (`$out`), but this is Numeric"],
+    );
+}
+
+#[test]
+fn a_parents_guard_is_read_before_its_child_is_blamed() {
+    let kids = "package Many; our @ISA = ('Base'); sub find { return [7] }\npackage None; our @ISA = ('Base'); sub find { return undef }\n";
+    let with = |ids: &str| override_diags(&format!("sub find {{ return {{ id => 1 }} }}\nsub ids {{ my $self = shift; {ids} }}\n{kids}"));
+    let none: [&str; 0] = [];
+    assert_eq!(with("my $f = $self->find; return ref $f eq 'ARRAY' ? $f->[0] : $f->{id}"), none);
+    assert_eq!(with("my $f = $self->find; return 0 unless ref $f eq 'HASH'; return $f->{id}"), none);
+    assert_eq!(with("my $f = $self->find; $f = {} if ref $f ne 'HASH'; return $f->{id}"), none);
+    assert_eq!(
+        with("my $f = $self->find or return 0; return $f->{id}"),
+        ["[7]: Base::ids uses what find returns as a hash (`$f`), but this is Sequence<Numeric>"],
+    );
+}
+
+#[test]
+fn a_child_that_may_return_undef_where_the_parent_calls_a_method_is_flagged() {
+    let src = "sub login { 'joe' }\nsub find { return Base->new }\nsub greet { my $self = shift; return $self->find->login }\n\
+               package Cached; our @ISA = ('Base'); sub find { my ($s, $id) = @_; return undef unless $id; return Base->new }\n";
+    assert_eq!(override_diags(src), ["undef: Base::greet calls a method on what find returns (`$self->find`), but this may be undef"]);
+}
+
+#[test]
+fn only_the_parents_own_calls_on_its_object_bind_a_child() {
+    let kid = "package Raw; our @ISA = ('Base'); sub render { return 42 }\n";
+    let none: [&str; 0] = [];
+    let other = "sub render { return {} }\nsub show { my ($self, $o) = @_; $o = Base->new; my $out = $o->render; return $out->{html} }\n";
+    assert_eq!(override_diags(&format!("{other}{kid}")), none, "a call on another object");
+    let show = "sub render { return {} }\nsub show { my $self = shift; my $out = $self->render; return $out->{html} }\n";
+    assert_eq!(
+        override_diags(&format!("{show}package Own; our @ISA = ('Base'); sub render {{ return 42 }} sub show {{ return 1 }}\n")),
+        none,
+        "a class that replaced the code that uses it",
+    );
+}
+
+/// A role's code binds the class that takes it as a parent's does, and a
+/// class that only inherits both sides is told which class provides one.
+#[test]
+fn roles_and_diamonds_bind_through_the_class_that_puts_them_together() {
+    let role = "package Renders; use Role::Tiny; requires 'render';\nsub show { my $self = shift; my $out = $self->render; return $out->{html} }\n\
+                package Raw; use Role::Tiny::With; with 'Renders'; sub render { return 42 }\n";
+    assert_eq!(override_diags(role), ["42: Renders::show uses what render returns as a hash (`$out`), but this is Numeric"]);
+    let diamond = "sub kind { return { a => 1 } }\n\
+                   package Left; our @ISA = ('Base'); sub go { my $self = shift; my $k = $self->kind; return $k->{a} }\n\
+                   package Right; our @ISA = ('Base'); sub kind { return 'right' }\n\
+                   package Dfs; our @ISA = ('Left', 'Right');\n\
+                   package Both; our @ISA = ('Right', 'Left');\npackage Below; our @ISA = ('Both');\n";
+    assert_eq!(
+        override_diags(diamond),
+        ["Both: Left::go uses what kind returns as a hash (`$k`), but in Both it comes from Right, where it is 'right'"],
+    );
+}
+
+/// Each sub that never runs is named at its own definition, with the line
+/// that takes its name over next.
+#[test]
+fn a_sub_defined_again_warns_at_the_one_that_never_runs() {
+    let analysis = parse_analysis("sub x { 1 }\nsub x { 2 }\nsub y { 1 }\nsub x { 3 }\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let found = |options| -> Vec<(u32, String)> {
+        collect_diagnostics(&analysis, &idx, options)
+            .into_iter()
+            .filter(|d| d.severity == Some(DiagnosticSeverity::WARNING))
+            .map(|d| (d.range.start.line, d.message))
+            .collect()
+    };
+    assert_eq!(
+        found(DiagnosticOptions::default()),
+        [(0, "this 'x' never runs: line 2 defines it again".to_string()), (1, "this 'x' never runs: line 4 defines it again".to_string())]
+    );
+    assert!(found(DiagnosticOptions { disable_sub_defined_again: true, ..Default::default() }).is_empty());
+}
+
+/// A builder a class names and does not write may be a child's, or that of a
+/// class a role goes into.
+#[test]
+fn a_builder_nobody_wrote_yet_is_no_missing_method() {
+    let src = "package Shape;\nuse Moo;\nhas area => (is => 'ro', builder => '_measure');\nsub ask { my ($self) = @_; return $self->gone }\n1;\n";
+    let index = ModuleIndex::new_for_test();
+    index.insert_cache("Moo::Object", Some(super::chain_tests::cached_under("Moo::Object", "package Moo::Object;\nsub new { my $class = shift; return bless {}, $class }\n1;\n")));
+    let found: Vec<u32> = collect_diagnostics(&parse_analysis(src), &index, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.range.start.line)
+        .collect();
+    assert_eq!(found, [3], "a method the code calls is still missing");
 }

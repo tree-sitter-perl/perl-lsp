@@ -68,8 +68,9 @@ const MAX_STEP_CAPTURES: usize = 3;
 enum Open {
     /// The top level, or a predicate's own parentheses (skipped whole).
     Root,
-    /// `(kind …)`: its own step, and whether its kind is read yet.
-    Node { step: usize, named: bool },
+    /// `(kind …)`: its own step, whether its kind is read yet, and whether
+    /// that kind is a pattern root's `_`.
+    Node { step: usize, named: bool, wild_root: bool },
     /// `((a) (b))`: the first child's first steps.
     Group { first: Option<Vec<usize>> },
     /// `[(a) (b)]`: every branch's first steps.
@@ -119,6 +120,13 @@ pub struct CaptureSite<'s> {
 /// predicate, whose `@` arguments name captures but add none. `None` when
 /// the source does not balance (the compile reports that itself).
 pub fn capture_sites(source: &str) -> Option<Vec<CaptureSite<'_>>> {
+    scan(source).map(|(sites, _)| sites)
+}
+
+/// [`capture_sites`], and the byte offset of the first child step written
+/// under a pattern rooted at a wildcard.
+fn scan(source: &str) -> Option<(Vec<CaptureSite<'_>>, Option<usize>)> {
+    let mut under_wild: Option<usize> = None;
     let mut steps: Vec<StepShape> = Vec::new();
     let mut sites: Vec<CaptureSite<'_>> = Vec::new();
     let mut open: Vec<Open> = vec![Open::Root];
@@ -147,10 +155,17 @@ pub fn capture_sites(source: &str) -> Option<Vec<CaptureSite<'_>>> {
         *last = Some(first);
     };
     while let Some((i, c)) = chars.next() {
+        let wild = matches!(open.last(), Some(Open::Node { wild_root: true, .. }));
+        let mut child = || {
+            if wild {
+                under_wild.get_or_insert(i);
+            }
+        };
         match c {
             c if c.is_whitespace() => {}
             ';' => while chars.next_if(|&(_, c)| c != '\n').is_some() {},
             '"' => {
+                child();
                 skip_string(&mut chars);
                 steps.push(StepShape::Spelled);
                 complete(vec![steps.len() - 1], &mut open, &mut last);
@@ -193,14 +208,19 @@ pub fn capture_sites(source: &str) -> Option<Vec<CaptureSite<'_>>> {
                             }
                         }
                     }
-                    Some('(' | '[' | '"') => open.push(Open::Group { first: None }),
+                    Some('(' | '[' | '"') => {
+                        child();
+                        open.push(Open::Group { first: None })
+                    }
                     _ => {
+                        child();
                         steps.push(StepShape::Node);
-                        open.push(Open::Node { step: steps.len() - 1, named: false });
+                        open.push(Open::Node { step: steps.len() - 1, named: false, wild_root: false });
                     }
                 }
             }
             '[' => {
+                child();
                 last = None;
                 open.push(Open::Alternation { first: Vec::new() });
             }
@@ -220,11 +240,16 @@ pub fn capture_sites(source: &str) -> Option<Vec<CaptureSite<'_>>> {
                 while let Some((_, c)) = chars.next_if(|&(_, c)| !c.is_whitespace() && !"()[]\"@;".contains(c)) {
                     word.push(c);
                 }
+                let at_root = open.iter().filter(|o| matches!(o, Open::Node { .. })).count() == 1;
                 match open.last_mut() {
-                    Some(Open::Node { named: named @ false, .. }) => *named = true,
+                    Some(Open::Node { named: named @ false, wild_root, .. }) => {
+                        *named = true;
+                        *wild_root = at_root && word == "_";
+                    }
                     // A wildcard child is a step; a field name, negated
                     // field or anchor only prefixes or places one.
                     _ if word == "_" => {
+                        child();
                         steps.push(StepShape::Node);
                         complete(vec![steps.len() - 1], &mut open, &mut last);
                     }
@@ -233,7 +258,7 @@ pub fn capture_sites(source: &str) -> Option<Vec<CaptureSite<'_>>> {
             }
         }
     }
-    Some(sites)
+    Some((sites, under_wild))
 }
 
 /// The byte offset of the first capture in `source` that its step cannot
@@ -255,23 +280,30 @@ fn overloaded_capture(source: &str) -> Option<usize> {
 /// A query's source as tree-sitter will read it: refused when a step is
 /// given more captures than it holds, written on it or stacked on it by an
 /// enclosing group or alternation, so a document cannot lose a capture in
-/// silence. Both runners check it beside `check`.
+/// silence. A pattern rooted at `_` with a step under it is refused too:
+/// tree-sitter starts it at the child, which a run that starts at the root's
+/// level (`query_run`) would miss. Both runners check it beside `check`.
 pub fn check_source(source: &str) -> Result<(), String> {
-    match overloaded_capture(source) {
-        Some(at) => Err(format!(
-            "line {}: a node holds at most three captures; tree-sitter drops the rest",
-            source[..at].matches('\n').count() + 1
-        )),
-        None => Ok(()),
+    let line = |at: usize| source[..at].matches('\n').count() + 1;
+    if let Some(at) = overloaded_capture(source) {
+        return Err(format!("line {}: a node holds at most three captures; tree-sitter drops the rest", line(at)));
     }
+    if let Some(at) = scan(source).and_then(|(_, at)| at) {
+        return Err(format!("line {}: a pattern's root names its kind, or lists the kinds it may be, not `_`", line(at)));
+    }
+    Ok(())
 }
 
 /// Every general predicate in `query` is structural and well-formed (each
 /// kind a named kind of `language`), or one the caller evaluates itself
 /// (`deferred`). Anything else is a misspelling that would silently match
-/// everything, so it fails the compile.
+/// everything, so it fails the compile. A pattern is rooted at one node:
+/// `query_run` starts each match from the node it is rooted at.
 pub fn check(query: &Query, language: &Language, deferred: &[&str]) -> Result<(), String> {
     for i in 0..query.pattern_count() {
+        if !query.is_pattern_rooted(i) {
+            return Err("a pattern's top level is one node: `(a) (b)` side by side match no single place in the tree".to_string());
+        }
         for p in query.general_predicates(i) {
             match parse(p) {
                 Some(Ok(s)) => {
@@ -315,7 +347,7 @@ fn holds<'t>(s: &Structural<'_>, node: Node<'t>, syn: &SyntaxForest<'t>) -> bool
     match s.relation {
         Relation::Node => s.kinds.contains(&node.kind()),
         Relation::Parent => syn.parent(node).is_some_and(|p| s.kinds.contains(&p.kind())),
-        Relation::Ancestor => syn.ancestors(node).any(|a| s.kinds.contains(&a.kind())),
+        Relation::Ancestor => s.kinds.iter().any(|k| syn.around(node, node.language().id_for_node_kind(k, true)).next().is_some()),
     }
 }
 

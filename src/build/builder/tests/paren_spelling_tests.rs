@@ -37,9 +37,14 @@ fn hash_literal_type_in_parens() {
 #[test]
 fn array_literal_type_in_parens() {
     let fa = build_fa("package Foo;\nsub f { my $a = [ (1, 'x') ]; $a }\n1;\n");
+    // Returned, the list is moved to the caller, which leaves it closed.
     assert_eq!(
         fa.sub_return_type_at_arity("f", None),
-        Some(InferredType::Sequence(vec![InferredType::Numeric, InferredType::String].into()))
+        Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(
+            vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::text("x"))],
+            Vec::new(),
+            crate::model::file_analysis::ListForm::Ref,
+        )))
     );
 }
 
@@ -156,8 +161,8 @@ fn a_paren_around_the_argument_array_binds_the_same_params() {
     let params = |src: &str| {
         let fa = build_fa(src);
         let f = fa.symbols().iter().find(|s| s.name == "f").expect("f");
-        let SymbolDetail::Sub { params, .. } = &f.detail else { panic!("f is a sub") };
-        params.iter().map(|p| (p.name.clone(), p.is_invocant)).collect::<Vec<_>>()
+        assert!(matches!(f.detail, SymbolDetail::Sub { .. }), "f is a sub");
+        fa.params_of(f).iter().map(|p| (p.name.clone(), p.is_invocant())).collect::<Vec<_>>()
     };
     let plain = params("package A;\nsub f { my ($self, $x) = @_; $x }\n1;\n");
     assert_eq!(plain.len(), 2);
@@ -169,7 +174,13 @@ fn a_paren_around_the_argument_array_binds_the_same_params() {
 /// assignment `$a = ('x')` holds the string.
 #[test]
 fn a_list_assignments_paren_is_its_list() {
-    assert_eq!(returns("my @a = ('x'); \\@a"), returns("my @a = ('x', 'y'); \\@a"), "both are array refs");
+    // Returned, `\\@a` is moved to the caller: nothing else holds it.
+    let one = crate::model::file_analysis::Seq::new(
+        vec![crate::model::file_analysis::Held::new(InferredType::text("x"))],
+        Vec::new(),
+        crate::model::file_analysis::ListForm::Ref,
+    );
+    assert_eq!(returns("my @a = ('x'); \\@a"), InferredType::Sequence(one), "a one-element list");
     let fa = build_fa("package A;\nsub f { my ($n) = (5); $n }\nsub g { my $n = (5); $n }\n1;\n");
     assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Numeric));
     assert_eq!(fa.sub_return_type_at_arity("g", None), Some(InferredType::Numeric));

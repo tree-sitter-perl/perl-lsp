@@ -1,7 +1,8 @@
 //! Import/export surface types: `Import`, `ImportedSymbol`, `ExportSurface`
-//! and the `imported_names` selector logic.
+//! and what a `use` binds.
 
 use super::*;
+use crate::model::conventions::{import_entry, ImportEntry};
 
 // ---- Import ----
 
@@ -75,7 +76,7 @@ impl ImportedSymbol {
 /// the one way to ask what a name binds to is through an [`ImportScope`]
 /// (`ImportTable::binding` / `in_scope`). A whole-file walk sees the
 /// statement — module, span, package — and never the names.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Import {
     /// Module name, e.g. "List::Util".
     pub module_name: String,
@@ -121,19 +122,33 @@ impl Import {
     }
 
     /// Whether what this statement binds is known only from the producer's
-    /// export surface: a bare `use` (its defaults) or a `:tag` selector.
+    /// export surface: a bare `use` (its defaults), a selector (`:tag`,
+    /// `/pattern/`, `!name`), or a list with no name in it (`use M "1.02"`).
     pub fn needs_surface(&self) -> bool {
+        let mut entries = self.imported_symbols.iter().map(|s| import_entry(&s.local_name));
         !self.empty_import
-            && (self.imported_symbols.is_empty()
-                || self.imported_symbols.iter().any(|s| {
-                    s.local_name.starts_with(':') || s.local_name.starts_with('-')
-                }))
+            && (entries.clone().all(|e| e == ImportEntry::Argument)
+                || entries.any(|e| matches!(e, ImportEntry::Tag(_) | ImportEntry::Pattern | ImportEntry::Not(_))))
+    }
+
+    /// The module and names, which with the package say what the statement
+    /// binds wherever it is written.
+    pub(crate) fn brings(&self) -> (&str, &[ImportedSymbol]) {
+        (&self.module_name, &self.imported_symbols)
     }
 
     /// The names as written, for a dump that prints the statement. A binding
     /// question asks `ImportTable::binding`, which knows the package.
     pub fn names_as_written(&self) -> impl Iterator<Item = &str> {
         self.imported_symbols.iter().map(|s| s.local_name.as_str())
+    }
+
+    /// The name the module declares that this statement binds `local` to,
+    /// read off the module's exports through the index. The statement is
+    /// read from inside its own scope: the caller chose it.
+    pub(crate) fn binds_through(&self, local: &str, index: &dyn CrossFileLookup) -> Option<String> {
+        let exports = index.exports_of(&self.module_name)?;
+        ScopedImport(self).binds(local, Some(&exports)).map(str::to_string)
     }
 
     #[cfg(test)]
@@ -185,9 +200,121 @@ impl<'a> std::ops::Deref for ScopedImport<'a> {
 }
 
 impl<'a> ScopedImport<'a> {
+    /// `import` read for its own package: the caller found it by that.
+    pub(crate) fn of(import: &'a Import) -> Self {
+        ScopedImport(import)
+    }
+
+    /// What the statement makes `local` for the other files of its package.
+    pub(crate) fn shared(&self, local: &str, index: &dyn CrossFileLookup) -> Option<SharedImport> {
+        let keyword = self.explicit(local).is_some_and(|s| s.keyword);
+        let remote = self.binds(local, index.exports_of(&self.0.module_name).as_deref())?.to_string();
+        Some(SharedImport { module: self.0.module_name.clone(), remote, keyword })
+    }
+
     /// The explicitly named binding for `local`, if this statement names it.
     pub fn explicit(&self, local: &str) -> Option<&'a ImportedSymbol> {
         self.0.imported_symbols.iter().find(|s| s.local_name == local)
+    }
+
+    /// The name the module declares that this statement binds `local` to.
+    /// The one reader of what a `use` binds:
+    ///   - bare `use M;`                    → its default exports.
+    ///   - `use M ();`                      → nothing.
+    ///   - `use M qw(a b);`                 → those, exported or not.
+    ///   - `use M qw(:tag);` / `-tag`       → the tag's members.
+    ///   - `use M foo => { -as => 'bar' };` → local `bar`, origin `foo`.
+    ///   - `use M qw(/^is_/ !is_deeply);`   → any exported name, without that one.
+    ///     Entries apply in order; a list that starts by taking out starts
+    ///     from the defaults.
+    ///   - `use M tests => 3;`              → its default exports: a list that
+    ///     asks for nothing the module exports is arguments to its `import`,
+    ///     not names (Exporter would die on it).
+    ///
+    /// Without `exports` (the module isn't held yet) only a name the
+    /// statement spells can be told.
+    ///
+    /// Pure Perl binds `@EXPORT` alone on a bare `use`. `@EXPORT_OK` binds
+    /// too, because the builder files there every name a runtime exporter
+    /// (Moose::Exporter, Sub::Exporter) installs by default: it has no
+    /// parse-time signal that tells those from an opt-in list.
+    pub fn binds<'n>(&self, local: &'n str, exports: Option<&ModuleExports>) -> Option<&'n str>
+    where
+        'a: 'n,
+    {
+        if self.0.empty_import {
+            return None;
+        }
+        let entries = &self.0.imported_symbols;
+        if entries.is_empty() {
+            return exports.is_some_and(|e| e.default.contains(local) || e.optional.contains(local)).then_some(local);
+        }
+        let by_default = || exports.is_some_and(|e| e.default.contains(local)).then_some(local);
+        let takes = |entry: &ImportEntry<'_>| match entry {
+            // A glob brings the sub of its name with the rest. A word that is
+            // a tag and no name asks for the tag (`use POSIX qw(locale_h)`).
+            ImportEntry::Name(name) => {
+                *name == local
+                    || name.strip_prefix('*') == Some(local)
+                    || exports.is_some_and(|e| e.tagged(name, local) && !e.exports(name))
+            }
+            ImportEntry::Tag(tag) => exports.is_some_and(|e| e.tagged(tag, local)),
+            // Any exported name may match: nothing here runs a Perl pattern.
+            ImportEntry::Pattern => exports.is_some_and(|e| e.exports(local)),
+            ImportEntry::Not(_) | ImportEntry::Argument => false,
+        };
+        let mut brought = None;
+        for (i, s) in entries.iter().enumerate() {
+            if s.remote_name.is_some() || s.keyword {
+                if s.local_name == local {
+                    brought = Some(s.remote());
+                }
+                continue;
+            }
+            match import_entry(&s.local_name) {
+                ImportEntry::Not(out) => {
+                    if i == 0 {
+                        brought = by_default();
+                    }
+                    if takes(&import_entry(out)) {
+                        brought = None;
+                    }
+                }
+                entry if takes(&entry) => brought = Some(local),
+                _ => {}
+            }
+        }
+        // Only a miss pays for reading the whole list as arguments.
+        brought.or_else(|| by_default().filter(|_| exports.is_some_and(|e| entries.iter().all(|s| e.is_argument(s)))))
+    }
+
+    /// Whether the statement asks for part of a list `exports` can't read, so
+    /// it may bring names nothing here lists.
+    pub fn asks_unread(&self, exports: &ModuleExports) -> bool {
+        let unread = exports.unread;
+        let asks = |s: &ImportedSymbol| match import_entry(&s.local_name) {
+            ImportEntry::Tag(tag) if tag.eq_ignore_ascii_case("DEFAULT") => unread.default,
+            // A tag the module reads whole is no less known for another's sake,
+            // but which tag an unread part belongs to isn't kept.
+            ImportEntry::Tag(_) => unread.tags,
+            ImportEntry::Name(name) => unread.tags && !exports.exports(name) && !s.keyword,
+            ImportEntry::Pattern => unread.any(),
+            ImportEntry::Not(_) => unread.default,
+            ImportEntry::Argument => false,
+        };
+        let entries = &self.0.imported_symbols;
+        !self.0.empty_import && (entries.iter().any(asks) || unread.default && entries.iter().all(|s| exports.is_argument(s)))
+    }
+
+    /// How this statement relates to `local`, with the name it is declared
+    /// under in the module.
+    pub fn resolve<'n>(&self, local: &'n str, exports: Option<&ModuleExports>) -> Option<(ImportResolution, &'n str)>
+    where
+        'a: 'n,
+    {
+        self.binds(local, exports)
+            .map(|remote| (ImportResolution::Brought, remote))
+            .or_else(|| exports?.exports(local).then_some((ImportResolution::ExportedNotBrought, local)))
     }
 
     /// Every explicitly named binding (empty for a bare `use`).
@@ -208,11 +335,79 @@ impl<'a> ScopedImport<'a> {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportTable {
     rows: Vec<Import>,
+    cleans: Vec<ImportClean>,
+}
+
+/// A `use` that removes a package's imported names once the file is compiled
+/// (`use namespace::autoclean`): a plain call was bound while the name was
+/// there, and a method call finds it gone.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ImportClean {
+    pub package: String,
+    pub reach: CleanReach,
+    pub names: CleanedNames,
+    pub span: Span,
+}
+
+/// Which of its package's imports a cleaning `use` reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanReach {
+    /// Every one the file writes (`namespace::autoclean`).
+    All,
+    /// The ones written above it (`namespace::clean`).
+    Above,
+}
+
+/// Which names a cleaning `use` removes of those it reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CleanedNames {
+    AllBut(Vec<String>),
+    Only(Vec<String>),
+}
+
+impl CleanedNames {
+    fn holds(&self, name: &str) -> bool {
+        match self {
+            CleanedNames::AllBut(kept) => !kept.iter().any(|k| k == name),
+            CleanedNames::Only(gone) => gone.iter().any(|g| g == name),
+        }
+    }
+}
+
+impl ImportClean {
+    fn reaches(&self, import: &Import) -> bool {
+        import.package == self.package
+            && match self.reach {
+                CleanReach::All => true,
+                CleanReach::Above => import.span.start < self.span.start,
+            }
+    }
 }
 
 impl ImportTable {
     pub fn push(&mut self, import: Import) {
         self.rows.push(import);
+    }
+
+    /// `use namespace::clean ();` loads the module and cleans nothing.
+    pub fn clean(&mut self, clean: ImportClean) {
+        if !self.rows.iter().any(|i| i.span == clean.span && i.empty_import) {
+            self.cleans.push(clean);
+        }
+    }
+
+    /// What is cleaned of the names `import` brought.
+    pub fn cleaned_of<'s>(&'s self, import: &'s Import) -> impl Iterator<Item = &'s CleanedNames> + 's {
+        self.cleans.iter().filter(|c| c.reaches(import)).map(|c| &c.names)
+    }
+
+    /// The statements that leave `name` in the package `cls` for a method
+    /// call to find, the later one first.
+    fn left_as_method<'s>(&'s self, cls: &'s str, name: &'s str) -> impl Iterator<Item = ScopedImport<'s>> + 's {
+        self.in_scope(ImportScope::in_package(cls))
+            .rev()
+            .filter(move |i| !self.cleaned_of(i.0).any(|names| names.holds(name)))
     }
 
     /// The keyword a `use` installed into `scope`'s package as `name`, with
@@ -257,7 +452,7 @@ impl ImportTable {
 
     /// The producer `local` binds to by name in `scope`: the latest statement
     /// naming it and its binding (local + remote). A bare or `:tag` `use`
-    /// needs the producer's surface — `imported_names` over `in_scope`
+    /// needs the producer's exports: `ScopedImport::binds` over `in_scope`
     /// answers those. A keyword binds no producer: [`Self::keyword`] answers
     /// it.
     pub fn binding<'s>(
@@ -312,8 +507,7 @@ impl<'a> IntoIterator for &'a ImportTable {
 }
 
 /// A producer module's resolved export surface — see
-/// `FileAnalysis::export_surface`. The consumer-side `imported_names` evaluator
-/// reads it; it never sees whether a name is the module's own or re-exported.
+/// `FileAnalysis::export_surface`. `ModuleExports` collects it; it never sees whether a name is the module's own or re-exported.
 ///
 /// **Transitivity.** A module's surface can fold in other modules' surfaces via
 /// `reexport_modules` (static `@Other::EXPORT` splice, loop-push, declarative
@@ -335,6 +529,7 @@ pub struct ExportSurface<'a> {
     pub(super) tags: Option<HashMap<String, Vec<String>>>,
     /// Union of all names on the (transitive) surface for `exports()`.
     pub(super) all_names: Option<HashSet<String>>,
+    pub(super) unread: UnreadExports,
 }
 
 
@@ -375,113 +570,270 @@ impl<'a> ExportSurface<'a> {
         }
         self.analysis.exports_name(name)
     }
+}
 
-    /// Every name on the surface, materialized into an owned set with the same
-    /// membership `exports()` reports. Lets a caller resolving many names
-    /// against one producer snapshot the surface once instead of re-walking
-    /// re-export edges per name (the diagnostics hot path). Own-only mirrors
-    /// `export_lookup` (`@EXPORT ∪ @EXPORT_OK`); the transitive case returns the
-    /// precomputed union.
-    pub fn all_names(&self) -> HashSet<String> {
-        if let Some(all) = &self.all_names {
-            return all.clone();
-        }
-        self.analysis
-            .export
-            .iter()
-            .chain(self.analysis.export_ok.iter())
-            .cloned()
-            .collect()
+/// A name a `use` in another file brings into a package: the module, the name
+/// it declares it under, and whether it is a keyword no sub stands behind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedImport {
+    pub module: String,
+    pub remote: String,
+    pub keyword: bool,
+}
+
+/// How a name relates to an importing `use` statement. Go to definition and
+/// the unknown-function warning read this one verdict, so they never
+/// disagree on whether a name is imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportResolution {
+    /// The `use` brings the name into the caller's namespace.
+    Brought,
+    /// The module exports the name but this `use` leaves it out: go to
+    /// definition may still jump, and the warning says how to import it.
+    ExportedNotBrought,
+}
+
+/// Everything a module exports, over every file that declares it (a split
+/// exporter's lists live across its candidates), re-exports and an inherited
+/// `import` included (`FileAnalysis::export_surface_with_index`). Asked
+/// through `CrossFileLookup::exports_of`, which the index remembers.
+#[derive(Debug, Default)]
+pub struct ModuleExports {
+    default: HashSet<String>,
+    optional: HashSet<String>,
+    tags: HashMap<String, HashSet<String>>,
+    unread: UnreadExports,
+}
+
+/// Which of a module's export lists hold a name the source does not fix
+/// (`@EXPORT = grep { ... } keys %Pkg::`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadExports {
+    pub default: bool,
+    pub optional: bool,
+    pub tags: bool,
+}
+
+impl UnreadExports {
+    pub fn add(&mut self, other: UnreadExports) {
+        self.default |= other.default;
+        self.optional |= other.optional;
+        self.tags |= other.tags;
+    }
+
+    fn any(self) -> bool {
+        self.default || self.optional || self.tags
     }
 }
 
-/// One import selector parsed from a `use` statement's arg list. The consumer
-/// evaluator (`imported_names`) maps each selector against a producer
-/// `ExportSurface` to the locally-bound name set.
-enum ImportSelector<'a> {
-    /// A `:tag` / `-tag` group selector — expands to the tag's members.
-    Tag(&'a str),
-    /// A `name => { -as => 'local' }` rename — binds `local` to origin `name`.
-    Rename { local: &'a str, remote: &'a str },
-    /// A bare name — binds it iff it's on the surface (default ∪ optional ∪ tag).
-    Name(&'a str),
+impl ModuleExports {
+    pub fn of(module: &str, files: &[std::sync::Arc<super::CachedModule>], index: &dyn CrossFileLookup) -> Self {
+        let mut out = Self::default();
+        for file in files {
+            out.add(&file.analysis.export_surface_with_index(module, index));
+        }
+        out
+    }
+
+    pub fn add(&mut self, surface: &ExportSurface<'_>) {
+        self.default.extend(surface.default_set().iter().cloned());
+        self.optional.extend(surface.optional_set().iter().cloned());
+        self.unread.add(surface.unread);
+        for (tag, members) in surface.tags.as_ref().unwrap_or(&surface.analysis.export_tags) {
+            self.tags.entry(tag.clone()).or_default().extend(members.iter().cloned());
+        }
+    }
+
+    /// Whether the tag (no `:` or `-`) brings `name`; `DEFAULT` is `@EXPORT`,
+    /// as Exporter reads it.
+    fn tagged(&self, tag: &str, name: &str) -> bool {
+        if tag.eq_ignore_ascii_case("DEFAULT") {
+            return self.default.contains(name);
+        }
+        self.tags.get(tag).is_some_and(|members| members.contains(name))
+    }
+
+    /// Whether `entry` of a `use` list picks nothing the module exports.
+    fn is_argument(&self, entry: &ImportedSymbol) -> bool {
+        if entry.remote_name.is_some() || entry.keyword {
+            return false;
+        }
+        match import_entry(&entry.local_name) {
+            ImportEntry::Name(name) => !self.exports(name) && !self.tags.contains_key(name),
+            ImportEntry::Tag(tag) => !tag.eq_ignore_ascii_case("DEFAULT") && !self.tags.contains_key(tag),
+            ImportEntry::Pattern | ImportEntry::Not(_) => false,
+            ImportEntry::Argument => true,
+        }
+    }
+
+    /// Whether the module exports `name` in any way.
+    pub fn exports(&self, name: &str) -> bool {
+        self.default.contains(name) || self.optional.contains(name) || self.tags.values().any(|t| t.contains(name))
+    }
 }
 
-/// Evaluate a consumer's import against a producer's export surface, yielding
-/// the locally-bound `(local_name, origin_name)` pairs. The one place Perl
-/// import semantics live, so diagnostics and nav can never disagree on the
-/// bound set:
-///   - bare `use M;` (no selectors, not empty)   → binds `@EXPORT` (defaults).
-///   - `use M ();` (explicit empty parens)        → binds nothing.
-///   - `use M qw(a b);` / `'a','b'`               → binds those (if on surface).
-///   - `use M qw(:tag);` / `:DEFAULT`             → binds the tag's members.
-///   - `use M foo => { -as => 'bar' };`           → binds local `bar`→origin `foo`.
-///   - mixed specs                                → union.
-/// `@EXPORT_OK` is NEVER auto-imported by a bare `use M;` — an opt-in name
-/// reached only by a bare use is deliberately left unbound (the GATE-5 hint).
-pub fn imported_names(
-    import: ScopedImport<'_>,
-    surface: &ExportSurface<'_>,
-) -> std::collections::HashSet<(String, String)> {
-    let mut bound = std::collections::HashSet::new();
+/// The sub a package has under a name because a `use` brought it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedMethod {
+    pub module: String,
+    /// Its name in `module`.
+    pub remote: String,
+    /// The `use` that brought it.
+    pub span: Span,
+}
 
-    // `use M ();` — explicit empty list suppresses even the defaults.
-    if import.empty_import {
-        return bound;
-    }
+/// What it takes for a name to count as imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportEvidence {
+    /// The module's export lists say the `use` binds the name.
+    Listed,
+    /// Or the `use` names it, or a list the module may export by default
+    /// holds it (`imported_names`): a word can be an option of the module's
+    /// `import`, and a module nobody indexed lists nothing.
+    Likely,
+}
 
-    // Bare `use M;` — no selectors at all auto-imports the default set.
-    //
-    // Pure Perl binds `@EXPORT` only here. We also bind `@EXPORT_OK` because the
-    // builder cannot distinguish a runtime exporter's *defaults* from a
-    // traditional opt-in list: Moose::Exporter / Sub::Exporter / Exporter::Tiny
-    // install their default names at `import` time, and the static walker records
-    // every such name in `export_ok` (it has no parse-time signal for "runtime
-    // default"). Treating `@EXPORT_OK` as unbound on a bare use would flag those
-    // as unresolved-function — ~684 FPs across the corpus (Moose::Util::
-    // TypeConstraints &c.). The honest failure mode is the explicit `use M ();`
-    // above, which binds nothing. Named/`:tag`/`-as` specs below stay precise.
-    if import.imported_symbols.is_empty() {
-        for name in surface.default_set().iter().chain(surface.optional_set()) {
-            bound.insert((name.clone(), name.clone()));
+/// The import a method call of `name` on `cls` runs ahead of what the class
+/// inherits, over every file that writes the package: Perl looks a method up
+/// in the package, where an import lands beside its own subs, so the caller
+/// asks once the package itself declares no `name`. `own` and `roles` are
+/// the asking file's. A role's imports stay its own: a class composing it
+/// gets the subs the role declares.
+pub(crate) fn import_run_as_method(
+    own: &ImportTable,
+    roles: &dyn LocalParents,
+    cls: &str,
+    name: &str,
+    index: &dyn CrossFileLookup,
+) -> Option<ImportedMethod> {
+    let candidates = index.visible_def_candidates(cls, Acquire::Land);
+    let tables = std::iter::once(own).chain(candidates.iter().map(|c| &c.analysis.imports));
+    let found = imported_method(tables, cls, name, ImportEvidence::Listed, index)?;
+    let role = roles.is_role(cls) || candidates.iter().any(|c| c.analysis.is_role_package(cls));
+    (!role).then_some(found)
+}
+
+/// The sub a method call of `name` finds in the package `cls` because a
+/// `use` of `files` imported it and nothing cleaned it away; the later `use`
+/// wins. A keyword a `use` installed is declared nowhere, so it answers none.
+pub(crate) fn imported_method<'a>(
+    files: impl Iterator<Item = &'a ImportTable>,
+    cls: &str,
+    name: &str,
+    evidence: ImportEvidence,
+    index: &dyn CrossFileLookup,
+) -> Option<ImportedMethod> {
+    // Many files of one package `use` the same modules bare (FHEM's `main`):
+    // each module's exports are asked for once.
+    let mut asked: HashSet<&str> = HashSet::new();
+    for table in files {
+        for import in table.left_as_method(cls, name) {
+            let module = import.module_name();
+            let named = import.explicit(name);
+            if named.is_some_and(|s| s.keyword) {
+                continue;
+            }
+            let bare = import.explicit_symbols().is_empty();
+            let remote = match (named, evidence) {
+                (Some(s), ImportEvidence::Likely) => Some(s.remote().to_string()),
+                (Some(s), ImportEvidence::Listed) => surface_of(module, index, |x| x.exports(s.remote())).then(|| s.remote().to_string()),
+                (None, _) if !import.needs_surface() || (bare && !asked.insert(module)) => None,
+                (None, ImportEvidence::Likely) => import.binds_through(name, index),
+                (None, ImportEvidence::Listed) => surface_of(module, index, |x| match bare {
+                    true => x.default_set().iter().any(|n| n == name),
+                    false => import
+                        .explicit_symbols()
+                        .iter()
+                        .filter_map(|s| s.local_name.strip_prefix([':', '-']))
+                        .any(|tag| x.tag_members(tag).is_some_and(|m| m.contains(&name))),
+                })
+                .then(|| name.to_string()),
+            };
+            if let Some(remote) = remote {
+                return Some(ImportedMethod { module: module.to_string(), remote, span: import.span });
+            }
         }
-        return bound;
     }
+    None
+}
 
-    for sym in &import.imported_symbols {
-        let selector = if sym.remote_name.is_some() {
-            ImportSelector::Rename { local: &sym.local_name, remote: sym.remote() }
-        } else if let Some(tag) = sym
-            .local_name
-            .strip_prefix(':')
-            .or_else(|| sym.local_name.strip_prefix('-'))
-        {
-            ImportSelector::Tag(tag)
-        } else {
-            ImportSelector::Name(&sym.local_name)
-        };
+/// Whether what some file declaring `module` exports satisfies `says`.
+fn surface_of(module: &str, index: &dyn CrossFileLookup, says: impl Fn(&ExportSurface) -> bool) -> bool {
+    index
+        .visible_def_candidates(module, Acquire::Land)
+        .iter()
+        .any(|c| says(&c.analysis.export_surface_with_index(module, index)))
+}
 
-        match selector {
-            ImportSelector::Tag(tag) => {
-                if let Some(members) = surface.tag_members(tag) {
-                    for m in members {
-                        bound.insert((m.to_string(), m.to_string()));
+/// A name a class imported that one of its ancestors declares as a method.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HidingImport {
+    pub package: String,
+    pub name: String,
+    /// The module whose sub now answers a method call of the name.
+    pub module: String,
+    /// The ancestor whose method it no longer reaches.
+    pub hidden_on: String,
+    /// The `use`.
+    pub span: Span,
+}
+
+impl FileAnalysis {
+    /// The imports of this file's classes that run in place of a method the
+    /// class inherits: `use Util 'escape'` in a child of a class declaring
+    /// `escape`, so `$child->escape` calls the utility.
+    pub fn imports_hiding_methods(&self, index: &dyn CrossFileLookup) -> Vec<HidingImport> {
+        let mut out = Vec::new();
+        let mut classes: Vec<&String> = self.package_parent_edges().filter(|(_, parents)| !parents.is_empty()).map(|(p, _)| p).collect();
+        classes.sort();
+        for class in classes {
+            let mut above: Vec<String> = Vec::new();
+            self.for_each_ancestor_class(class, Some(index), |c| {
+                if c != class {
+                    above.push(c.to_string());
+                }
+                std::ops::ControlFlow::<()>::Continue(())
+            });
+            let mut asked: HashSet<String> = HashSet::new();
+            for import in self.imports.in_scope(ImportScope::in_package(class)) {
+                for name in listed_names(import, index) {
+                    let declared_above = |c: &String| {
+                        index.module_has_symbol(&name, c)
+                            || self.symbols().callables_named(&name).any(|s| s.package.as_deref() == Some(c))
+                    };
+                    if !above.iter().any(declared_above) || !asked.insert(name.clone()) {
+                        continue;
+                    }
+                    let own = self.method_resolution_on_class(class, MemberKey::Named(&name), Some(index), MemberKind::CALLABLE);
+                    let Some(runs) = own.is_none().then(|| import_run_as_method(&self.imports, &self.packages, class, &name, index)).flatten() else { continue };
+                    // The first ancestor that has the name: an import of its
+                    // own there is a function too, and hides nothing.
+                    let hidden = self.declared_parents(class).iter().find_map(|p| {
+                        self.resolve_method_declared_up_from(p, &name, index)
+                    });
+                    if let Some(hidden_on) = hidden.filter(|c| *c != runs.module) {
+                        out.push(HidingImport { package: class.clone(), name, module: runs.module, hidden_on, span: runs.span });
                     }
                 }
             }
-            ImportSelector::Rename { local, remote } => {
-                // The rename is honored as written; the origin's presence on
-                // the surface is the producer's concern (an unknown origin
-                // simply won't resolve cross-file, same as a bare name).
-                bound.insert((local.to_string(), remote.to_string()));
-            }
-            ImportSelector::Name(name) => {
-                // An explicitly-named import binds it; the surface check is the
-                // producer's verdict, applied by the caller when known.
-                bound.insert((name.to_string(), name.to_string()));
+        }
+        out
+    }
+}
+
+/// The names `import` binds by its module's own lists: what it names of
+/// them, or the defaults of a bare `use`.
+fn listed_names(import: ScopedImport<'_>, index: &dyn CrossFileLookup) -> Vec<String> {
+    let named = import.explicit_symbols();
+    let mut out: Vec<String> = named.iter().filter(|s| !s.keyword).map(|s| s.local_name.clone()).collect();
+    if import.needs_surface() {
+        for c in index.visible_def_candidates(import.module_name(), Acquire::Land).iter() {
+            let surface = c.analysis.export_surface_with_index(import.module_name(), index);
+            match named {
+                [] => out.extend(surface.default_set().iter().cloned()),
+                _ => out.extend(named.iter().filter_map(|s| surface.tag_members(s.local_name.strip_prefix([':', '-'])?)).flatten().map(str::to_string)),
             }
         }
     }
-    bound
+    out
 }
-

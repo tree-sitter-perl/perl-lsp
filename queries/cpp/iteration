@@ -1,0 +1,4 @@
+# What one pass of a loop over a class value binds (`IterationProtocol`).
+# `through m1 m2`: call m1 on the collection, m2 on what it returns; the
+# last return is the element.
+through begin operator*

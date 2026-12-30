@@ -36,12 +36,11 @@ mod synthetic_use {
         }
         fn on_use(&self, ctx: &UseContext) -> Vec<EmitAction> {
             if ctx.module_name != "Co::Base" { return Vec::new(); }
-            let is_class = ctx.raw_args.iter().any(|a| a == "-Class");
+            let is_class = ctx.args.iter().any(|a| a.string_value.as_deref() == Some("-Class"));
             if !is_class { return Vec::new(); }
             vec![EmitAction::SyntheticUse {
                 module: "Moo".into(),
                 args: vec![],
-                imports: vec![],
                 span: ctx.span,
             }]
         }
@@ -180,7 +179,6 @@ has 'name' => (is => 'ro');
                 vec![EmitAction::SyntheticUse {
                     module: "Co::Base".into(),
                     args: vec![],
-                    imports: vec![],
                     span: ctx.span,
                 }]
             }
@@ -229,15 +227,65 @@ has 'name' => (is => 'ro');
         );
     }
 
-    /// `imports` MUST be part of the dedup key. Real `use Foo qw(a)` and
-    /// `use Foo qw(b)` discriminate via `extract_mojo_base_args`'s
-    /// fallback to `extract_use_import_list` (the fallback fires when
-    /// no barewords / literals are present, putting qw imports in
-    /// `raw_args`). Synthetic emissions carry `args` and `imports` as
-    /// separate fields, so the equivalent two SyntheticUses with
-    /// different `imports` and empty `args` must NOT collide on the
-    /// dedup key. Pre-fix, both keyed on `(pkg, "Foo", [])` and the
-    /// second silently dropped.
+    /// `on_use` is handed the list as a call's arguments are, and each word
+    /// of a `qw` on its own; a version is no part of it.
+    #[test]
+    fn a_use_hands_its_list_as_arguments() {
+        #[derive(Default)]
+        struct Reads(Arc<std::sync::Mutex<Vec<crate::build::plugin::ArgInfo>>>);
+        impl FrameworkPlugin for Reads {
+            fn id(&self) -> &str { "reads-test" }
+            fn triggers(&self) -> &[Trigger] { &[] }
+            fn on_use(&self, ctx: &UseContext) -> Vec<EmitAction> {
+                *self.0.lock().unwrap() = ctx.args.to_vec();
+                Vec::new()
+            }
+            fn on_signature_help(&self, _: &SigHelpQueryContext) -> Option<PluginSigHelpAnswer> { None }
+            fn on_completion(&self, _: &CompletionQueryContext) -> Option<PluginCompletionAnswer> { None }
+        }
+        let reads = Reads::default();
+        let seen = reads.0.clone();
+        let mut reg = PluginRegistry::new();
+        reg.register(Box::new(reads));
+        build_with("use Kit 1.2 -flag, 'one', qw(two three), [qw(a b)], sub { 1 };\n", Arc::new(reg));
+        let seen = seen.lock().unwrap();
+        let read: Vec<(Option<&str>, usize, bool)> =
+            seen.iter().map(|a| (a.string_value.as_deref(), a.span.start.column, a.is_callable)).collect();
+        assert_eq!(
+            read,
+            [
+                (Some("-flag"), 12, false),
+                (Some("one"), 19, false),
+                (Some("two"), 29, false),
+                (Some("three"), 33, false),
+                (None, 41, false),
+                (None, 52, true),
+            ]
+        );
+    }
+
+    /// `words` gives a list's texts, an array literal's among them.
+    #[test]
+    fn words_of_a_use_list() {
+        let src = r#"
+            fn id() { "words-test" }
+            fn api() { 2 }
+            fn language() { "perl" }
+            fn triggers() { [] }
+            fn on_use(ctx) {
+                words(ctx.args).map(|w| #{ PackageVariable: #{ name: "$" + w, span: ctx.span } })
+            }
+        "#;
+        let engine = Arc::new(crate::build::plugin::rhai_host::make_engine());
+        let mut reg = PluginRegistry::new();
+        reg.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(src, engine).unwrap()));
+        let fa = build_with("use Kit 'one', except => [qw(a b)], sub { 1 };\n", Arc::new(reg));
+        let names: Vec<&str> = fa.symbols().iter().filter(|s| s.kind == SymKind::Variable).map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["$one", "$except", "$a", "$b"]);
+    }
+
+    /// Two uses of one module at one place are two pieces of work when
+    /// their lists differ.
     #[test]
     fn synthetic_use_distinct_imports_both_emit() {
         struct ImportPlugin;
@@ -252,14 +300,12 @@ has 'name' => (is => 'ro');
                 vec![
                     EmitAction::SyntheticUse {
                         module: "Foo".into(),
-                        args: vec![],
-                        imports: vec!["a".into()],
+                        args: vec!["a".into()],
                         span: ctx.span,
                     },
                     EmitAction::SyntheticUse {
                         module: "Foo".into(),
-                        args: vec![],
-                        imports: vec!["b".into()],
+                        args: vec!["b".into()],
                         span: ctx.span,
                     },
                 ]
@@ -277,7 +323,7 @@ has 'name' => (is => 'ro');
         assert_eq!(
             foo_imports.len(), 2,
             "two SyntheticUse \"Foo\" with distinct imports must both produce \
-             Import entries — dedup must NOT collide on the args-only key. \
+             Import entries — dedup must NOT collide on the module alone. \
              Got imports: {:?}",
             foo_imports.iter().map(|i| i.imported_symbols()).collect::<Vec<_>>(),
         );
@@ -325,8 +371,8 @@ has 'name' => (is => 'ro');
 ///
 /// The chain through `$users[0]`:
 ///   1. mojo-helpers plugin synthesizes `make_user` on
-///      `Mojolicious::Controller` with `return_via_edge` pointing
-///      at the anon-sub's body.
+///      `Mojolicious::Controller` that returns what
+///      calling the anonymous sub does.
 ///   2. Coderef-return edge resolves the body's last expression
 ///      (`Some::User->new(...)`) → `ClassName("Some::User")`.
 ///   3. `push @users, $c->make_user(...)` contributes
@@ -424,11 +470,11 @@ sub action {
     // Hash-key completion on the same class — synthesized by
     // `has 'name'`, reachable across files. Cross-file hash-key
     // completion flows through enrichment; the local
-    // `complete_hash_keys_for_class` doesn't gate on `ModuleIndex`,
+    // `complete_hash_keys_for_owner` doesn't gate on `ModuleIndex`,
     // so this stays a soft observation for the spike rather than a
     // hard assert. The load-bearing claim is the array hop, not the
     // FA-side hash-key API.
-    let keys = app_fa.complete_hash_keys_for_class("Some::User", Point::new(0, 0), None);
+    let keys = app_fa.complete_hash_keys_for_owner(&HashKeyOwner::Class("Some::User".into()), None);
     let key_names: std::collections::HashSet<&str> =
         keys.iter().map(|c| c.label.as_str()).collect();
     let _ = key_names; // intentionally not asserted in the spike
@@ -494,7 +540,7 @@ fn moo_instanceof_isa_types_accessor_to_inner_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
         "InstanceOf['My::Thing'] isa must give the getter a My::Thing return",
     );
 }
@@ -513,7 +559,7 @@ fn instanceof_expression_is_a_type_constraint_not_the_class() {
         .expect("$t should carry a type");
     assert!(
         matches!(&ty, InferredType::TypeConstraintOf(Some(inner))
-            if matches!(inner.as_ref(), InferredType::ClassName(c) if c == "My::Thing")),
+            if matches!(inner.as_ref(), InferredType::ClassName(c) if c.class == "My::Thing")),
         "InstanceOf['My::Thing'] is a TypeConstraintOf(ClassName(My::Thing)), got {:?}",
         ty,
     );
@@ -533,7 +579,7 @@ fn moo_isa_via_constraint_variable_projects_inner() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
         "isa => $constraint_var must project the constrained inner onto the accessor",
     );
 }
@@ -580,7 +626,7 @@ fn moo_instanceof_isa_types_both_getter_and_writer() {
     let fa = build_fa(
         "package T;\nuse Moo;\nuse Types::Standard qw/InstanceOf/;\nhas thing => (is=>'rw', isa=>InstanceOf['My::Thing']);\n1;\n",
     );
-    let want = Some(InferredType::ClassName("My::Thing".to_string()));
+    let want = Some(InferredType::ClassName("My::Thing".into()));
     assert_eq!(fa.sub_return_type_at_arity("thing", Some(0)), want.clone(), "getter");
     assert_eq!(fa.sub_return_type_at_arity("thing", Some(1)), want, "rw writer");
 }
@@ -673,7 +719,7 @@ fn moo_consumerof_isa_types_accessor() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("r", Some(0)),
-        Some(InferredType::ClassName("My::Role".to_string())),
+        Some(InferredType::ClassName("My::Role".into())),
     );
 }
 
@@ -686,7 +732,7 @@ fn moo_instanceof_isa_handles_space_before_bracket() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
     );
 }
 
@@ -698,7 +744,7 @@ fn moose_instanceof_isa_types_accessor() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("thing", Some(0)),
-        Some(InferredType::ClassName("My::Thing".to_string())),
+        Some(InferredType::ClassName("My::Thing".into())),
     );
 }
 
@@ -841,11 +887,10 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: Some("run_upgrade".into()),
                     in_role: "My::Upgrade::Role".into(),
-                    param: 1,
-                    type_class: "Mojolicious".into(),
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
+                    ty: "Mojolicious->new".into(),
                     requires_action_attr: false,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }
@@ -879,7 +924,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$app", Point::new(4, 10))
             .expect("$app should be typed by the param_types manifest");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Mojolicious"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Mojolicious"),
             "role-contract param typing should make $app a Mojolicious, got {:?}",
             ty,
         );
@@ -894,7 +939,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$app", Point::new(2, 10)),
-            None,
+            Some(InferredType::Unknown),
             "a class that doesn't do the role must not get the contract param type",
         );
     }
@@ -916,7 +961,7 @@ mod param_types_manifest {
     /// Landed via the `GatedEmission` seam: the build defers the
     /// syntactically-matched emission (its `ClassIsa` trigger can't see the
     /// cross-file parent, rule #1), and `enrich_imported_types_with_keys`
-    /// re-fires it once `class_isa_prefix` confirms the ancestry against the
+    /// re-fires it once `class_descends_from` confirms the ancestry against the
     /// module index. See `docs/adr/receiver-gated-dispatch.md` (Phase 2).
     #[test]
     fn probe_class_isa_trigger_through_cross_file_parent() {
@@ -1005,19 +1050,17 @@ mod param_types_manifest {
     /// extends `Mid` (file 2) which extends `Base` + `DBIx::Class::Core`
     /// (file 3 chain) — the `DBICTest::Schema::Artist → DBICTest::BaseResult
     /// → DBIx::Class::Core` idiom. `Leaf`'s `add_columns` / `has_many` are
-    /// syntactically matched at build but the `ClassIsa("DBIx::Class")`
+    /// syntactically matched at build but the `ClassUnder("DBIx::Class")`
     /// trigger can't see the cross-file ancestry (rule #1), so the emission
-    /// is DEFERRED. Enrichment re-fires it once `class_isa_prefix` walks
+    /// is DEFERRED. Enrichment re-fires it once `class_descends_from` walks
     /// `Leaf → Mid → DBIx::Class::Core` (prefix hit) through the module
     /// index. The 1-hop case (direct `use base 'DBIx::Class::Core'`) already
     /// fired at build; this proves the multi-hop path converges to the same
     /// synthesis.
     #[test]
     fn dbic_class_isa_synthesis_through_two_cross_file_hops() {
-        use crate::index::module_index::ModuleIndex;
         use std::path::PathBuf;
-        let idx = ModuleIndex::new_for_test();
-        idx.set_workspace_root(None);
+        let idx = crate::index::module_index::stub_index::with_dbic_stubs();
         // File 3-ish: the intermediate base whose OWN parent list carries
         // `DBIx::Class::Core` (mirrors `DBICTest::BaseResult`'s
         // `use base qw(DBICTest::Base DBIx::Class::Core)`).
@@ -1060,12 +1103,8 @@ mod param_types_manifest {
                 && matches!(&s.namespace, Namespace::Framework { id } if id == "dbic")
         });
         assert!(rel.is_some(), "the `comments` has_many accessor should synthesize");
-        let rt = fa.symbol_return_type_stated(rel.unwrap().id, None);
-        assert!(
-            rt.as_ref().and_then(|t| t.class_name()) == Some("DBIx::Class::ResultSet"),
-            "has_many accessor must return a ResultSet, got {:?}",
-            rt,
-        );
+        let rt = fa.sub_return_type_at_arity_ctx("comments", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+        assert_eq!(rt.as_ref().and_then(|t| t.class_name()), Some("DBIx::Class::ResultSet"));
         // Idempotent: a second enrichment must not double the accessors.
         fa.enrich_imported_types_with_keys(Some(&idx));
         assert_eq!(
@@ -1164,8 +1203,8 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None, // wildcard: every ACTION method in the class
                     in_role: "Catalyst::Controller".into(),
-                    param: 1,
-                    type_class: "Catalyst".into(),
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
+                    ty: "Catalyst->new".into(),
                     // Mirror the real catalyst.rhai: only attribute-carrying
                     // actions get $c, not plain helper subs — plus the
                     // name-dispatched private actions the rule declares.
@@ -1173,7 +1212,6 @@ mod param_types_manifest {
                     implicit_action_names: ["begin", "end", "auto", "default", "index"]
                         .map(String::from)
                         .to_vec(),
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1201,7 +1239,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 14))
             .expect("$c should be typed by wildcard param_types manifest");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types should make $c a Catalyst in every controller action, got {:?}",
             ty,
         );
@@ -1217,7 +1255,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("$c should be typed regardless of action method name");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types must apply to any action name, got {:?}",
             ty,
         );
@@ -1254,7 +1292,7 @@ mod param_types_manifest {
             .inferred_type_via_bag_ctx("$c", crate::model::witnesses::ReadPoint::position(Point::new(4, 14)), Some(&idx))
             .expect("$c should type via the cross-file Catalyst::Controller ancestry");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "wildcard param_types must type $c when Catalyst::Controller is a \
              cross-file ancestor, got {:?}",
             ty,
@@ -1269,7 +1307,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$c", Point::new(3, 12)),
-            None,
+            Some(InferredType::Unknown),
             "wildcard rule must not type $c in a package that doesn't isa Catalyst::Controller",
         );
     }
@@ -1328,14 +1366,14 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("action $c should be typed");
         assert!(
-            matches!(&c_ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&c_ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "action method's $c must type as Catalyst, got {:?}",
             c_ty,
         );
         // The plain helper's 2nd param ($page) must NOT be typed — no attribute.
         assert_eq!(
             fa.inferred_type_via_bag("$page", Point::new(8, 12)),
-            None,
+            Some(InferredType::Unknown),
             "a non-action helper's 2nd param must NOT be typed Catalyst (P1.3 \
              over-application); only attribute-carrying actions receive $c",
         );
@@ -1355,7 +1393,7 @@ mod param_types_manifest {
             .inferred_type_via_bag("$c", Point::new(4, 12))
             .expect("private-action end: $c should be typed even without an attribute");
         assert!(
-            matches!(&ty, InferredType::ClassName(c) if c == "Catalyst"),
+            matches!(&ty, InferredType::ClassName(c) if c.class == "Catalyst"),
             "sub end without action attr must type $c as Catalyst, got {:?}",
             ty,
         );
@@ -1370,7 +1408,7 @@ mod param_types_manifest {
         );
         assert_eq!(
             fa.inferred_type_via_bag("$x", Point::new(4, 12)),
-            None,
+            Some(InferredType::Unknown),
             "non-action, non-private-action helper must NOT have $x typed as Catalyst",
         );
     }
@@ -1393,11 +1431,10 @@ mod param_types_manifest {
                 vec![ParamType {
                     method: None,
                     in_role: "Other::Framework::Handler".into(),
-                    param: 1,
-                    type_class: "Other::Framework".into(),
+                    param: crate::model::file_analysis::SlotPlace::FromStart(1),
+                    ty: "Other::Framework->new".into(),
                     requires_action_attr: true,
                     implicit_action_names: vec![],
-                    from_loader_config: false,
                 }]
             })
         }
@@ -1416,7 +1453,7 @@ mod param_types_manifest {
         let fa = crate::build::builder::build_with_plugins(&tree, src.as_bytes(), Arc::new(reg));
         assert_eq!(
             fa.inferred_type_via_bag("$c", Point::new(4, 12)),
-            None,
+            Some(InferredType::Unknown),
             "`begin` is Catalyst vocabulary; a rule that declares no \
              implicit_action_names must not exempt it from the attribute gate",
         );
@@ -1439,7 +1476,7 @@ fn moose_isa_string_registered_types_are_not_classes() {
     for attr in ["a", "b", "c", "d"] {
         assert_eq!(
             fa.sub_return_type_at_arity(attr, Some(0)),
-            None,
+            Some(InferredType::Unknown),
             "a registered Moose type must not type the accessor at all",
         );
     }
@@ -1454,7 +1491,7 @@ fn moose_isa_string_still_names_a_real_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("r", Some(0)),
-        Some(InferredType::ClassName("My::Real::Class".to_string())),
+        Some(InferredType::ClassName("My::Real::Class".into())),
     );
 }
 
@@ -1463,7 +1500,20 @@ fn moose_isa_string_union_is_not_a_class() {
     // `Str|Undef` parses as a binary expression, not an identifier, so it
     // declines rather than becoming a class with a pipe in its name.
     let fa = build_fa("package M;\nuse Moose;\nhas u => (is=>'ro', isa=>'Str|Undef');\n1;\n");
-    assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), None);
+    assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), Some(InferredType::Unknown));
+}
+
+#[test]
+fn moose_isa_string_union_of_containers_is_neither() {
+    // Perl reads the `|` inside the first name's argument, so the first
+    // name alone answered: a hash, where the value may be an array.
+    for isa in [
+        "HashRef[Zed]|ArrayRef[Zed]",
+        "HashRef[Zed]|Undef",
+    ] {
+        let fa = build_fa(&format!("package M;\nuse Moose;\nhas u => (is=>'ro', isa=>'{isa}');\n1;\n"));
+        assert_eq!(fa.sub_return_type_at_arity("u", Some(0)), Some(InferredType::Unknown), "{isa}");
+    }
 }
 
 #[test]
@@ -1482,16 +1532,45 @@ fn moose_isa_string_shares_the_bareword_vocabulary() {
         fa.sub_return_type_at_arity("b", Some(0)),
         Some(InferredType::Optional(Box::new(InferredType::Bool)))
     );
-    // A parameterized container folds to its base rep — the element type has
-    // no slot to ride until sequence-types lands.
-    assert_eq!(fa.sub_return_type_at_arity("ar", Some(0)), Some(InferredType::ArrayRef));
-    for attr in ["m", "o"] {
-        let t = fa.sub_return_type_at_arity(attr, Some(0));
-        assert!(
-            matches!(&t, Some(InferredType::Optional(i)) if matches!(&**i, InferredType::Numeric)),
-            "{attr}: Optional<Numeric>, got {t:?}",
-        );
-    }
+    // A parameterized container states its elements.
+    assert_eq!(
+        fa.sub_return_type_at_arity("ar", Some(0)),
+        Some(InferredType::list_of(InferredType::String, crate::model::file_analysis::ListForm::Ref))
+    );
+    let t = fa.sub_return_type_at_arity("m", Some(0));
+    assert!(
+        matches!(&t, Some(InferredType::Optional(i)) if matches!(&**i, InferredType::Numeric)),
+        "m: Optional<Numeric>, got {t:?}",
+    );
+    // `Optional` is a slot that may be absent, not a value that may be undef.
+    assert_eq!(fa.sub_return_type_at_arity("o", Some(0)), Some(InferredType::hoped(InferredType::Numeric)));
+}
+
+#[test]
+fn type_tiny_containers_state_their_elements() {
+    let fa = build_fa(
+        "package M;\nuse Moo;\nuse Types::Standard qw(ArrayRef HashRef Map Tuple Dict Optional Slurpy Str Int InstanceOf);\n\
+         has names => (is => 'ro', isa => ArrayRef[Str]);\n\
+         has counts => (is => 'ro', isa => HashRef[Int]);\n\
+         has by_id => (is => 'ro', isa => Map[Int, InstanceOf['Foo']]);\n\
+         has pair => (is => 'ro', isa => Tuple[Str, Int]);\n\
+         has head => (is => 'ro', isa => Tuple[Str, Slurpy[ArrayRef[Int]]]);\n\
+         has maybe_two => (is => 'ro', isa => Tuple[Str, Optional[Int]]);\n\
+         has conf => (is => 'ro', isa => Dict[host => Str, port => Optional[Int]]);\n\
+         has open_conf => (is => 'ro', isa => Dict[host => Str, Slurpy[HashRef[Int]]]);\n\
+         has strings => (is => 'ro', isa => 'ArrayRef[Str]');\n\
+         1;\n",
+    );
+    let shown = |name: &str| fa.sub_return_type_at_arity(name, Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default();
+    assert_eq!(shown("names"), "ArrayRef[String]");
+    assert_eq!(shown("strings"), "ArrayRef[String]");
+    assert_eq!(shown("counts"), "HashRef[Numeric]");
+    assert_eq!(shown("by_id"), "HashRef[Foo]");
+    assert_eq!(shown("pair"), "Sequence<String, Numeric>");
+    assert_eq!(shown("head"), "Sequence<String, Numeric…>");
+    assert_eq!(shown("maybe_two"), "Sequence<String, Numeric…>");
+    assert_eq!(shown("conf"), "{ host: String, port?: Numeric }");
+    assert_eq!(shown("open_conf"), "{ host: String, … }");
 }
 
 #[test]
@@ -1503,7 +1582,7 @@ fn moose_isa_string_instance_of_reaches_the_class() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("x", Some(0)),
-        Some(InferredType::ClassName("Foo".to_string())),
+        Some(InferredType::ClassName("Foo".into())),
     );
     let y = fa.sub_return_type_at_arity("y", Some(0));
     assert!(
@@ -1586,8 +1665,8 @@ fn gated_content_is_declared_to_rows_and_surface() {
     assert!(seeds.held.iter().any(|n| n == "name"), "a held row");
     assert!(!seeds.syms.iter().any(|s| s.name == "name"), "no base row");
     assert_ne!(
-        crate::model::surface::Surface::project(&a),
-        crate::model::surface::Surface::project(&b),
+        crate::model::surface::Shown::of(&a),
+        crate::model::surface::Shown::of(&b),
         "a gated-only edit is a cross-file change"
     );
 }

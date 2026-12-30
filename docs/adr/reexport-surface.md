@@ -52,9 +52,10 @@ ancestry walk: a **seen-set** absorbs cycles (A re-exports B re-exports A) and a
 When a module has no edges the result is identical to `export_surface`
 (own-only, zero extra storage).
 
-`ModuleIndex::defining_module_cached(entry, name)` walks the same edges to find
-the module that actually *defines* a re-exported sub, so goto-def/hover land on
-the real def (Test::Most's `ok` → Test::More.pm), not the re-exporter.
+`declaration_of(index, entry, name)` walks the same edges to the sub a name
+runs, in the package and the file that declare it, so goto-def, hover and
+signature help land on the real def (Test::Most's `ok` → Test::More.pm), not
+the re-exporter.
 
 ## The consumer evaluator is untouched
 

@@ -28,6 +28,12 @@
   ["<-" "="]
   rhs: (_) @flow.source) @def.assigned @flow.assign
 
+; A loop variable is a variable of the function it runs in: each pass
+; rebinds it to an element of what the loop iterates.
+(for_statement
+  variable: (identifier) @def.assigned.name @flow.rebind
+  sequence: (_) @flow.element) @def.assigned @flow.assign
+
 (parameter
   name: (identifier) @def.var.name) @def.var
 
@@ -61,18 +67,65 @@
 ; Parentheses hold the value they wrap.
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
+; `a <- b <- f()`: an assignment read as a value is the value it assigns.
+((binary_operator ["<-" "="] rhs: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper program))
 (string) @expr.lit.string
 (float) @expr.lit.number
 (integer) @expr.lit.number
 (null) @expr.lit.null
 
-; ---- keyed shapes: list(a = 1, b = 2) / data.frame(age = ..., ...) ----
-; Named arguments of a shape constructor are the keys. Which callees
-; construct a $-accessible value is the predicate's; the driver groups
-; @shape.key by the enclosing @expr.shape span.
-(call
+; ---- keyed shapes: list(a = 1, 2) / data.frame(age = ..., ...) ----
+; One match per argument of a shape constructor: a named argument keys its
+; value, a positional one is an element. Which callees construct a
+; $-accessible value is the predicate's.
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments)) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+((call
   function: (identifier) @_ctor
   arguments: (arguments
     (argument
-      name: (identifier) @shape.key))
-  (#any-of? @_ctor "list" "data.frame" "tibble")) @expr.shape
+      name: (identifier) @shape.key
+      value: (_) @shape.value))) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments
+    (argument
+      !name
+      value: (_) @shape.element))) @expr.shape.map
+ (#any-of? @_ctor "list" "data.frame" "tibble"))
+
+; `c(...)` concatenates: each argument's values splice in, and a scalar is
+; a length-one vector (`c(xs, 4)` flattens xs). `c()` is NULL, no list.
+((call
+  function: (identifier) @_ctor
+  arguments: (arguments
+    (argument value: (_) @shape.value) @shape.concat)) @expr.shape.list
+ (#eq? @_ctor "c"))
+
+; ---- subscript reads: `x$k` and `x[["k"]]` key, `x[[1]]` counts from one ----
+(extract_operator
+  lhs: (_) @drill.base
+  operator: "$"
+  rhs: (identifier) @drill.key) @expr.drill
+(subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: (string content: (string_content) @drill.key)) .)) @expr.drill
+(subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: [(float) (integer)] @drill.ordinal) .)) @expr.drill
+; Any other `[[` key reads by its value; written, it may be any entry.
+((subset2
+  function: (_) @drill.base
+  arguments: (arguments . (argument value: (_) @drill.computed) .)) @expr.drill
+ (#not-is-kind? @drill.computed string float integer))
+
+; ---- part writes: `x$k <- v`, `x[["k"]] <- v` write the part named ----
+; R copies a value on pass and assignment, so nothing hands one on.
+(binary_operator
+  lhs: [(extract_operator) (subset2)] @flow.place
+  ["<-" "="]
+  rhs: (_) @flow.source) @flow.assign

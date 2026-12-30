@@ -37,24 +37,24 @@ fn handler(id: u32, name: &str, owner: HandlerOwner) -> Symbol {
 
 #[test]
 fn owning_a_handler_bridges_it_to_the_owner() {
-    let symbols = vec![
+    let symbols = SymbolTable::from(vec![
         handler(0, "ready", HandlerOwner::Class("App".into())),
         handler(1, "tick", HandlerOwner::Class("Clock".into())),
         handler(2, "home", HandlerOwner::Rail("route".into())),
-    ];
+    ]);
     // `tick` is also a namespace entity bridged to its owner: still one visit.
     let namespaces = vec![PluginNamespace {
         id: "clock".into(),
         plugin_id: "p".into(),
         kind: "emitter".into(),
         entities: vec![SymbolId(1)],
-        bridges: vec![Bridge::Class("Clock".into())],
+        bridges: vec![Home::Class("Clock".into())],
         decl_span: symbols[1].span,
     }];
-    let mut classes: Vec<&str> = bridge_classes(&symbols, &namespaces).collect();
+    let mut classes: Vec<_> = bridge_classes(symbols.iter(), &namespaces).collect();
     classes.sort_unstable();
     classes.dedup();
-    assert_eq!(classes, ["App", "Clock"], "a rail-owned handler bridges nothing");
+    assert_eq!(classes, ["App", "Clock", "route rail"], "a rail is an owner like a class");
 
     let visited = |class: &str| {
         let mut names = Vec::new();
@@ -66,5 +66,5 @@ fn owning_a_handler_bridges_it_to_the_owner() {
     };
     assert_eq!(visited("App"), ["ready"], "no namespace needed");
     assert_eq!(visited("Clock"), ["tick"], "owned and bridged: visited once");
-    assert!(visited("route").is_empty());
+    assert_eq!(visited("route rail"), ["home"]);
 }

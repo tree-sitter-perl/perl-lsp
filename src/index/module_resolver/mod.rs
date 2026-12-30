@@ -73,9 +73,13 @@ mod persist;
 pub(crate) use persist::*;
 mod prepare;
 pub(crate) use prepare::*;
+mod reread;
 mod thread;
 use thread::*;
 
 #[cfg(test)]
 #[path = "module_resolver_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "reread_tests.rs"]
+mod reread_tests;

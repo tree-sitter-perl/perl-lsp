@@ -36,7 +36,7 @@ diligence, N times per axis. Diligence always misses one.
 The **witness bag** is single-sourced by decree ("production is push,
 consumption is query through the registry, there is no second source") —
 and the type tier has never had a cross-feature asymmetry. Same for
-`parents_of` (one parent-enumeration seam: the app-surface edge injected
+`parents_of` (one parent-enumeration seam: the rails added
 once, visible everywhere) and `cst.rs` (each grammar trap encoded once).
 Single-seam tiers flow; N-path tiers leak. The resolution tier never got
 its bag. `resolve_symbol`/`refs_to` (docs/adr/file-store-and-resolve.md)
@@ -150,7 +150,7 @@ Deliberately NOT on the set (the seam's edge, kept honest):
 
 - The set lives in `resolve.rs`, extending the existing
   `resolve_symbol`/`refs_to` seam — not a parallel module. `refs_to`,
-  `group_refs`, `references_mask_for` are now the set's internals; handlers
+  `SharedWalks`, `references_mask_for` are now the set's internals; handlers
   and CLI mirrors construct the set and project.
 - Completion constructs the same set (`completion_items` → `resolve` →
   `complete`/`complete_modules`); identity minting stays lazy, so slots
@@ -237,8 +237,17 @@ The spike's axes live in CandidateSet construction:
   spellings canonicalize at extraction (the LangPack `shape_name` hook,
   cpp's `canonical_template_spelling`).
 - **import facts, not edits** — import-sourced completion candidates
-  carry `ImportFact` (`AddToQw`/`NewUse`); the adapter composes fact +
-  slot affordance (`complete(prefix, import_slot: bool)`) into the edit.
+  carry `ImportFact` (`AddToQw`/`NewUse`/`Load`); the adapter composes
+  fact + slot affordance (`complete(prefix, import_slot: bool)`) into the
+  edit.
+- **a class says what loads it** — a class the origin has not loaded
+  (`FileAnalysis::has_package_loaded`) carries `Load { module }`, in the
+  `Shop::|` drill and, from its first letter, among the identifiers
+  (`complete_classes`). The module is the one whose file declares the class
+  (`CachedModule::loader_of`): `use Shop;` for a `Shop::Line` that `Shop.pm`
+  holds, and none for a class only a script declares. The slot has the
+  affordance where the name is code (`cursor_context::takes_use_line`), not
+  in a string, a comment or a `package` line.
 
 The invariant test has a per-language instance:
 `candidate_set_visibility_axis_flows_to_every_projection` (Perl,

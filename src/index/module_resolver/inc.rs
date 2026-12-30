@@ -50,10 +50,8 @@ impl Parse {
 /// (`IndexCore::restamp_placed`); otherwise take each from its current row
 /// (`rows`) or parse it, keep what the tier may hold
 /// (`IndexCore::tier_providers`), persist those path-keyed, and land them
-/// (`IndexCore::land_providers`). `strip` is the eviction switch; a copy
-/// strips only once its row is on disk. Returns the whole copies (what a
-/// descent reads — the strip drops the bag; `None` for a restamp, whose
-/// descent was asked when it first landed) and the stored ones.
+/// (`IndexCore::land_providers`). With `strip`, a copy
+/// strips once its row is on disk.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn land_module(
     core: &IndexCore,
@@ -64,11 +62,11 @@ pub(crate) fn land_module(
     parse: &mut Parse,
     prepared: &mut Prepared,
     strip: bool,
-) -> (Option<Providers>, Option<Providers>) {
+) -> Landing {
     let located = located_as(map, module_name);
     if let Some(held) = core.restamp_placed(&located, module_name, map_gen) {
         core.place_members(map, module_name, &located, map_gen);
-        return (None, Some(held));
+        return Landing { whole: None, stored: Some(held) };
     }
     let parsed = parse_providers(module_name, located.clone(), parse, prepared, rows);
     let whole = core.tier_providers(parsed);
@@ -78,7 +76,7 @@ pub(crate) fn land_module(
     };
     let stored = core.land_providers(module_name, whole.clone(), persisted, surfaces, strip, map_gen, PlacedAs::Identity, parse.door());
     core.place_members(map, module_name, &located, map_gen);
-    (whole, stored)
+    Landing { whole, stored }
 }
 
 /// THE landing of one file the map loads by path (`Ask::File`: Composer's
@@ -99,10 +97,10 @@ pub(crate) fn land_file(
     parse: &mut Parse,
     prepared: &mut Prepared,
     strip: bool,
-) -> (Option<Providers>, Option<Providers>) {
+) -> Landing {
     let label = path.to_string_lossy().into_owned();
     let Some(whole) = core.tier_providers(parse_providers(&label, vec![path.clone()], parse, prepared, rows)) else {
-        return (None, None);
+        return Landing::default();
     };
     let mut names: Vec<(String, PlacedAs)> = Vec::new();
     for name in map.locate(&Ask::File(path.clone())).into_iter().filter_map(|l| l.loads_as) {
@@ -121,14 +119,25 @@ pub(crate) fn land_file(
         }
     }
     let Some(((first, first_as), rest)) = names.split_first() else {
-        return (None, None);
+        return Landing::default();
     };
     let (persisted, surfaces) = persist_providers(rows, &whole);
     let stored = core.land_providers(first, Some(whole.clone()), persisted, surfaces, strip, map_gen, *first_as, parse.door());
     for (name, placed_as) in rest {
         core.place_name(path, name, *placed_as, 0, map_gen);
     }
-    (Some(whole), stored)
+    Landing { whole: Some(whole), stored }
+}
+
+/// What one landing hands its caller: the whole copies (what a descent
+/// reads — the strip drops the bag; `None` for a restamp, whose descent was
+/// asked when it first landed) and the stored ones. A class a landed
+/// file's callable returns is asked by the read that reaches it
+/// (`ModuleIndex::get_cached`).
+#[derive(Default)]
+pub(crate) struct Landing {
+    pub(crate) whole: Option<Providers>,
+    pub(crate) stored: Option<Providers>,
 }
 
 /// Persist each file of a landing, keeping the surface each row describes
@@ -257,7 +266,7 @@ pub(super) fn parse_one_provider(
             return Some(Arc::new(CachedModule::new(path, Arc::new(analysis))));
         }
     };
-    let bench = std::env::var_os("PERL_LSP_BENCH").is_some();
+    let bench = crate::util::settings::Instrument::Bench.on();
     let bench_start = if bench { Some(std::time::Instant::now()) } else { None };
 
     let metadata = std::fs::metadata(&path).ok()?;
@@ -268,6 +277,7 @@ pub(super) fn parse_one_provider(
         return None;
     }
     let bytes = metadata.len();
+    let file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Reading, Some(&path));
     let source = crate::util::text::read_source(&path).ok()?;
 
     let timing = crate::util::timings::is_enabled();
@@ -276,8 +286,7 @@ pub(super) fn parse_one_provider(
     let parse_dur = t_parse.map(|s| s.elapsed()).unwrap_or_default();
 
     let t_build = if timing { Some(std::time::Instant::now()) } else { None };
-    let mut analysis = crate::build::builder::build(&tree, source.as_bytes());
-    analysis.set_origin(Some(&path));
+    let analysis = crate::build::builder::build_file(&file, &tree, source.as_bytes(), &[]);
     let build_dur = t_build.map(|s| s.elapsed()).unwrap_or_default();
     crate::util::timings::record_built(module_name, parse_dur, build_dur);
 

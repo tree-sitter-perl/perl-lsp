@@ -60,7 +60,7 @@ Three sub-decisions, each load-bearing:
    carries only `(name_id, file_id)`. Retrieval narrows the candidate file
    set; the per-`RefKind` matcher then runs Rust's full predicate against
    the rehydrated `Ref`, for every candidate file, every time (see "The
-   query path" and `matcher_view` below).
+   query path" and `read_view` below).
 
 3. **The row-can't-decide fallback is single-file rehydration, and it is
    bounded by construction.** Any matcher arm that today consults analysis
@@ -76,7 +76,7 @@ Three sub-decisions, each load-bearing:
 This is the same single-seam shape as the witness bag ("production is push,
 consumption is query through the registry"): row production is the shred at
 persist time, row consumption is one retrieval seam that every backward-walk
-driver (`refs_to`, `group_refs`) calls. Nobody else touches the tables.
+driver (`refs_to`, `SharedWalks`) calls. Nobody else touches the tables.
 
 ## Schema
 
@@ -209,12 +209,14 @@ a Perl analysis's heap — so backward-walk and ancestry traffic caches
 about twice as dense under the same byte cap (one budget, one recency
 clock, one invalidation; a later `bag_for` on a stripped entry re-decodes
 whole and replaces it, never serves it). Because the returned view may
-lack the bag, `refs_to` runs the matcher on `matcher_view`: the refs view,
+lack the bag, a walk reads each file through `read_view`: the refs view,
 upgraded per-file to `whole_present` when a name-matching ref's verdict is
 not baked (`Ref::match_verdict_baked` — an unstamped MethodCall or an
 unowned/variable-owned hash key, exactly the matcher arms that re-derive
-through the file's bag at query time; Handler targets with provisional
-dispatches take the whole view for the same reason). The upgrade
+through the file's bag at query time) and its receiver is a value: a
+receiver the source spells as a class (`Foo->x`, `Arr::wrap()`, `self::f()`)
+is read off the ref (`FileAnalysis::receiver_is_spelled`; Handler targets with provisional
+dispatches take the whole view for the bag's sake). The upgrade
 over-approximates on purpose: a needless `true` costs one decode, a missed
 `true` silently drops chained-call sites (measured: 106 sites at Koha
 under a naive bag-strip).
@@ -251,7 +253,7 @@ tier.
 **The in-file half of the narrowing is the same key.** Retrieval names the
 candidate files; inside each, `RefTable::by_key` buckets the refs by
 `Ref::match_key` — the identical function the rows are shredded under —
-and the matcher (`collect_from_analysis`, and `matcher_view`'s upgrade
+and the site reader (`resolve/sites.rs`, and `read_view`'s upgrade
 pre-scan) walks only the buckets for the target's key and its delegation
 aliases, in ref order. Sound by the same argument as retrieval: every arm
 compares either the exact `target_name` or its unqualified tail, and equal
@@ -440,7 +442,7 @@ The shred makes a class of "interesting data" queries buildable as SQL over
   provably-empty work — every computed fan-in still comes from
   `references()` — and is gated on the store actually covering the scanned
   files (`paths_with_ref_rows`), degrading to the full projection when it
-  does not (`PERL_LSP_REF_ROWS=0`, cold cache, `--include-deps`).
+  does not (cold cache, `--include-deps`).
 - **Implementors-of-a-role — parked awaiting a consumer.** Isa/bridge edges
   aren't shredded; this needs a new edge table, paid only when a code lens or
   query verb wants it.
@@ -450,11 +452,9 @@ The shred makes a class of "interesting data" queries buildable as SQL over
 
 ## Regression net
 
-- **Parity harness (the load-bearing gate):** `--refs-parity <root>` runs
-  `refs_to` both ways — resident scan vs SQL retrieval — for every symbol
-  the heatmap enumerates, and asserts identical `(file, span, access,
-  rewritable)` sets. `PERL_LSP_NO_EVICT=1` keeps the resident path
-  populated for the comparison.
+- **References against the layer below:** `--references` and `--heatmap`
+  over a corpus, compared with the same runs on the commit below the
+  change.
 - The completeness anchor: `--references` on the abseil symbol whose
   fan-in includes `_test.cc` files clangd misses returns the same count,
   same files, with refs evicted.

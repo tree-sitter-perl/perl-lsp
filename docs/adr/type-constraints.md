@@ -105,11 +105,14 @@ witnesses from them would collide with the file's attachments. That is
 the honest limit on "one implementation": one walk, one fold, two
 resolvers. Agreement is structural, not two tables kept in step.
 
-The boundary is the parameter, not the wrapper. A parameterized
-container folds to its base rep (`ArrayRef[Int]` → `ArrayRef`) because
-an element type has no `InferredType` slot to ride; that slot is
-sequence-types phase 3 (`prompt-sequence-types.md`), which names this
-fold as its waiting caller.
+A parameterized container states its elements (`sequence-types.md`):
+`ArrayRef[Int]` is a list of `Int`, `HashRef[Int]` and `Map[K, V]` maps,
+`Tuple[...]` a tuple whose `Slurpy[ArrayRef[T]]` splices in as a rest and
+whose first `Optional[T]` starts one, and `Dict[k => T, ...]` a shape whose
+`Optional[T]` key holds `Hopefully<T>` and whose `Slurpy[HashRef[T]]` types
+every other key. `Optional` is a slot that may be absent, never `Maybe`'s
+present-but-undef. A `Dict` key is the bareword a fat comma quotes, handed
+to the fold as a string param.
 
 ## Trade-offs
 
@@ -166,8 +169,8 @@ region asks, and answers nothing.
   indexed from CPAN; the projection design above is chosen partly so
   this composes — `$t` keeps its `TypeConstraintOf` type for dispatch
   while the accessor projects the inner.
-- **Richer vocabulary** (`ArrayRef[InstanceOf[X]]`, `Enum`, `Dict`).
-  The `ty`-filling plumbing exists; each is one fold entry.
+- **Richer vocabulary** (`Enum`, `StrMatch`). The `ty`-filling plumbing
+  exists; each is one fold entry.
 - **Retiring the name gate entirely.** A constraint constructor is a sub
   that returns a constraint value; the honest model is a minted symbol,
   not a name gate ahead of symbol lookup. The design is

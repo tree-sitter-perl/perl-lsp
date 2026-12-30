@@ -17,7 +17,7 @@ files have been parsed; there is no such summary here.
 There is no `ModuleExports` summary type. Workspace files, dep modules, and open files all
 store an `Arc<FileAnalysis>`. The SQLite cache (`module_cache.rs`,
 schema v10) stores `zstd(bincode(FileAnalysis))` — full fidelity round-
-trips through the cache. Cross-file refs, type constraints, call bindings,
+trips through the cache. Cross-file refs, type constraints,
 imports all survive the module boundary.
 
 When you need data from another file: get the file's `FileAnalysis` and
@@ -37,6 +37,32 @@ registry, WORKSPACE), `@INC` modules in the name-keyed cache (DEPENDENCY).
 Role is implicit in which home holds the path. An open document SHADOWS its
 index copy: walks claim open paths first and skip the index entry, and
 closing a document leaves the index copy (the on-disk text) answering.
+
+A project file hides an installed one BY PATH, as `require` picks a file: only
+where a load of the name finds it: at the module's path
+(`CachedModule::loads_as`) under a root somebody names (`IndexCore::loadable`).
+A patched `lib/Class/DBI.pm` hides the installed
+`Class::DBI`, and the tier is never asked for it. A file elsewhere that says
+`package Class::DBI;` adds to the package: the installed file lands, takes the
+name slot and comes first among the candidates, with the files that only open
+the package behind it (`CrossFileLookup::def_candidates_split`). A root is known when the
+dependency map searches it (`@INC`, `lib/`, `local/lib/perl5`) or a project
+file names it with `use lib` (`index/module_index/known_roots.rs`); it may
+become known long after the files under it were registered, so a root that
+comes or goes derives again exactly the names it decides. `t/old/Class/DBI.pm`
+that nobody names hides nothing, and still answers where nothing is installed.
+
+A line may compute its folder. It is kept as far as the source fixes it, by
+the reader a computed `do` path goes through: `"$Bin/../../Kernel/cpan-lib"` and
+`dirname($RealBin) . '/Kernel/cpan-lib'` are both "a folder ending in
+`/Kernel/cpan-lib`", and name each project folder modules load from that ends
+so. `$FindBin::Bin` is not read as the script's folder: that would be exact,
+but it is a rule for one module, and does nothing for `"$ENV{APP_ROOT}/lib"`.
+The price is that `"$x/lib"` names every `lib` in the project, so a fake
+`t/mock/lib/DBI.pm` hides the installed `DBI`. For the file with the line, the
+folder nearest to it comes first. A path that fixes no folder's name
+(`"$Bin/../.."`) names nothing, nor does a root set outside the source
+(`PERL5LIB` in a wrapper) or by `push @INC`.
 
 Rule: **don't add a third home**. New file sources (REPL buffers, virtual
 docs, whatever) become a new `FileRole`, not a new map.

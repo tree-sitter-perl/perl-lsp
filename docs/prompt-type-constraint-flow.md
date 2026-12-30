@@ -66,7 +66,7 @@ load-bearing before implementing.
   `Maybe[T]` even in principle, and would not carry `assert_Str($x)`
   either.
 - **`ReturnExpr` shapes** (`witnesses/types.rs:295`): `Concrete`,
-  `Receiver`, `ReceiverOr`, `Operator(RowOf | ParamOf | InstanceOf{base,
+  `Receiver`, `ReceiverOr`, `Operator(ParamOf | InstanceOf{base,
   args})`, `UnionOnArgs`, `Arg(u32)`. Every operand is a *type*. There is
   no shape that reads a literal *value* out of an argument, and
   `InstanceOf['Foo']` needs one: the class name is the string `'Foo'`,
@@ -300,8 +300,8 @@ guard is a property of the callee symbol**: the mint for `is_X` carries
 carries `asserts: true`, and `recognize_guards`' function-call arm does
 `find_callee_symbol(name)` and asks the symbol. Storage: a `Fact { family:
 "type_guard", .. }` witness on `Symbol(sid)` pushed by `plugin_emit`
-(the bag already carries per-symbol facts and `ReducedValue::FactMap`
-reads them), or a field beside `is_constant` on `SymbolDetail::Sub` —
+(the bag already carries per-symbol facts; reading one back needs a
+`ReducedValue` variant for it), or a field beside `is_constant` on `SymbolDetail::Sub` —
 pick whichever the recognizer can read cheapest at walk time; the fact
 form needs no `FileAnalysis` field and no `surface_feed` decision.
 

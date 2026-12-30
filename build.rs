@@ -58,15 +58,16 @@ fn main() {
     // survivable here (a different toolchain is a legitimately different
     // build), an unspecified hash is a poor thing to hang a cache invariant
     // on when the specified one is four lines.
-    println!("cargo:rustc-env=PERL_LSP_CONCLUSION_FINGERPRINT={acc:016x}");
+    println!("cargo:rustc-env=PERL_LSP_DERIVATION_FINGERPRINT={acc:016x}");
 
     // The SURFACE lane's own gate, narrower on purpose.
     //
     // A persisted `Surface` outlives the `Surface::project` that wrote it, so
     // it needs a version that moves when the projection does — the same class
     // as a derivation outliving its source, and the same reason a
-    // hand-bumped constant is the wrong instrument. Scoped to `src/model/`
-    // because that is what determines a projection's OUTPUT, and because the
+    // hand-bumped constant is the wrong instrument. Scoped to the model and
+    // the layers under it because they determine a projection's OUTPUT (the
+    // solver computes the types it holds), and because the
     // whole-tree fingerprint above would invalidate every persisted surface on
     // an edit to an LSP handler, paying a corpus-wide re-projection for a
     // change that cannot alter one.
@@ -74,7 +75,9 @@ fn main() {
     // Cargo.lock rides along: a grammar bump reshapes the CST, which reshapes
     // the analysis a surface is projected from.
     let mut model = Vec::new();
-    collect(Path::new("src/model"), &mut model);
+    for layer in ["src/model", "src/solver", "src/util"] {
+        collect(Path::new(layer), &mut model);
+    }
     if Path::new("Cargo.lock").is_file() {
         model.push(PathBuf::from("Cargo.lock"));
     }
@@ -107,7 +110,7 @@ const EPOCH_GATES: &[(&str, &str, EpochType)] = &[
     ("extract", "EXTRACT", EpochType::Int),
     ("stub", "STUB", EpochType::Str),
     ("ref-rows", "REF_ROWS", EpochType::Str),
-    ("conclusion-rows", "CONCLUSION_ROWS", EpochType::Str),
+    ("stored-rows", "STORED_ROWS", EpochType::Str),
     ("schema", "SCHEMA", EpochType::Str),
     ("macro-cache", "MACRO_CACHE", EpochType::Int),
     ("dependency-map", "DEPENDENCY_MAP", EpochType::Str),

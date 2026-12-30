@@ -111,18 +111,20 @@ end)
 
 -- ── 4. Mojo::Base default type inference ─────────────────────────────
 
-t.test("hover: $mojo->title() mentions String (from default)", function()
-  local N = "hover: $mojo->title() mentions String (from default)"
+t.test("hover: $mojo->title() mentions 'Untitled' (from default)", function()
+  local N = "hover: $mojo->title() mentions 'Untitled' (from default)"
   local line, col = b.find_pos(buf, "$mojo->title();")
   if not t.ok(N, line, "couldn't find '$mojo->title()'") then return end
   local text = lsp.hover_text(buf, line, col + 7)
   if not t.ok(N, text, "no hover result") then return end
-  if t.ok(N, text:find("String", 1, true),
-    "hover should mention 'String', got: " .. text) then
+  if t.ok(N, text:find("'Untitled'", 1, true),
+    "hover should mention 'Untitled', got: " .. text) then
     t.pass(N)
   end
 end)
 
+-- The default `[]` is read out of a stored slot, so the list is open:
+-- code out of sight may push to it.
 t.test("hover: $mojo->items() mentions ArrayRef (from sub default)", function()
   local N = "hover: $mojo->items() mentions ArrayRef (from sub default)"
   local line, col = b.find_pos(buf, "$mojo->items();")
@@ -204,14 +206,14 @@ t.test("hover: $moo->$accessor() shows resolved accessor with POD", function()
   end
 end)
 
-t.test("hover: $dynamic_title from $mojo->$get_title() shows String", function()
-  local N = "hover: $dynamic_title from $mojo->$get_title() shows String"
+t.test("hover: $dynamic_title from $mojo->$get_title() shows 'Untitled'", function()
+  local N = "hover: $dynamic_title from $mojo->$get_title() shows 'Untitled'"
   local line, col = b.find_pos(buf, "$dynamic_title = $mojo->$get_title()")
   if not t.ok(N, line, "couldn't find dynamic_title line") then return end
   local text = lsp.hover_text(buf, line, col)
   if not t.ok(N, text, "no hover result") then return end
-  if t.ok(N, text:find("String", 1, true),
-    "hover should mention 'String' (from Mojo title default), got: " .. text) then
+  if t.ok(N, text:find("'Untitled'", 1, true),
+    "hover should mention 'Untitled' (from Mojo title default), got: " .. text) then
     t.pass(N)
   end
 end)

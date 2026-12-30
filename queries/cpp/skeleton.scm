@@ -902,6 +902,9 @@
 ((parenthesized_expression (_) @expr.wrapper.inner) @expr.wrapper
  (#not-is-kind? @expr.wrapper.inner comment))
 (pointer_expression argument: (_) @expr.wrapper.inner) @expr.wrapper
+; An assignment gives what it wrote to (`(p = make())->go()`).
+((assignment_expression left: (_) @expr.wrapper.inner) @expr.wrapper
+ (#not-has-parent? @expr.wrapper expression_statement))
 (number_literal) @expr.lit.number
 (string_literal) @expr.lit.string
 (true) @expr.lit.bool
@@ -925,10 +928,11 @@
 
 ; ---- bind shapes + guard narrowing (the value-flow tier, cpp side) ----
 
-; `for (auto x : items)` — the range-for var rebinds per element (a Rebind, no
-; inflowing type yet) so the narrowing cutoff ends a region at the loop.
+; `for (auto x : items)` — the range-for var rebinds per element, holding an
+; element of `items`, so the narrowing cutoff ends a region at the loop.
 (for_range_loop
-  declarator: (identifier) @flow.rebind @flow.assign)
+  declarator: (identifier) @flow.rebind @flow.assign
+  right: (_) @flow.element)
 
 ; the std container / optional / smart-pointer resets put a moved-from object
 ; back into a known state: a use after `x.clear()` is NOT a use-after-move. A
@@ -1074,6 +1078,7 @@
 (for_range_loop body: (_) @ctl.loop.body) @ctl.loop
 ; A range `for` tests for a next item as it binds it.
 (for_range_loop declarator: (_) @ctl.cond) @ctl.loop
+(for_range_loop right: (_) @ctl.loop.list) @ctl.loop
 (do_statement body: (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
 
 ; A statement that leaves its block: nothing after it there runs, and
@@ -1086,8 +1091,11 @@
 (throw_statement) @ctl.leave.throw
 (continue_statement) @ctl.leave.continue
 (break_statement) @ctl.leave.break
-; A bare block's statements run where it stands.
-(compound_statement) @flow.block
+; A `goto` lands on the statement of its function that its name labels.
+(goto_statement label: (_) @ctl.label) @ctl.leave.jump
+(labeled_statement label: (_) @ctl.label) @ctl.landing
+; A bare block's statements run where it stands, and so does a labelled one.
+[(compound_statement) (labeled_statement)] @flow.block
 
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment or a declaration

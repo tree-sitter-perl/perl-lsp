@@ -36,7 +36,7 @@ are covered by gold, e2e and the answer census, not here.
 | gold substrate | `gold-corpus/local/` (~2,265 modules; `dev-setup` skill) | `--equiv-dump` |
 | grammar corpus | `../tree-sitter-perl/test/corpus`, one input per entry | `split_corpus.py`, then `--equiv-dump` |
 | C/C++ fixtures | `test_files/cpp`, `gold-corpus/cpp-*` | `--lang cpp --equiv-dump` |
-| every build the test suite makes | inline sources, all languages | `PERL_LSP_EQUIV_DUMP_DIR` under `cargo test` |
+| every build the test suite makes | inline sources, all languages | `PERL_LSP_EQUIV_DUMP_DIR` under the test suite |
 
 A worktree has no `gold-corpus/local`; the runner says so, and
 `EQUIV_EXTRA=<checkout>/gold-corpus/local` puts the substrate back.
@@ -73,14 +73,14 @@ one file per distinct result, and the SET per input is what is compared.
   changed 95. A mutation that changes nothing on any input (first-wins in
   `SubReturnReducer`, whose attachments never carry two types here) shows
   nothing, as it should.
-- **Hash order:** `canonical_dump_survives_a_rehash` (cargo test) rehashes
+- **Hash order:** `canonical_dump_survives_a_rehash` (test suite) rehashes
   every fixture's analysis and fails if the dump moves — a new `HashSet`
   field missing from `SET_FIELDS` is caught there, not as a phantom diff.
 
 ## Cost
 
 The CLI half is about 3 s of wall per thousand files (4 cores, release). The
-test half is a full `cargo test` per side in its own target dir
+test half is a full `cargo nextest run` per side in its own target dir
 (`$EQUIV_WORK/target-<side>-test`), kept between runs so a second run at the
 same base is incremental. Dumps go under `$EQUIV_WORK/runs/<stamp>/`, about
 1.1 GB a run with the substrate in; a passing run deletes them (keep them

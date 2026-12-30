@@ -3,9 +3,9 @@
 //! layer (enforced by `layering_tests`).
 
 pub mod builtins;
+pub mod checks;
 pub mod conventions;
 pub mod file_analysis;
 pub mod graph;
-pub(crate) mod stack;
 pub mod surface;
 pub mod witnesses;

@@ -35,8 +35,7 @@ or by being explicitly declined.
   restart; a big `git pull` is an unbounded resident delta. Design:
   persist (blob+rows) in the watcher's blocking task, then
   `register_workspace_stripping` on commit, whole-copy fallback only on
-  persist failure. (The one remaining KNOWN unbounded residency residual
-  alongside the deliberate CLI one-shot warm-whole profile.)
+  persist failure. (The one remaining KNOWN unbounded residency residual.)
 - **A refused persist is fatal, so it is not a residency residual.** Every
   writer of analyses, rows or dependency landings (the bulk writers, the
   pack swap, the backfills, the dependency lane) ends the process with one
@@ -85,8 +84,8 @@ or by being explicitly declined.
   just-inserted key), and cancel-safe invalidation (an `evict_gather_caches`
   during an in-flight compute drops the claimant's stale result; a waiter
   recomputes — no deadlock, the state lock is never held across a compute).
-  Bounds (per cache, `PERL_LSP_GATHER_CACHE_MB` overrides all to one value; 0 =
-  never retain): `header_cache` 128 MiB (session-lived, shared by header path,
+  Bounds (per cache, `PERL_LSP_GATHER_CACHE_MB` overrides all to one
+  value): `header_cache` 128 MiB (session-lived, shared by header path,
   highest reuse); `macro_table_cache` 128 MiB (per-file raw merged closure);
   `pre_expanded_cache` 128 MiB (full+alias expansion on top of raw);
   `include_closure_cache` 64 MiB (per-file path lists, smallest per-entry).

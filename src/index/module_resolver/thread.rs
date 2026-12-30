@@ -6,13 +6,14 @@
 
 use super::*;
 use crate::build::dependency_map::Ask;
-use crate::index::module_index::{FrontDoor, Outcome};
+use crate::index::module_index::{Asks, FrontDoor, Outcome};
 
 /// The ONE resolver loop, server and headless alike. Mode differences are
 /// explicit `server` gates inside this body — the per-module resolve
 /// protocol (memoization, persistence, strip, `insert_resolved`) has a
 /// single spelling and cannot drift between the two spawn fronts.
 pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>) {
+    crate::index::module_index::ON_RESOLVER.with(|r| r.set(true));
     // Wait for workspace root from initialize() for per-project cache path.
     let ws_root = wait_for_workspace_root(&core.workspace_root);
     let root_path = ws_root.as_ref().map(|r| r.dir().to_path_buf());
@@ -26,7 +27,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     core.dependency_map_for(served, root_path.as_deref());
     let (mut map, mut map_gen) = core.current_map();
     let mut parse = Parse::of(served);
-    // The hub's store gates, builtin docs, cpanfile demand and conclusion
+    // The hub's store gates, builtin docs, cpanfile demand and surface
     // repair are its own; a pack's store has the one gate its indexer runs.
     let hub = FrontDoor::of(served) == FrontDoor::Hub;
 
@@ -50,10 +51,10 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         );
         // Beside the plugin gate, and for the same reason: a cached artifact
         // that describes a derivation we no longer run. This one clears
-        // conclusions only — the blobs stay, because the repair is a re-bake.
-        let _ = module_cache::validate_conclusion_fingerprint(
+        // stored systems only — the blobs stay, and each key is solved again.
+        let _ = module_cache::validate_derivation_fingerprint(
             conn,
-            module_cache::conclusion_fingerprint(),
+            module_cache::derivation_fingerprint(),
         );
         if server.is_some() {
             // Hydrate Perl builtin hover docs (cached in SQLite, re-parsed
@@ -114,40 +115,22 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         }
     }
 
-    // The conclusion-repair frontier: paths holding a valid blob whose map the
-    // derivation-fingerprint gate cleared. Enumerated ONCE here rather than
-    // re-queried per slice — the set only shrinks as we drain it, and a
-    // re-query per slice would be an O(corpus) scan for every 32 files.
+    // The surface-repair frontier: paths holding a valid blob whose persisted
+    // surface is from another projection version. Enumerated ONCE here
+    // rather than re-queried per slice — the set only shrinks as we drain it.
     //
-    // Deliberately NOT drained before the loop. It has no deadline, and the
-    // resolver thread is what answers a real cross-file request; a corpus-sized
-    // repair run ahead of the loop would put minutes in front of the first
-    // resolve. It runs in the gap where this thread would otherwise be blocked
-    // on its condvar, which is the definition of "post-ready background".
-    //
-    // With baking switched off, the frontier narrows to the SURFACE half
-    // rather than emptying: the map half is the second producer of a
-    // conclusions row (leaving it on would let the control's own arm bake
-    // the whole corpus in the background and measure a full layer from its
-    // second warm run onward), but the surface half is the freshness
-    // machinery's product, which the control does not claim to ablate —
-    // gating the whole frontier left a NO_BAKE arm running against
-    // un-repaired surfaces.
+    // Deliberately NOT drained before the loop: it has no deadline, and the
+    // resolver thread is what answers a real cross-file request. It runs in
+    // the gap where this thread would otherwise wait on its condvar.
     let mut repair_frontier: Vec<String> = db
         .as_ref()
         .filter(|_| hub)
         .map(|conn| {
-            let at = module_cache::current_generation(conn);
-            let f = module_cache::paths_needing_repair(
-                conn,
-                at,
-                !crate::model::witnesses::bake_disabled(),
-            );
+            let f = module_cache::paths_needing_surface_repair(conn);
             if !f.is_empty() {
                 log::info!(
-                    "Derivation repair: {} file(s) hold a blob whose map or \
-                     surface is missing or from another version; re-deriving \
-                     in the background",
+                    "Surface repair: {} file(s) hold a blob whose surface is \
+                     missing or from another version; re-projecting in the background",
                     f.len()
                 );
             }
@@ -155,12 +138,12 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         })
         .unwrap_or_default();
 
-    // A server descends further than a one-shot run (`descent`), and strips
-    // what it lands: the rehydration a strip costs only amortizes in a
-    // process that lives. A one-shot run keeps its landings whole.
-    let prefetch = server.is_some();
-    let strip = eviction_enabled()
-        && (server.is_some() || core.long_lived.load(std::sync::atomic::Ordering::Relaxed));
+    // A server and a one-shot run descend alike (`descent`): both follow a
+    // landed file's `use` lines, which keeps the held set the closure of
+    // the project's imports in every mode, and both strip what they land
+    // once its row is saved: the follow lands far more than a
+    // run reads, and a whole copy of each held to exit cost Conch 625 MB
+    // against 387 MB stripped, for the price of rehydrating what is read.
     let mut sweep_owed = false;
     // What the map loads in every session is asked in every session, a
     // server's and a one-shot run's alike.
@@ -171,8 +154,11 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         warm_available(&core);
     }
 
+    let mut rereader = (hub).then(|| reread::Rereader::new(Arc::clone(&core)));
+    let mut read_again = false;
+
     loop {
-        let batch = drain_or_repair(&core, &core.queue, &mut repair_frontier, db.as_ref());
+        let batch = drain_or_repair(&core.queue, &mut repair_frontier, db.as_ref());
 
         if core.queue.map_inputs_moved.swap(false, std::sync::atomic::Ordering::AcqRel) {
             core.reread_dependency_map(served, root_path.as_deref());
@@ -213,19 +199,20 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             &readers,
             crate::index::cache_policy::PREPARE_AHEAD_STOCK,
         );
-        for ask in batch {
+        let mut batch = batch.into_iter().enumerate();
+        while let Some(ask) = prepared.next(&core, &map, &mut batch) {
             if core.asked.get(&ask).is_some_and(|e| e.0 == map_gen) {
                 continue;
             }
             if let Ask::File(path) = &ask {
                 crate::util::ghost_stats::count("resolver.file_landed");
-                let (whole, stored) = crate::util::ghost_stats::timed("resolver.land", || {
-                    land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, strip)
+                let landing = crate::util::ghost_stats::timed("resolver.land", || {
+                    land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, true)
                 });
-                if let Some(providers) = &whole {
-                    core.ask(descent(providers, prefetch));
+                if let Some(providers) = &landing.whole {
+                    core.ask(descent(providers));
                 }
-                let outcome = if stored.is_some() { Outcome::Landed } else { Outcome::Miss };
+                let outcome = if landing.stored.is_some() { Outcome::Landed } else { Outcome::Miss };
                 core.asked.insert(ask, (map_gen, outcome));
                 notify_resolved(&core);
                 resolved_any = true;
@@ -237,20 +224,24 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             };
             let mut landed = false;
             for module_name in names {
-                if let Some(project_file) = core.project_answer(&module_name) {
-                    crate::util::ghost_stats::count("resolver.project_answered");
-                    // The answering file names things too: an open script
+                let shadowing = core.project_answer(&module_name);
+                let answered = shadowing.is_some();
+                if let Some(project_file) = shadowing.or_else(|| core.project_reopens(&module_name)) {
+                    // The project's file names things too: an open script
                     // reaches a project class's installed parents only
                     // through it. Its resident copy is stripped, so the
                     // descent reads the lanes that survive a strip.
-                    core.ask(descent(&[project_file], prefetch));
+                    core.ask(descent(&[project_file]));
                     landed = true;
+                }
+                if answered {
+                    crate::util::ghost_stats::count("resolver.project_answered");
                     continue;
                 }
                 log::info!("Resolving module '{}'", module_name);
                 crate::util::ghost_stats::count("resolver.module_resolved");
-                let (whole, stored) = crate::util::ghost_stats::timed("resolver.land", || {
-                    land_module(&core, db.as_ref(), &map, map_gen, &module_name, &mut parse, &mut prepared, strip)
+                let Landing { whole, stored } = crate::util::ghost_stats::timed("resolver.land", || {
+                    land_module(&core, db.as_ref(), &map, map_gen, &module_name, &mut parse, &mut prepared, true)
                 });
                 match &stored {
                     Some(providers) => log::info!(
@@ -264,7 +255,7 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                 }
                 landed |= stored.is_some();
                 if let Some(providers) = &whole {
-                    core.ask(descent(providers, prefetch));
+                    core.ask(descent(providers));
                 }
                 if let (Ask::Name(n), Some(providers)) = (&ask, &stored) {
                     core.ask(member_targets(providers, n));
@@ -326,6 +317,17 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             sweep_owed = false;
             resolved_any = true;
         }
+        // A step at a time, and none while an ask waits: the modules a file
+        // reads its prototypes from may be among them.
+        if let Some(rereader) = &mut rereader {
+            if !sweep_owed && core.queue.pending.lock().unwrap().is_empty() && core.queue.rereads.owed() {
+                read_again |= rereader.step(db.as_ref()) > 0;
+            }
+            if read_again && !core.queue.rereads.owed() {
+                read_again = false;
+                resolved_any = true;
+            }
+        }
         core.queue.busy.store(false, std::sync::atomic::Ordering::Release);
         notify_resolved(&core);
         if resolved_any {
@@ -337,13 +339,13 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
     }
 }
 
-/// What a landed file asks for next. Parents, re-exports and the classes
-/// its subs return always: the MRO, a module's export surface and a chain
-/// through its members read them at query time, and a class's facts live
-/// only in its own file. With `prefetch` (a server), also its imports —
-/// what a long-lived session may walk before anyone asks.
-fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
-    use crate::model::file_analysis::{InferredType, SymKind, SymbolDetail};
+/// What a landed file asks for next. Parents and re-exports always: the
+/// MRO and a module's export surface read them at query time, and a class's
+/// facts live only in its own file. Also its imports — what exports and
+/// inheritance a session may walk before anyone asks. A class a provider's
+/// callable returns is asked by the read that reaches it
+/// (`ModuleIndex::get_cached`).
+pub(super) fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
     let mut asks: Vec<String> = Vec::new();
     // Every provider's, not just the winner's: a shadowed twin has its own
     // `use` list and `@ISA`, and a class only it names must still resolve.
@@ -360,26 +362,12 @@ fn descent(providers: &[Arc<CachedModule>], prefetch: bool) -> Vec<Ask> {
         // it registers (Mojolicious.pm's own DefaultHelpers) is part of
         // the loader's surface.
         asks.extend(fa.plugin_load_modules().map(str::to_string));
-        if prefetch {
-            asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
-        }
-        // `has foo => sub { Bar->new }`, plugin-emitted typed subs, return
-        // annotations: classes a chain walks through at query time.
-        for sym in fa.symbols() {
-            if !matches!(sym.kind, SymKind::Sub | SymKind::Method) || !matches!(sym.detail, SymbolDetail::Sub { .. }) {
-                continue;
-            }
-            if let Some(InferredType::ClassName(c)) = fa.symbol_return_type_stated(sym.id, None) {
-                asks.push(c);
-            }
-        }
+        asks.extend(fa.imports.iter().map(|i| i.module_name.clone()));
         // A gated emission's accessors name classes too (a `belongs_to` its
         // target); asked as candidates, like every other feed of gated
         // content.
         for w in fa.gated_candidates().witnesses {
-            if let crate::model::witnesses::WitnessPayload::InferredType(InferredType::ClassName(c)) = w.payload {
-                asks.push(c);
-            }
+            w.payload.for_each_class_name(&mut |c| asks.push(c.to_string()));
         }
     }
     asks.retain(|n| !n.is_empty());
@@ -407,50 +395,16 @@ fn notify_resolved(core: &IndexCore) {
     core.resolved.cv.notify_all();
 }
 
-/// `drain_next_batch`, except the idle wait is spent re-baking conclusions.
+/// `drain_next_batch`, except the idle wait is spent re-projecting surfaces.
 ///
 /// Real work always wins: the queue is checked before every slice, so an ask
-/// waits at most one slice (32 files) behind repair rather than behind the
-/// whole frontier. When the frontier is empty this is exactly the blocking
-/// drain.
-/// Move what consults pushed onto the repair frontier.
-///
-/// The frontier is enumerated once from the store's own "what is missing"
-/// query; this is the other half — paths whose row EXISTS and was rejected,
-/// which that query cannot see.
-///
-/// Adopted rather than signalled, so a push costs a consult one map insert and
-/// nothing else. The cost is latency, not correctness: a push landing while
-/// the resolver is blocked on its queue waits for the next resolve request.
-/// Repair has no deadline, and the set is path-keyed, so the wait bounds at
-/// one entry per stale file rather than one per rejection.
-///
-/// Split out of `drain_or_repair` so the handoff is testable on its own: the
-/// caller blocks on the resolve queue, so a test of it through the resolver
-/// would be a test of that race rather than of this transfer. Note the counter
-/// is emitted HERE, at ADOPTION — an absent `repair.pushed` means nothing was
-/// drained, never that nothing was pushed.
-fn adopt_pushed_repairs(core: &IndexCore, frontier: &mut Vec<String>) {
-    if core.repair_pushed.is_empty() {
-        return;
-    }
-    let pushed: Vec<String> = core
-        .repair_pushed
-        .iter()
-        .map(|e| e.key().to_string_lossy().into_owned())
-        .collect();
-    core.repair_pushed.clear();
-    crate::util::ghost_stats::count_by("repair.pushed", pushed.len() as u64);
-    frontier.extend(pushed);
-}
-
+/// waits at most one slice behind repair rather than behind the whole
+/// frontier. When the frontier is empty this is exactly the blocking drain.
 fn drain_or_repair(
-    core: &IndexCore,
     queue: &ResolveQueue,
     frontier: &mut Vec<String>,
     db: Option<&rusqlite::Connection>,
 ) -> Vec<Ask> {
-    adopt_pushed_repairs(core, frontier);
     while !frontier.is_empty() {
         if let Some(batch) = try_drain_next_batch(queue) {
             return batch;
@@ -463,10 +417,9 @@ fn drain_or_repair(
         };
         let take = module_cache::REPAIR_SLICE.min(frontier.len());
         let slice: Vec<String> = frontier.split_off(frontier.len() - take);
-        let at = module_cache::current_generation(conn);
-        module_cache::repair_conclusions_slice(conn, &slice, at);
+        module_cache::repair_surfaces_slice(conn, &slice);
         if frontier.is_empty() {
-            log::info!("Derivation repair: frontier drained");
+            log::info!("Surface repair: frontier drained");
         }
     }
     drain_next_batch(queue)
@@ -490,14 +443,15 @@ pub(super) fn drain_next_batch(queue: &ResolveQueue) -> Vec<Ask> {
     }
 }
 
-/// Take what is queued, or an empty batch when only a map flag is set (the
-/// loop acts on the flag). Marks the queue busy under `pending`, so
-/// `wait_idle` never sees an empty queue with a batch in flight.
-fn take_batch(queue: &ResolveQueue, pending: &mut Vec<Ask>) -> Option<Vec<Ask>> {
+/// Take what is read ahead: an empty batch when only waited-for asks are
+/// queued, a map flag is set or a reading is owed (the loop acts on each). Marks the queue busy
+/// under `pending`, so `wait_idle` never sees an empty queue with a batch in
+/// flight.
+fn take_batch(queue: &ResolveQueue, pending: &mut Asks) -> Option<Vec<Ask>> {
     use std::sync::atomic::Ordering;
     let batch = if !pending.is_empty() {
-        Some(std::mem::take(pending))
-    } else if queue.map_moved.load(Ordering::Acquire) || queue.map_inputs_moved.load(Ordering::Acquire) {
+        Some(pending.take_batch())
+    } else if queue.map_moved.load(Ordering::Acquire) || queue.map_inputs_moved.load(Ordering::Acquire) || queue.rereads.owed() {
         Some(Vec::new())
     } else {
         None
@@ -535,48 +489,4 @@ fn warm_available(core: &Arc<IndexCore>) {
     rayon::spawn(move || {
         core.available_names();
     });
-}
-
-#[cfg(test)]
-mod repair_adoption_tests {
-    use super::*;
-
-    /// What consults pushed reaches the repair frontier, once, and the set
-    /// empties behind it.
-    ///
-    /// This is the half neither local instrument could reach: a `--check` run
-    /// never produces a stale row, and a saved-dep e2e produces eight but is
-    /// over in 2.5 s — long before the resolver idles into a repair pass. So
-    /// the transfer is asserted directly rather than by winning that race.
-    ///
-    /// The emptying is the load-bearing half. Without it every later pass
-    /// re-adopts the same paths, and the frontier grows without bound while
-    /// re-repairing files it already repaired.
-    #[test]
-    fn pushed_paths_are_adopted_once_and_the_set_empties() {
-        let core = IndexCore::new();
-        let mut frontier: Vec<String> = vec!["/pre/existing.pm".to_string()];
-
-        core.repair_pushed.insert(std::path::PathBuf::from("/a.pm"), ());
-        core.repair_pushed.insert(std::path::PathBuf::from("/b.pm"), ());
-
-        adopt_pushed_repairs(&core, &mut frontier);
-        frontier.sort();
-        assert_eq!(
-            frontier,
-            vec!["/a.pm".to_string(), "/b.pm".to_string(), "/pre/existing.pm".to_string()],
-            "pushed paths must join the frontier the store's own query built, \
-             not replace it"
-        );
-        assert!(
-            core.repair_pushed.is_empty(),
-            "the set must empty on adoption — otherwise every later pass \
-             re-adopts the same paths and the frontier grows without bound"
-        );
-
-        // A second pass with nothing pushed adds nothing.
-        let before = frontier.len();
-        adopt_pushed_repairs(&core, &mut frontier);
-        assert_eq!(frontier.len(), before, "an empty set must adopt nothing");
-    }
 }
