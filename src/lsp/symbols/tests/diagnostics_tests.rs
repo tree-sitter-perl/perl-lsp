@@ -2045,6 +2045,61 @@ fn missing_declaration_knows_use_env() {
     assert!(names[1].contains("'@WEBWORK_ROOT'"), "{names:?}");
 }
 
+/// The names `src`'s undeclared variables are reported under, with `modules`
+/// (name, source) to use.
+fn undeclared_with(modules: &[(&str, &str)], src: &str) -> Vec<String> {
+    let module_index = pragma_index();
+    for (name, source) in modules {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{name}.pm")));
+        module_index.insert_cache(
+            name,
+            Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(path, std::sync::Arc::new(parse_analysis(source))))),
+        );
+    }
+    missing_declarations(&collect_diagnostics(&parse_analysis(src), &module_index, Default::default()))
+        .into_iter()
+        .map(|(_, m)| m.split('\'').nth(1).unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn a_variable_a_modules_import_installs_is_declared() {
+    let common = "package Common;\nour %RE;\nsub import { *{caller() . '::RE'} = \\%RE; }\n1;\n";
+    let used = |line: &str| undeclared_with(&[("Common", common)], &format!("use strict; {line}\nprint $RE{{net}}, $OTHER{{x}}, $RE;\n"));
+    // `%RE` alone: the scalar `$RE` is another variable.
+    assert_eq!(used("use Common;"), ["%OTHER", "$RE"]);
+    // `net` is an argument, and what `import` installs comes with it.
+    assert_eq!(used("use Common 'net';"), ["%OTHER", "$RE"]);
+    assert_eq!(used("use Common ();"), ["%RE", "%OTHER", "$RE"]);
+}
+
+#[test]
+fn a_tag_of_the_module_an_import_exports_brings_its_variables() {
+    let sock = "package Sock;\nour @EXPORT_OK = qw($CRLF $LF);\nour %EXPORT_TAGS = (crlf => [qw($CRLF)]);\n1;\n";
+    let io = "package IO;\nrequire Exporter;\nour @EXPORT_OK = qw(at);\nsub import { my $to = caller; Exporter::export 'Sock', $to, @_; }\n1;\n";
+    assert_eq!(undeclared_with(&[("Sock", sock), ("IO", io)], "use strict; use IO qw(:crlf);\nprint $CRLF, $LF;\n"), ["$LF"]);
+}
+
+#[test]
+fn a_test2_target_declares_the_variable_that_holds_it() {
+    let test2 = [
+        ("Test2::Tools::Target", "package Test2::Tools::Target;\nsub import {}\n1;\n"),
+        ("Test2::V0", "package Test2::V0;\nsub import {}\n1;\n"),
+    ];
+    let used = |line: &str| undeclared_with(&test2, &format!("use strict; {line}\nprint $CLASS, $pkg;\n"));
+    assert_eq!(used("use Test2::Tools::Target 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::Tools::Target pkg => 'My::Class';"), ["$CLASS"]);
+    assert_eq!(used("use Test2::V0 -target => 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::V0;"), ["$CLASS", "$pkg"]);
+}
+
+#[test]
+fn a_variable_rex_shares_is_declared() {
+    let rex = [("Rex::Shared::Var", "package Rex::Shared::Var;\nour @EXPORT = qw(share);\nsub share { }\n1;\n")];
+    let src = "use strict;\nBEGIN { use Rex::Shared::Var; share qw($count @hosts); }\nprint $count, @hosts, %left;\n";
+    assert_eq!(undeclared_with(&rex, src), ["%left"]);
+}
+
 /// Log::Log4perl installs its exports from tags at runtime; the bundled
 /// `log4perl` plugin states them: `:levels` the level scalars, `:easy`
 /// those plus the stealth loggers, and a bare `use Log::Log4perl::Level`

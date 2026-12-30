@@ -947,6 +947,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("try-blocks", include_str!("../../../frameworks/try-blocks.rhai")),
     ("dancer", include_str!("../../../frameworks/dancer.rhai")),
     ("moo", include_str!("../../../frameworks/moo.rhai")),
+    ("rex", include_str!("../../../frameworks/rex.rhai")),
     ("monkey-patch", include_str!("../../../frameworks/monkey-patch.rhai")),
     ("catalyst", include_str!("../../../frameworks/catalyst.rhai")),
     ("cpp-attributes", include_str!("../../../frameworks/cpp-attributes.rhai")),
