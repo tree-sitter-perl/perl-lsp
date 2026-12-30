@@ -223,32 +223,34 @@ impl<'a> Builder<'a> {
         hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
-    /// An element read by a key the source does not write out: the container
-    /// (`named` by the element itself, `$h{$k}`, or what the reference before
-    /// the arrow holds) at the key's value.
+    /// The part of `of`, what `access` subscripts, at the value of a key the
+    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`).
     #[inline(never)]
-    fn lookup_payload(&mut self, node: Node<'a>, named: Option<Node<'a>>, key: Node<'a>, by: LookupBy) -> Option<crate::model::witnesses::WitnessPayload> {
-        use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let of = match named {
-            Some(container) => {
-                let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
-                let scope = self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(node));
-                let span = node_to_span(container);
-                let read = WitnessAttachment::Expr(span);
-                if !self.has_expression_witness(span) {
-                    self.push_witness(Witness {
-                        attachment: read.clone(),
-                        source: WitnessSource::Builder("expression".into()),
-                        payload: WitnessPayload::Edge(WitnessAttachment::Variable { name, scope }),
-                        span,
-                    });
-                }
-                read
-            }
-            None => self.element_container(node.elements().next()?),
-        };
+    fn lookup_payload(
+        &mut self,
+        access: Node<'a>,
+        of: crate::model::witnesses::WitnessAttachment,
+        key: Node<'a>,
+        by: LookupBy,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        let of = self.container_read(access, of)?;
         self.emit_expr_witness(key);
         Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of, key: WitnessAttachment::Expr(node_to_span(key)), by })))
+    }
+
+    /// `of`, what `access` subscripts, as an expression: a composite reads its
+    /// parts where they stand, so a variable is read where `access` names it.
+    fn container_read(&mut self, access: Node<'a>, of: crate::model::witnesses::WitnessAttachment) -> Option<crate::model::witnesses::WitnessAttachment> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        if !matches!(of, WitnessAttachment::Variable { .. }) {
+            return Some(of);
+        }
+        let span = node_to_span(crate::cst::element_base(access)?);
+        if !self.has_expression_witness(span) {
+            self.push_expression(access, span, WitnessPayload::Edge(of));
+        }
+        Some(WitnessAttachment::Expr(span))
     }
 
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
@@ -300,7 +302,8 @@ impl<'a> Builder<'a> {
                 let key_node = node.field(Field::Key)?;
                 let (key, is_dynamic) = self.extract_key_text(key_node)?;
                 if is_dynamic {
-                    return self.lookup_payload(node, node.field(Field::Hash), key_node, LookupBy::Key);
+                    let of = self.subscripted(node)?;
+                    return self.lookup_payload(node, of, key_node, LookupBy::Key);
                 }
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::HashKey(key) })
             }
@@ -1242,7 +1245,7 @@ impl<'a> Builder<'a> {
             return Some(WitnessPayload::Composite(Box::new(Composite::Hash { parts, form: ListForm::Values })));
         }
         if crate::cst::picks_one(slice) {
-            return Self::picked_one(of, slots);
+            return self.picked_one(slice, of, slots);
         }
         Some(WitnessPayload::Tuple(self.picked_entries(slice, of, slots)))
     }
@@ -1267,7 +1270,7 @@ impl<'a> Builder<'a> {
         let of = WitnessAttachment::Expr(laid_out);
         let slots = crate::cst::slice_slots(slice, self.source);
         if crate::cst::picks_one(slice) {
-            return Self::picked_one(of, slots);
+            return self.picked_one(slice, of, slots);
         }
         let picked = Span { start: laid_out.end, end: subscript.end_position() };
         if !self.has_expression_witness(picked) {
@@ -1282,18 +1285,17 @@ impl<'a> Builder<'a> {
     }
 
     /// The element of `of` a slice by one key is.
-    // TODO(slice-computed-key): a computed key reads nothing here and in
-    // `picked_entries`. Rule: it is the read an element with that key makes.
-    fn picked_one(of: crate::model::witnesses::WitnessAttachment, slots: crate::cst::SliceSlots<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    fn picked_one(&mut self, slice: Node<'a>, of: crate::model::witnesses::WitnessAttachment, slots: crate::cst::SliceSlots<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::cst::{SliceKey, SliceSlots};
         use crate::model::witnesses::ProjectionStep;
         let step = match slots {
             SliceSlots::Hash(keys) => match keys.into_iter().next()? {
                 SliceKey::Named(key, _) => ProjectionStep::HashKey(key),
-                SliceKey::Computed(_) => return None,
+                SliceKey::Computed(key) => return self.lookup_payload(slice, of, key, LookupBy::Key),
             },
             SliceSlots::Array(at) => match at.into_iter().next()? {
                 SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
+                // TODO(lookup-by-index)
                 SliceKey::Computed(_) => return None,
             },
         };
@@ -1310,28 +1312,27 @@ impl<'a> Builder<'a> {
         use crate::cst::{SliceKey, SliceSlots};
         use crate::model::witnesses::{ListEntry, ProjectionStep, WitnessAttachment, WitnessPayload};
         let mut entries = Vec::new();
-        let mut entry = |b: &mut Self, key: Result<(ProjectionStep, Span), Node<'a>>| {
-            entries.push(match key {
-                Ok((step, at)) => ListEntry::one(b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step })),
-                Err(key) => {
-                    let gives = b.entry_gives(key);
-                    let at = node_to_span(key);
-                    match gives.is_one() {
-                        true => ListEntry::one(WitnessAttachment::Expr(Span { start: at.start, end: at.start })),
-                        false => ListEntry { value: b.picked_run(slice, &of, key), gives: crate::model::file_analysis::EntryGives::List },
-                    }
-                }
-            });
+        let named = |b: &mut Self, step, at| ListEntry::one(b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step }));
+        let computed = |b: &mut Self, key: Node<'a>, by: Option<LookupBy>| {
+            if !b.entry_gives(key).is_one() {
+                return ListEntry { value: b.picked_run(slice, &of, key), gives: crate::model::file_analysis::EntryGives::List };
+            }
+            let at = node_to_span(key);
+            ListEntry::one(match by.and_then(|by| b.lookup_payload(slice, of.clone(), key, by)) {
+                Some(read) => b.picked_part(slice, at, read),
+                None => WitnessAttachment::Expr(Span { start: at.start, end: at.start }),
+            })
         };
         match slots {
-            SliceSlots::Hash(keys) => keys.into_iter().for_each(|k| match k {
-                SliceKey::Named(key, at) => entry(self, Ok((ProjectionStep::HashKey(key), at))),
-                SliceKey::Computed(key) => entry(self, Err(key)),
-            }),
-            SliceSlots::Array(at) => at.into_iter().for_each(|k| match k {
-                SliceKey::Named(i, at) => entry(self, Ok((ProjectionStep::ArrayIndex(i), at))),
-                SliceKey::Computed(key) => entry(self, Err(key)),
-            }),
+            SliceSlots::Hash(keys) => entries.extend(keys.into_iter().map(|k| match k {
+                SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
+                SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
+            })),
+            // TODO(lookup-by-index)
+            SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
+                SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
+                SliceKey::Computed(key) => computed(self, key, None),
+            })),
         }
         entries
     }
@@ -1350,21 +1351,13 @@ impl<'a> Builder<'a> {
     /// of a range between two written numbers, else any number of its values.
     fn picked_run(&mut self, slice: Node<'a>, of: &crate::model::witnesses::WitnessAttachment, key: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
         use crate::model::file_analysis::{EntryGives, ListOp, COMPUTED_SLOTS};
-        use crate::model::witnesses::{Composite, ListEntry, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{Composite, ListEntry, WitnessPayload};
         let of_hash = slice.field(Field::Hash).or_else(|| slice.field(Field::Hashref)).is_some();
         let op = match crate::cst::constant_range(key, self.source).filter(|_| !of_hash) {
             Some((from, to)) if i64::from(to) - i64::from(from) < COMPUTED_SLOTS as i64 => ListOp::Run { from, to },
             _ => ListOp::Pick,
         };
-        // A variable is read where the slice is: a list op's source is read
-        // where its own expression stands.
-        let source = match of {
-            WitnessAttachment::Variable { .. } => {
-                let end = key.end_position();
-                self.picked_part(slice, Span { start: end, end }, WitnessPayload::Edge(of.clone()))
-            }
-            _ => of.clone(),
-        };
+        let source = self.container_read(slice, of.clone()).unwrap_or_else(|| of.clone());
         let run = Composite::Transform { source: ListEntry { value: source, gives: EntryGives::List }, op, pass: None };
         self.picked_part(slice, node_to_span(key), WitnessPayload::Composite(Box::new(run)))
     }

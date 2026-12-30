@@ -3,8 +3,6 @@
 # for one that no longer differs until its row is dropped here. A file that is
 # not listed must not differ: a row is added only for a cause that is written
 # down, never to turn the nightly run green.
-/usr/share/perl/5.38.2/CPAN/Meta/Merge.pm
-/usr/share/perl/5.38.2/Math/BigInt.pm
 /usr/share/perl/5.38.2/Math/BigRat.pm
 /usr/share/perl/5.38.2/TAP/Parser/Iterator/Process.pm
 /usr/share/perl/5.38.2/Unicode/UCD.pm

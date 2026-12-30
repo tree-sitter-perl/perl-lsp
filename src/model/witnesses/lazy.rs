@@ -3,6 +3,7 @@
 
 use super::{ArgCount, CallArgs, CallDemand, ReadPoint, RightSides, WitnessAttachment};
 use crate::model::file_analysis::InferredType;
+use crate::solver::graph::Needs;
 
 /// A slot write's right side under the binders of the query that laid it:
 /// forcing it is the query the eager lay would have made, so a forced term
@@ -28,12 +29,15 @@ pub struct LazyRhs {
     /// escape): the value is that of the right side, opened, once it is
     /// typed.
     pub opened: bool,
+    /// The uses as a reference the slot has been past, a set as each is a
+    /// meet: of what the right side types as, the values they die on are gone.
+    pub admits: std::collections::BTreeSet<Needs>,
 }
 
 impl LazyRhs {
     /// What the term is told apart by, cheaply: everything but the
     /// arguments and the bag, which compare only on a tie.
-    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, ArgCount, Option<u8>, &Option<InferredType>, bool) {
+    fn key(&self) -> (&WitnessAttachment, Option<u32>, Option<(tree_sitter::Point, Option<crate::model::file_analysis::Span>)>, ArgCount, Option<u8>, &Option<InferredType>, bool, &std::collections::BTreeSet<Needs>) {
         (
             &self.expr,
             self.slot,
@@ -42,6 +46,7 @@ impl LazyRhs {
             self.demand.map(|d| d as u8),
             &self.receiver,
             self.opened,
+            &self.admits,
         )
     }
 }
@@ -52,7 +57,7 @@ impl std::hash::Hash for LazyRhs {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         // Equal terms have equal keys, the opened mark aside: a term and the
         // same one opened stand at one place of a set (`RightSides`).
-        (&self.expr, self.slot, self.point, self.arity, self.demand.map(|d| d as u8), &self.receiver, &self.args, &self.file).hash(state);
+        (&self.expr, self.slot, self.point, self.arity, self.demand.map(|d| d as u8), &self.receiver, &self.args, &self.file, &self.admits).hash(state);
     }
 }
 
