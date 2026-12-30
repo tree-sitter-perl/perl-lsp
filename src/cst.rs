@@ -112,6 +112,45 @@ impl<'a> NodeExt<'a> for Node<'a> {
     }
 }
 
+/// The parts of a pattern Perl puts values into: all but those a comment
+/// holds. `(?# … )` is one in any pattern, and `# …` to the end of its line
+/// under `/x`. Neither starts inside `[…]`, and Perl looks for both afresh
+/// past each value it put in.
+pub(crate) fn pattern_code<'a>(syn: &SyntaxForest<'a>, content: Node<'a>, src: &[u8]) -> Vec<Node<'a>> {
+    let modifiers = syn.parent(content).and_then(|p| p.field(Field::Modifiers)).and_then(|m| m.text(src)).unwrap_or_default();
+    let extended = modifiers.contains('x');
+    let end = content.end_byte().min(src.len());
+    let mut at = content.start_byte();
+    let mut code = Vec::new();
+    for part in content.elements() {
+        let mut in_class = false;
+        while at < part.start_byte() {
+            let closer = match src[at] {
+                b'(' if !in_class && src[at..end].starts_with(b"(?#") => Some(b')'),
+                b'#' if !in_class && extended => Some(b'\n'),
+                _ => None,
+            };
+            match src[at] {
+                b'[' => in_class = true,
+                b']' => in_class = false,
+                // What it escapes is passed over with it.
+                b'\\' => at += 1,
+                _ => {}
+            }
+            if let Some(closer) = closer {
+                at = src[at..end].iter().position(|b| *b == closer).map_or(end, |k| at + k);
+            }
+            at += 1;
+        }
+        // Past its start already where a comment ran over it.
+        if at == part.start_byte() {
+            code.push(part);
+            at = part.end_byte();
+        }
+    }
+    code
+}
+
 /// The replacement of an `s///e` (or `/ee`, which evals the result once
 /// more): Perl compiles it as code, the grammar reads it as a string.
 pub(crate) fn eval_replacement<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
@@ -957,6 +996,20 @@ pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     })
 }
 
+/// The entry of an export list that names what a glob gets from `value`:
+/// `\%h` fills the hash alone, `*g` every slot, and what may be code is
+/// spelled bare.
+pub(crate) fn exported_as(value: Node, name: &str) -> String {
+    let sigil = match (value.kind_of(), refgen_operand(value)) {
+        (Kind::Glob, _) => "*",
+        (Kind::RefgenExpression, Some(RefgenOperand::Hash)) => "%",
+        (Kind::RefgenExpression, Some(RefgenOperand::Array)) => "@",
+        (Kind::RefgenExpression, Some(RefgenOperand::Other)) => "$",
+        _ => "",
+    };
+    format!("{sigil}{name}")
+}
+
 /// The container deref around `elem`: `@{$h->{k}}` / `%{$h->{k}}` (a
 /// container whose varname is a block holding `elem`) and `$h->{k}->@*` /
 /// `$h->{k}->%*`. `None` when `elem` is not the whole deref operand.
@@ -1684,6 +1737,17 @@ pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
         Kind::AmperDerefExpression | Kind::Glob => Some(SigiledArg::SubOrGlob),
         _ => is_bare_sigil(named, src).then_some(SigiledArg::SubOrGlob),
     }
+}
+
+/// The variable a call's argument declares (`wrap my %h => …`). A `\` before
+/// it, written or put there for a by-reference prototype, hands over the same
+/// variable.
+pub(crate) fn declared_argument(arg: Node<'_>) -> Option<Node<'_>> {
+    let declared = match arg.kind_of() {
+        Kind::RefgenExpression => arg.elements().next()?,
+        _ => arg,
+    };
+    declared.is(Kind::VariableDeclaration).then_some(declared)
 }
 
 /// The sigil of the array or hash an assignment to `left` stores whole
@@ -2620,6 +2684,15 @@ pub(crate) fn list_count(node: Node) -> ListCount {
         _ if is_flattening(node) || makes_a_list(node) => ListCount::Unknown,
         _ => ListCount::Exactly(1),
     }
+}
+
+/// Whether `element` is written as a key's value, after a `=>`. Perl reads
+/// `,` the same, so this says what the writer meant and decides nothing about
+/// what a list holds.
+pub(crate) fn follows_arrow<'t>(syn: &SyntaxForest<'t>, element: Node<'t>) -> bool {
+    let outer = syn.parent_raw(element).filter(|p| p.is(Kind::ParenthesizedExpression)).unwrap_or(element);
+    let before = std::iter::successors(syn.prev_sibling(outer), |n| syn.prev_sibling(*n)).find(|n| !n.is_extra());
+    before.is_some_and(|n| !n.is_named() && n.kind() == "=>")
 }
 
 /// An argument that flattens into any number of values in list context:

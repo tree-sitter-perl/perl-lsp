@@ -1197,6 +1197,10 @@ pub struct BagContext<'a> {
     /// (`FileAnalysis::origin`): what a recursion closed here names its
     /// declarations in.
     pub file: Option<&'a std::path::Path>,
+    /// The file whose question this is: `file`, or the one a stored row was
+    /// solved from. The programs it runs in say which other files it is sure
+    /// to run with (`CrossFileLookup::always_runs_one_of`).
+    pub asked_in: Option<&'a std::path::Path>,
     pub scopes: &'a crate::model::file_analysis::Nested<Scope>,
     /// The bag's file's symbols: a variable place's binding names its
     /// declaration. Empty for a copy whose symbols were evicted.
@@ -1275,8 +1279,8 @@ impl<'a> BagContext<'a> {
     where
         'a: 'b,
     {
-        let BagContext { file, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
-        BagContext { file, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
+        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
+        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
     }
 }
 

@@ -250,7 +250,8 @@ pub struct UseContext {
     pub module_name: String,
     /// The list `import` is called with, as a call's `args` are given: one
     /// entry for each value, and one for each word of a `qw` list. A version
-    /// is no part of it. Empty for `use Foo;` and `use Foo ();` alike.
+    /// is no part of it. Empty for `use Foo;`; `use Foo ();` runs no
+    /// `import`, so no `on_use` sees it.
     pub args: std::sync::Arc<Vec<ArgInfo>>,
     /// `no Module LIST` rather than `use Module LIST`.
     pub negated: bool,

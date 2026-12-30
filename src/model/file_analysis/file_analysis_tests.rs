@@ -4289,6 +4289,8 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         imported_elsewhere,
             identity, ancestry_identity, resolution_epoch, callable_ends, callable_never_completes, callable_declared, member_ends, get_cached_scoped,
             def_candidates, def_candidates_split, leaf_def_candidates, module_member_target, visible_def_candidates, visible_declarers, by_program,
+            always_runs_one_of,
+            programs_of,
             visible_def_candidates_widening, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
