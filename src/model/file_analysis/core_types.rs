@@ -2075,11 +2075,10 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
-        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
-        /// `*f = sub {…}`), where this file declares it: the one whose body a
-        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        /// The callable whose body a call to this name runs, where the
+        /// declaration only gives it another name.
         #[serde(default)]
-        installs: Option<SymbolId>,
+        installs: Option<Installs>,
     },
     Class {
         parent: Option<String>,
@@ -2329,6 +2328,26 @@ pub enum SlotPlace {
     /// no source declares (Moo installs `has`, which takes an attribute's
     /// name and then its options).
     NamesAfter(u32),
+}
+
+/// The callable a declaration gives another name to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Installs {
+    /// The sub a typeglob assignment hands the name (`*Pkg::f = \&g`, `*f =
+    /// sub {…}`), where this file declares it. Read it through
+    /// `FileAnalysis::body_of`.
+    Here(SymbolId),
+    /// A member any file may declare. Read it through
+    /// `FileAnalysis::method_run_by`.
+    Member(Box<MemberRun>),
+}
+
+/// The member `name` of the first class in `of` that has one (php's
+/// `use T { m as go; }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRun {
+    pub name: String,
+    pub of: Vec<String>,
 }
 
 impl SlotPlace {

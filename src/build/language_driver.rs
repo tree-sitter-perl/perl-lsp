@@ -1079,6 +1079,7 @@ fn inject_member_blocks(
                 flags: Default::default(),
                 member_space: None,
                 never_returns: false,
+                gives_name_to: None,
                 inner: None,
                 enum_of: None,
                 body: None,
@@ -1280,6 +1281,7 @@ fn remap_spans(
             flags: _,
             member_space: _,
             never_returns: _,
+            gives_name_to,
             inner: _,
             enum_of: _,
             body: _,
@@ -1287,6 +1289,9 @@ fn remap_spans(
         for p in params.iter_mut().flatten() {
             p.info.binding_site = p.info.binding_site.map(r);
             p.default = p.default.map(&rspan);
+        }
+        if let Some((_, Some((_, site)))) = gives_name_to {
+            *site = r(*site);
         }
         *start = r(*start);
         *end = r(*end);

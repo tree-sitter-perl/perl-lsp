@@ -161,8 +161,12 @@ impl FileAnalysis {
                     // never right (the `->new` / `'Users#create'` flood, the
                     // libwww untyped-receiver case).
                     match self.member_target(r, module_index) {
-                        Some(MethodTarget::Local { sym_id, .. }) => {
-                            return Some(self.symbol(sym_id).selection_span);
+                        Some(MethodTarget::Local { sym_id, invocant_class }) => {
+                            let named = MethodResolution::Local { class: invocant_class.to_string(), sym_id };
+                            return match self.method_run_by(named, module_index) {
+                                MethodResolution::Local { sym_id, .. } => Some(self.symbol(sym_id).selection_span),
+                                MethodResolution::CrossFile { .. } => None,
+                            };
                         }
                         Some(MethodTarget::CrossFile { .. }) | None => {
                             return None;

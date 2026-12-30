@@ -785,6 +785,11 @@ Named,
 At(u16),
 }
 
+pub enum Installs {
+Here(SymbolId),
+Member(Box<MemberRun>),
+}
+
 pub enum Invocant {
 #[default]
 No,
@@ -819,6 +824,11 @@ Error,
 Warning,
 Info,
 Hint,
+}
+
+pub struct MemberRun {
+pub name: String,
+pub of: Vec<String>,
 }
 
 pub struct ParamInfo {
@@ -916,7 +926,7 @@ lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
 #[serde(default)]
-installs: Option<SymbolId>,
+installs: Option<Installs>,
 },
 Class {
 parent: Option<String>,

@@ -409,9 +409,6 @@
 ; parent's identity. The same name is a class reference — goto-def,
 ; references and rename reach it — and a qualified spelling references by
 ; the whole spelling while rewriting only its leaf.
-; TODO(trait-method-alias): `use T { m as go; }` names T's `m` as the
-; class's `go`; mint the member alias so `->go(...)` resolves to `T::m`,
-; and its named arguments reach m's parameters.
 (class_declaration
   name: (name) @def.class.name
   (base_clause
@@ -450,6 +447,33 @@
     (use_declaration
       [(name) @parent.mixin @ref.type
        (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
+
+; `use T { m as go; }` gives T's `m` another name in the class: `go` is a
+; method of it that runs `T::m`, and `m` still names T's. Where the clause
+; names no trait (`m as go`), it is whichever of the class's traits has it.
+; TODO(trait-insteadof): `T::m insteadof U` leaves U's `m` out of the class;
+; its names are references, and the first trait listed answers `m`.
+(use_as_clause
+  . (name) @def.method.of
+  (name) @def.method.name .) @def.method
+(use_as_clause
+  . (class_constant_access_expression
+      . [(name) (qualified_name)] @def.method.of.class
+      (name) @def.method.of)
+  (name) @def.method.name .) @def.method
+((use_as_clause (visibility_modifier) @_visibility . (name) @mark.private)
+ (#eq? @_visibility "private"))
+((use_as_clause (visibility_modifier) @_visibility . (name) @mark.protected)
+ (#eq? @_visibility "protected"))
+(use_list
+  (use_as_clause . (name) @ref.member.value @space.method)) @member.recv @receiver.mixins
+([(use_as_clause . (class_constant_access_expression
+    . [(name) (qualified_name)] @member.recv @receiver.class
+    . (name) @ref.member.value @space.method))
+  (use_instead_of_clause . (class_constant_access_expression
+    . [(name) (qualified_name)] @member.recv @receiver.class
+    . (name) @ref.member.value @space.method))])
+(use_instead_of_clause (name) @ref.type)
 
 ; ---- type positions ----
 ; Every class a type names is a class reference, wherever the type is
@@ -1098,6 +1122,7 @@
    . [(name) (qualified_name)] @member.recv @receiver.class
    "::" @member.op
    . (name) @ref.member.value @space.constant) @expr.member
+ (#not-has-parent? @expr.member use_as_clause use_instead_of_clause)
  (#not-eq? @ref.member.value "class"))
 ((class_constant_access_expression
    . (relative_scope) @member.recv @receiver.enclosing

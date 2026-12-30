@@ -516,7 +516,7 @@ fn member_hover_on(
             .or_else(|| analysis.find_method_return_type(cn, field, Some(midx), None))
             .and_then(|t| analysis.shown(t, Some(midx)))
     };
-    let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want);
+    let resolution = analysis.resolve_member_in_ancestors(cn, field, Some(midx), want).map(|found| analysis.method_run_by(found, Some(midx)));
     if let Some(crate::model::file_analysis::MethodResolution::Local { sym_id, .. }) = resolution {
         let sym = analysis.symbol(sym_id);
         if matches!(sym.kind, FaSymKind::Method | FaSymKind::Sub) {

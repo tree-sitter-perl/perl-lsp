@@ -859,6 +859,33 @@ impl FileAnalysis {
         }
     }
 
+    /// The declaration whose body a call of the method `found` runs: the
+    /// member it gives another name to (`Installs::Member`), else itself.
+    /// The name the call spells stays `found`'s own.
+    pub fn method_run_by(&self, found: MethodResolution, module_index: Option<&dyn CrossFileLookup>) -> MethodResolution {
+        let mut at = found;
+        // A trait may rename what it renames from another.
+        for _ in 0..crate::model::graph::WalkBound::ISA.max_visits {
+            let installs = |sym: &Symbol| match &sym.detail {
+                SymbolDetail::Sub { installs: Some(Installs::Member(run)), .. } => Some(run.clone()),
+                _ => None,
+            };
+            let renames = match &at {
+                MethodResolution::Local { sym_id, .. } => installs(self.symbol(*sym_id)),
+                MethodResolution::CrossFile { at: Some(there), .. } => {
+                    module_index.and_then(|idx| installs(there.symbol(&idx.symbols_present(&there.module))?))
+                }
+                MethodResolution::CrossFile { at: None, .. } => None,
+            };
+            let source = renames.and_then(|run| run.of.iter().find_map(|c| self.resolve_method_in_ancestors(c, &run.name, module_index)));
+            match source {
+                Some(source) => at = source,
+                None => break,
+            }
+        }
+        at
+    }
+
     /// The class whose own `name` a method call on `class_name` runs, where
     /// that is a sub the class declares and not one it imported.
     pub(super) fn resolve_method_declared_up_from(&self, class_name: &str, name: &str, index: &dyn CrossFileLookup) -> Option<String> {

@@ -183,6 +183,15 @@ marks as the one its parent keyword names (php's `extends`, not an
 place of what the class inherits (php's trait `use`): it is looked in before
 every base, wherever it is written.
 
+`@def.<kind>.of` is the member a def only gives another name to (php's `m` in
+`use T { m as go; }`), and `@def.<kind>.of.class` the class it is named on;
+with no class it is a mixin's of the class the def is in. The def is a member
+of its own, with its own name to find and rename. What a call of it runs is
+the other member: its value and how it ends are edges to that one's, and
+`FileAnalysis::method_run_by` leads a jump, a hover and the parameters there.
+`@receiver.mixins` marks a node whose value is one of the enclosing class's
+mixins, for a member named with no class.
+
 `@expr.wrapper` sits on a node whose value is its one content's
 (`@expr.wrapper.inner`, parentheses in every pack): its `Expr` is an edge
 to the content's, so a source or a receiver written in parentheses reads

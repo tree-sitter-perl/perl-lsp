@@ -246,6 +246,10 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             _ => None,
         }),
         never_returns: on_name.iter().any(|t| t.cap == Capture::EndsNever),
+        gives_name_to: mine(Capture::Def { kind, part: DefPart::Of }).map(|of| {
+            let on = mine(Capture::Def { kind, part: DefPart::OfClass }).map(|c| (c.text.to_string(), c.start));
+            (of.text.to_string(), on)
+        }),
         body: None,
         inner: None,
         enum_of: None,

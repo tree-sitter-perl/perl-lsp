@@ -1283,6 +1283,9 @@ impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
     fn index(&self) -> Option<&dyn crate::model::file_analysis::CrossFileLookup> {
         self.index.lookup()
     }
+    fn declares_here(&self, class: &str, name: &str) -> bool {
+        self.symbols.callables_in(name, Some(class)).next().is_some()
+    }
 }
 
 /// A bag's context is the order its joins read: its isa graph (local

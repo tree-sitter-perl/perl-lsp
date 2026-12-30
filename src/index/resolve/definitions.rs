@@ -918,7 +918,9 @@ impl<'a> CandidateSet<'a> {
                         // freeze normally serves same-file dispatch, but a bridged
                         // invocant is never frozen (its class needs the index), so
                         // re-resolve here.
-                        let resolution = analysis.resolve_member_in_ancestors(&cn, method, Some(idx), want);
+                        let resolution = analysis
+                            .resolve_member_in_ancestors(&cn, method, Some(idx), want)
+                            .map(|found| analysis.method_run_by(found, Some(idx)));
                         if let Some(MethodResolution::Local { sym_id, .. }) = resolution {
                             if let Some(sym) = analysis.symbols().get(sym_id.0 as usize) {
                                 return vec![self.origin_decl(sym.selection_span)];

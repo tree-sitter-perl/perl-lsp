@@ -62,6 +62,9 @@ pub struct SkelSymbol {
     pub flags: SymbolFlags,
     /// The member namespace a `@space.<name>` on the name token states.
     pub member_space: Option<crate::model::file_analysis::NamespaceId>,
+    /// The member the def only gives another name to (`@def.<kind>.of`),
+    /// with the class it is named on, as written and where.
+    pub gives_name_to: Option<(String, Option<(String, Point)>)>,
     /// The declaration says a call never comes back (`@ends.never` on the
     /// name token).
     pub never_returns: bool,
@@ -664,6 +667,12 @@ impl SkeletonAnalysis {
         }
     }
 
+    /// The classes whose members stand in `class` as its own
+    /// (`@parent.mixin`), in the order they are looked in.
+    pub fn mixins_of(&self, class: &str) -> Vec<String> {
+        self.parents.iter().filter(|p| p.edge == ParentEdge::Mixin && p.child == class).map(|p| p.parent.clone()).collect()
+    }
+
     /// An empty skeleton of `pack`'s language: what extraction fills, and
     /// what a file that never reached extraction assembles from.
     pub fn for_pack(pack: &super::LangPack) -> Self {
@@ -1046,6 +1055,8 @@ impl SkeletonAnalysis {
         // constant (`FreeCall`); the earliest declaration of a name wins, as
         // in `callee_sid`.
         let mut free_names: FreeNames = Default::default();
+        // The defs that only give another callable a name, with which one.
+        let mut renames: Vec<(SymbolId, crate::model::file_analysis::Installs)> = Vec::new();
         {
             use crate::model::file_analysis::NameTable;
             for s in symbols.every() {
@@ -1305,6 +1316,46 @@ impl SkeletonAnalysis {
             // value (a late-bound one, the receiver of the call that runs the
             // code); a call on it dispatches on that value like on any
             // receiver's.
+            // A def that gives another member a name returns what that one
+            // does and ends as it ends. Which mixin has it is the reader's
+            // to say; the last is taken unasked, for the class must have it.
+            for (i, s) in self.symbols.iter().enumerate() {
+                let (Some((name, on)), Some(class)) = (&s.gives_name_to, &s.package) else { continue };
+                let of = match on {
+                    Some((written, site)) => vec![class_identity_at(written, *site).unwrap_or_else(|| written.clone())],
+                    None => self.mixins_of(class),
+                };
+                let id = SymbolId(i as u32);
+                let handed = |att: &dyn Fn(&str) -> WA| {
+                    of.iter().rev().fold(None, |after: Option<WP>, c| {
+                        let edge = WP::Edge(att(c));
+                        Some(match after {
+                            None => edge,
+                            Some(after) => WP::Where {
+                                question: Box::new(crate::model::file_analysis::Question::HasMethod { class: c.clone(), name: name.clone() }),
+                                then: Box::new(edge),
+                                otherwise: Some(Box::new(after)),
+                            },
+                        })
+                    })
+                };
+                let facts = [
+                    (WA::Symbol(id), handed(&|c| WA::returns_of(c, name.as_str()))),
+                    (WA::SymbolEffects(id), handed(&|c| WA::effects_of(c, name.as_str()))),
+                    (WA::effects_of(class.as_str(), s.name.as_str()), Some(WP::Edge(WA::SymbolEffects(id)))),
+                ];
+                for (attachment, payload) in facts {
+                    let Some(payload) = payload else { continue };
+                    bag.push(Witness {
+                        attachment,
+                        source: WitnessSource::Builder("other_name".into()),
+                        payload,
+                        span: Span { start: s.start, end: s.end },
+                    });
+                }
+                let run = crate::model::file_analysis::MemberRun { name: name.clone(), of };
+                renames.push((id, crate::model::file_analysis::Installs::Member(Box::new(run))));
+            }
             for r in &self.receiver_sites {
                 // A token that refers to the object has a value only where
                 // the body runs on one.
@@ -1327,6 +1378,19 @@ impl SkeletonAnalysis {
                         .declared_at(r.span.start)
                         .find(|s| s.kind == SymKind::Class && s.selection_span == r.span)
                         .map(|s| s.name.clone()),
+                    // One class per mixin, each an arm of the value.
+                    super::vocab::ReceiverCap::Mixins => {
+                        let mixins = class_around.get(r.scope.0 as usize).cloned().flatten().map(|c| self.mixins_of(&c)).unwrap_or_default();
+                        for mixin in mixins {
+                            bag.push(Witness {
+                                attachment: WA::Expr(r.span),
+                                source: WitnessSource::Builder("branch_arm".into()),
+                                payload: WP::Edge(WA::TypeName(mixin)),
+                                span: r.span,
+                            });
+                        }
+                        None
+                    }
                 };
                 let Some(class) = class else { continue };
                 receiver_class[r.expr.index()] = Some(class.clone());
@@ -2186,6 +2250,13 @@ impl SkeletonAnalysis {
         for p in mixins.into_iter().chain(inherited) {
             packages.entry(p.child.clone()).or_default().parents.push(p.parent.clone());
         }
+        for (id, source) in renames {
+            symbols.edit(id, |sym| {
+                if let crate::model::file_analysis::SymbolDetail::Sub { installs, .. } = sym.detail {
+                    *installs = Some(source);
+                }
+            });
+        }
         // A class that defers its obligations to a composer (an interface, a
         // trait, an abstract class) is a role, and each contract it declares
         // is a require of it (docs/adr/role-contracts.md).
@@ -2606,7 +2677,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 is_dynamic: false,
             },
             // A callable whose parameter list the document states.
-            (DefCap::Sub | DefCap::Method | DefCap::Anon, _) if s.params.is_some() => SymbolDetail::Sub {
+            (DefCap::Sub | DefCap::Method | DefCap::Anon, _) if s.params.is_some() || s.gives_name_to.is_some() => SymbolDetail::Sub {
                 params: s.params.iter().flatten().map(|p| p.info.clone()).collect(),
                 is_method: s.kind == DefCap::Method,
                 doc: None,

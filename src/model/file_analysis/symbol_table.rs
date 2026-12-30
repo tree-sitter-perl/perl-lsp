@@ -1313,7 +1313,7 @@ impl FileAnalysis {
     /// its name, else `sym` itself.
     pub fn body_of<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
         match sym.detail {
-            SymbolDetail::Sub { installs: Some(sub), .. } => self.symbol(sub),
+            SymbolDetail::Sub { installs: Some(Installs::Here(sub)), .. } => self.symbol(sub),
             _ => sym,
         }
     }

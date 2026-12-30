@@ -860,6 +860,7 @@ fn sksym(src: &str, kind: DefCap, name: &str, occ: usize, package: Option<&str>)
         member_space: None,
         flags: Default::default(),
         never_returns: false,
+        gives_name_to: None,
         inner: None,
         enum_of: None,
         body: None,

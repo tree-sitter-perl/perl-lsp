@@ -7501,3 +7501,47 @@ enum E implements I { use T; }
         assert_eq!(given.as_deref(), shown, "{class}::{method}");
     }
 }
+
+/// `use T { m as go; }` gives T's `m` another name: `go` is found, typed and
+/// given its named arguments as `m` is, in whichever file T is, while the
+/// class's own `m` stays its own. Each name renames its own uses.
+#[cfg(feature = "php")]
+#[test]
+fn a_trait_method_answers_to_its_alias() {
+    const USE: &str = "<?php
+class P { function k() { return new C; } }
+class K extends P {
+  use U, T { k as go; T::sized as protected em; u as private; }
+  function k() { return $this->go(); }
+}
+$k = new K;
+$made = $k->go();
+$made->b();
+$same = $k->em(size: 1);
+$same->k();
+";
+    const TRAITS: &str = "<?php
+class B { function b() {} }
+class C { function c() {} }
+trait T {
+  function sized(int $size): static { return $this; }
+  function k() { return new B; }
+}
+trait U { function u() { return new C; } }
+";
+    let ws = Workspace::new(&[("/w/traits.php", TRAITS), ("/w/use.php", USE)]);
+    let k_of_t = [site("traits.php", 5, 11)];
+    assert_eq!(ws.defs("use.php", "$k->go", 4), k_of_t);
+    assert_eq!(ws.defs("use.php", "k as go", 0), k_of_t);
+    assert_eq!(ws.defs("use.php", "$made->b", 7), [site("traits.php", 1, 19)]);
+    assert_eq!(ws.defs("use.php", "$k->em", 4), [site("traits.php", 4, 11)]);
+    assert_eq!(ws.defs("use.php", "T::sized", 3), [site("traits.php", 4, 11)]);
+    assert_eq!(ws.defs("use.php", "size: 1", 0), [site("traits.php", 4, 22)]);
+    assert_eq!(ws.defs("use.php", "$same->k", 7), [site("use.php", 4, 11)]);
+    // the alias and its uses; a trait's method, where the clause names it
+    let go = [site("use.php", 3, 18), site("use.php", 4, 31), site("use.php", 7, 12)];
+    assert_eq!(ws.renames("use.php", "$k->go", 4), go);
+    assert_eq!(ws.renames("use.php", "go; T::", 0), go);
+    assert_eq!(ws.renames("traits.php", "sized(", 0), [site("traits.php", 4, 11), site("use.php", 3, 25)]);
+    assert_eq!(ws.renames("traits.php", "u()", 0), [site("traits.php", 7, 19), site("use.php", 3, 48)]);
+}

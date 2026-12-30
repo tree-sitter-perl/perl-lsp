@@ -151,7 +151,7 @@ impl<'a> Builder<'a> {
         globs.sort_unstable();
         for glob in globs {
             let glob = &self.symbols[glob.0 as usize];
-            if let SymbolDetail::Sub { installs: Some(body), .. } = &glob.detail {
+            if let SymbolDetail::Sub { installs: Some(Installs::Here(body)), .. } = &glob.detail {
                 if let Some(names) = names.get_mut(body).filter(|n| !n.iter().any(|n| **n == *glob.name)) {
                     names.push(glob.name.as_str().into());
                 }
@@ -259,7 +259,7 @@ impl<'a> Builder<'a> {
         }
         if let Some(sub) = r.held_sub().or_else(|| self.find_callee_symbol(&r.target_name, r.span.start)) {
             let body = match self.symbols[sub.0 as usize].detail {
-                SymbolDetail::Sub { installs: Some(body), .. } => body,
+                SymbolDetail::Sub { installs: Some(Installs::Here(body)), .. } => body,
                 _ => sub,
             };
             return Some(Callee::Here(body));

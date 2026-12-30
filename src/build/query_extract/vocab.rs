@@ -742,6 +742,9 @@ spelled! {
         /// The class the same token anchors the declaration of (php's
         /// `class` in `new class {…}`).
         Declared = "declared",
+        /// Whichever of the enclosing class's mixins has the member named on
+        /// it (php's `m` in `use T, U { m as go; }`, on the clause's list).
+        Mixins = "mixins",
     }
 }
 
@@ -760,7 +763,7 @@ impl ReceiverCap {
     pub fn is_one_class(self) -> bool {
         match self {
             ReceiverCap::Class | ReceiverCap::Enclosing | ReceiverCap::Super | ReceiverCap::Declared => true,
-            ReceiverCap::Called => false,
+            ReceiverCap::Called | ReceiverCap::Mixins => false,
         }
     }
 }
@@ -987,6 +990,11 @@ pub enum DefPart {
     /// `self.x = …`): the slot belongs to the class the receiver is typed
     /// as at the write.
     Receiver,
+    /// The member the def gives another name to (php's `m` in `use T { m as
+    /// go; }`), and the class it is named on. Where the pattern names no
+    /// class, it is a mixin's of the class the def is in.
+    Of,
+    OfClass,
 }
 
 /// What a declared type states of its target: its value, or each value a
@@ -1188,6 +1196,8 @@ impl Capture {
             ["def", k, "name"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Name },
             ["def", k, "spelled"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Spelled },
             ["def", k, "anchor"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Anchor },
+            ["def", k, "of"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Of },
+            ["def", k, "of", "class"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::OfClass },
             ["def", k, "receiver"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Receiver },
             ["ref", "spelled"] => C::RefSpelled,
             ["ref", rest @ ..] => C::Ref(RefCap::parse(&rest.join("."))?),
@@ -1285,6 +1295,8 @@ impl fmt::Display for Capture {
             C::ClosureCapture(CaptureFrom::Enclosing, CaptureBy::Value) => f.write_str("closure.capture"),
             C::ClosureCapture(CaptureFrom::Enclosing, CaptureBy::Reference) => f.write_str("closure.capture.ref"),
             C::ClosureCapture(CaptureFrom::Module, _) => f.write_str("closure.capture.global"),
+            C::Def { kind, part: DefPart::Of } => write!(f, "def.{kind}.of"),
+            C::Def { kind, part: DefPart::OfClass } => write!(f, "def.{kind}.of.class"),
             C::Def { kind, part: DefPart::Receiver } => write!(f, "def.{kind}.receiver"),
             C::Ref(k) => write!(f, "ref.{k}"),
             C::RefSpelled => f.write_str("ref.spelled"),

@@ -513,7 +513,7 @@ impl FileAnalysis {
     }
 
     pub(super) fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
-        match self.resolve_method_in_ancestors(class, member, index)? {
+        match self.method_run_by(self.resolve_method_in_ancestors(class, member, index)?, index) {
             MethodResolution::Local { sym_id, .. } => Some(CalleeAt::Here(sym_id)),
             MethodResolution::CrossFile { at, .. } => at.filter(|at| index.is_some_and(|idx| states_params(idx, at))).map(CalleeAt::There),
         }
