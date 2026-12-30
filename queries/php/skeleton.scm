@@ -413,6 +413,30 @@
   (base_clause
     [(name) @parent @ref.type
      (qualified_name (name) @ref.type) @parent @ref.spelled]))
+; Every enum is a `UnitEnum`, and one that says what its cases are stored
+; as a `BackedEnum`, whether or not a clause says so: that is where
+; `cases()`, `from()` and `->name` are declared.
+((enum_declaration
+  name: (name) @def.class.name @parent.class)
+ (#set! parent.class "UnitEnum"))
+((enum_declaration
+  name: (name) @def.class.name @parent.class
+  (primitive_type))
+ (#set! parent.class "BackedEnum"))
+; A class with a `__toString` is `Stringable` the same way.
+(([(class_declaration
+     name: (name) @def.class.name @parent.class
+     body: (declaration_list (method_declaration name: (name) @_method)))
+   (interface_declaration
+     name: (name) @def.class.name @parent.class
+     body: (declaration_list (method_declaration name: (name) @_method)))])
+ (#match? @_method "^(?i:__toString)$")
+ (#set! parent.class "Stringable"))
+; A backed enum's `->value` is of the type the enum is stored as, declared
+; where the enum says it.
+((enum_declaration
+  (primitive_type) @def.field @def.field.anchor @type.annot)
+ (#set! def.name "value"))
 (enum_declaration
   name: (name) @def.class.name
   (class_interface_clause

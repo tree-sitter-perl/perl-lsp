@@ -231,6 +231,13 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 st.out.parents.push(SkelParent { child, parent: (pack.shape_name)(&e.text), edge });
             }
         }
+        // A parent the language adds is said by identity, so nothing of the
+        // file's imports reads it.
+        Capture::ParentClass => {
+            if let Some(child) = super::defs::class_of_match(st, e.match_id).map(str::to_string) {
+                st.out.parents.push(SkelParent { child, parent: e.text.to_string(), edge: ParentEdge::Base });
+            }
+        }
         _ => {}
     }
 }

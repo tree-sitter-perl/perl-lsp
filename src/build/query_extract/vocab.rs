@@ -695,6 +695,10 @@ spelled! {
         /// return, by identity: the language's own class, never a
         /// spelling the file's imports resolve.
         ReturnClass = "return.class",
+        /// The class a `@parent.class` site gives the declaration for a
+        /// parent, by identity: one the language adds and no code writes
+        /// (php's `BackedEnum`).
+        ParentClass = "parent.class",
         /// What follows a call argument's label as written (`: `, `=`), set
         /// on the `@arity.label` pattern: what label completion writes.
         LabelWritten = "label.written",
@@ -704,6 +708,11 @@ spelled! {
         /// `default_name` names an anchored def.
         DefName = "def.name",
     }
+}
+
+/// The word the pattern sets under `key`.
+pub(super) fn setting(query: &tree_sitter::Query, pattern: usize, key: SettingKey) -> Option<&str> {
+    query.property_settings(pattern).iter().find(|s| *s.key == *key.spelling()).and_then(|s| s.value.as_deref())
 }
 
 /// Every `#set!` a document states uses a key of the vocabulary and gives
@@ -1041,6 +1050,9 @@ pub enum Capture {
     /// `@type.super` resolve through.
     ParentSuper,
     ParentMixin,
+    /// The declaration has a parent no code writes: the class the pattern
+    /// sets (`SettingKey::ParentClass`).
+    ParentClass,
     Import(ImportCap),
     Alias(AliasPart),
     MacroAlias(AliasPart),
@@ -1219,6 +1231,7 @@ impl Capture {
             ["parent"] => C::Parent,
             ["parent", "super"] => C::ParentSuper,
             ["parent", "mixin"] => C::ParentMixin,
+            ["parent", "class"] => C::ParentClass,
             ["import"] => C::Import(ImportCap::Statement),
             ["import", k] if !k.is_empty() => C::Import(ImportCap::parse(k)?),
             ["alias", k] => C::Alias(AliasPart::parse(k)?),
@@ -1315,6 +1328,7 @@ impl fmt::Display for Capture {
             C::Parent => f.write_str("parent"),
             C::ParentSuper => f.write_str("parent.super"),
             C::ParentMixin => f.write_str("parent.mixin"),
+            C::ParentClass => f.write_str("parent.class"),
             C::Import(k) => family(f, "import", k.spelling()),
             C::Alias(k) => write!(f, "alias.{k}"),
             C::MacroAlias(k) => write!(f, "macro.alias.{k}"),

@@ -205,6 +205,7 @@ pub(super) struct Site {
     access: AccessKind,
     /// The token at `span` spells the name, not a variable it was folded from.
     literal: bool,
+    /// The token is there for the name without spelling it.
     spells_no_name: bool,
     /// The string literal a folded name came from, and whether rename may
     /// write it (rule #9).
@@ -477,7 +478,10 @@ impl Site {
             Some(if self.spells_no_name { SiteRewrite::Skip } else { SiteRewrite::literal_if(self.literal) })
         };
         match (&target.kind, &self.fact) {
-            (_, Fact::Declares(d)) => d.declares(target).then(|| SiteRewrite::literal_if(self.literal)),
+            (_, Fact::Declares(d)) => d.declares(target).then(|| match self.spells_no_name {
+                true => SiteRewrite::NamedByLanguage,
+                false => SiteRewrite::literal_if(self.literal),
+            }),
             // The delegation edge already pinned the identity; the token
             // spells the MACRO's name.
             (T::Sub { .. } | T::Method { .. } | T::FileScopeValue, Fact::ThroughMacro) => Some(SiteRewrite::ThroughMacro),
@@ -649,6 +653,9 @@ impl<'a> SiteReader<'a> {
         for sym in named {
             let declared = self.declared(sym);
             self.site(out, 0, sym.selection_span, AccessKind::Declaration, Fact::Declares(declared));
+            if let Some(site) = out.last_mut() {
+                site.spells_no_name = sym.flags.contains(crate::model::file_analysis::SymbolFlags::NAMED_BY_LANGUAGE);
+            }
         }
     }
 

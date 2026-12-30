@@ -2785,6 +2785,22 @@ C(timeout=1)
     );
 }
 
+/// A name the pattern gives a def is the language's: nothing at the class's
+/// name spells `__init__`, so a rename of it refuses instead of writing the
+/// new name over the class's.
+#[test]
+fn a_generated_constructor_is_not_renamed() {
+    use crate::index::resolve::{resolve, OverrideScope};
+    let src = "from dataclasses import dataclass\n@dataclass\nclass A:\n    timeout: int\nclass B(A):\n    def go(self):\n        A.__init__(self, 1)\n";
+    let fa = py_in(src, Some(&module(&["m"], false)));
+    let docs = crate::index::open_docs::OpenDocs::new();
+    let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/w/m.py")));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/m.py".into(), py_in(src, Some(&module(&["m"], false))));
+    let set = resolve(&docs, &fa, key, Point::new(6, 12), Some(&idx), OverrideScope::default());
+    assert_eq!(set.rename_edits("setup").unwrap_err(), "`__init__` is a name the language gives, so it can't be renamed");
+}
+
 /// A call the user has not closed completes the labels it would have
 /// closed: the cursor reparse closes the innermost open bracket, and the
 /// callee is read on the finished buffer where the written one left none.

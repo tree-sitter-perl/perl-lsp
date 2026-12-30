@@ -54,7 +54,9 @@ fails the compile. `member.word` is a word the pattern's member operator
 may be followed by that names no member (php's `Foo::class`), which
 completion offers beside the members. `return.class` is the class an
 `@expr.return.class` site makes its callable return, by identity (php's
-`Generator` at a `yield`).
+`Generator` at a `yield`). `parent.class` is the class a `@parent.class`
+site gives the declaration of its match for a parent, the same way (php's
+`BackedEnum`, which no code writes).
 
 ## Decision: structural predicates are a closed set too
 

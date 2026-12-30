@@ -6297,7 +6297,7 @@ fn an_enum_case_is_an_instance_of_its_enum() {
     let fa = php(ENUMS);
     let status = Some(InferredType::ClassName(ObjectOf::exactly("Shop\\Status")));
     assert_eq!(fa.inferred_type_via_bag("s", tree_sitter::Point { row: 17, column: 0 }), status);
-    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\Shouts", "Shop\\HasLabel"]);
+    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\Shouts", "UnitEnum", "BackedEnum", "Shop\\HasLabel"]);
 }
 
 /// `Status::` lists the cases beside the enum's constants, and a case's
@@ -6313,6 +6313,58 @@ Status::|");
     let doc = |n: &str| fa.symbols().iter().find(|s| s.name == n).and_then(|s| s.doc().map(str::to_string));
     assert_eq!(doc("Open").as_deref(), Some("Not paid yet."));
     assert_eq!(doc("Shop\\Status").as_deref(), Some("Where an order stands."));
+}
+
+/// What PHP says of every enum and every class with a `__toString`, in the
+/// words its own files use.
+#[cfg(feature = "php")]
+const PHP_ENUMS: &str = "<?php
+interface UnitEnum {
+    public readonly string $name;
+    public static function cases(): array;
+}
+interface BackedEnum extends UnitEnum {
+    public readonly int|string $value;
+    public static function from(int|string $value): static;
+    public static function tryFrom(int|string $value): ?static;
+}
+interface Stringable { public function __toString(): string; }
+";
+
+/// `cases()`, `from()` and `tryFrom()` are PHP's, found through the parents
+/// it gives an enum; a pure enum has only the first. `->value` is of the
+/// type the enum says its cases are stored as. It can't be renamed,
+/// where the enum's own names can.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_has_the_members_php_gives_it() {
+    use crate::model::file_analysis::InferredType as T;
+    const APP: &str = "<?php
+namespace App;
+enum Status: string { case Open = 'o'; function label(): string { return $this->value; } }
+enum Suit { case Hearts; }
+class Tag { function __tostring() { return ''; } }
+Status::from('o')->label();
+Status::cases();
+Status::Open->value;
+Suit::cases();
+Suit::from('x');
+";
+    let w = Workspace::new(&[("/w/core.php", PHP_ENUMS), ("/w/app.php", APP)]);
+    assert_eq!(w.defs("app.php", "from('o')", 0), [site("core.php", 7, 27)]);
+    assert_eq!(w.defs("app.php", "label();", 0), [site("app.php", 2, 48)]);
+    assert_eq!(w.defs("app.php", "cases();\nStatus", 0), [site("core.php", 3, 27)]);
+    assert_eq!(w.defs("app.php", "cases();\nSuit", 0), [site("core.php", 3, 27)]);
+    assert_eq!(w.defs("app.php", "from('x')", 0), []);
+    assert_eq!(w.defs("app.php", "value;\n", 0), [site("app.php", 2, 13)]);
+    assert_eq!(w.ask("app.php", "value;\n", 0, |cs| cs.rename_edits("renamed").unwrap_err()), "`value` is a name the language gives, so it can't be renamed");
+    let fa = w.idx.workspace_file_for_test(std::path::Path::new("/w/app.php")).unwrap();
+    assert_eq!(fa.find_method_return_type("App\\Status", "from", Some(&w.idx), None), Some(T::ClassName("App\\Status".into())));
+    assert_eq!(fa.find_method_return_type("App\\Status", "label", Some(&w.idx), None), Some(T::String));
+    let parents = |c: &str| fa.declared_parents(c).to_vec();
+    assert_eq!(parents("App\\Status"), ["UnitEnum", "BackedEnum"]);
+    assert_eq!(parents("App\\Suit"), ["UnitEnum"]);
+    assert_eq!(parents("App\\Tag"), ["Stringable"]);
 }
 
 /// An enum is a class, so its static method's labels are its parameters;

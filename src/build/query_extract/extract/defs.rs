@@ -196,6 +196,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         Some(_) => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
         None => flags,
     };
+    let named_by_language = name_tok.is_some_and(|n| n.cap == Capture::Def { kind, part: DefPart::Anchor }) && !defaulted;
+    let flags = match named_by_language {
+        true => flags | crate::model::file_analysis::SymbolFlags::NAMED_BY_LANGUAGE,
+        false => flags,
+    };
     let symbol = SkelSymbol {
         name: shaped,
         kind,

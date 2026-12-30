@@ -834,6 +834,11 @@ bitflags::bitflags! {
         /// It may hold the name in place of the one that answers for it (a
         /// redefinition some call makes).
         const ALTERNATE = 1 << 36;
+        /// The language gives it its name, which no code writes (python's
+        /// `__init__` of a `@dataclass`, a php enum's `value`): its token
+        /// spells something else, so it cannot be renamed. Minted from the
+        /// pattern that names it, never spelled as an attribute.
+        const NAMED_BY_LANGUAGE = 1 << 37;
     }
 }
 

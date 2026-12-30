@@ -312,7 +312,7 @@ enum Family {
 fn family(cap: Capture) -> Family {
     use Capture as C;
     match cap {
-        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper | C::ParentMixin => Family::Scopes,
+        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper | C::ParentMixin | C::ParentClass => Family::Scopes,
         C::Def { .. }
         | C::DefPair
         | C::DefGlobal
@@ -644,28 +644,18 @@ pub fn extract_in(
             // writes it.
             Capture::Def { part: DefPart::Anchor, .. } => {
                 let event = Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id);
-                let named = compiled
-                    .query
-                    .property_settings(pattern)
-                    .iter()
-                    .find(|s| *s.key == *SettingKey::DefName.spelling())
-                    .and_then(|s| s.value.as_deref())
-                    .map(str::to_string);
-                flat.push(match named {
-                    Some(n) => with(event, Payload::Named(n)),
+                flat.push(match setting(&compiled.query, pattern, SettingKey::DefName) {
+                    Some(n) => with(event, Payload::Named(n.to_string())),
                     None => event,
                 })
             }
             // The class is the pattern's word, not the node's.
             Capture::Expr(ExprCap::ReturnClass) => {
-                let class = compiled
-                    .query
-                    .property_settings(pattern)
-                    .iter()
-                    .find(|s| *s.key == *SettingKey::ReturnClass.spelling())
-                    .and_then(|s| s.value.as_deref())
-                    .unwrap_or_default()
-                    .to_string();
+                let class = setting(&compiled.query, pattern, SettingKey::ReturnClass).unwrap_or_default().to_string();
+                flat.push(Event::at(node, cap, class, match_id))
+            }
+            Capture::ParentClass => {
+                let class = setting(&compiled.query, pattern, SettingKey::ParentClass).unwrap_or_default().to_string();
                 flat.push(Event::at(node, cap, class, match_id))
             }
             _ => flat.push(Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id)),
