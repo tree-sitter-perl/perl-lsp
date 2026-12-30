@@ -1309,6 +1309,15 @@ impl FileAnalysis {
         declared_together(self.symbols(), sym)
     }
 
+    /// The symbol whose body a call to `sym` runs: the sub a typeglob hands
+    /// its name, else `sym` itself.
+    pub fn body_of<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
+        match sym.detail {
+            SymbolDetail::Sub { installs: Some(sub), .. } => self.symbol(sub),
+            _ => sym,
+        }
+    }
+
     /// What `sym` stands for as a value: a key declared with a variable or
     /// field (a parameter a call may pass by name) is that one's; any other
     /// symbol is its own.

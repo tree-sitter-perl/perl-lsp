@@ -12,6 +12,9 @@
 ; The line below, read as the arguments of a name no `;` ends.
 (require_expression (ambiguous_function_call_expression function: (function) @module))
 
+;   @half     half of the `::` a name goes on with: its other half goes there
+(ERROR ":" @half)
+
 ;   @item     a node its parent holds as an item of a list. A word is one of
 ;             the import list when only items lie between it and the statement.
 (use_statement (_) @item)

@@ -533,6 +533,12 @@ pub fn takes_list_end(name: &str) -> Option<i32> {
     }
 }
 
+/// Whether an edit of the array it is handed gives back the value it takes
+/// out (`shift`, `pop`), not a count (`push`, `unshift`).
+pub fn gives_what_it_takes_out(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop)))
+}
+
 /// The builtins whose value is their operand read as one value
 /// (`scalar @a` is the count).
 pub fn gives_operand_as_one_value(name: &str) -> bool {

@@ -34,7 +34,7 @@ enum Slot {
     /// use Foo qw(|  /  #include "|  — wants: the named surface / headers
     Import { module: Option<String> },
     /// use |  /  Foo::| drill — wants: complete_modules() / sub-packages
-    ModulePath { prefix: String },
+    ModulePath { prefix: String, typed: String },
     /// FOO x; — a type is expected here
     TypePosition { prefix: String },
     /// f(a, |) and `x == |` — wants: sig-help AND (future) type-constrained
@@ -49,6 +49,15 @@ enum Slot {
   detectors live BEHIND both (Perl's = today's `cursor_context` logic,
   pack's = today's `cursor_sentinel` logic — re-expressed outputs, NOT
   rewritten internals). Consumers switch on `Slot`, never on language.
+- **A call with no closer goes on after its last token.** The space in
+  `shop_total 1, |` belongs to no node, so the Perl detector starts from the
+  last token written before the cursor, comments skipped, and a call written
+  without parentheses holds the cursor on that line, or on any after a comma
+  (`cursor_context::Cursor`). Which parameter the argument fills is
+  `parameter_filled`, for signature help, a handler's arguments and
+  `expected_type` alike. A block or handle written ahead of the arguments
+  with no comma (`first { … } @a`, `print {$fh} @a`) is the first argument.
+  Inside such a block the cursor writes statements, not arguments.
 - **A pack identity is a `ModulePath` on the `UseModule` arm** when the
   cursor sits in a capture that spells one (`Capture::identity_spelling`):
   an import (`use Vendor\Pa|`, `import os.pa|`), or a class reference
@@ -92,11 +101,16 @@ enum Slot {
   open, its closing one and a `;`. So a list whose statement starts on
   another line is one, and `next` in a comment is not. The names of the
   modules `use`, `no` and `require` load are found the same way. Two parses
-  at most, and one more inside a version, which only a digit goes on with.
-  One token holds several words with no node of their own, the text of a
-  `qw`; the word is cut out at its blanks. One position is not found: the
+  at most, one more inside a version, which only a digit goes on with, and
+  up to two more behind one colon of a `::`, which only the other goes on
+  with. One token holds several words with no node of their own, the text of
+  a `qw`; the word is cut out at its blanks. One position is not found: the
   `=end` of a `=begin` region nothing closes yet, which the POD grammar
   reads as an error with no command in it.
+- **The list of a loaded module that exports nothing is no `Import`.** What
+  `use overload '+' => '|'` or `use vars qw($|)` takes is whatever the
+  module's `import` makes of it, so the detectors behind this one read it as
+  the code it is. A module not loaded yet stays an `Import`.
 - **`Slot::expected_type()`** — the type-constrained completion hook:
   `ArgPosition` (what the parameter at the index takes, whichever file
   declares the sub: `FileAnalysis::taken_type`) and comparison-shaped slots

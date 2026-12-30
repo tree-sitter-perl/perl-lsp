@@ -47,6 +47,12 @@ step on it. The fill loop runs solve → fill until nothing new
 band, demand)`: the shape of what the reader passes, never its values, so
 one row answers every caller with that shape.
 
+A reader that holds a place in the file asks for the value written there
+(`ConclusionKey::Written`, `ReducerRegistry::written_in`): the receiver of a
+call that hands an argument on (`argument-needs.md`). Nobody calls it, so the
+rest of its key is empty, and the row goes with the file's stamp as the place
+does. No digest of what a file answers lists these keys.
+
 `gives` says what each argument place's syntax gives where its value does
 not say (`InferredType::gives`): one value, a list, or a call's. A row holds
 one free binder for each place, and `@_` is a term over them: the list the
@@ -57,8 +63,11 @@ the reader learned what `two` gives from its file or from its row.
 ### Where rows live
 
 Table `stored_systems(path, key, source_fingerprint, row)` in the derived
-store, every tier (`index/module_cache/stored_store.rs`,
-`index/stored_rows.rs`). A miss reserves the key for its thread, records
+store of the served language, every tier (`index/module_cache/stored_store.rs`,
+`index/stored_rows.rs`). An index always has a row lane: before its store is
+known it keeps rows nowhere, and a test's keeps them in memory, so another
+file's answer takes one path in the program, in every language and in a test.
+A miss reserves the key for its thread, records
 the residual, writes the row at once and answers from it. A hit reads the
 row and no bag. An ask beneath a key's own solve is refused the key and
 reads the file's bag; an ask on another thread solves the key too. Sent to
@@ -95,7 +104,10 @@ open (Math::BigInt 5.40: 14.5M steps for one `new`, 48K so held).
   unknowns are solved by the system that waits for them. That this gives no
   type too narrow is proved (formalisms `Solver/OtherArgs.lean`,
   `round_sound`, `joined_sound`); that it does not turn on the order of asking
-  is only tested.
+  is only tested. Which file asks makes no difference: the callable open above
+  is known by its name in no file (`named_anywhere`), the round's unknowns
+  cross into the declaring file as they are, and a round asked for any
+  arguments is asked for any number of them. Its answers stay in the query.
 - A question of a place no call enters (what a slot holds, a parameter's
   declared type, an alias) is asked without the arguments its asker was called
   with (`ReducerQuery::leaving_call`). A slot holds what its writers put there,

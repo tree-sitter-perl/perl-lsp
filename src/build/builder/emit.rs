@@ -1,6 +1,7 @@
 //! Expression witness emission: literal typing, `expr_payload`,
 //! `emit_expr_witness`, return/branch-arm witnesses, operator typing.
 
+use crate::solver::graph::LookupBy;
 use super::demand::Way;
 use super::*;
 use crate::cst::KnownText;
@@ -99,6 +100,9 @@ impl<'a> Builder<'a> {
         use crate::model::builtins::{gives_one_value, is_builtin};
         use crate::model::file_analysis::EntryGives;
         let builtin = |call: Node<'a>| {
+            if let Some(operand) = self.taken_element(call) {
+                return Some(self.entry_gives(operand));
+            }
             self.builtin_call_name(call).filter(|n| is_builtin(n)).map(|n| if gives_one_value(&n) { EntryGives::One } else { EntryGives::List })
         };
         crate::cst::entry_gives(node, &builtin)
@@ -219,6 +223,36 @@ impl<'a> Builder<'a> {
         hint_in(&self.scopes, self.scope_of(base), base.start_position(), LexicalHint::SymbolicRefs)
     }
 
+    /// The part of `of`, what `access` subscripts, at the value of a key the
+    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`).
+    #[inline(never)]
+    fn lookup_payload(
+        &mut self,
+        access: Node<'a>,
+        of: crate::model::witnesses::WitnessAttachment,
+        key: Node<'a>,
+        by: LookupBy,
+    ) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        let of = self.container_read(access, of)?;
+        self.emit_expr_witness(key);
+        Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of, key: WitnessAttachment::Expr(node_to_span(key)), by })))
+    }
+
+    /// `of`, what `access` subscripts, as an expression: a composite reads its
+    /// parts where they stand, so a variable is read where `access` names it.
+    fn container_read(&mut self, access: Node<'a>, of: crate::model::witnesses::WitnessAttachment) -> Option<crate::model::witnesses::WitnessAttachment> {
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+        if !matches!(of, WitnessAttachment::Variable { .. }) {
+            return Some(of);
+        }
+        let span = node_to_span(crate::cst::element_base(access)?);
+        if !self.has_expression_witness(span) {
+            self.push_expression(access, span, WitnessPayload::Edge(of));
+        }
+        Some(WitnessAttachment::Expr(span))
+    }
+
     pub(super) fn expr_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::model::witnesses::{RefIdx, WitnessAttachment, WitnessPayload};
         // What a reference is, named for the variable it was asked of (a
@@ -268,39 +302,25 @@ impl<'a> Builder<'a> {
                 let key_node = node.field(Field::Key)?;
                 let (key, is_dynamic) = self.extract_key_text(key_node)?;
                 if is_dynamic {
-                    return None;
+                    let of = self.subscripted(node)?;
+                    return self.lookup_payload(node, of, key_node, LookupBy::Key);
                 }
-                // Container form `$h{k}` (grammar field `hash:`) — the
-                // subject is `%h`, not scalar `$h`; project off the
-                // hash variable's own attachment (the registry scope-
-                // walks Variable bases the same as Edge(Variable)).
-                if let Some(container) = node.field(Field::Hash) {
-                    let name =
-                        crate::cst::canonical_container_name(self.syntax, container, self.source)?;
-                    let scope = self.scope_stack.last().copied()
-                        .unwrap_or_else(|| self.scope_of(node));
-                    return Some(WitnessPayload::Projected {
-                        base: WitnessAttachment::Variable { name, scope },
-                        step: crate::model::witnesses::ProjectionStep::HashKey(key),
-                    });
-                }
-                let base = node.named_child(0)?;
-                Some(WitnessPayload::Projected {
-                    base: self.element_container(base),
-                    step: crate::model::witnesses::ProjectionStep::HashKey(key),
-                })
+                Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::HashKey(key) })
             }
-            // Arrow-deref element only (`$x->[0]`); the container form
-            // `$arr[N]` keeps its variable-keyed handling.
-            Kind::ArrayElementExpression if node.field(Field::Array).is_none() => {
-                let base = node.named_child(0)?;
-                let idx_node = node.field(Field::Index)?;
-                let idx: i32 = idx_node.utf8_text(self.source).ok()?.parse().ok()?;
-                Some(WitnessPayload::Projected {
-                    base: self.element_container(base),
-                    step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
-                })
+            // `$arr[N]` projects off `@arr` at the read's own point, so
+            // `$_[N]` reads `@_`'s argument window as the shifts before it
+            // left it.
+            Kind::ArrayElementExpression => {
+                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
+                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
+                // key is; it waits on `Math::BigInt::objectify`, whose loop
+                // over `$a[$i]` then takes three times as long to answer.
+                let index = crate::cst::constant_index(node.field(Field::Index)?, self.source)?;
+                Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }
+            // `@a[0, 1]`, `@h{qw(a b)}`, `%h{'a'}`, `(LIST)[1]`.
+            Kind::SliceExpression | Kind::KeyvalExpression => self.slice_payload(node),
+            Kind::AnonymousSliceExpression => self.list_slice_payload(node),
             Kind::AnonymousArrayExpression => {
                 Some(self.array_literal_payload(node))
             }
@@ -389,6 +409,14 @@ impl<'a> Builder<'a> {
                     base: WitnessAttachment::Expr(node_to_span(array)),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(index),
                 })
+            }
+            // `delete $h{k}`, `delete @h{qw(a b)}`: what it takes out.
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
+                if self.taken_element(node).is_some() =>
+            {
+                let operand = self.taken_element(node)?;
+                self.emit_expr_witness(operand);
+                Some(WitnessPayload::Edge(WitnessAttachment::Expr(node_to_span(operand))))
             }
             // `scalar EXPR` is its operand read as one value.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -504,7 +532,7 @@ impl<'a> Builder<'a> {
             // `new Foo(...)` read as `Foo->new(...)`; a site only the index
             // decides holds the function reading too, once the callee it
             // would call is in the symbol table.
-            Kind::AmbiguousFunctionCallExpression if self.indirect_reading(node).is_some() => {
+            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression if self.indirect_reading(node).is_some() => {
                 match self.indirect_reading(node)? {
                     super::visit_method::IndirectReading::Method(io) => self.indirect_method_payload(node, io),
                     super::visit_method::IndirectReading::Held(io, site) => {
@@ -513,6 +541,10 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
+
+            // `defined &f` asks about the sub and runs nothing.
+            Kind::FunctionCallExpression
+                if crate::cst::sub_taken_by(self.syntax, node, self.source) == Some(crate::cst::SubTaker::Names) => None,
 
             // `$cb->(…)`, `&$cb(…)`: call whatever the operand holds.
             Kind::CoderefCallExpression | Kind::FunctionCallExpression if crate::cst::called_value(node).is_some() => {
@@ -538,23 +570,6 @@ impl<'a> Builder<'a> {
             Kind::FunctionCallExpression
             | Kind::AmbiguousFunctionCallExpression
             | Kind::Bareword => self.local_function_payload(node),
-
-            // `$arr[N]` projects off `@arr` at the read's own point, so
-            // `$_[N]` reads `@_`'s argument window as the shifts before it
-            // left it.
-            Kind::ArrayElementExpression => {
-                let container = node.field(Field::Array)?;
-                let idx: i32 =
-                    node.field(Field::Index)?.utf8_text(self.source).ok()?.parse().ok()?;
-                let name = crate::cst::canonical_container_name(self.syntax, container, self.source)?;
-                Some(WitnessPayload::Projected {
-                    base: WitnessAttachment::Variable {
-                        name,
-                        scope: self.scope_of(node),
-                    },
-                    step: crate::model::witnesses::ProjectionStep::ArrayIndex(idx),
-                })
-            }
 
 
             // An assignment's value is the target's new value.
@@ -696,7 +711,7 @@ impl<'a> Builder<'a> {
     /// caller's own `@_` as it stands at the call.
     pub(super) fn passed_to_sub(&mut self, call: Node<'a>) -> Vec<crate::model::witnesses::CallArg> {
         use crate::model::witnesses::{CallArg, WitnessAttachment};
-        if !crate::cst::hands_args_on(call, self.source) {
+        if !crate::cst::hands_args_on(self.syntax, call, self.source) {
             let args = self.extract_call_args(call);
             return self.call_operands(&args);
         }
@@ -945,7 +960,7 @@ impl<'a> Builder<'a> {
         };
         self.emit_expr_witness(operand);
         Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Reference {
-            of: WitnessAttachment::Expr(node_to_span(operand)),
+            of: WitnessAttachment::Expr(self.witness_span(operand)),
             hash,
         })))
     }
@@ -1184,6 +1199,178 @@ impl<'a> Builder<'a> {
         !(invocant || crate::cst::is_element_access_base(self.syntax, node) || crate::cst::deref_of(self.syntax, node).is_some())
     }
 
+    /// What an element or a slice reads its parts of: the variable it names
+    /// (`$h{k}` is of `%h`), or what the reference it goes through holds.
+    fn subscripted(&mut self, access: Node<'a>) -> Option<crate::model::witnesses::WitnessAttachment> {
+        let base = crate::cst::element_base(access)?;
+        if crate::cst::element_deref_base(access).is_some() {
+            return Some(self.element_container(base));
+        }
+        if let Some(reference) = crate::cst::deref_operand_expr(base) {
+            return Some(self.element_container(reference));
+        }
+        Some(crate::model::witnesses::WitnessAttachment::Variable {
+            name: crate::cst::canonical_container_name(self.syntax, base, self.source)?,
+            scope: self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(access)),
+        })
+    }
+
+    /// `@a[0, 1]`, `@h{qw(a b)}`: the list of the elements it names, one
+    /// entry per key, each the read `$a[0]` makes. `%h{qw(a b)}` is those
+    /// keys with their values.
+    #[inline(never)]
+    fn slice_payload(&mut self, slice: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::cst::{SliceKey, SliceSlots};
+        use crate::model::file_analysis::ListForm;
+        use crate::model::witnesses::{Composite, HashPart, ProjectionStep, WitnessPayload};
+        let of = self.subscripted(slice)?;
+        let slots = crate::cst::slice_slots(slice, self.source);
+        if slice.is(Kind::KeyvalExpression) {
+            let mut parts = Vec::new();
+            let mut pair = |b: &mut Self, name: Option<(String, ProjectionStep, Span)>| {
+                parts.push(match name {
+                    Some((key, step, at)) => HashPart::Key(key, b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step })),
+                    None => HashPart::Open,
+                });
+            };
+            match slots {
+                SliceSlots::Hash(keys) => keys.into_iter().for_each(|k| match k {
+                    SliceKey::Named(key, at) => pair(self, Some((key.clone(), ProjectionStep::HashKey(key), at))),
+                    SliceKey::Computed(_) => pair(self, None),
+                }),
+                SliceSlots::Array(at) => at.into_iter().for_each(|k| match k {
+                    SliceKey::Named(i, at) => pair(self, Some((i.to_string(), ProjectionStep::ArrayIndex(i), at))),
+                    SliceKey::Computed(_) => pair(self, None),
+                }),
+            }
+            return Some(WitnessPayload::Composite(Box::new(Composite::Hash { parts, form: ListForm::Values })));
+        }
+        if crate::cst::picks_one(slice) {
+            return self.picked_one(slice, of, slots);
+        }
+        Some(WitnessPayload::Tuple(self.picked_entries(slice, of, slots)))
+    }
+
+    /// `(LIST)[0, 1]`: the positions it names of the list, one entry per
+    /// index; no values at all where the list has none.
+    #[inline(never)]
+    fn list_slice_payload(&mut self, slice: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::file_analysis::{EntryGives, ListForm, ListOp};
+        use crate::model::witnesses::{Composite, ListEntry, WitnessAttachment, WitnessPayload};
+        let subscript = crate::cst::slice_subscript(slice)?;
+        let Some(list) = slice.field(Field::List) else {
+            return Some(StatedType::tuple_of(Vec::new(), ListForm::Values).into());
+        };
+        // The list as it is laid out for the subscript stands between the
+        // two: the node alone may be one value (`(f())[0]`).
+        let laid_out = Span { start: list.end_position(), end: list.end_position() };
+        if !self.has_expression_witness(laid_out) {
+            let entries = crate::cst::list_elements_or_self(list).into_iter().map(|e| self.list_entry(e)).collect();
+            self.push_expression(slice, laid_out, WitnessPayload::Tuple(entries));
+        }
+        let of = WitnessAttachment::Expr(laid_out);
+        let slots = crate::cst::slice_slots(slice, self.source);
+        if crate::cst::picks_one(slice) {
+            return self.picked_one(slice, of, slots);
+        }
+        let picked = Span { start: laid_out.end, end: subscript.end_position() };
+        if !self.has_expression_witness(picked) {
+            let entries = self.picked_entries(slice, of.clone(), slots);
+            self.push_expression(slice, picked, WitnessPayload::Tuple(entries));
+        }
+        Some(WitnessPayload::Composite(Box::new(Composite::Transform {
+            source: ListEntry { value: of, gives: EntryGives::List },
+            op: ListOp::IfAny,
+            pass: Some(ListEntry { value: WitnessAttachment::Expr(picked), gives: EntryGives::List }),
+        })))
+    }
+
+    /// The element of `of` a slice by one key is.
+    fn picked_one(&mut self, slice: Node<'a>, of: crate::model::witnesses::WitnessAttachment, slots: crate::cst::SliceSlots<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::cst::{SliceKey, SliceSlots};
+        use crate::model::witnesses::ProjectionStep;
+        let step = match slots {
+            SliceSlots::Hash(keys) => match keys.into_iter().next()? {
+                SliceKey::Named(key, _) => ProjectionStep::HashKey(key),
+                SliceKey::Computed(key) => return self.lookup_payload(slice, of, key, LookupBy::Key),
+            },
+            SliceSlots::Array(at) => match at.into_iter().next()? {
+                SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
+                // TODO(lookup-by-index)
+                SliceKey::Computed(_) => return None,
+            },
+        };
+        Some(crate::model::witnesses::WitnessPayload::Projected { base: of, step })
+    }
+
+    /// One entry per key of `slots`, each the part of `of` it names.
+    fn picked_entries(
+        &mut self,
+        slice: Node<'a>,
+        of: crate::model::witnesses::WitnessAttachment,
+        slots: crate::cst::SliceSlots<'a>,
+    ) -> Vec<crate::model::witnesses::ListEntry> {
+        use crate::cst::{SliceKey, SliceSlots};
+        use crate::model::witnesses::{ListEntry, ProjectionStep, WitnessAttachment, WitnessPayload};
+        let mut entries = Vec::new();
+        let named = |b: &mut Self, step, at| ListEntry::one(b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step }));
+        let computed = |b: &mut Self, key: Node<'a>, by: Option<LookupBy>| {
+            if !b.entry_gives(key).is_one() {
+                return ListEntry { value: b.picked_run(slice, &of, key), gives: crate::model::file_analysis::EntryGives::List };
+            }
+            let at = node_to_span(key);
+            ListEntry::one(match by.and_then(|by| b.lookup_payload(slice, of.clone(), key, by)) {
+                Some(read) => b.picked_part(slice, at, read),
+                None => WitnessAttachment::Expr(Span { start: at.start, end: at.start }),
+            })
+        };
+        match slots {
+            SliceSlots::Hash(keys) => entries.extend(keys.into_iter().map(|k| match k {
+                SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
+                SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
+            })),
+            // TODO(lookup-by-index)
+            SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
+                SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
+                SliceKey::Computed(key) => computed(self, key, None),
+            })),
+        }
+        entries
+    }
+
+    /// The part a slice reads by the key written at `key`, laid where the key
+    /// starts: the key's own span is the key's value.
+    fn picked_part(&mut self, slice: Node<'a>, key: Span, read: crate::model::witnesses::WitnessPayload) -> crate::model::witnesses::WitnessAttachment {
+        let at = Span { start: key.start, end: key.start };
+        if !self.has_expression_witness(at) {
+            self.push_expression(slice, at, read);
+        }
+        crate::model::witnesses::WitnessAttachment::Expr(at)
+    }
+
+    /// What a key of a slice that gives a list picks of `of`: the positions
+    /// of a range between two written numbers, else any number of its values.
+    fn picked_run(&mut self, slice: Node<'a>, of: &crate::model::witnesses::WitnessAttachment, key: Node<'a>) -> crate::model::witnesses::WitnessAttachment {
+        use crate::model::file_analysis::{EntryGives, ListOp, COMPUTED_SLOTS};
+        use crate::model::witnesses::{Composite, ListEntry, WitnessPayload};
+        let of_hash = slice.field(Field::Hash).or_else(|| slice.field(Field::Hashref)).is_some();
+        let op = match crate::cst::constant_range(key, self.source).filter(|_| !of_hash) {
+            Some((from, to)) if i64::from(to) - i64::from(from) < COMPUTED_SLOTS as i64 => ListOp::Run { from, to },
+            _ => ListOp::Pick,
+        };
+        let source = self.container_read(slice, of.clone()).unwrap_or_else(|| of.clone());
+        let run = Composite::Transform { source: ListEntry { value: source, gives: EntryGives::List }, op, pass: None };
+        self.picked_part(slice, node_to_span(key), WitnessPayload::Composite(Box::new(run)))
+    }
+
+    /// The element or slice `call` takes out of its container and gives
+    /// (`$h{k}` of `delete $h{k}`).
+    pub(super) fn taken_element(&self, call: Node<'a>) -> Option<Node<'a>> {
+        crate::cst::callee_word(call, self.source)
+            .filter(|n| crate::model::builtins::removes_its_element_argument(n))
+            .and_then(|_| crate::cst::call_arg(call, 0))
+    }
+
     /// A `shift` / `pop` of a named array and the index of the slot it
     /// takes (`@_`'s are the argument window's, `is_shift_call`).
     fn list_end_take(&self, node: Node<'a>) -> Option<(Node<'a>, i32)> {
@@ -1225,8 +1412,15 @@ impl<'a> Builder<'a> {
         // a `local` saves it, to give it back (`lay_restored_elements`).
         if matches!(node.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
             && !crate::cst::is_localized(self.syntax, node)
+            && !self.read_as_it_is_taken(node)
             && (self.on_write_path(node)
                 || self.element_write_kind(node).is_some_and(|w| !w.reads_element()))
+        {
+            return;
+        }
+        // A slice assigned to is its keys written, each by its own delta.
+        if matches!(node.kind_of(), Kind::SliceExpression | Kind::KeyvalExpression)
+            && crate::cst::assignment_targeting(self.syntax, node).is_some()
         {
             return;
         }
@@ -1276,9 +1470,22 @@ impl<'a> Builder<'a> {
             .any(|w| matches!(&w.source, WitnessSource::Builder(t) if t == "expression"))
     }
 
+    /// The span `node`'s `Expr` witness is filed under. The `\` a prototype
+    /// puts before an argument (`prototypes::plan`) is of zero width, so the
+    /// reference and what it is taken of are written at one span: the
+    /// argument there is the reference, and its operand is filed at the point
+    /// it starts at.
+    fn witness_span(&self, node: Node<'a>) -> Span {
+        let span = node_to_span(node);
+        match self.syntax.parent(node) {
+            Some(p) if p.is(Kind::RefgenExpression) && node_to_span(p) == span => Span { start: span.start, end: span.start },
+            _ => span,
+        }
+    }
+
     fn emit_expr_witness_inner(&mut self, node: Node<'a>) {
         use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
-        let span = node_to_span(node);
+        let span = self.witness_span(node);
         if node.is(Kind::ConditionalExpression) {
             let arm_att = WitnessAttachment::BranchArm(span);
             let cond = node.field(Field::Condition);
@@ -1333,37 +1540,7 @@ impl<'a> Builder<'a> {
             return;
         }
         if let Some(payload) = self.expr_payload(node) {
-            let reads_binding = match &payload {
-                WitnessPayload::Edge(t) | WitnessPayload::Projected { base: t, .. } => t.is_temporal(),
-                _ => false,
-            };
-            self.push_witness(Witness {
-                attachment: WitnessAttachment::Expr(span),
-                source: WitnessSource::Builder("expression".into()),
-                payload,
-                span,
-            });
-            // A read the source places after a statement it runs before
-            // must not see that statement's writes (`$x = f($x) if defined $x`).
-            if let Some(stmt) = reads_binding
-                .then(|| self.runs_before(node))
-                .flatten()
-            {
-                self.push_witness(Witness {
-                    attachment: WitnessAttachment::Expr(span),
-                    source: WitnessSource::Builder("evaluation_order".into()),
-                    payload: WitnessPayload::EvaluatedBefore(stmt),
-                    span,
-                });
-            }
-            if let Some(store) = reads_binding.then(|| self.handed_on_past(node)).flatten() {
-                self.push_witness(Witness {
-                    attachment: WitnessAttachment::Expr(span),
-                    source: WitnessSource::Builder("evaluation_order".into()),
-                    payload: WitnessPayload::EvaluatedAfter(store),
-                    span,
-                });
-            }
+            self.push_expression(node, span, payload);
         } else {
             // `expr_payload` returned None — either the callee
             // sym isn't in the table yet (forward-defined sub),
@@ -1380,6 +1557,43 @@ impl<'a> Builder<'a> {
             // syntax) will return None again post-walk, and the
             // retry is a no-op.
             self.unresolved_expr_nodes.push(node);
+        }
+    }
+
+    /// The value read at `span`, `node`'s own or a part of what `node` reads,
+    /// and where in the order of evaluation `node` stands.
+    fn push_expression(&mut self, node: Node<'a>, span: Span, payload: crate::model::witnesses::WitnessPayload) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let reads_binding = match &payload {
+            WitnessPayload::Edge(t) | WitnessPayload::Projected { base: t, .. } => t.is_temporal(),
+            _ => false,
+        };
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::Expr(span),
+            source: WitnessSource::Builder("expression".into()),
+            payload,
+            span,
+        });
+        // A read the source places after a statement it runs before
+        // must not see that statement's writes (`$x = f($x) if defined $x`).
+        if let Some(stmt) = reads_binding
+            .then(|| self.runs_before(node))
+            .flatten()
+        {
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(span),
+                source: WitnessSource::Builder("evaluation_order".into()),
+                payload: WitnessPayload::EvaluatedBefore(stmt),
+                span,
+            });
+        }
+        if let Some(store) = reads_binding.then(|| self.handed_on_past(node)).flatten() {
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(span),
+                source: WitnessSource::Builder("evaluation_order".into()),
+                payload: WitnessPayload::EvaluatedAfter(store),
+                span,
+            });
         }
     }
 
@@ -1714,6 +1928,24 @@ impl<'a> Builder<'a> {
         crate::cst::sub_by_sigil(node, self.source).map(str::to_string).or_else(|| self.forward_callee_name(node))
     }
 
+    /// Every call that runs a sub is stated as its `Invoke`, a statement of
+    /// its own included, so what it passes is there to be asked about whether
+    /// or not anything reads what it answers
+    /// (`docs/adr/calls-are-invokes.md`). A builtin's call has no callee to
+    /// ask.
+    fn state_every_call(&mut self) {
+        const CALLS: [Kind; 4] =
+            [Kind::FunctionCallExpression, Kind::AmbiguousFunctionCallExpression, Kind::CoderefCallExpression, Kind::MethodCallExpression];
+        for call in self.syntax.file_nodes_of_kind(&CALLS) {
+            let call = call.ts();
+            let runs_builtin = crate::cst::called_value(call).is_none()
+                && self.forward_callee_name(call).is_some_and(|name| self.runs_builtin(&name, call));
+            if !runs_builtin {
+                self.emit_expr_witness(call);
+            }
+        }
+    }
+
     /// Post-walk: re-call `expr_payload` on every queued node. By
     /// this point the symbol table is final (forward sub refs
     /// resolve) and every node's Ref has been emitted (parent
@@ -1729,6 +1961,7 @@ impl<'a> Builder<'a> {
         for call in std::mem::take(&mut self.gate_calls) {
             self.emit_expr_witness(call);
         }
+        self.state_every_call();
         let classes = self.classes_spelled();
         // A call's payload emits its arguments, which may queue in their turn.
         let mut tried = std::collections::HashSet::new();
@@ -1882,20 +2115,6 @@ impl<'a> Builder<'a> {
                 crate::model::builtins::builtin_returns(name).map(StatedType::from)
             }
             _ => None,
-        }
-    }
-
-    /// Infer a type on the first named child (the operand) of a dereference expression.
-    /// An arrow deref (`$x->{k}`, `$x->[0]`, `$x->()`, `$x->@*`) observes
-    /// its operand's representation.
-    pub(super) fn infer_deref_type(&mut self, node: Node<'a>, rep: crate::model::witnesses::RefRep) {
-        if let Some(operand) = node.named_child(0) {
-            self.use_as_reference(operand, node, rep);
-            // A postfix whole deref (`$r->@*`) vivifies as `@{$r}` does; an
-            // element access lays its own (`record_read_vivify`).
-            if matches!(node.kind_of(), Kind::ArrayDerefExpression | Kind::HashDerefExpression) && self.deref_vivifies(node) {
-                self.lay_vivify(operand, rep, node);
-            }
         }
     }
 

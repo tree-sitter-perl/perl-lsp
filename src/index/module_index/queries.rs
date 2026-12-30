@@ -17,6 +17,7 @@ impl ModuleIndex {
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
             exports_memo: Arc::new(DashMap::new()),
+            needs_memo: Default::default(),
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),
             ref_rows_conn: crate::index::module_cache::RetainedReader::new(),
@@ -105,41 +106,7 @@ impl ModuleIndex {
             loader,
         )));
 
-        // One retained connection for the whole cache's lifetime, not an
-        // open per miss: the consult path misses once per unique path, and
-        // a fresh open (WAL handshake + the CANTOPEN retry ladder) measured
-        // 5.1 ms against the ~µs SELECT it serves — 360 s of a cold
-        // `--check` at 70k paths. `RetainedReader` reopens on inode change,
-        // so `--clear-cache` mid-session is still picked up.
-        {
-            let ckey = ckey.clone();
-            let wkey = ckey.clone();
-            let retained = Arc::new(crate::index::module_cache::RetainedReader::new());
-            // One writer for the lane, opened on the first row: a row is a
-            // point insert, and the mutex is held only for it.
-            let writer: Arc<std::sync::Mutex<Option<rusqlite::Connection>>> = Arc::new(std::sync::Mutex::new(None));
-            self.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
-                move |path, key| {
-                    let dir = crate::index::module_cache::cache_dir_for_workspace(ckey.as_deref())?;
-                    let db = crate::index::module_cache::db_path_for(&dir, "perl");
-                    let k = crate::index::module_cache::stored_key_bytes(key)?;
-                    retained
-                        .with(
-                            || crate::index::module_cache::open_reader_retrying(&db).ok(),
-                            |conn| crate::index::module_cache::load_stored_row(conn, &path.to_string_lossy(), &k),
-                        )
-                        .flatten()
-                },
-                move |path, key, fp, row| {
-                    let Some(k) = crate::index::module_cache::stored_key_bytes(key) else { return false };
-                    let Ok(mut w) = writer.lock() else { return false };
-                    if w.is_none() {
-                        *w = crate::index::module_cache::open_cache_db(wkey.as_deref(), "perl");
-                    }
-                    w.as_ref().is_some_and(|c| crate::index::module_cache::save_stored_row(c, &path.to_string_lossy(), &k, fp, row))
-                },
-            )));
-        }
+        self.set_stored_rows(crate::index::stored_rows::StoredRows::on_disk(ckey, "perl"));
     }
 
     /// The workspace root, if set.
@@ -484,83 +451,6 @@ impl ModuleIndex {
         out
     }
 
-    /// Breadth-first walk over re-export edges (`reexport_modules`), starting
-    /// from `start` and visiting each reachable cached module — the start
-    /// modules first, then whatever they re-export. `visit` returns
-    /// `ControlFlow::Break` to stop early. Bounded by a seen-set (cycles) and a
-    /// fan-out cap; never does I/O. The single place the re-export edge
-    /// traversal lives — `defining_module_cached` (def location) and
-    /// `FileAnalysis::export_surface_with_index` (transitive surface) both ride
-    /// it instead of hand-copying the BFS.
-    pub fn for_each_reexport_module<F>(&self, start: impl IntoIterator<Item = String>, mut visit: F)
-    where
-        F: FnMut(&Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    {
-        const MAX: usize = 256;
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut queue: std::collections::VecDeque<String> = start.into_iter().collect();
-        let mut visited = 0usize;
-        while let Some(module) = queue.pop_front() {
-            if !seen.insert(module.clone()) {
-                continue;
-            }
-            visited += 1;
-            if visited > MAX {
-                break;
-            }
-            // Every candidate file registered under the name — a split
-            // module's re-export edges (and defs) span the set.
-            for cached in crate::model::file_analysis::CrossFileLookup::def_candidates(self, &module, Acquire::Land) {
-                if visit(&cached).is_break() {
-                    return;
-                }
-                for next in &cached.analysis.reexport_modules {
-                    if !seen.contains(next) {
-                        queue.push_back(next.clone());
-                    }
-                }
-            }
-        }
-    }
-
-    /// Find the cached module that actually defines sub `name`, starting at
-    /// `entry` and following re-export edges when `entry` re-exports another
-    /// module's surface. The directly-`use`d module is tried first;
-    /// re-exporters delegate the def location to whoever they re-export.
-    pub fn defining_module_cached(
-        &self,
-        entry: &str,
-        name: &str,
-    ) -> Option<Arc<CachedModule>> {
-        use std::ops::ControlFlow;
-        // `main` is no module: nothing imports from it or re-exports it, and
-        // which files' `main` the asker shares is the asker's scope to say
-        // (`CrossFileLookup::declaring_files`).
-        if entry == crate::model::conventions::PERL_ROOT_PACKAGE {
-            return None;
-        }
-        let mut found = None;
-        self.for_each_reexport_module(std::iter::once(entry.to_string()), |cached| {
-            use crate::model::file_analysis::CrossFileLookup;
-            // A name many files register under has many candidates, and
-            // rehydrating each to ask evicts the LRU's working set: the
-            // rows rule a file out without a decode.
-            if !self.candidate_may_name(cached, name) {
-                crate::util::ghost_stats::count("defining.candidate_prefiltered");
-                return ControlFlow::Continue(());
-            }
-            // Existence probe over symbols only — the caller takes the
-            // CachedModule and chooses its own view for detail reads.
-            if self.symbols_present(cached).sub_info_view(name).is_some() {
-                found = Some(Arc::clone(cached));
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        found
-    }
-
     /// Return cached module path only — never does I/O.
     pub fn module_path_cached(&self, module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath> {
         self.core.cache
@@ -710,65 +600,6 @@ impl ModuleIndex {
         }
     }
 
-    /// Find the module that declares method `name` *attributed to class*
-    /// `class` in a file whose own module name differs (cross-package
-    /// typeglob install). Returns the registration key for a follow-up
-    /// `get_cached`. `None` when no such cross-package symbol exists —
-    /// callers fall back to the class's own module / bridges.
-    ///
-    /// The candidate set is the CLASS-keyed provider bucket, not the
-    /// name-keyed one: this runs as the ancestor walk's last resort, i.e.
-    /// on exactly the misses, and a name-keyed narrowing leaves the class
-    /// test answerable only after a rehydrate — for `new`, once per module
-    /// in the corpus, to conclude nothing. Both buckets are supersets of
-    /// the answer set (a module matching the `has_sub_in_package` filter
-    /// necessarily attributes a sub to `class`), so the filtered result is
-    /// the same module; the provider bucket just makes the miss a bucket
-    /// read.
-    pub fn module_declaring_method_in_package(
-        &self,
-        name: &str,
-        class: &str,
-    ) -> Option<String> {
-        use crate::model::file_analysis::CrossFileLookup;
-        crate::util::ghost_stats::count("mdmp.call");
-        let mods = self.modules_providing_package(class);
-        crate::util::ghost_stats::count_by("mdmp.modules_scanned", mods.len() as u64);
-        let found = mods
-            .into_iter()
-            .find(|mod_name| {
-                // EVERY file registered under this module name — the definer
-                // may be a losing candidate of its own name slot. Symbols-axis
-                // existence scan — no bag/refs read.
-                self.def_candidates(mod_name, Acquire::Land).iter().any(|c| {
-                    // Rows-backed pre-filter, the same probe as the MRO
-                    // walk's (`docs/prompt-relational-iteration.md` ladder 2):
-                    // `has_sub_in_package` tests exactly the (name, package)
-                    // attribution the syms rows carry, and this runs on the
-                    // walk's MISSES, where every candidate scan is wasted.
-                    // Fail-open everywhere the store cannot speak.
-                    if !self.candidate_may_declare(c, name, class) {
-                        crate::util::ghost_stats::count("mdmp.candidate_prefiltered");
-                        return false;
-                    }
-                    crate::util::ghost_stats::count("mdmp.candidate_fetched");
-                    crate::util::ghost_stats::count(if crate::util::ghost_stats::mroc_saw(&c.path) {
-                        "mdmp.candidate_seen_by_mroc"
-                    } else {
-                        "mdmp.candidate_new"
-                    });
-                    self.symbols_present(c).has_sub_in_package(name, class)
-                })
-            });
-        crate::util::ghost_stats::count(if found.is_some() {
-            "mdmp.found"
-        } else {
-            "mdmp.not_found"
-        });
-        found
-    }
-
-
     pub fn new_for_cli() -> Self {
         let core = Arc::new(IndexCore::new());
         if has_dependency_tier() {
@@ -803,7 +634,15 @@ impl ModuleIndex {
 
     #[cfg(test)]
     pub fn new_for_test() -> Self {
+        Self::keeping_rows_for_test(Default::default())
+    }
+
+    /// An index whose stored rows live in `rows`, as the cache keeps them on
+    /// disk.
+    #[cfg(test)]
+    pub(crate) fn keeping_rows_for_test(rows: Arc<std::sync::Mutex<crate::index::stored_rows::InMemory>>) -> Self {
         let idx = Self::new_for_cli();
+        idx.set_stored_rows(crate::index::stored_rows::StoredRows::in_memory(rows));
         // Unit nets exercise the seams' retries; production defaults OFF
         // (the server enables at initialize).
         idx.mark_long_lived();

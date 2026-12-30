@@ -111,6 +111,27 @@ arm (the shape witness lives on the decl scope, not the access scope).
 Container-form reads (`$h{k}`, grammar field `hash:`) project off the
 hash variable's own attachment directly.
 
+### Reads by a key's value
+
+`$h{$k}` and `$x->{$k}` are a `Composite::Lookup` of the container and the
+key, each its own `Expr`. An index in a variable is not yet one
+(`TODO(lookup-by-index)`). The
+read is the join of the parts the key names: one part per text the key may
+be, asked exactly as the written key is, and any part, or a missing one,
+where its text is not known. So `$class_for{$mode}->new` is `Reader|Writer`,
+and `Reader` for a caller that passes `'read'`. The solver has the same rule
+as a term (`PStep::Lookup`, `Core::looked_up`): a key still growing only adds
+parts, and "any part" is above every named one.
+
+The key's own value is asked for only where the container tells its parts
+apart (`is_read_by_key`): of a bare `HashRef` or an untyped value every key
+reads alike, and most dynamic reads in real code are of those.
+
+Known limits: a set of more than sixteen texts is `String` (`OBJECT_CAP`), so a
+table of more class names gives a call on what it holds no class. A test of
+the key (`if ($k eq 'read')`) narrows it, and so the part it reads
+(`flow-narrowing.md` §Polarity).
+
 ### Canonical `%h` is the one identity for the container spelling
 
 `$h{k}` reads `%h`, not scalar `$h` — same node kind as the deref

@@ -63,13 +63,11 @@ computed new path.
 - Only when the file exists and the new path does not.
 - Never move a file whose path did NOT agree with the old name —
   out-of-convention layouts stay untouched.
-- **Only when the package has exactly one provider.** Epic 1 makes this
-  question answerable: a reopened package declared in several files has
+- **Only when the package has exactly one provider.** A reopened package declared in several files has
   no single "defining file" to rename, and moving one of them is a
   confident wrong action on a user's disk. Ask
   `visible_def_candidates`; if it returns more than one, refuse the
-  file operation and rename the symbol only. This is the interlock that
-  makes Epic 1 a soft prerequisite.
+  file operation and rename the symbol only.
 
 **Acceptance:** an e2e test if the nvim harness supports
 `documentChanges`; if it does not, assert the `WorkspaceEdit` JSON shape

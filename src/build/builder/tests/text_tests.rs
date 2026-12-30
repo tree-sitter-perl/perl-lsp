@@ -47,7 +47,7 @@ sub known { my ($k) = @_; die 'no' unless $k eq 'a' || $k eq 'b'; return R->new 
 
 /// Each of `bodies` is a sub's body, beside what that sub gives. One file
 /// holds them all: the subs they call are read once, not once a case.
-fn each_gives(bodies: &[(impl AsRef<str>, &str)]) {
+pub(super) fn each_gives(bodies: &[(impl AsRef<str>, &str)]) {
     let probes: String = bodies.iter().enumerate().map(|(i, (body, _))| format!("sub probe_{i} {{ {} }}\n", body.as_ref())).collect();
     let fa = build_fa(&format!("{PRELUDE}{probes}1;\n"));
     for (i, (body, gives)) in bodies.iter().enumerate() {

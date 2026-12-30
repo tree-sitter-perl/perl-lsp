@@ -16,20 +16,25 @@ pub struct ObjectOf<N = String> {
     /// Of this class and none below it. What nobody marks may be of a child,
     /// so a mark left out makes an answer wider, never wrong.
     pub exact: bool,
+    /// The class a constructor was called on, put beside an answer nothing
+    /// types the rest of (`ReducerRegistry::constructed_on`): the likeliest
+    /// class, stated by no code. A warning is raised on what the code states
+    /// alone.
+    pub supposed: bool,
 }
 
 impl<N> ObjectOf<N> {
     pub fn exactly(class: impl Into<N>) -> Self {
-        ObjectOf { class: class.into(), exact: true }
+        ObjectOf { class: class.into(), exact: true, supposed: false }
     }
 
     pub fn or_below(class: impl Into<N>) -> Self {
-        ObjectOf { class: class.into(), exact: false }
+        ObjectOf { class: class.into(), exact: false, supposed: false }
     }
 
     /// The same entry of another class, or the class kept another way.
     pub fn named<M>(&self, f: impl FnOnce(&N) -> M) -> ObjectOf<M> {
-        ObjectOf { class: f(&self.class), exact: self.exact }
+        ObjectOf { class: f(&self.class), exact: self.exact, supposed: self.supposed }
     }
 }
 
@@ -52,14 +57,16 @@ impl From<String> for ObjectOf {
 enum Spelled {
     OrBelow(String),
     Exactly { exactly: String },
+    Supposed { supposed: String, exact: bool },
 }
 
 impl Serialize for ObjectOf {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         if !s.is_human_readable() {
-            return (&self.class, self.exact).serialize(s);
+            return (&self.class, self.exact, self.supposed).serialize(s);
         }
         match self.exact {
+            exact if self.supposed => Spelled::Supposed { supposed: self.class.clone(), exact }.serialize(s),
             true => Spelled::Exactly { exactly: self.class.clone() }.serialize(s),
             false => self.class.serialize(s),
         }
@@ -69,11 +76,12 @@ impl Serialize for ObjectOf {
 impl<'de> Deserialize<'de> for ObjectOf {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         if !d.is_human_readable() {
-            return <(String, bool)>::deserialize(d).map(|(class, exact)| ObjectOf { class, exact });
+            return <(String, bool, bool)>::deserialize(d).map(|(class, exact, supposed)| ObjectOf { class, exact, supposed });
         }
         Ok(match Spelled::deserialize(d)? {
             Spelled::OrBelow(class) => ObjectOf::or_below(class),
             Spelled::Exactly { exactly } => ObjectOf::exactly(exactly),
+            Spelled::Supposed { supposed, exact } => ObjectOf { class: supposed, exact, supposed: true },
         })
     }
 }

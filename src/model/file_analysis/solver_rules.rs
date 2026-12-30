@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::solver::graph::{EngineRules, Made, TagArm, TagFacts, WholeKind};
+use crate::solver::graph::{EngineRules, LazyUse, Made, TagArm, TagFacts, WholeKind};
 use crate::solver::object::ObjectOf;
 use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
@@ -149,7 +149,7 @@ impl EngineRules for SolverRules {
         match value_of(v) {
             Some(InferredType::CodeRef { .. }) => WholeKind::Code,
             Some(InferredType::RefTagOf { .. } | InferredType::Text(_)) => WholeKind::String,
-            Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_)) => WholeKind::Object,
+            Some(InferredType::FirstParam { .. } | InferredType::Parametric(_) | InferredType::TypeConstraintOf(_) | InferredType::AllOf(_)) => WholeKind::Object,
             _ => WholeKind::Other,
         }
     }
@@ -161,17 +161,24 @@ impl EngineRules for SolverRules {
         }
     }
 
+    fn names_invocant_of(&self, v: &OpaqueValue, class: &str) -> bool {
+        value_of(v).is_some_and(|t| t.names_invocant_of(class))
+    }
+
     fn is_lazy(&self, v: &OpaqueValue) -> bool {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
 
-    fn lazy_escaped(&self, v: &OpaqueValue) -> Option<Opaque> {
+    fn lazy_past(&self, v: &OpaqueValue, by: LazyUse) -> Option<Opaque> {
         let Some(InferredType::Lazy(l)) = value_of(v) else { return None };
-        whole(InferredType::Lazy(l.opened()))
+        whole(InferredType::Lazy(match by {
+            LazyUse::Escape => l.opened(),
+            LazyUse::Admits(needs) => l.admitted(needs),
+        }))
     }
 
-    fn object_of(&self, v: &OpaqueValue) -> Option<ObjectOf> {
-        value_of(v)?.object_of()
+    fn objects_of(&self, v: &OpaqueValue) -> Vec<ObjectOf> {
+        value_of(v).into_iter().flat_map(|t| t.facts()).filter_map(|f| f.object_of()).collect()
     }
 
     fn says_its_class(&self, v: &OpaqueValue) -> bool {
@@ -184,6 +191,10 @@ impl EngineRules for SolverRules {
 
     fn text_of(&self, v: &OpaqueValue) -> Option<String> {
         value_of(v).and_then(InferredType::written_text).map(str::to_string)
+    }
+
+    fn text(&self, said: &str) -> Option<Opaque> {
+        whole(crate::model::witnesses::BagType::from(crate::model::witnesses::StatedType::text(said)).into_handed_on())
     }
 
     fn may_be_text(&self, v: &OpaqueValue, texts: &crate::solver::value::join::Texts) -> bool {

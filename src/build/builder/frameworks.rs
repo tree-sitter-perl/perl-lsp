@@ -33,6 +33,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
             self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
@@ -230,29 +231,37 @@ impl<'a> Builder<'a> {
 
     /// A `has` getter's return: what its slot holds, read as a stored
     /// place (`ReturnExpr::StoredDefault`), with `default` (its value and
-    /// the default's span) an arm of the slot beside every write to it.
+    /// the default's span) what the slot starts as, else what the method
+    /// `built` returns, beside every write to it.
+    /// `set_by`: the methods that change the slot of an object already made.
     fn slot_getter_return(
         &mut self,
         name: &str,
         declared: Span,
         default: Option<(crate::model::witnesses::WitnessAttachment, Span)>,
+        built: Option<String>,
+        set_by: &[String],
     ) -> Option<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)> {
         use crate::model::witnesses::{ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let class = self.current_package.clone()?;
+        let owner = class.clone();
         let holds = WitnessAttachment::holds_of(class.clone(), crate::model::conventions::PERL_CONVENTIONS.member_spaces.values, name.to_string());
-        // The accessor's one-argument calls (`$o->name($x)`) store in its
-        // slot: their writes, filed under the callable, are an arm of it.
-        self.push_witness(Witness {
-            attachment: holds.clone(),
-            source: WitnessSource::Builder("slot_setter".into()),
-            payload: WitnessPayload::Edge(WitnessAttachment::holds_of(class, crate::model::file_analysis::NamespaceId::CALLABLES, name.to_string())),
-            span: declared,
-        });
-        if let Some((value, span)) = default {
+        // A setter's one-argument calls (`$o->name($x)`) store in the slot:
+        // their writes, filed under the callable, are an arm of it.
+        for setter in set_by {
+            self.push_witness(Witness {
+                attachment: holds.clone(),
+                source: WitnessSource::Builder("slot_setter".into()),
+                payload: WitnessPayload::Edge(WitnessAttachment::holds_of(class.clone(), crate::model::file_analysis::NamespaceId::CALLABLES, setter.clone())),
+                span: declared,
+            });
+        }
+        let starts = default.map(|(from, span)| (from, false, span)).or_else(|| Some((WitnessAttachment::returns_of(owner, built?), true, declared)));
+        if let Some((from, called, span)) = starts {
             self.push_witness(Witness {
                 attachment: holds.clone(),
                 source: WitnessSource::Builder("slot_default".into()),
-                payload: WitnessPayload::Edge(value),
+                payload: WitnessPayload::Starts { from, called },
                 span,
             });
         }
@@ -260,6 +269,42 @@ impl<'a> Builder<'a> {
             crate::model::witnesses::ArgGuard::READER,
             ReturnExpr::StoredDefault(Box::new(ReturnExpr::Of(holds))),
         ))
+    }
+
+    /// The value a `has` default gives, and where it is written: a callable is
+    /// one the framework calls, so it gives what it returns. `undef` gives
+    /// none.
+    fn default_value(&mut self, n: Node<'a>) -> Option<(crate::model::witnesses::WitnessAttachment, Span)> {
+        self.emit_expr_witness(n);
+        let value = match self.passed_callable(n) {
+            Some(callable) => self.coderef_return_edge_for(callable)?,
+            None if n.is(Kind::UndefExpression) => return None,
+            None => crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n)),
+        };
+        Some((value, node_to_span(n)))
+    }
+
+    /// The names a keyword's first argument gives it (`has x => …`,
+    /// `around ['a', 'b'] => …`): a word, or an arrayref of them.
+    pub(super) fn named_first(&self, first: Node<'a>) -> Vec<(KnownText, Span)> {
+        match first.kind_of() {
+            Kind::StringLiteral | Kind::InterpolatedStringLiteral => crate::cst::string_value(first, self.source).into_iter().collect(),
+            Kind::Bareword | Kind::AutoquotedBareword => KnownText::word(first, self.source).map(|word| (word, node_to_span(first))).into_iter().collect(),
+            // Literal arrayref (`has ['a','b']`) or a ref to a constant
+            // array (`has \@attrs` where `my @attrs = qw/.../`) flatten
+            // through the constant-fold seam: `extract_array_attr_names`
+            // → `string_list` resolves `\@attrs` against the constant table.
+            // NOT a bare `has @attrs` — that SPLATS the array into the call
+            // (`has 'a', 'b', is => …`), a different declaration entirely,
+            // so the `array` node is intentionally excluded. A non-constant
+            // arrayref folds to nothing and stays unclaimed.
+            Kind::AnonymousArrayExpression | Kind::RefgenExpression => {
+                let mut names = Vec::new();
+                self.extract_array_attr_names(first, &mut names);
+                names
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(super) fn visit_has_call(&mut self, node: Node<'a>, mode: FrameworkMode) {
@@ -282,6 +327,15 @@ impl<'a> Builder<'a> {
         // The constructor key's own spelling, when the framework's option
         // gives one: `Some(None)` is `undef`, no key at all.
         let mut ctor_key: Option<Option<(String, Span)>> = None;
+        let fill_options = self.current_package.as_ref().and_then(|p| self.fill_options.get(p)).cloned();
+        // What the constructor puts in the slot where the call leaves the
+        // attribute out, and whether what it puts there stands.
+        let mut default_node: Option<Node<'a>> = None;
+        let mut builder: Option<String> = None;
+        let mut kept = fill_options.is_some();
+        let mut set_by: Vec<String> = Vec::new();
+        // The attributes of a parent respelled in part (`has '+x'`).
+        let mut changed: Vec<String> = Vec::new();
         let ctor_key_option = self.current_package.as_ref().and_then(|p| self.ctor_key_options.get(p)).cloned();
 
         // Get the arguments node
@@ -302,33 +356,27 @@ impl<'a> Builder<'a> {
         for (idx, child) in args_children.iter().enumerate() {
             if !child.is_named() { continue; }
             first_named_idx = Some(idx);
-            match child.kind_of() {
-                Kind::StringLiteral | Kind::InterpolatedStringLiteral => {
-                    if let Some((text, span)) = crate::cst::string_value(*child, self.source) {
-                        if !text.starts_with('+') {
-                            attr_names.push((text, span));
-                        }
-                    }
+            for (text, span) in self.named_first(*child) {
+                match text.strip_prefix('+') {
+                    Some(parents) => changed.push(parents.to_string()),
+                    None => attr_names.push((text, span)),
                 }
-                Kind::Bareword | Kind::AutoquotedBareword => {
-                    attr_names.extend(KnownText::word(*child, self.source).map(|word| (word, node_to_span(*child))));
-                }
-                // Literal arrayref (`has ['a','b']`) or a ref to a constant
-                // array (`has \@attrs` where `my @attrs = qw/.../`) flatten
-                // through the constant-fold seam: `extract_array_attr_names`
-                // → `string_list` resolves `\@attrs` against the constant table.
-                // NOT a bare `has @attrs` — that SPLATS the array into the call
-                // (`has 'a', 'b', is => …`), a different declaration entirely,
-                // so the `array` node is intentionally excluded. A non-constant
-                // arrayref folds to nothing and stays unclaimed.
-                Kind::AnonymousArrayExpression | Kind::RefgenExpression => {
-                    self.extract_array_attr_names(*child, &mut attr_names);
-                }
-                _ => {}
             }
             break;
         }
 
+        // What the child's options make of the parent's slot is not read, so
+        // its class answers for it.
+        // TODO(changed-attributes): `has '+x' => (default => …)` keeps the
+        // parent's other options. Rule: a fill that names only what it changes,
+        // merged over the parent's where the constructor reads both.
+        if let (Some(class), true) = (self.current_package.clone(), kept) {
+            self.declared_fills.extend(changed.into_iter().map(|slot| super::constructors::DeclaredFill {
+                class: class.clone(),
+                fill: crate::model::witnesses::Fill { slot, key: None, otherwise: None },
+                field: None,
+            }));
+        }
         if attr_names.is_empty() { return; }
         // The accessor each attr name minted, paired with its constructor
         // key below (`Symbol::declared_with`).
@@ -355,6 +403,38 @@ impl<'a> Builder<'a> {
                     });
                     continue;
                 }
+                if let Some(options) = &fill_options {
+                    let named = key.as_deref();
+                    kept &= !options.unkept.iter().any(|o| Some(o.as_str()) == named);
+                    if named.is_some_and(|k| options.set_by.iter().any(|o| o == k)) {
+                        // One spelled `1` is named by the framework.
+                        set_by.push(self.extract_element_string(&value).map(Into::into).unwrap_or_default());
+                    }
+                    if let crate::cst::Element::Node(n) = &value {
+                        if named == Some(options.default.as_str()) {
+                            default_node = Some(*n);
+                        } else if named == Some(options.builder.as_str()) {
+                            builder = match self.passed_callable(*n) {
+                                Some(_) => {
+                                    default_node = Some(*n);
+                                    None
+                                }
+                                None if n.is(Kind::Number) => Some(String::new()),
+                                None => {
+                                    // The option names a method and declares
+                                    // none: the class, a child or the class a
+                                    // role goes into writes it.
+                                    if let (Some((name, at)), Some(class)) = (crate::cst::string_value(*n, self.source), self.current_package.clone()) {
+                                        self.push_method_named(name.into(), Self::receiver_at_node(class), at, true);
+                                    }
+                                    self.extract_node_string(*n).map(Into::into)
+                                }
+                            };
+                        } else if named.is_some_and(|k| options.built_by.iter().any(|o| o == k)) && builder.is_none() {
+                            builder = Some(String::new());
+                        }
+                    }
+                }
                 match key.as_deref() {
                     Some("is") => {
                         if is_value.is_none() {
@@ -370,6 +450,27 @@ impl<'a> Builder<'a> {
                         }
                     }
                     _ => {}
+                }
+            }
+        }
+
+        if let (Some(options), None, None) = (&fill_options, &builder, default_node) {
+            if options.built.is_some() && options.built.as_deref() == is_value.as_deref() {
+                builder = Some(String::new());
+            }
+        }
+        let builder_of = |attr: &str| {
+            let named = builder.as_ref()?;
+            Some(match (named.is_empty(), &fill_options) {
+                (true, Some(options)) => format!("{}{}", options.builder_prefix, attr),
+                _ => named.clone(),
+            })
+        };
+        // A builder named after its attribute is renamed with it.
+        if let Some(class) = &self.current_package {
+            for (attr, _) in &attr_names {
+                if let Some(method) = builder_of(attr) {
+                    self.attr_projections.push(crate::model::file_analysis::AttrProjection::accessor(class.clone(), attr.to_string(), method));
                 }
             }
         }
@@ -406,6 +507,7 @@ impl<'a> Builder<'a> {
                 }
                 let is_rw = matches!(is, Some("rw"));
                 let is_rwp = matches!(is, Some("rwp"));
+                let default_value = default_node.filter(|_| kept).and_then(|n| self.default_value(n));
 
                 let framework = match mode {
                     FrameworkMode::Moo => "Moo",
@@ -427,6 +529,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
@@ -438,9 +541,36 @@ impl<'a> Builder<'a> {
                     // we still record provenance via `None` so
                     // dump-package shows the synth origin.
                     // A getter with no `isa` returns what the slot holds.
+                    let mut set_by = set_by.clone();
+                    if is_rw {
+                        set_by.push(name.to_string());
+                    } else if is_rwp {
+                        set_by.push(format!("_set_{}", name));
+                    }
+                    let built = builder_of(name).filter(|_| kept);
+                    let class = self.current_package.clone();
+                    if let (Some(class), true) = (class, fill_options.is_some()) {
+                        use crate::model::witnesses::{Fill, FillFrom, FillsOver, Otherwise};
+                        let own = || match &ctor_key {
+                            None => Some(name.to_string()),
+                            Some(spelled) => spelled.as_ref().map(|(key, _)| key.clone()),
+                        };
+                        let from = default_value.as_ref().map(|(value, _)| FillFrom::Value(value.clone())).or(built.clone().map(FillFrom::Method));
+                        self.declared_fills.push(super::constructors::DeclaredFill {
+                            class,
+                            fill: Fill {
+                                slot: name.to_string(),
+                                key: kept.then(own).flatten(),
+                                // One that starts alike in every object and
+                                // may be set since is the class's to tell.
+                                otherwise: from.filter(|_| set_by.is_empty()).map(|from| Otherwise { from, over: FillsOver::Absent }),
+                            },
+                            field: None,
+                        });
+                    }
                     let getter_arm = match return_type.clone() {
                         Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
-                        None => self.slot_getter_return(name, *sel_span, None),
+                        None => self.slot_getter_return(name, *sel_span, default_value.clone(), built, &set_by),
                     };
                     self.record_framework_accessor_witness(
                         getter_id,
@@ -472,6 +602,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
@@ -513,6 +644,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                             },
                         );
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
@@ -554,18 +686,7 @@ impl<'a> Builder<'a> {
                 // The default is the slot's first value, so it is an arm of
                 // what the slot holds, beside every write to it; the getter
                 // reads the slot.
-                let default_value = mojo_default_node.and_then(|n| {
-                    self.emit_expr_witness(n);
-                    // A callable default is a builder Mojo calls: the
-                    // getter returns what it returns.
-                    if let Some(callable) = self.passed_callable(n) {
-                        self.coderef_return_edge_for(callable).map(|v| (v, node_to_span(n)))
-                    } else if n.is(Kind::UndefExpression) {
-                        None
-                    } else {
-                        Some((crate::model::witnesses::WitnessAttachment::Expr(node_to_span(n)), node_to_span(n)))
-                    }
-                });
+                let default_value = mojo_default_node.and_then(|n| self.default_value(n));
                 let fluent_type = self
                     .current_package
                     .as_ref()
@@ -588,10 +709,18 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
-                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone());
+                    let getter_arm = self.slot_getter_return(name, *sel_span, default_value.clone(), None, &[name.to_string()]);
+                    // The default is put there by the first read, not by
+                    // `new`, so it is the class's to tell.
+                    if let Some(class) = self.current_package.clone() {
+                        let slot = name.to_string();
+                        let fill = crate::model::witnesses::Fill { key: Some(slot.clone()), slot, otherwise: None };
+                        self.declared_fills.push(super::constructors::DeclaredFill { class, fill, field: None });
+                    }
                     self.record_framework_accessor_witness(
                         getter_id,
                         name,
@@ -619,6 +748,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                         },
                     );
                     // Same name+span as the getter — hide so the outline
@@ -819,6 +949,7 @@ impl<'a> Builder<'a> {
     /// the keywords it installs: `(module, package, keywords)`.
     pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, parents: Vec<String>, node: Option<Node<'a>>) -> (String, String, Vec<String>) {
         self.framework_modes.insert(pkg.clone(), FrameworkMode::MojoBase);
+        self.constructor_runners.insert(pkg.clone(), "Mojo::Base".to_string());
         let installed = ("Mojo::Base".to_string(), pkg.clone(), vec!["has".to_string()]);
         if parents.is_empty() { return installed; }
         if let Some(node) = node {

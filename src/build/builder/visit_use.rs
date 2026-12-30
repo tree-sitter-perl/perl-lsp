@@ -4,7 +4,8 @@
 use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
-use crate::model::file_analysis::{FileLoad, StringPattern};
+use crate::model::file_analysis::{Binding, EntryGives, FileLoad, Place, StringPattern};
+use crate::model::witnesses::{JoinRole, ListEntry, ScalarReads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 impl<'a> Builder<'a> {
     pub(super) fn visit_use(&mut self, node: Node<'a>) {
@@ -196,6 +197,7 @@ impl<'a> Builder<'a> {
                     is_constant: false,
                     lexical: false,
                     returns_own_keys: false,
+                    installs: None,
                 },
             );
             self.record_framework_accessor_witness(
@@ -454,7 +456,11 @@ impl<'a> Builder<'a> {
                 if let Some(option) = grant.ctor_key_option {
                     self.ctor_key_options.insert(pkg.clone(), option);
                 }
+                if let Some(fills) = grant.fills {
+                    self.fill_options.insert(pkg.clone(), fills);
+                }
                 if let Some(base) = grant.base {
+                    self.constructor_runners.insert(pkg.clone(), base.clone());
                     self.framework_bases.insert(pkg, base);
                 }
             } else if module_name == "Mojo::Base" {
@@ -613,14 +619,14 @@ impl<'a> Builder<'a> {
     /// Accumulate `use constant NAME => value` into the constant table and
     /// register each declared constant as a local Sub symbol.
     ///
-    /// Two source shapes, both handled:
+    /// Three source shapes:
     ///   * scalar form `use constant NAME => VAL` → `list_expression`
     ///     child whose first named entry is the name, rest the value.
     ///   * block form `use constant { A => 1, B => 2 }` →
     ///     `anonymous_hash_expression` wrapping a flat name/value list.
+    ///   * a lone name `use constant NAME;` → the empty list.
     ///
-    /// `constant`-declared names are package-global subs (no params, no
-    /// return shape we track), so emitting a `Sub` symbol satisfies
+    /// `constant`-declared names are package-global subs (no params), so emitting a `Sub` symbol satisfies
     /// goto-def and silences the unresolved-function hint at every
     /// same-file callsite.
     pub(super) fn accumulate_use_constant(&mut self, node: Node<'a>) {
@@ -638,17 +644,24 @@ impl<'a> Builder<'a> {
                     self.accumulate_constant_block(child);
                     return;
                 }
+                // `use constant DEBUG;` — a name with no value.
+                _ if matches!(child.kind_of(), Kind::Bareword | Kind::StringLiteral | Kind::InterpolatedStringLiteral) => {
+                    self.accumulate_constant_pair(child);
+                    return;
+                }
                 _ => {}
             }
         }
     }
 
     /// Scalar `use constant`: first named entry is the name, the rest is
-    /// the value side (extracted into the constant table).
+    /// the value side (extracted into the constant table), nothing where the
+    /// name stands alone.
     pub(super) fn accumulate_constant_pair(&mut self, list: Node<'a>) {
         let mut name: Option<(KnownText, Node)> = None;
         let mut pair_values = Vec::new();
-        for c in crate::cst::list_elements(list) {
+        let mut entries = Vec::new();
+        for c in crate::cst::list_elements_or_self(list) {
             match &name {
                 // The name is a bareword or a constant string:
                 // `use constant 'X' => 1` declares `X` like `use constant X => 1`.
@@ -657,17 +670,20 @@ impl<'a> Builder<'a> {
                         name = Some((text, c));
                     }
                 }
+                Some(_) if crate::cst::is_empty_list(c, self.source) => {}
                 Some(_) => {
                     let values = self.known_names(c);
                     if !values.is_empty() {
                         pair_values.extend(values);
                     }
+                    entries.push(self.list_entry(c));
                 }
             }
         }
         if let Some((n, name_node)) = name {
             self.write_constant(&n, list, Some(pair_values));
-            self.register_constant_symbol(&n, node_to_span(name_node));
+            let sub = self.register_constant_symbol(&n, node_to_span(name_node));
+            self.return_constant_value(sub, &n, entries, node_to_span(list));
         }
     }
 
@@ -683,7 +699,7 @@ impl<'a> Builder<'a> {
     /// own declaration span), and a flattening element (`@list`, `%$h`) is
     /// skipped as one unit, so the pairs after it stay aligned.
     pub(super) fn accumulate_constant_block(&mut self, hash: Node<'a>) {
-        let mut decls: Vec<(KnownText, Span, Vec<KnownText>)> = Vec::new();
+        let mut decls: Vec<(KnownText, Span, Vec<KnownText>, Option<ListEntry>)> = Vec::new();
         for item in crate::cst::pair_units(hash, self.source) {
             let (key, value) = match item {
                 crate::cst::PairItem::Pair(k, v) => (k, Some(v)),
@@ -694,17 +710,26 @@ impl<'a> Builder<'a> {
                 crate::cst::Element::Node(n) => self.extract_node_string(n).map(|t| (t, node_to_span(n))),
                 crate::cst::Element::Word { text, span, .. } => Some((text, span)),
             };
+            let returns = value.as_ref().map(|value| {
+                if let crate::cst::Element::Node(v) = value {
+                    self.emit_expr_witness(*v);
+                }
+                ListEntry { value: WitnessAttachment::Expr(self.element_value_span(value)), gives: EntryGives::One }
+            });
             let values = match value {
                 Some(crate::cst::Element::Node(v)) => self.known_names(v),
                 Some(crate::cst::Element::Word { text, .. }) => vec![text],
                 None => Vec::new(),
             };
             if let Some((name, span)) = name {
-                decls.push((name, span, values));
+                decls.push((name, span, values, returns));
             }
         }
-        for (name, span, values) in decls {
-            self.register_constant_symbol(&name, span);
+        for (name, span, values, returns) in decls {
+            let sub = self.register_constant_symbol(&name, span);
+            if let Some(value) = returns {
+                self.return_constant_value(sub, &name, vec![value], span);
+            }
             self.write_constant(&name, hash, Some(values));
         }
     }
@@ -765,7 +790,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Register a single `use constant` name as a parameterless Sub symbol.
-    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) {
+    pub(super) fn register_constant_symbol(&mut self, name: &str, span: Span) -> SymbolId {
         if let Some(pkg) = self.current_package.clone() {
             self.declared_constants.entry(pkg).or_default().insert(name.to_string());
         }
@@ -782,8 +807,48 @@ impl<'a> Builder<'a> {
                 is_constant: true,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
-        );
+        )
+    }
+
+    /// A constant returns what it was declared with, on the same lane as a
+    /// written `return`. Several values come back as their count where one
+    /// is asked for; one that is itself a list (`=> @names`) may hold one
+    /// value or many, and then nothing says which it gives.
+    ///
+    /// Each value was made once, and every caller is handed that one: whoever
+    /// calls the constant may write to the hash or list it refers to
+    /// (`use constant cache => {}; cache->{x} = 1`), so it reads as a place
+    /// whose writes are not all in sight.
+    fn return_constant_value(&mut self, sub: SymbolId, name: &str, mut entries: Vec<ListEntry>, span: Span) {
+        let package = self.current_package.clone().unwrap_or_else(|| "main".to_string());
+        let place = Place::variable(Binding::Package(package, name.to_string()));
+        for entry in &mut entries {
+            let WitnessAttachment::Expr(of) = entry.value else { continue };
+            // A list the constant copied: what it was copied from may change,
+            // the constant's own does not.
+            if entry.gives == EntryGives::List {
+                continue;
+            }
+            let held = WitnessAttachment::Join { place: Box::new(place.clone()), of, role: JoinRole::WritesOpen };
+            let value = std::mem::replace(&mut entry.value, held.clone());
+            self.push_witness(Witness {
+                attachment: held,
+                source: WitnessSource::Builder("constant_value".into()),
+                payload: WitnessPayload::Edge(value),
+                span: of,
+            });
+        }
+        let (value, reads) = match entries.as_slice() {
+            [] => return self.push_return_undef_arm(sub, span, crate::model::witnesses::tags::UndefArm::EmptyList, ArmRuns::always()),
+            [ListEntry { value, gives: EntryGives::One | EntryGives::Call | EntryGives::OneIfReached }] => {
+                (WitnessPayload::Edge(value.clone()), ScalarReads::Value)
+            }
+            [_] => (WitnessPayload::Tuple(entries), ScalarReads::Unknown),
+            _ => (WitnessPayload::Tuple(entries), ScalarReads::Count),
+        };
+        self.push_return_arm(sub, span, value, ArmRuns { reads, ..ArmRuns::always() });
     }
 
     /// `require Foo::Bar;` — the bareword module form. Emits the same
@@ -1415,6 +1480,9 @@ impl<'a> Builder<'a> {
     /// read is only valid after the RHS walk has allocated its refs and
     /// anon-sub symbols.
     fn assignment_after_rhs(&mut self, node: Node<'a>, left: Node<'a>, right: Node<'a>) {
+        if self.default_of_param_field(node, left, right) {
+            return;
+        }
         let op = crate::cst::assign_op(node);
         let at = crate::cst::assignment_write_point(self.syntax, node);
         // A literal assigned to a hash or a hashref variable writes its keys:
@@ -1539,9 +1607,10 @@ impl<'a> Builder<'a> {
         // The target's value is the edge to what the write stored, minted
         // now so walk-time readers downstream see it.
         if self.lhs_list_targets(left).is_none() {
-            if let Some(vt) = self.get_var_text_from_lhs(left) {
+            if let (Some(token), Some(vt)) = (self.lhs_variable(left), self.get_var_text_from_lhs(left)) {
                 self.push_flow_edge(
                     vt,
+                    token,
                     left,
                     at,
                     value_span,

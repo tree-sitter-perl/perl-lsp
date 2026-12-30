@@ -3,6 +3,7 @@ PLUGIN_API 2
 hooks
 patterns
 on_match
+on_check
 on_use
 on_signature_help
 on_completion
@@ -148,6 +149,12 @@ attr: Option<String>,
 #[serde(default)]
 callable: Option<Span>,
 },
+WrapMethod {
+name: String,
+span: Span,
+callable: Span,
+around: bool,
+},
 HashKeyDef {
 name: String,
 owner: HashKeyOwner,
@@ -263,6 +270,23 @@ span: Span,
 pub struct PluginCheck {
 #[serde(deserialize_with = "check_name")]
 pub name: String,
+#[serde(default)]
+pub on: Option<String>,
+#[serde(default)]
+pub asks: std::collections::BTreeMap<String, Vec<Ask>>,
+}
+
+#[serde(untagged)]
+pub enum AnsweredCapture {
+Many(Vec<Answers>),
+One(Box<Answers>),
+}
+
+pub struct PluginWarning {
+pub message: String,
+pub span: Span,
+#[serde(default = "default_diag_severity")]
+pub severity: LintSeverity,
 }
 
 pub struct PatternExpect {
@@ -357,7 +381,13 @@ pub enum Trigger {
 UsesModule(String),
 ClassIsa(String),
 ClassUnder(String),
+Flavor(Flavor),
 Always,
+}
+
+pub enum Flavor {
+Moo,
+Moose,
 }
 
 pub struct FrameworkModeMaker {
@@ -371,6 +401,22 @@ pub base: Option<String>,
 pub inputs: Vec<InputAlias>,
 #[serde(default)]
 pub ctor_key_option: Option<String>,
+#[serde(default)]
+pub fills: Option<FillOptions>,
+}
+
+pub struct FillOptions {
+pub default: String,
+pub builder: String,
+pub builder_prefix: String,
+#[serde(default)]
+pub built: Option<String>,
+#[serde(default)]
+pub built_by: Vec<String>,
+#[serde(default)]
+pub unkept: Vec<String>,
+#[serde(default)]
+pub set_by: Vec<String>,
 }
 
 pub struct InputAlias {
@@ -606,6 +652,26 @@ WriteIfUnset,
 Test,
 }
 
+pub struct Answers {
+pub span: Span,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub undef: Option<UndefAnswer>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub isa: Option<std::collections::BTreeMap<String, IsaAnswer>>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub strs: Option<Vec<String>>,
+#[serde(skip_serializing_if = "Option::is_none")]
+pub runs: Option<bool>,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum Ask {
+Undef,
+Isa(Vec<String>),
+Strs,
+Runs,
+}
+
 #[serde(rename_all = "lowercase")]
 pub enum BridgedMatch {
 #[default]
@@ -726,6 +792,13 @@ Stated,
 Guessed,
 }
 
+#[serde(rename_all = "snake_case")]
+pub enum IsaAnswer {
+Yes,
+No,
+Unknown,
+}
+
 pub struct KeysOf {
 pub input: Option<HashKeyOwner>,
 pub returned: Option<HashKeyOwner>,
@@ -768,6 +841,14 @@ Named,
 RestPositional,
 RestNamed,
 Rest,
+}
+
+pub struct PluginDiagnostic {
+pub message: String,
+pub span: Span,
+pub severity: LintSeverity,
+pub code: String,
+pub plugin_id: String,
 }
 
 #[serde(deny_unknown_fields)]
@@ -834,6 +915,8 @@ is_constant: bool,
 lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
+#[serde(default)]
+installs: Option<SymbolId>,
 },
 Class {
 parent: Option<String>,
@@ -861,6 +944,15 @@ None,
 }
 
 pub struct SymbolId(pub u32);
+
+#[serde(rename_all = "snake_case")]
+pub enum UndefAnswer {
+Yes,
+Maybe,
+Unproven,
+No,
+Unknown,
+}
 
 pub enum VivifyAccess {
 Fetch,

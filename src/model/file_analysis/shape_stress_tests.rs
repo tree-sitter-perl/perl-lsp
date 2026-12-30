@@ -650,7 +650,12 @@ fn recursion_through_the_index() {
     }
     assert_eq!(t, top);
     assert_eq!(under(&top, "next"), ask_with(&files[1], "node", Some(&idx), 2_000).expect("typed"));
-    assert!(wire(&top) < n * 120, "{} bytes", wire(&top));
+    // On the wire each file's shape stands once in the ring, named once by its
+    // sub, and the one asked for once more, around it.
+    let bytes = bincode::serialize(&top).expect("serializes");
+    let count = |word: &str| bytes.windows(word.len()).filter(|w| *w == word.as_bytes()).count();
+    assert_eq!((count("tag"), count("next")), (n + 1, n + 1));
+    assert!(count("node") <= n, "{} names", count("node"));
 }
 
 /// A router's walk down its own tree: each pass takes the node under a
@@ -716,7 +721,7 @@ sub match {{
             let met = reads[0].as_ref().map(|t| {
                 let mut t = t.admitted(hash_use, &Unordered);
                 let hops = [WriteKey::Hash("children".into()), WriteKey::Admits(hash_use)];
-                crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
+                crate::model::witnesses::extend_in_place(&mut t, &hops, None, crate::model::witnesses::Lands::by_reference(false), &Unordered);
                 t
             });
             // The second read is at least what the first leaves past its

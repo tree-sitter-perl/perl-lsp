@@ -294,6 +294,51 @@ fn test_highlights_read_write() {
     let _ = (has_write, has_read); // suppress unused warnings if assertions change
 }
 
+/// A name being written denotes what the write leaves, whatever the write is;
+/// the reads of the same name on its right side are of the value replaced.
+#[test]
+fn a_written_name_hovers_as_what_the_write_leaves() {
+    let src = "\
+package Cart { sub new { bless {}, shift } }
+my $x;
+$x = Cart->new;
+$x = [$x];
+my ($p, $q);
+($p, $q) = (Cart->new, 5);
+my $u;
+$u //= Cart->new;
+my $n = 'one';
+$n++;
+for my $item (Cart->new) { 1 }
+for my ($k, $v) (1, 2) { 1 }
+our $g = 'x';
+local $g = 5;
+my $t;
+try { $t = Cart->new } catch ($e) { 1 }
+";
+    let fa = build_fa(src);
+    let hover = |line: usize, column: usize| {
+        let text = fa.hover_info(Point::new(line, column), src, None).unwrap_or_default();
+        text.split("*type: ").nth(1).map(|t| t.trim_end_matches('*').to_string()).unwrap_or_default()
+    };
+    // Each write, at the name it writes.
+    for (what, line, column, ty) in [
+        ("a declaration with no value", 1, 4, "Undef"),
+        ("an assignment", 2, 1, "Cart"),
+        ("the first of a list", 5, 2, "Cart"),
+        ("the second of a list", 5, 6, "Numeric"),
+        ("//=", 7, 1, "Cart"),
+        ("++", 9, 1, "Numeric"),
+        ("a loop variable", 10, 9, "Cart"),
+        ("the second loop variable", 11, 13, "Numeric"),
+        ("local", 13, 7, "Numeric"),
+        ("inside try", 15, 7, "Cart"),
+    ] {
+        assert_eq!(hover(line, column), ty, "{what}");
+    }
+    assert_eq!(hover(3, 6), "Cart", "the read in `$x = [$x]` is of the old value");
+}
+
 #[test]
 fn test_hover_variable() {
     let src = "my $greeting = 'hello';\nprint $greeting;";
@@ -863,15 +908,13 @@ fn test_shift_params() {
         }
         ",
     );
-    // signatures_for_call strips $self when first param is $self
     let sig = fa
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 2);
-    assert_eq!(sig.params[0].name, "$file");
-    assert_eq!(sig.params[1].name, "$opts");
-    assert_eq!(sig.params[1].default, Some("{}".into()));
+    // Called as a function, it is passed its receiver like any argument.
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$file", "$opts"]);
+    assert_eq!(sig.params[2].default, Some("{}".into()));
 
     // Check raw params via symbol detail
     let sub_sym = fa.symbols().iter().find(|s| s.name == "process").unwrap();
@@ -900,14 +943,8 @@ fn test_shift_then_list_assign() {
         .signatures_for_call("process", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(
-        sig.params.len(),
-        2,
-        "should have $file and @opts (stripped $self)"
-    );
-    assert_eq!(sig.params[0].name, "$file");
-    assert_eq!(sig.params[1].name, "@opts");
-    assert!(sig.params[1].pass.is_rest());
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$file", "@opts"]);
+    assert!(sig.params[2].pass.is_rest());
 
     // Check raw params
     let sub_sym = fa.symbols().iter().find(|s| s.name == "process").unwrap();
@@ -933,9 +970,8 @@ fn test_shift_with_double_pipe_default() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$timeout");
-    assert_eq!(sig.params[0].default, Some("30".into()));
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$timeout"]);
+    assert_eq!(sig.params[1].default, Some("30".into()));
 }
 
 #[test]
@@ -952,9 +988,8 @@ fn test_shift_with_defined_or_default() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$verbose");
-    assert_eq!(sig.params[0].default, Some("0".into()));
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$verbose"]);
+    assert_eq!(sig.params[1].default, Some("0".into()));
 }
 
 #[test]
@@ -971,8 +1006,7 @@ fn test_subscript_param() {
         .signatures_for_call("handler", false, None, Point::new(0, 0), None)
         .pop()
         .unwrap();
-    assert_eq!(sig.params.len(), 1, "stripped $self");
-    assert_eq!(sig.params[0].name, "$data");
+    assert_eq!(sig.params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["$self", "$data"]);
 }
 
 #[test]

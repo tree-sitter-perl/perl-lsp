@@ -689,8 +689,8 @@ fn a_list_read_as_one_value_is_its_count() {
 }
 
 /// Entries nothing types: one whose syntax can give a list (a call, an
-/// array, a deref, a slice) leaves every position after it unknown; one
-/// whose syntax gives one value still counts as one.
+/// array, a deref, a slice by a list of keys) leaves every position after it
+/// unknown; one whose syntax gives one value still counts as one.
 const UNTYPED_ENTRIES: &str = "\
 package User; sub new { bless {}, shift } sub name { 'n' }
 package main;
@@ -699,7 +699,7 @@ my ($a, $b, $c) = (@$n, User->new);
 my @m = ($o->list, User->new); my $m2 = $m[2];
 my @k = ($cb->(), User->new); my $k2 = $k[2];
 my @e = (ext_fn(), User->new); my $e2 = $e[2];
-my @sl = (@$h{qw(a b)}, User->new); my $sl2 = $sl[2];
+my @sl = (@$h{@$n}, User->new); my $sl2 = $sl[2];
 my @pd = ($n->@*, User->new); my $pd2 = $pd[2];
 my @sp = (split(/,/, $s), User->new); my $sp2 = $sp[2];
 my @lt = (localtime(), User->new); my $lt2 = $lt[2];
@@ -861,4 +861,33 @@ fn a_push_of_a_value_still_being_solved_is_solved_with_it() {
     let fa = build_fa(src);
     assert_eq!(at(&fa, "$q", 5), "'lib'|…");
     assert_eq!(at(&fa, "$z1", 9), "'lib'|…");
+}
+
+/// An array or hash is its values, whatever stood in it before a write: a
+/// global nothing else is known of, one another file may have filled, an
+/// array handed out before the write. Only a scalar or an element is made a
+/// reference.
+#[test]
+fn a_write_into_an_array_or_hash_leaves_its_values() {
+    let cases = [
+        ("push @g, 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("push @main::g, 'x'; my ($v) = @main::g;", "$v", "'x'|…"),
+        ("unshift @g, 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[0] = 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[3] = 'x'; my ($v) = @g;", "$v", "'x'|…"),
+        ("$g[0]{k} = 'x'; my ($v) = @g;", "$v", "{ k?: 'x'|…, … }|…"),
+        ("$h{b} = 'x'; my @l = %h;", "@l", "Sequence<(Hopefully<String|…>)…>"),
+        ("$h{b}{c} = 'x'; my ($v) = values %h;", "$v", "{ c?: 'x'|…, … }|…"),
+        ("push @g, 'x'; my $r = \\@g; my $v = $r->[0];", "$v", "'x'|…"),
+        ("push @g, 'x'; my $v; for my $p (@g) { $p =~ s/a/b/; $v = $p }", "$v", "String|…"),
+        ("my @l = (1); ext(\\@l); @l = ext() if $h; push @l, 'x'; my $v = [@l];", "$v", "Sequence<(Numeric|'x'|…)…>"),
+        // What a write makes below the array, or through a scalar, is a
+        // reference still.
+        ("push @{ $g[0] }, 'x'; my $v = $g[0];", "$v", "Sequence<'x'|…, unknown…>|…"),
+        ("push @$s, 'x'; my ($v) = $s;", "$v", "Sequence<('x'|…)…>"),
+    ];
+    for (code, var, want) in cases {
+        let fa = build_fa(&format!("our (@g, %h, $s);\nsub f {{ {code}\nreturn }}\n1;\n"));
+        assert_eq!(at(&fa, var, 2), want, "{code}");
+    }
 }

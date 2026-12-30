@@ -8,7 +8,7 @@
 //! order, so two values are the same type exactly when they are equal.
 
 use super::*;
-use crate::solver::order::TypeOrder;
+use crate::solver::order::{TypeOrder, Unordered};
 use crate::solver::shared::Shared;
 use crate::solver::HashMap;
 use crate::solver::value as v;
@@ -127,6 +127,7 @@ impl<K: Kinds> Value<K> {
             }
             T::Sequence(seq) => seq.slots().iter().for_each(|s| f(s)),
             T::Union(arms) => arms.iter().for_each(|a| a.for_each_slot(f)),
+            T::AllOf(facts) => facts.iter().for_each(|a| a.for_each_slot(f)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => {
                 t.for_each_slot(f)
             }
@@ -167,6 +168,7 @@ impl<K: Kinds> Value<K> {
                 })
             }
             T::Union(arms) => all(arms, f).map(|arms| T::union_of(arms)),
+            T::AllOf(facts) => all(facts, f).and_then(|facts| T::all_of_rewritten(facts, &Unordered)),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
             T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
             T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
@@ -188,11 +190,11 @@ impl<K: Kinds> Value<K> {
     }
 
     /// Does this stand for a value nothing has answered yet: one still being
-    /// solved, or a right side nobody has typed? What it answers may be an
+    /// solved, a right side nobody has typed, or a part a question left out? What it answers may be an
     /// arm already there, so it is no arm of its own and no width counts it.
     /// The join that puts its answer in its place counts that answer.
     pub fn is_to_come(&self) -> bool {
-        matches!(self, Value::Pending { .. } | Value::Lazy(_))
+        matches!(self, Value::Pending { .. } | Value::Lazy(_)) || super::focus::stands_in(self)
     }
 
     /// Does any part of this value name a pass (`Pending`)? No answer that
@@ -254,6 +256,19 @@ impl<K: Kinds> Value<K> {
                 super::join::join_all(&read, order)
             }
             t => Some(t),
+        }
+    }
+
+    /// What a cut counts this arm of a union as (`graph::kinds`).
+    pub fn counts_as(&self) -> crate::solver::graph::CountsAs {
+        use crate::solver::graph::CountsAs;
+        match self {
+            v if v.is_to_come() => CountsAs::Nothing,
+            Value::Sequence(seq) => CountsAs::List(seq.form.into()),
+            Value::ArrayRef => CountsAs::List(super::ListForm::Ref.into()),
+            Value::RefTagOf { .. } | Value::Text(_) => CountsAs::Tag,
+            v if v.facts().iter().any(|f| f.object_of().is_some()) => CountsAs::Object,
+            _ => CountsAs::Itself,
         }
     }
 

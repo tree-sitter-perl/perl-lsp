@@ -197,7 +197,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 
 | Capability | Highlights |
 |-----------|-----------|
-| **Completion** | Variables, methods (type-inferred), hash keys, auto-import, module names and versions on `use` lines, import lists in `qw()`, a pragma's own words (`use feature '…'`, `no warnings '…'`), loop labels, POD commands |
+| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names and versions on `use` lines, import lists in `qw()`, a pragma's own words (`use feature '…'`, `no warnings '…'`), loop labels, POD commands |
 | **Go-to-definition** | Scope-aware variables, cross-file methods via inheritance, hash keys through expression chains |
 | **Go to type definition** | `$obj` jumps to the definition of its inferred class; answers nothing rather than guessing when nothing infers |
 | **Find references** | Scope-aware variables, cross-file functions/methods/packages |
@@ -205,7 +205,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 | **Type hierarchy** | Supertypes and subtypes, one inheritance level per request |
 | **Rename** | Variables (scope-aware), functions/methods/packages (cross-file via workspace index) |
 | **Hover** | Types, POD docs (tree-sitter-pod AST), signatures, class provenance |
-| **Signature help** | Parameter names with inferred types, cross-file parameter types |
+| **Signature help** | Parameter names with inferred types, cross-file parameter types, Perl's built-ins, and calls without parentheses |
 | **Semantic tokens** | 10 types (variable, parameter, `$self`, function, method, macro, property, namespace, regexp, constant), 9 modifiers |
 | **Inlay hints** | Variable type annotations, sub return types |
 | **Diagnostics** | Unresolved function/method hints with framework awareness (low-severity by design — dynamic Perl is common) |
@@ -241,6 +241,7 @@ perl-lsp --check [<root>] [--severity error|warning] [--format json|human]
 #   Opt-out of a default-on lint:
 #     --disable-missing-declaration  no missing-declaration warnings    (disableMissingDeclaration)
 #     --disable-sub-defined-again    no sub-defined-again warnings      (disableSubDefinedAgain)
+#     --disable-argument-breaks-sub  no argument-breaks-sub warnings    (disableArgumentBreaksSub)
 
 # Code exploration
 perl-lsp --outline <root> <file>
@@ -307,9 +308,10 @@ Editor-agnostic settings, passed to the server via LSP `initializationOptions`
 | `diagnostics.unresolvedMethodCrossFile` | `false` | Extends `unresolved-method` (D8) past locally-defined classes to any cross-file-resolvable class with a complete ancestor chain. Cross-file classes carry codegen/XS methods the static walker can't see, so it's opt-in. |
 | `diagnostics.disableMissingDeclaration` | `false` | Turns off `missing-declaration`, the default-on warning on each use of a variable nothing declares where `strict 'vars'` is in force (`use strict`, `use v5.12`+, or a module that turns strict on, until a `no strict` block). `$a`/`$b`, special variables, qualified names and imported variables never fire. |
 | `diagnostics.disableSubDefinedAgain` | `false` | Turns off `sub-defined-again`, the default-on warning on a named sub that never runs because the same package defines it again further down the file. Perl keeps the last definition even when each sits in its own branch of an `if`. A later definition under `no warnings` or `no warnings 'redefine'` never fires, and neither do generated methods. |
+| `diagnostics.disableArgumentBreaksSub` | `false` | Turns off `argument-breaks-sub`, the default-on warning (Perl) on an argument the sub's body dies on every time (`show('ann')` where `show` does `$h->{name}`), also when the sub hands it on to another one. |
 
 The provably-`undef` deref lint (D1) is always on — it's a definite bug, not a
-lint that needs trust. All the toggles above default off (`disableMissingDeclaration` and `disableSubDefinedAgain` are opt-outs); flip them per project
+lint that needs trust. All the toggles above default off (the `disable…` ones are opt-outs); flip them per project
 as each earns its keep. (CLI batch mode mirrors them as `--optional-deref` etc.,
 see `--help`.)
 

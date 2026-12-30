@@ -11,7 +11,9 @@ use crate::cst::LiteralShape;
 
 /// One target of a list-assignment LHS.
 pub(super) enum ListSlot<'a> {
-    Var(String, crate::model::file_analysis::Extraction),
+    /// A written variable: its name, the token it is written as, and what of
+    /// the list it takes.
+    Var(String, Node<'a>, crate::model::file_analysis::Extraction),
     /// A written element and its position, `None` past a slurpy target.
     Element(Node<'a>, Option<usize>),
     /// A whole array or hash written through a reference (`(…, @$r) = f()`).
@@ -474,7 +476,7 @@ impl<'a> Builder<'a> {
         self.push_witness(Witness {
             attachment: WitnessAttachment::Expr(span),
             source: WitnessSource::Builder("held_elsewhere".into()),
-            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, replaces: false, weak: false, written_by: None }),
+            payload: WitnessPayload::Extend(KeyExtension { hops, value: None, how: Default::default(), weak: false, written_by: None }),
             span,
         });
     }
@@ -532,10 +534,23 @@ impl<'a> Builder<'a> {
     /// The hop each key of a slice is, one a computed key or list among them
     /// leaves unnamed once.
     pub(super) fn slice_keys(&self, slice: Node<'a>) -> Vec<crate::model::file_analysis::WriteKey> {
+        use crate::cst::SliceKey;
         use crate::model::file_analysis::WriteKey;
         let mut hops: Vec<WriteKey> = match crate::cst::slice_slots(slice, self.source) {
-            crate::cst::SliceSlots::Hash(keys) => keys.into_iter().map(|k| k.map_or(WriteKey::AnyKey, WriteKey::Hash)).collect(),
-            crate::cst::SliceSlots::Array(at) => at.into_iter().map(|n| n.map_or(WriteKey::AnyIndex, WriteKey::Index)).collect(),
+            crate::cst::SliceSlots::Hash(keys) => keys
+                .into_iter()
+                .map(|k| match k {
+                    SliceKey::Named(key, _) => WriteKey::Hash(key),
+                    SliceKey::Computed(_) => WriteKey::AnyKey,
+                })
+                .collect(),
+            crate::cst::SliceSlots::Array(at) => at
+                .into_iter()
+                .map(|k| match k {
+                    SliceKey::Named(i, _) => WriteKey::Index(i),
+                    SliceKey::Computed(_) => WriteKey::AnyIndex,
+                })
+                .collect(),
         };
         let mut unnamed = false;
         hops.retain(|h| h.is_static() || !std::mem::replace(&mut unnamed, true));
@@ -775,7 +790,7 @@ impl<'a> Builder<'a> {
             return Some(StatedType::unknown());
         }
         let writes = pos == 0
-            && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call));
+            && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call, self.source));
         writes.then(StatedType::string)
     }
 
@@ -814,7 +829,7 @@ impl<'a> Builder<'a> {
         // the read made (at its start) stands. Read at the start, so a call
         // the argument ends (`chomp $x`) never reads its own write.
         self.lay_weak_write(binding.clone(), call, h.held(), span.end, &written);
-        self.call_writes.push((call, var_text.to_string(), binding));
+        self.call_writes.push((call, var_text.to_string(), binding, written));
         // TODO(kept-arguments): a sub that keeps a reference to what it
         // was handed (`push @kept, \$_[0]`) lets every later untraced write
         // reach the caller's scalar. Rule: such a body states it on its
@@ -876,7 +891,7 @@ impl<'a> Builder<'a> {
             if name.starts_with('$') {
                 self.whole_escapes.insert(binding.clone());
                 self.lay_weak_write(binding.clone(), eval, HeldBefore::Read(at), span.end, &written);
-                self.call_writes.push((eval, name, binding));
+                self.call_writes.push((eval, name, binding, written.clone()));
             } else if self.first_escape_of(binding, eval) {
                 self.record_escape_write(name, eval);
             }
@@ -972,7 +987,7 @@ impl<'a> Builder<'a> {
                         && self.syntax.parent(n).is_some_and(|p| p.is(Kind::RefgenExpression))
                 }
                 // `&f;`: the call hands the caller's `@_` on as it is.
-                _ => crate::cst::hands_args_on(n, self.source),
+                _ => crate::cst::hands_args_on(self.syntax, n, self.source),
             };
             if let Some(sid) = aliases.then(|| self.enclosing_callable(n.start_position())).flatten() {
                 writers.insert(sid);
@@ -1029,7 +1044,7 @@ impl<'a> Builder<'a> {
     /// Whether `$_[n]` is written as a scalar: assigned, edited in place
     /// (`=~ s///`, `++`), referenced or handed to a call by alias.
     fn writes_element(&self, n: Node<'a>) -> bool {
-        crate::cst::is_written_through(self.syntax, n) || self.argument_of(n).is_some()
+        crate::cst::is_written_through(self.syntax, n, self.source) || self.argument_of(n).is_some()
     }
 
     /// A reference to the array or hash `var_text` itself, taken at `node`:
@@ -1073,6 +1088,20 @@ impl<'a> Builder<'a> {
             Kind::SliceExpression | Kind::KeyvalExpression => crate::cst::assignment_targeting(self.syntax, top).is_some(),
             _ => self.element_write_kind(top).is_some(),
         }
+    }
+
+    /// Whether `elem` is read before what writes it: `delete $h{k}` and
+    /// `pop @{ $h{l} }` give what they take out, reading through every level
+    /// above it.
+    pub(super) fn read_as_it_is_taken(&self, elem: Node<'a>) -> bool {
+        let mut top = elem;
+        while let Some(p) = crate::cst::subscript_of(self.syntax, top).filter(|p| matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
+            top = p;
+        }
+        self.deleted(top)
+            || crate::cst::deref_container_of(self.syntax, top)
+                .and_then(|c| self.builtin_editing(c))
+                .is_some_and(crate::model::builtins::gives_what_it_takes_out)
     }
 
     /// How a write targets `elem`, if one does.
@@ -1214,6 +1243,7 @@ impl<'a> Builder<'a> {
         if matches!(
             deref.kind_of(),
             Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable | Kind::Arraylen | Kind::ArraylenDerefExpression
+                | Kind::SliceExpression | Kind::KeyvalExpression
         ) {
             return true;
         }
@@ -1504,7 +1534,7 @@ impl<'a> Builder<'a> {
         span: Span,
     ) {
         root.hops.extend(below);
-        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, replaces, weak: false, written_by: None };
+        let ext = crate::model::witnesses::KeyExtension { hops: std::mem::take(&mut root.hops), value, how: crate::model::witnesses::Lands::by_reference(replaces), weak: false, written_by: None };
         self.stored_writes.push(super::StoredWrite { root, ext, span });
     }
 
@@ -1584,25 +1614,24 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn get_var_text_from_lhs(&self, lhs: Node<'a>) -> Option<String> {
+        self.lhs_variable(lhs)?.utf8_text(self.source).ok().map(|s| s.to_string())
+    }
+
+    /// The token a single-target LHS names its variable by.
+    pub(super) fn lhs_variable(&self, lhs: Node<'a>) -> Option<Node<'a>> {
         if lhs.is(Kind::VariableDeclaration) {
-            if let Some(var) = lhs.field(Field::Variable) {
-                return var.utf8_text(self.source).ok().map(|s| s.to_string());
-            }
             // A paren list (`my ($x) = ...`, the `variables` field) binds in
             // LIST context — its slots are `lhs_list_targets`' job, and
             // handing back the first slot here would type it as the whole
             // RHS.
-            return None;
+            return lhs.field(Field::Variable);
         }
         if matches!(lhs.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) && crate::cst::whole_referent(lhs).is_none() {
-            return lhs.utf8_text(self.source).ok().map(|s| s.to_string());
+            return Some(lhs);
         }
         // `local $x = …` assigns the variable it localizes.
         let target = crate::cst::localized_target(lhs);
-        if target != lhs {
-            return self.get_var_text_from_lhs(target);
-        }
-        None
+        (target != lhs).then(|| self.lhs_variable(target)).flatten()
     }
 
     /// The targets of a LIST/destructuring assignment LHS (`my ($a, $b) =
@@ -1618,7 +1647,7 @@ impl<'a> Builder<'a> {
             .lhs_list_slots(lhs)?
             .into_iter()
             .filter_map(|slot| match slot {
-                ListSlot::Var(name, extraction) => Some((name, extraction)),
+                ListSlot::Var(name, _, extraction) => Some((name, extraction)),
                 ListSlot::Element(..) | ListSlot::Referent(_) => None,
             })
             .collect();
@@ -1664,7 +1693,7 @@ impl<'a> Builder<'a> {
                     let extraction =
                         if slurpy { Extraction::Slurpy(pos) } else { Extraction::Positional(pos) };
                     if let Ok(t) = child.utf8_text(self.source) {
-                        out.push(ListSlot::Var(t.to_string(), extraction));
+                        out.push(ListSlot::Var(t.to_string(), child, extraction));
                     }
                     slurped |= slurpy;
                 }

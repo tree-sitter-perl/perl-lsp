@@ -1066,13 +1066,13 @@ fn driver_caps_axes_are_reviewed_exhaustively() {
             file_cap,
         } = d.caps();
         assert!(file_cap > 0, "driver {} would refuse every file", d.id());
+        assert_eq!(signature_help, ["perl", "php", "python"].contains(&d.id()), "driver {}", d.id());
         // The hub lanes (enrichment, native cursor/hover/rebuild verbs) and
         // the pack lanes (invalidator, gather, bare words) are disjoint
         // architectures today — one driver never straddles both.
         let hub_family = hub_enrichment
             || cursor_context
             || hover_info
-            || signature_help
             || selection_range
             || synchronous_rebuild;
         let pack_family = pack_invalidation

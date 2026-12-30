@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::witnesses::{BagType, Reads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::solver::value::questions::verdicts::IsA;
 
 /// How many copies (`my $y = $x`) `hoped_read` follows back to the read.
 const MAX_HOPED_COPIES: usize = 8;
@@ -53,7 +54,7 @@ impl FileAnalysis {
             // the rule states.
             let agreed: Option<WitnessPayload> = crate::model::file_analysis::join_all(&shapes, &self.type_order(module_index))
                 .filter(InferredType::is_settled)
-                .map(|t| WitnessPayload::InferredType(BagType(t)))
+                .map(|t| WitnessPayload::InferredType(BagType::of(t)))
                 .or_else(|| m.fallback.clone().map(Into::into));
             let Some(agreed) = agreed else { continue };
             // Anchored at the parameter's binding token (a write marker at
@@ -115,7 +116,7 @@ impl FileAnalysis {
     pub fn receiver_isa(&self, gate: &ReceiverIsa, module_index: Option<&dyn CrossFileLookup>) -> bool {
         let Some(t) = self.expr_top(gate.at, module_index) else { return false };
         t.classes(&self.classes_in_reach(module_index))
-            .iter()
+            .anywhere()
             .any(|c| !c.is_empty() && self.class_isa(c, &gate.class, module_index))
     }
 
@@ -513,8 +514,8 @@ impl FileAnalysis {
     ) -> GateResult<&'a DispatchCandidate> {
         // A union receiver applies the handler when any arm passes the gate.
         let mut out = GateResult::ReceiverUntyped;
-        for recv in self.dispatch_receiver_classes(gated, module_index) {
-            match gated.resolve_for(Some(&recv), &self.packages, module_index) {
+        for recv in self.dispatch_receiver_classes(gated, module_index).anywhere() {
+            match gated.resolve_for(Some(recv), &self.packages, module_index) {
                 applies @ GateResult::Applies(_) => return applies,
                 other => out = other,
             }
@@ -830,7 +831,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<GuardRedundancy> {
-        use crate::solver::value::questions::verdicts::{IsA, Undefness};
+        use crate::solver::value::questions::verdicts::Undefness;
         let mut out = Vec::new();
         let ctx = self.bag_context(module_index);
         for g in &self.guard_sites {
@@ -866,22 +867,16 @@ impl FileAnalysis {
                     Undefness::MayBeUndef | Undefness::MayBeMissing | Undefness::Unsaid => continue,
                 },
                 // Rep `ref…eq` guards (HASH/ARRAY/CODE) name no class — residual.
-                GuardPredicate::IsType(BagType(tested), ClassTest::InstanceOf) => {
-                    let Some(target) = tested.class_name() else { continue };
-                    let classes = prior.classes(&self.classes_in_reach(module_index));
-                    if self.answers_isa_itself(&classes, module_index) {
-                        continue;
-                    }
-                    match prior.isa(target, &ctx) {
+                GuardPredicate::IsType(tested, ClassTest::InstanceOf) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
+                    match self.answer_to_isa(&prior, target, &ctx, module_index) {
                         IsA::Always => (true, false),
-                        // Its own class may be one below, under both.
-                        IsA::Never if self.one_below_isa(&classes, target, module_index) => continue,
                         IsA::Never => (false, true),
                         IsA::Unsaid => continue,
                     }
                 }
-                GuardPredicate::IsType(BagType(tested), ClassTest::Exactly) => {
-                    let Some(target) = tested.class_name() else { continue };
+                GuardPredicate::IsType(tested, ClassTest::Exactly) => {
+                    let Some(target) = tested.handed_on().class_name() else { continue };
                     if !prior.is_never_exactly(target, &ctx) {
                         continue;
                     }
@@ -910,17 +905,38 @@ impl FileAnalysis {
         out
     }
 
+    /// What `value->isa($class)` answers, as far as the project tells. No is
+    /// said only where nothing below its classes could make it yes.
+    pub(super) fn answer_to_isa(
+        &self,
+        value: &Top,
+        class: &str,
+        order: &dyn super::TypeOrder,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> IsA {
+        let classes = value.classes(&self.classes_in_reach(module_index));
+        if self.answers_isa_itself(&classes, module_index) {
+            return IsA::Unsaid;
+        }
+        match value.isa(class, order) {
+            // Its own class may be one below, under both; a method's own
+            // invocant may be of one nobody here wrote.
+            IsA::Never if value.is_invocant() || self.one_below_isa(&classes, class, module_index) => IsA::Unsaid,
+            said => said,
+        }
+    }
+
     /// Whether some known class below one of `classes` inherits from `class`.
     fn one_below_isa(&self, classes: &super::ReceiverClasses, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
         classes
-            .iter()
+            .anywhere()
             .any(|c| self.owned_accessor_family(c, module_index).iter().any(|below| self.class_isa(below, class, module_index)))
     }
 
     /// Whether one of `classes` has its own `isa` or `DOES`, so its parents
     /// don't say what the method answers.
     fn answers_isa_itself(&self, classes: &super::ReceiverClasses, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        classes.iter().any(|c| {
+        classes.anywhere().any(|c| {
             crate::model::conventions::INSTANCE_TESTS
                 .iter()
                 .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
@@ -983,6 +999,7 @@ impl FileAnalysis {
         &self,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Vec<UntypedDispatch> {
+        crate::util::ghost_stats::count_by("rows.dispatches", self.provisional_dispatches.len() as u64);
         let mut out = Vec::new();
         for gated in &self.provisional_dispatches {
             if let GateResult::ReceiverUntyped =

@@ -1670,7 +1670,7 @@ impl SkeletonAnalysis {
                 let disturbed = |over| disturbances.earliest_in(&place, over);
                 let attachment = WA::Place(Box::new(place.clone()));
                 for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
-                    for payload in [n.refined.clone(), crate::model::witnesses::WitnessPayload::Proof] {
+                    for payload in [n.refined.clone(), n.refined.proof()] {
                         bag.push(Witness {
                             attachment: attachment.clone(),
                             source: WitnessSource::Builder("skeleton-narrow".into()),
@@ -2201,8 +2201,8 @@ impl SkeletonAnalysis {
             use_rows: std::mem::take(&mut self.use_rows),
             domain_sites: std::mem::take(&mut self.domain_sites),
             moved_from: move_sites,
-            control_regions: std::mem::take(&mut self.control_regions),
-            param_regions: std::mem::take(&mut self.param_regions),
+            control_regions: std::mem::take(&mut self.control_regions).into(),
+            param_regions: std::mem::take(&mut self.param_regions).into(),
             ..Default::default()
         };
         let fold_ranges = fold_ranges_of(&self.scopes);
@@ -2240,6 +2240,7 @@ impl SkeletonAnalysis {
             &fa.scopes,
             &key_writes,
             &bindings,
+            |_| crate::model::file_analysis::ListForm::Ref,
             false,
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes
@@ -2580,6 +2581,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 is_constant: false,
                 lexical: false,
                 returns_own_keys: false,
+                installs: None,
             },
             _ => SymbolDetail::None,
         },

@@ -180,7 +180,7 @@ anything else one value. The syntax decides only the part nothing types
 - `One`: a scalar variable, an element or key read, a literal, a
   reference, an operator that makes one value. It counts as one value.
 - `List`: an array or hash, a dereference (`@$x`, `@{…}`, `$x->@*`,
-  `%$x`), a slice, a match, a range, a block's last value, a builtin whose
+  `%$x`), a slice by a list of keys, a match, a range, a block's last value, a builtin whose
   table row says it gives a list. It is a list of unknown length, and what
   follows may stand anywhere after it.
 - `Call`: a function, a method, a coderef `->()`. It is guessed to be one
@@ -271,8 +271,9 @@ key so far; elsewhere it opens the shape.
 A subscript read is `@expr.drill` with its `@drill.base` and a literal
 `@drill.key`, zero-based `@drill.index` (negative from the end) or one-based
 `@drill.ordinal` (R's `x[[1]]`): a `Projected` edge to the collection, as
-Perl's `$x->{k}` and `$x->[0]` are. A key or index that is not a literal
-drills nothing. PHP writes every subscript as a key (`$a[-1]` is the key
+Perl's `$x->{k}` and `$x->[0]` are. A `@drill.computed` key or index
+reads by its value ([structural shapes](structural-shapes.md) §Reads by a
+key's value). PHP writes every subscript as a key (`$a[-1]` is the key
 `-1`, not the last entry), and a key read of a list reads its positions as
 keys where the lattice makes a list a map.
 
@@ -315,6 +316,14 @@ edit writes below. What a delta does to the list it lands on
   a list of what it held at no known length. It makes no level: where the
   container is not there, nothing changes (Perl's `delete $h{n}{m}` still
   makes `n`, because the delete reads through it, `lay_vivify`).
+
+Where nothing stands under a write, or something the file does not know, the
+write makes the container, and what it goes through says in which form
+(`Lands::form`, stated where the write is minted): an array or hash is its
+values (`push @a, 1` on a global another file may have filled leaves a
+list), a scalar, a slot or an element holds a reference to one
+(`push @$r, 1`). The value under the write cannot say it, since it is
+unknown exactly where the question comes up.
 
 A store lands where its statement ends (`cst::value_end`), past everything
 its right side reads and writes. That is also where the join of a construct
@@ -386,6 +395,35 @@ flip-flop and a repetition a string, so neither is a list there. Read as
 one value, a list operator gives what its builtin row states, through the
 scalar operator (`return-expr.md` §Demand): `map`, `grep`, `keys` and
 `values` their count, `reverse` a string, `sort` nothing typed.
+
+### A slice is a list of element reads
+
+`@a[0, 1]` and `@h{qw(a b)}` are a written list with one entry per key,
+each the read `$a[0]` or `$h{a}` makes, so a slice is measured, guarded and
+joined as any written list is. `%h{qw(a b)}` is the hash of those keys.
+`cst::slice_slots` is the one reader of a slice's keys, for its reads, its
+writes and the refs on its key words. Each entry's read is a witness at the
+point its key starts: the key's own span holds the key's value.
+
+- **A list slice of an empty list is empty.** `(stat $f)[7, 9]` gives no
+  values where the file is missing, not two undefs, and code tests for
+  that (`my @st = (stat $f)[7, 9]; return unless @st`). `ListOp::IfAny`
+  gives the picks where the list has a value and nothing where it has none.
+- **A slice by one key is the element** (`cst::picks_one`):
+  `{ size => (stat $f)[7] }` is written for one value. The empty list a
+  missing file gives there is not modelled.
+- **A key that gives a list** is a run of entries. A range between two
+  written numbers is `ListOp::Run`, one read per step; any other
+  (`@h{@names}`, `@h{keys %h}`) is `ListOp::Pick`, any number of the
+  container's values, each of which may be undef.
+- **A computed key that gives one value** (`@h{$k, 'a'}`) is the read
+  `$h{$k}` makes (`structural-shapes.md` §Reads by a key's value). An index
+  in a variable keeps its place and types nothing there, as `$a[$i]` does:
+  `TODO(lookup-by-index)`.
+
+`delete` is its operand's own read, element or slice. It, `pop` and `shift`
+read the container as it stood before they changed it, through every level
+above it (`read_as_it_is_taken`).
 
 ### Top-level scripts seed `current_package = Some("main")`
 

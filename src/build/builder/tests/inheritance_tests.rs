@@ -910,14 +910,15 @@ fn a_next_method_call_returns_what_the_next_class_does() {
     assert_eq!(fa.find_method_return_type("Kid", "find", None, None).filter(|t| t.is_known()), None);
 }
 
-/// The class below a constructor that types nothing is still what the
-/// constructor builds.
+/// The class below a constructor that types nothing is what it may build,
+/// beside whatever it does return.
 #[test]
 fn an_inherited_constructor_that_types_nothing_builds_the_class_asked() {
     let fa = build_fa(
         "package Par;\nsub new { return Settings->load }\npackage Kid;\nour @ISA = ('Par');\npackage main;\nmy $k = Kid->new;\n$k;\n1;\n",
     );
-    assert_eq!(fa.inferred_type_via_bag("$k", Point::new(6, 0)), Some(InferredType::ClassName(ObjectOf::exactly("Kid"))));
+    let k = fa.inferred_type_via_bag("$k", Point::new(6, 0));
+    assert_eq!(k.map(|t| crate::model::file_analysis::format_type_shape(&t)).as_deref(), Some("Kid|…"));
 }
 
 fn parents_of(fa: &FileAnalysis, pkg: &str) -> Vec<String> {

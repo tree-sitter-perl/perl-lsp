@@ -501,7 +501,7 @@ fn member_access_target(
     scope: OverrideScope,
 ) -> Option<ResolvedTarget> {
     let bare = r.unqualified_target_name(analysis.names()).to_string();
-    let mut per_class = classes.iter().filter_map(|class| {
+    let mut per_class = analysis.classes_answering(r, classes, module_index).into_iter().filter_map(|class| {
         let attr = module_index
             .and_then(|idx| attr_group_via_ancestors(class, &bare, analysis, idx, true, false, scope));
         attr.or_else(|| {

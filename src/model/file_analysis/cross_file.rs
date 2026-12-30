@@ -50,6 +50,22 @@ impl CachedModule {
             .loads_from(self.path.as_path(), name)
     }
 
+    /// The module whose load brings `name`, which this file declares: `name`
+    /// itself where the file is found by it, else the package the file is
+    /// found by (`Shop` for the `Shop::Line` that `Shop.pm` also declares).
+    /// `None` for a file no load finds by a name it declares (a script).
+    pub fn loader_of<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.loads_as(name) {
+            return Some(name);
+        }
+        self.analysis
+            .namespace_ranges
+            .iter()
+            .map(|r| r.namespace.as_str())
+            .filter(|n| self.loads_as(n))
+            .max_by_key(|n| n.len())
+    }
+
     /// The search root that load would have to start from
     /// (`FileIdentity::load_root`).
     pub fn load_root(&self, name: &str) -> Option<&std::path::Path> {
@@ -60,7 +76,7 @@ impl CachedModule {
 
     // Symbol/bag readers deliberately do NOT live on CachedModule: an index
     // copy may be evicted on any axis, so consumers mint the sibling on a
-    // present view (`idx.whole_present(&cached).sub_info_view(..)` etc.) —
+    // present view (`at.sub_info(&idx.whole_present(&at.module))` etc.) —
     // a convenience wrapper here would compile everywhere and silently
     // answer empty at scale.
 }
@@ -97,21 +113,19 @@ impl FileAnalysis {
         })
     }
 
-    /// The `SubInfo` view over THIS analysis — mint it from a bag-present
-    /// copy (`idx.bag_present(&cached)`) when the bag-backed accessors will
-    /// be read; an evicted index copy answers those with `None`.
-    pub fn sub_info_view(&self, name: &str) -> Option<SubInfo<'_>> {
-        // Prefer the first matching Sub/Method symbol. Builder may emit several
-        // when rw accessors exist (getter + setter).
-        let primary = self.symbols.callables_named(name).next()?;
-
+    /// The `SubInfo` view of `primary`, a callable of THIS analysis. Mint it
+    /// from a bag-present copy when the bag-backed accessors will be read; an
+    /// evicted index copy answers those with `None`. A callable another file
+    /// declares is a `Declared`, which mints its own (`Declared::sub_info`).
+    pub fn sub_info<'a>(&'a self, primary: &'a Symbol) -> SubInfo<'a> {
+        let primary = self.body_of(primary);
         let input_keys: Vec<String> = self
             .hash_key_defs_for_owner(&HashKeyOwner::input_of(primary, &self.namespace_ranges))
             .iter()
             .map(|s| s.name.clone())
             .collect();
 
-        Some(SubInfo { analysis: self, primary, input_keys })
+        SubInfo { analysis: self, primary, input_keys }
     }
 
     /// Locate a package-global variable declaration (`our $x` / `our @arr`
@@ -164,56 +178,41 @@ impl FileAnalysis {
         out
     }
 
-    /// Completion candidates for `use Module qw(|)` — this module's export
-    /// surface, `@EXPORT` first (sort tier 10) then `@EXPORT_OK` (tier 20),
-    /// deduped. Detail carries the resolved return type when known. The
-    /// adapter projects these; the "still indexing" affordance for a
-    /// not-yet-cached module is the adapter's (there's no entity to gather).
-    pub fn import_list_candidates(&self) -> Vec<CompletionCandidate> {
-        let mut items = Vec::new();
+    /// Completion candidates for `use Module qw(|)`: what this file says
+    /// `module` exports, another module's names it passes on among them
+    /// (`export_surface_with_index`), `@EXPORT` first (sort tier 10) then
+    /// `@EXPORT_OK` (tier 20), deduped. Detail carries the resolved return
+    /// type when known. The adapter projects these; the "still indexing" affordance for
+    /// a not-yet-cached module is the adapter's (there's no entity to gather).
+    pub fn import_list_candidates(&self, module: &str, index: &dyn CrossFileLookup) -> Vec<CompletionCandidate> {
         let mut seen = HashSet::new();
-        for name in &self.export {
-            if seen.insert(name.clone()) {
-                let detail = self
-                    .sub_info_view(name)
-                    .and_then(|s| s.return_type(None))
-                    .map(|rt| format!("@EXPORT → {}", self.render_type(&rt)))
-                    .or_else(|| Some("@EXPORT".to_string()));
-                items.push(CompletionCandidate {
+        let surface = self.export_surface_with_index(module, index);
+        let lists = [(surface.default_set(), "@EXPORT", 10), (surface.optional_set(), "", 20)];
+        lists
+            .into_iter()
+            .flat_map(|(names, list, sort_priority)| names.iter().map(move |name| (name, list, sort_priority)))
+            .filter(|(name, ..)| seen.insert(name.as_str()))
+            .map(|(name, list, sort_priority)| {
+                let returns = declaration_of(index, module, name).and_then(|at| {
+                    let theirs = index.whole_present(&at.module);
+                    let returns = at.sub_info(&theirs)?.return_type(None)?;
+                    Some(format!("→ {}", self.render_type(&returns)))
+                });
+                let said: Vec<&str> = [list, returns.as_deref().unwrap_or("")].into_iter().filter(|part| !part.is_empty()).collect();
+                CompletionCandidate {
                     label: name.clone(),
                     kind: SymKind::Sub,
                     is_static: false,
-                    detail: detail.map(Into::into),
+                    detail: (!said.is_empty()).then(|| said.join(" ").into()),
                     insert_text: None,
-                    sort_priority: 10,
+                    sort_priority,
                     additional_edits: vec![],
                     import_fact: None,
                     display_override: None,
                     member_rank: None,
-                });
-            }
-        }
-        for name in &self.export_ok {
-            if seen.insert(name.clone()) {
-                let detail = self
-                    .sub_info_view(name)
-                    .and_then(|s| s.return_type(None))
-                    .map(|rt| format!("→ {}", self.render_type(&rt)));
-                items.push(CompletionCandidate {
-                    label: name.clone(),
-                    kind: SymKind::Sub,
-                    is_static: false,
-                    detail: detail.map(Into::into),
-                    insert_text: None,
-                    sort_priority: 20,
-                    additional_edits: vec![],
-                    import_fact: None,
-                    display_override: None,
-                    member_rank: None,
-                });
-            }
-        }
-        items
+                }
+            })
+            .collect()
     }
 }
 
@@ -259,19 +258,9 @@ impl<'a> SubInfo<'a> {
         &self.input_keys
     }
 
-    /// The type a param takes, by name: its declared type when a
-    /// declaration states one, else what the body makes of it, through the
-    /// canonical bag-aware query so framework rules (Mojo `$self` etc.)
-    /// apply consistently across every consumer.
-    pub fn param_inferred_type(&self, param_name: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        let declared = match &self.primary.detail {
-            SymbolDetail::Sub { params, .. } => params
-                .iter()
-                .find(|p| p.name == param_name)
-                .and_then(|p| self.analysis.param_declared_type(p, idx)),
-            _ => None,
-        };
-        declared.or_else(|| self.analysis.variable_type_whole(param_name, crate::model::witnesses::ReadPoint::position(self.primary.span.end), idx))
+    /// The type one of this sub's parameters takes.
+    pub fn param_type(&self, param: &ParamInfo, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.analysis.param_type_by(param, self.primary.span.end, idx)
     }
 }
 
@@ -568,10 +557,19 @@ pub trait CrossFileLookup {
     /// `is_some`: a callable that comes back and writes its arguments has
     /// a row too.
     fn callable_never_completes(&self, _name: &str) -> bool;
+    /// Whether any indexed file declares a callable named `name`, in
+    /// whichever package.
+    fn callable_declared(&self, _name: &str) -> bool;
     /// How a call to the `name` that `class` itself defines ends, from the
     /// files that provide `class`. `Unknown` where nothing indexed provides
     /// it.
     fn member_ends(&self, _class: &str, _name: &str) -> MemberEnds;
+    /// ONE file of a package, the one its name slot holds. For the index's
+    /// own bookkeeping, where any file of the package will do. Nothing a
+    /// person is shown may come from it: the package's other files are as
+    /// much the package. Ask `declaration_of` for a symbol and
+    /// `visible_def_candidates` for the files
+    /// (`layering_tests::a_file_is_never_picked_by_its_package_name`).
     fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<std::sync::Arc<CachedModule>>;
     /// `get_cached` scoped to a querying file's VISIBILITY set (its own path +
     /// its `#include` closure) — see `ModuleIndex::get_cached_scoped`. Default:
@@ -636,21 +634,6 @@ pub trait CrossFileLookup {
         name: &str,
         acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict);
-    /// Among the files declaring `pkg`, the one that DEFINES sub/method
-    /// `member` — package-attributed first (a reopened package's sub lives
-    /// under `pkg`), then any-package (cross-package typeglob installs,
-    /// bridged-helper modules). Candidates arrive path-ordered, so ties
-    /// break to the smallest path and repeat runs are byte-identical.
-    /// `None` when no candidate defines it — callers keep their own
-    /// fallbacks. This is THE symbol-disambiguation rule for a name that
-    /// maps to a SET of files; consumers resolving "where does `pkg`'s
-    /// `member` live" route here, never through the one-winner
-    /// `get_cached`.
-    fn candidate_defining_sub(
-        &self,
-        pkg: &str,
-        member: &str,
-    ) -> Option<std::sync::Arc<CachedModule>>;
     /// The files declaring a callable `name` in `package` itself, in path
     /// order: the package's own answer, whichever files fill it.
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
@@ -672,17 +655,6 @@ pub trait CrossFileLookup {
     /// writes. For `main`, only a lookup scoped to a file knows which files
     /// those are.
     fn imported_elsewhere(&self, package: &str, name: &str) -> Option<super::SharedImport>;
-    /// The two-key form of `candidate_defining_sub`: candidates come from
-    /// `module_key`'s registration (a bridging/typeglob-installing module
-    /// whose NAME differs from the class), package attribution is tested
-    /// against `pkg`. `candidate_defining_sub` is the common
-    /// module-IS-package spelling.
-    fn candidate_defining_sub_in_package(
-        &self,
-        module_key: &str,
-        pkg: &str,
-        member: &str,
-    ) -> Option<std::sync::Arc<CachedModule>>;
     /// A cached module's analysis with its witness bag GUARANTEED present.
     /// Slice 2 evicts the bag from resident pack-index copies; every TYPE
     /// query that reads a foreign file's bag (the `Member` / `TypeName`
@@ -853,8 +825,6 @@ pub trait CrossFileLookup {
     /// materializing the bucket: a per-query membership test.
     fn module_has_symbol(&self, name: &str, module: &str) -> bool;
     fn find_exporters(&self, func_name: &str) -> Vec<String>;
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<std::sync::Arc<CachedModule>>;
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String>;
     /// The search path this index locates dependencies through (the
     /// dependency map's search roots), most-preferred first, ALREADY
     /// CANONICAL (canonicalized once when the map was read, never per
@@ -908,16 +878,11 @@ pub trait CrossFileLookup {
     fn for_each_cached_file(&self, f: &mut dyn FnMut(&std::sync::Arc<CachedModule>));
     /// The WORKSPACE-role subset of `for_each_cached_file`. Default: none.
     fn for_each_workspace_file(&self, _f: &mut dyn FnMut(&std::sync::Arc<CachedModule>));
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&std::sync::Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    );
     /// `visit` returns `Break` to stop the walk — and, more importantly, the
     /// per-candidate rehydrates behind it: entity resolution decodes each
     /// bridging module's symbols, so a first-match caller that cannot stop
     /// the iteration pays a decode per plugin file in the workspace for
-    /// answers it already has (same shape as `for_each_reexport_module`).
+    /// answers it already has.
     fn for_each_entity_bridged_to(
         &self,
         class_name: &str,
@@ -1050,6 +1015,13 @@ macro_rules! lookup_defaults {
             false
         }
     };
+    (@one callable_declared) => {
+        fn callable_declared(&self, name: &str) -> bool {
+            let mut found = false;
+            self.for_each_cached(&mut |_, c| found |= self.symbols_present(c).symbols().callables_named(name).next().is_some());
+            found
+        }
+    };
     (@one member_ends) => {
         fn member_ends(&self, _class: &str, _name: &str) -> $crate::model::file_analysis::MemberEnds {
             $crate::model::file_analysis::MemberEnds::Unknown
@@ -1147,42 +1119,6 @@ macro_rules! lookup_defaults {
     (@one imported_elsewhere) => {
         fn imported_elsewhere(&self, _package: &str, _name: &str) -> Option<$crate::model::file_analysis::SharedImport> {
             None
-        }
-    };
-    (@one candidate_defining_sub) => {
-        fn candidate_defining_sub(
-            &self,
-            pkg: &str,
-            member: &str,
-        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            self.candidate_defining_sub_in_package(pkg, pkg, member)
-        }
-    };
-    (@one candidate_defining_sub_in_package) => {
-        fn candidate_defining_sub_in_package(
-            &self,
-            module_key: &str,
-            pkg: &str,
-            member: &str,
-        ) -> Option<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
-            if let Some(file) = self.declaring_files(pkg, member).into_iter().next().filter(|_| module_key == pkg) {
-                return Some(file);
-            }
-            // `main` is no module, so no file installs a name for it from
-            // another package.
-            if module_key == $crate::model::conventions::PERL_ROOT_PACKAGE {
-                return None;
-            }
-            let cands = self.visible_def_candidates(module_key, $crate::model::file_analysis::Acquire::Land);
-            cands
-                .iter()
-                .find(|c| self.symbols_present(c).has_sub_in_package(member, pkg))
-                .or_else(|| {
-                    cands
-                        .iter()
-                        .find(|c| self.symbols_present(c).sub_info_view(member).is_some())
-                })
-                .cloned()
         }
     };
     (@one bag_present) => {
@@ -1995,8 +1931,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     crate::model::file_analysis::lookup_defaults!(
         sweep_consult_answer,
         remember_sweep_consult,
-        candidate_defining_sub,
-        candidate_defining_sub_in_package,
         parents_cached,
     );
     // Facts about a file, the same whoever asks.
@@ -2034,6 +1968,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn callable_never_completes(&self, name: &str) -> bool {
         self.inner.callable_never_completes(name)
+    }
+    fn callable_declared(&self, name: &str) -> bool {
+        self.inner.callable_declared(name)
     }
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
         self.inner.member_ends(class, name)
@@ -2282,15 +2219,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn find_exporters(&self, func_name: &str) -> Vec<String> {
         self.inner.find_exporters(func_name)
     }
-    fn defining_module_cached(&self, entry: &str, name: &str) -> Option<std::sync::Arc<CachedModule>> {
-        self.inner.defining_module_cached(entry, name).or_else(|| {
-            let owner = declaring_package(self, entry, name)?;
-            self.declaring_files(&owner, name).into_iter().next()
-        })
-    }
-    fn module_declaring_method_in_package(&self, name: &str, class: &str) -> Option<String> {
-        self.inner.module_declaring_method_in_package(name, class)
-    }
     fn module_path_cached(&self, module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath> {
         // Scope-aware: the path must name the same candidate the scoped
         // `get_cached` answers with, or a consumer that pairs this path with a
@@ -2325,13 +2253,6 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn for_each_workspace_file(&self, f: &mut dyn FnMut(&std::sync::Arc<CachedModule>)) {
         self.inner.for_each_workspace_file(f)
-    }
-    fn for_each_reexport_module(
-        &self,
-        start: Vec<String>,
-        visit: &mut dyn FnMut(&std::sync::Arc<CachedModule>) -> std::ops::ControlFlow<()>,
-    ) {
-        self.inner.for_each_reexport_module(start, visit)
     }
     fn for_each_entity_bridged_to(
         &self,
@@ -2390,12 +2311,11 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
 }
 
-/// A declaration a call lands on across files: the file, the declaring
-/// symbol's span, and the identity it is filed under.
+/// A declaration a call lands on across files, and the identity it is filed
+/// under.
 #[derive(Debug, Clone)]
 pub struct CalleeDecl {
-    pub module: std::sync::Arc<CachedModule>,
-    pub span: Span,
+    pub at: Declared,
     pub identity: String,
 }
 
@@ -2414,16 +2334,16 @@ pub fn callee_declarations(
     identities: &[String],
     names: &NameSpellings,
 ) -> (Vec<CalleeDecl>, bool) {
-    let declared_in = |c: std::sync::Arc<CachedModule>, matches: &dyn Fn(&FileAnalysis) -> Option<(Span, String)>| {
+    let declared_in = |c: std::sync::Arc<CachedModule>, matches: &dyn Fn(&std::sync::Arc<CachedModule>, &FileAnalysis) -> Option<(Declared, String)>| {
         let fa = index.symbols_present(&c);
-        matches(&fa).map(|(span, identity)| CalleeDecl { module: c, span, identity })
+        matches(&c, &fa).map(|(at, identity)| CalleeDecl { at, identity })
     };
     for identity in identities {
         let found: Vec<CalleeDecl> = index
             .visible_def_candidates(identity, Acquire::Land)
             .into_iter()
             .filter_map(|c| {
-                declared_in(c, &|fa| fa.declared_free_name(table, identity).map(|s| (s.selection_span, identity.clone())))
+                declared_in(c, &|c, fa| fa.declared_free_name(table, identity).map(|s| (Declared::new(c, fa, s), identity.clone())))
             })
             .collect();
         if !found.is_empty() {
@@ -2441,11 +2361,11 @@ pub fn callee_declarations(
         .chain(index.def_candidates(&leaf, Acquire::Land))
         .filter(|c| seen.insert(c.path.to_path_buf()))
         .filter_map(|c| {
-            declared_in(c, &|fa| {
+            declared_in(c, &|c, fa| {
                 fa.symbols()
                     .named(&leaf)
                     .filter(|s| table.widens_to(s))
-                    .map(|s| (s.selection_span, fa.linkage_identity(s).into_owned()))
+                    .map(|s| (Declared::new(c, fa, s), fa.linkage_identity(s).into_owned()))
                     .find(|(_, identity)| !identities.contains(identity))
             })
         })

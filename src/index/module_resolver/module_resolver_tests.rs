@@ -347,14 +347,12 @@ fn a_name_keeps_every_provider_not_just_the_last_inserted() {
 
     // The payoff: a sub that lives ONLY in the shadowed provider still
     // resolves to the file that defines it.
-    let owner = idx
-        .candidate_defining_sub("Twin", "only_in_b")
+    let owner = crate::model::file_analysis::declaration_of(&idx, "Twin", "only_in_b")
         .expect("only_in_b is defined by the shadowed provider");
-    assert_eq!(owner.path, crate::util::canonical_path::CanonicalPath::resolve(b.join("Twin.pm")));
-    let owner_a = idx
-        .candidate_defining_sub("Twin", "only_in_a")
+    assert_eq!(owner.module.path, crate::util::canonical_path::CanonicalPath::resolve(b.join("Twin.pm")));
+    let owner_a = crate::model::file_analysis::declaration_of(&idx, "Twin", "only_in_a")
         .expect("only_in_a is defined by the winning provider");
-    assert_eq!(owner_a.path, crate::util::canonical_path::CanonicalPath::resolve(a.join("Twin.pm")));
+    assert_eq!(owner_a.module.path, crate::util::canonical_path::CanonicalPath::resolve(a.join("Twin.pm")));
 }
 
 #[test]

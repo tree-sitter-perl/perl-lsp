@@ -102,7 +102,7 @@ fn pack_completion_untyped(
                 prefix: crate::lsp::cursor_slot::identifier_prefix(source, cursor).to_string(),
             };
         } else {
-            let candidates = cs.complete_qualified_path(xidx, prefix);
+            let candidates = cs.complete_qualified_path(xidx, prefix, false);
             if !candidates.is_empty() {
                 return (
                     candidates.into_iter().map(symbols::candidate_to_completion_item).collect(),

@@ -100,6 +100,10 @@ fn surface_changing_edits_are_unequal() {
 
     // How a call ends: a sub that dies turned into one that comes back.
     let dies = "package Acme::W;\nsub fatal { die 'x' }\n1;\n";
+    let uses = "package A;\nuse strict;\nsub f { my ($h) = @_; return $h->{x} }\n1;\n";
+    assert_ne!(surface(uses), surface(&uses.replace("$h->{x}", "$h->[0]")), "what a sub needs of an argument must change the surface");
+    assert_eq!(surface(uses), surface(&uses.replace("use strict;", "use strict;\n\n# a comment\n")), "where it uses the argument must not");
+
     assert_ne!(surface(dies), surface(&dies.replace("die 'x'", "warn 'x'")), "an effect change must change the surface");
     // One that still dies, differently, keeps it.
     assert_eq!(surface(dies), surface(&dies.replace("die 'x'", "my $m = 'y'; die $m")), "same ends, same surface");
@@ -500,6 +504,20 @@ fn an_edit_to_what_a_slot_holds_changes_the_surface() {
     assert_ne!(surface(a), surface(&a.replace("Acme::Pg", "Acme::Lite")), "the slot's class changed");
 }
 
+/// What a constructor nobody wrote does with an argument is what the class
+/// declares: the name it is passed under, and what stands in for it.
+#[test]
+fn an_edit_to_what_a_declared_constructor_fills_changes_the_surface() {
+    let core = "use v5.38;\nuse experimental 'class';\nclass Box {\n  field $x :param(cart) //= 'none';\n  method open { return $x }\n}\n1;\n";
+    for (from, to) in [(":param(cart)", ":param(hat)"), ("//=", "||="), ("'none'", "[]")] {
+        assert_ne!(surface(core), surface(&core.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+    let moo = "package Box;\nuse Moo;\nhas x => (is => 'ro', init_arg => 'cart', default => sub { 'none' });\n1;\n";
+    for (from, to) in [("'cart'", "'hat'"), ("'none'", "[]"), ("'ro'", "'rw'"), ("1;", "around BUILDARGS => sub { my ($o, $c) = @_; return $c->$o() };\n1;")] {
+        assert_ne!(surface(moo), surface(&moo.replace(from, to)), "`{from}` -> `{to}` must change the surface");
+    }
+}
+
 /// A recursive type is named after the variable it was built in, and the name
 /// remembers where that variable is declared: presentation, no part of the
 /// type, so moving it is no change.
@@ -597,4 +615,13 @@ fn an_edit_to_a_replaced_sub_keeps_the_surface() {
     let of = |first: &str, last: &str| surface(&format!("package P;\nsub x {{ {first} }}\nsub x {{ {last} }}\n1;\n"));
     assert_eq!(of("1", "2"), of("[]", "2"));
     assert_ne!(of("1", "2"), of("1", "[]"));
+}
+
+/// A wrapper changes what a call of the method runs in every file that reaches
+/// it, so adding one is a change they are told of.
+#[test]
+fn a_wrapper_added_to_a_role_changes_its_surface() {
+    let role = "package Role;\nuse Moo::Role;\nrequires 'make';\n1;\n";
+    let wrapping = role.replace("1;\n", "around make => sub { return 5 };\n1;\n");
+    assert_ne!(surface(role), surface(&wrapping));
 }

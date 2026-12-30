@@ -1,0 +1,76 @@
+{
+  "capability": "signature-help",
+  "rows": [
+    {
+      "id": "sighelp-bare-call",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "lib/Checkout.pm",
+      "line": 7,
+      "col": 28,
+      "expect": {
+        "all": [
+          "* shop_total(",
+          "active param: 1 ($count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-bare-call-unfinished",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "root": "gold-corpus/sighelp-fixture",
+      "comment": "`return shop_total 7, ` with nothing after the comma yet.",
+      "file": "lib/Checkout.pm",
+      "line": 11,
+      "col": 24,
+      "expect": {
+        "all": [
+          "* shop_total(",
+          "active param: 1 ($count"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-bare-method-as-function",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "root": "gold-corpus/sighelp-fixture",
+      "comment": "Called as a function, the method is passed its receiver.",
+      "file": "lib/Shop.pm",
+      "line": 11,
+      "col": 27,
+      "expect": {
+        "all": [
+          "* Cart::add($self, $item, $count)",
+          "active param: 2 ($count)"
+        ],
+        "none": []
+      },
+      "status": "gold"
+    },
+    {
+      "id": "sighelp-one-too-many",
+      "difficulty": "tricky",
+      "semantic_area": "signature-help",
+      "root": "gold-corpus/sighelp-fixture",
+      "file": "lib/Checkout.pm",
+      "line": 8,
+      "col": 32,
+      "expect": {
+        "all": [
+          "* shop_total(",
+          "active param: 2 ()",
+          "This is argument 3, and `shop_total` names only 2."
+        ],
+        "none": []
+      },
+      "status": "gold"
+    }
+  ]
+}

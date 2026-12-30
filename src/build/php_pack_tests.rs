@@ -2342,28 +2342,28 @@ fn a_construction_reaches_an_inherited_constructor_across_files() {
 fn a_construction_is_never_an_unresolved_method() {
     let fa = php("<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n");
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let messages: Vec<String> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
+    let messages: Vec<String> = crate::lsp::symbols::found_by(crate::model::checks::Check::UnresolvedMethod, &fa, &idx)
         .into_iter()
-        .map(|d| d.message)
+        .map(|d| d.message.clone())
         .collect();
-    // `gone` shows the lane runs on this class.
+    // `gone` shows the check runs on this class.
     assert_eq!(messages, ["'gone' is not defined in Plain"]);
 }
 
 /// Every language states its unreadable text the same way, so nothing is
-/// reported inside a pack file's error region either: `missing` sits in
-/// one, `gone` beside it does not.
+/// reported inside a pack file's error region either: the write to `y` sits
+/// in one, the write to `x` beside it does not.
 #[cfg(feature = "php")]
 #[test]
 fn nothing_is_reported_inside_a_pack_files_unreadable_text() {
-    let fa = php("<?php\nclass Plain { public function go() {} }\n} Plain::gone(); {\nPlain::missing();\n");
-    assert!(fa.refs().iter().any(|r| r.target_name == "missing" && fa.unreadable_at(r.span.start)));
+    let fa = php("<?php\nclass Point { public readonly int $x; public readonly int $y; }\n$p = new Point();\n} $p->x = 1; {\n$p->y = 2;\n");
+    assert!(fa.refs().iter().any(|r| r.target_name == "y" && fa.unreadable_at(r.span.start)));
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
     let messages: Vec<String> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
         .into_iter()
         .map(|d| d.message)
         .collect();
-    assert_eq!(messages, ["'gone' is not defined in Plain"]);
+    assert_eq!(messages, ["`x` of Point cannot be set from outside Point or a subclass"]);
 }
 
 /// An anonymous class is a class of its own, named by where it is written:
@@ -2555,7 +2555,7 @@ fn php_member(
 #[cfg(feature = "php")]
 fn php_widening(idx: &crate::index::module_index::ModuleIndex, path: &str) -> Vec<(u32, u32, String)> {
     let fa = idx.workspace_file_for_test(std::path::Path::new(path)).unwrap();
-    crate::lsp::symbols::widening_diagnostics(&fa, idx)
+    crate::lsp::symbols::found_by(crate::model::checks::Check::ResolvedByWidening, &fa, idx)
         .into_iter()
         .map(|d| (d.range.start.line, d.range.start.character, d.message.clone()))
         .collect()
@@ -3109,7 +3109,7 @@ fn an_ignore_comment_hides_a_php_warning() {
     );
     let idx = php_indexed(&[file]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(file.0)).unwrap();
-    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let diags: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .map(|d| (d.range.start.line, d.message))
         .collect();
@@ -3136,7 +3136,7 @@ fn a_readonly_write_across_files_is_reported() {
     );
     let idx = php_indexed(&[point, user]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(user.0)).unwrap();
-    let diags: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let diags: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .filter(|d| d.code == Some(tower_lsp::lsp_types::NumberOrString::String("readonly-write".into())))
         .map(|d| (d.range.start.line, d.severity, d.message))
@@ -3339,7 +3339,7 @@ fn a_set_scope_warning_names_its_scope() {
     let user = ("/fake/php/App/Use.php", "<?php\nnamespace App;\nfunction f(Point $p) { $p->x = 1; $p->y = 2; }\n");
     let idx = php_indexed(&[point, user]);
     let fa = idx.workspace_file_for_test(std::path::Path::new(user.0)).unwrap();
-    let messages: Vec<_> = crate::lsp::symbols::pack_diagnostics(&fa, &idx, DiagnosticOptions::default())
+    let messages: Vec<_> = crate::lsp::symbols::collect_diagnostics(&fa, &idx, DiagnosticOptions::default())
         .into_iter()
         .filter(|d| d.code == Some(tower_lsp::lsp_types::NumberOrString::String("readonly-write".into())))
         .map(|d| d.message)
@@ -3456,6 +3456,37 @@ function f($x, $y) {
     assert_eq!(fa.inferred_type_via_bag("y", at(src, "return", 0)), None, "not the exit's own arm");
 }
 
+/// A null test beside an `instanceof` of a child leaves the child: the null
+/// test keeps the declared `A`, and an `A` that is a `B` is a `B`.
+#[cfg(feature = "php")]
+#[test]
+fn a_null_test_beside_an_instanceof_keeps_the_child() {
+    let read = |body: &str| {
+        let src = format!("<?php\nclass A {{}}\nclass B extends A {{}}\nfunction f(?A $x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type)
+    };
+    assert_eq!(read("if ($x !== null && $x instanceof B) { run($x); }").as_deref(), Some("B"));
+    assert_eq!(read("if ($x === null || !($x instanceof B)) { return; } run($x);").as_deref(), Some("B"));
+}
+
+/// Two `instanceof` tests prove an object of both, and so does one on a
+/// parameter declared as the other: a call runs in whichever has the method.
+#[cfg(feature = "php")]
+#[test]
+fn two_instanceof_tests_prove_both_classes() {
+    let read = |signature: &str, test: &str| {
+        let src = format!(
+            "<?php\ninterface R {{ public function readIt(): int; }}\ninterface W {{ public function writeIt(): string; }}\nfunction f({signature}) {{\n    if ({test}) {{\n        $a = $x->readIt();\n        $b = $x->writeIt();\n        run($x, $a, $b);\n    }}\n}}\n"
+        );
+        let fa = php(&src);
+        ["x", "a", "b"].map(|v| {
+            fa.inferred_type_via_bag(v, at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+        })
+    };
+    assert_eq!(read("$x", "$x instanceof R && $x instanceof W"), ["R&W", "Numeric", "String"]);
+    assert_eq!(read("R $x", "$x instanceof W"), ["R&W", "Numeric", "String"]);
+}
+
 /// A test of an assignment tests what it wrote, and each later clause of an
 /// `if` starts from the last test that ran, with what that test wrote.
 #[cfg(feature = "php")]
@@ -3500,6 +3531,74 @@ fn a_write_after_a_test_ends_what_it_proved() {
     assert_eq!(read("if ($x instanceof Foo && ($x = new Bar())) { } else { return; } $x->run();", "x"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
     assert_eq!(read("if (($x = $y) && $x instanceof Foo) { $x->run(); }", "x"), class("Foo"));
     assert_eq!(read("if ($x instanceof Foo && ($y = 1)) { $x->run(); }", "x"), class("Foo"));
+}
+
+/// A test in a chain holds over every operand still tried where it went its
+/// way, up to a write; two tests of one variable that each state a class both
+/// stand. Where one operand of several may have gone the other way, none is known.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_holds_over_the_rest_of_its_condition() {
+    let read = |cond: &str| {
+        let src = format!("<?php\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, $y) {{\n    if ({cond}) {{ g(); }}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "$x->run", 0))
+    };
+    let class = |c: &str| Some(InferredType::ClassName(c.into()));
+    let shown = |cond: &str| read(cond).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default();
+    assert_eq!(read("$x instanceof Foo && r() && r() && $x->run()"), class("Foo"));
+    assert_eq!(read("!($x instanceof Foo) || r() || r() || $x->run()"), class("Foo"));
+    assert_eq!(read("!(!($x instanceof Foo) || r()) && r() && $x->run()"), class("Foo"), "one chain through the `!`");
+    assert_eq!(read("$x instanceof Foo && !(r() || $x->run())"), class("Foo"));
+    assert_eq!(read("$x instanceof Foo && $x instanceof Foo && $x->run()"), class("Foo"));
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x->run()"), "Bar&Foo");
+    assert_eq!(shown("$x instanceof Foo && $x instanceof Bar && r() && $x instanceof Baz && $x->run()"), "Bar&Baz&Foo");
+    assert_eq!(read("$x instanceof Foo && ($x = r()) && $x instanceof Bar && $x->run()"), class("Bar"));
+    assert_eq!(read("$x instanceof Foo && ($x = new Bar()) && r() && $x->run()"), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))));
+    assert_eq!(read("($x instanceof Foo && r()) || r() || $x->run()"), None, "either operand may have failed");
+    assert_eq!(read("($x instanceof Foo || r()) && r() && $x->run()"), None, "either operand may have held");
+}
+
+/// What a test proves is stated once over the operands after it, and once
+/// over the body, however many operands there are.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_a_chain_is_stated_once_for_the_rest_of_it() {
+    use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
+    let line = "    if ($a instanceof Foo && $b instanceof Foo && $c->f instanceof Foo && r()) { g(); }";
+    let fa = php(&format!("<?php\nclass Foo {{}}\nfunction f($a, $b, $c) {{\n{line}\n}}\n"));
+    let stated: Vec<&str> = fa
+        .witnesses
+        .all()
+        .iter()
+        .filter(|w| matches!(w.attachment, WitnessAttachment::Place(_)) && matches!(w.payload, WitnessPayload::Proof(_)))
+        .map(|w| &line[w.span.start.column..w.span.end.column])
+        .collect();
+    let body = "{ g(); }";
+    let mut expected = vec![
+        "$b instanceof Foo && $c->f instanceof Foo && r()", body,
+        "$c->f instanceof Foo && r()", body,
+        "r()", body,
+    ];
+    let mut stated = stated;
+    stated.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(stated, expected);
+}
+
+/// A read of one field of a PHP object says nothing of its other fields; a
+/// call on the object may say something of each.
+#[cfg(feature = "php")]
+#[test]
+fn a_read_of_one_field_mentions_no_other() {
+    use crate::model::file_analysis::{Binding, Mentions, PathStep, Place};
+    let src = "<?php\nfunction f($x) {\n    $x->a;\n    $x->b;\n    $x->go();\n}\n";
+    let fa = php(src);
+    let x = fa.symbols().iter().find(|s| s.kind == SymKind::Variable && s.name == "x").unwrap().id;
+    let place = Place { root: Binding::Lexical(x), path: vec![PathStep::Member("a".into())] };
+    let mentions = Mentions::new(fa.refs().every(), fa.witnesses.all().iter(), []);
+    let touches = mentions.of(&place, Some("x"), []);
+    let on = |row: usize| touches.first_in(Point::new(row, 0), Point::new(row, 80)).is_some();
+    assert_eq!((on(2), on(3), on(4)), (true, false, true));
 }
 
 /// An `if` with no later clause whose body leaves the block leaves the
@@ -5863,8 +5962,7 @@ function f(Sized $c) {
 ";
     let fa = php(src);
     let t = fa.inferred_type_via_bag("c", at(src, "$c->count", 0)).expect("a type inside the guard");
-    let classes: Vec<&str> = t.receiver_arms().iter().filter_map(|a| a.class_name()).collect();
-    assert!(classes.contains(&"Sized") && classes.contains(&"Logger"), "{t:?}");
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&t), "Logger&Sized");
 }
 
 /// A guard naming a class nothing here declares is undecided, whether the
@@ -6705,6 +6803,25 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
     assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
+}
+
+/// A subscript whose key is a variable reads what any of the keys holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_subscript_by_a_variable_gives_what_its_keys_hold() {
+    let fa = php("<?php\nclass R {}\nclass W {}\nfunction f($k) { $o = ['r' => new R, 'w' => new W]; return $o[$k]; }\n");
+    let given = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
+    assert_eq!(given.as_deref(), Some("Hopefully<R|W>"));
+}
+
+/// `new $c` makes an object of whichever class `$c` names.
+#[cfg(feature = "php")]
+#[test]
+fn new_on_a_value_of_several_classes_makes_one_of_each() {
+    let fa = php("<?php\nclass R {}\nclass W {}\nclass K {\n  const MAP = ['r' => R::class, 'w' => W::class];\n  function f($k) { $c = self::MAP[$k]; return new $c(); }\n  function g($k) { if ($k) { $c = R::class; } else { $c = nope(); } return new $c(); }\n}\n");
+    let given = |name| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t));
+    assert_eq!(given("f").as_deref(), Some("R|W"));
+    assert_eq!(given("g").as_deref(), Some("R|…"));
 }
 
 /// A list that becomes a map inside a loop settles, whichever way it does:

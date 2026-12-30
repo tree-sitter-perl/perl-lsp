@@ -13,7 +13,7 @@ fn build(path: &str, src: &str) -> FileAnalysis {
 
 /// An index of `files`, keeping its stored rows in memory.
 fn index(files: &[(&str, &str)]) -> ModuleIndex {
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    let idx = ModuleIndex::new_for_test();
     for (path, src) in files {
         idx.insert_workspace_for_test((*path).into(), build(path, src));
     }
@@ -64,11 +64,10 @@ fn a_method_that_calls_itself_on_its_receiver() {
         sub unwraps { return T->unwrapped([1]) }\n1;\n";
     assert_eq!(returned(src, "wraps"), "Sequence<'a'>");
     assert_eq!(returned(src, "unwraps"), "Numeric");
-    // From another file the inner call's argument, which is still being
-    // solved, crosses as unknown (`arg_leaving`), and so does the answer.
+    // Another file is answered the same.
     let other = "package U;\nsub wraps { return T->wrapped('a') }\n1;\n";
     let idx = index(&[("/w/T.pm", src), ("/w/U.pm", other)]);
-    assert_eq!(returns(&build("/w/U.pm", other), &idx, "wraps"), "unknown");
+    assert_eq!(returns(&build("/w/U.pm", other), &idx, "wraps"), "Sequence<'a'>");
 }
 
 #[test]
@@ -89,12 +88,10 @@ fn a_sub_that_passes_itself_one_more_argument_each_time() {
     use crate::util::query_budget::{self as budget, Budgets};
     let other = "package U;\nsub start { return T::grow([1]) }\n1;\n";
     let idx = index(&[("/w/T.pm", GROW), ("/w/U.pm", other)]);
-    let here = "Sequence<Sequence<Numeric>>|Sequence<Sequence<Numeric|…, unknown…>, 'z'>|…";
-    let elsewhere = format!("Sequence<unknown, unknown, unknown>|{here}");
-    for (fa, answer) in [(build("/w/T.pm", GROW), here), (build("/w/U.pm", other), &elsewhere)] {
+    for fa in [build("/w/T.pm", GROW), build("/w/U.pm", other)] {
         budget::with_budgets(Budgets::UNBOUNDED, || {
             let _query = budget::enter();
-            assert_eq!(returns(&fa, &idx, "start"), answer);
+            assert_eq!(returns(&fa, &idx, "start"), "Sequence<(Sequence<Numeric|…, unknown…>|'z'|…)…>");
             let work = budget::used().work;
             assert!((1..2_000).contains(&work), "{work}");
         });
@@ -236,7 +233,7 @@ fn a_sub_asked_with_two_argument_counts_in_one_pass() {
 #[cfg(any(feature = "python", feature = "php"))]
 fn returned_in(lang: &str, path: &str, src: &str, name: &str) -> String {
     let build = || crate::build::language_driver::LanguageRegistry::compiled().for_id(lang).unwrap().analyze_with_path(src, Some(std::path::Path::new(path)));
-    let idx = ModuleIndex::keeping_rows_for_test(Default::default());
+    let idx = ModuleIndex::new_for_test();
     idx.insert_workspace_for_test(path.into(), build());
     returns(&build(), &idx, name)
 }
