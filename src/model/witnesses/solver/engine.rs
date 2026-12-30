@@ -2236,7 +2236,6 @@ pub fn lazies_reached(t: &InferredType) -> Vec<crate::model::witnesses::RightSid
     if none || !t.names_a_pass() {
         return out;
     }
-    crate::util::ghost_stats::count("lazies.walked");
     for k in aux_reached(t).into_iter().filter(holds_one) {
         let mut meet = |x: &InferredType| {
             if x.holds_lazy() {
@@ -2765,7 +2764,9 @@ fn printed(own: &[&KTerm], shared: &[&KTerm], first: u32) -> u64 {
 
 /// The unknowns of the system of the frame `name`; `None` where one reads an
 /// unknown whose equation is not of it, so that it can't be solved
-/// (`Unspelled::Foreign`).
+/// (`Unspelled::Foreign`). What it reads beside itself is left out on
+/// purpose: taken in, the methods that call each other through an object
+/// become one system of tens of thousands of unknowns.
 pub fn whole_system(name: u32, body: &InferredType) -> Option<HashSet<u32>> {
     let inside: HashSet<u32> = system(name, body).into_iter().collect();
     let lacks = |k: &u32| with_names(*k, |names| names.iter().any(|n| *n != name && is_aux(*n) && !inside.contains(n)));
@@ -3667,6 +3668,21 @@ pub fn forget_solved(names: &[u32]) {
     AUX.with(|a| a.borrow_mut().solved.extend(names));
 }
 
+/// The unknowns `names` a stored row brought, once it is answered: those no
+/// frame set aside reads, however far up, are gone. A question the row asked
+/// is kept for the next to ask it (`Entry`), with what its answer names.
+pub fn forget_unread(names: &[u32]) {
+    let (mut found, mut walked) = (HashMap::default(), 0);
+    let gone: Vec<u32> = names.iter().copied().filter(|n| {
+        !walk_meets(*n, &mut found, &mut walked, &mut |at, up| {
+            holders_of(at, up);
+            is_deferred(at)
+        })
+    }).collect();
+    crate::util::query_budget::charge_work(walked);
+    forget_aux(&gone);
+}
+
 /// Unknowns nothing asks for any more.
 pub fn forget_aux(names: &[u32]) {
     AUX.with(|a| {
@@ -4536,6 +4552,27 @@ mod tests {
         assert_eq!(set_aside_closed().map(|(k, ..)| k), None);
         assert!(is_standing(waits) && !is_standing(closed));
         forget_aux(&[7, waits]);
+    }
+
+    /// A stored row's answer is given, and a frame set aside meanwhile reads
+    /// part of the row through another unknown: that part stays, and what
+    /// nothing reads is gone.
+    #[test]
+    fn a_name_a_frame_set_aside_reads_outlives_its_row() {
+        let _scope = Scope::enter();
+        let part = |of: InferredType| {
+            let t = mint_aux(of, AuxOp::Opened { by: [(vec![crate::model::file_analysis::WriteKey::Unknown], false)].into_iter().collect() });
+            (t.passes_named()[0], t)
+        };
+        let (read, a) = part(InferredType::ClassName("A".into()));
+        let (between, over) = part(a);
+        let (unread, _) = part(InferredType::ClassName("B".into()));
+        defer_frame(7, over);
+        forget_unread(&[read, unread]);
+        assert_eq!([read, between, unread].map(is_live), [true, true, false]);
+        forget_aux(&[7]);
+        forget_unread(&[read, between]);
+        assert_eq!([read, between].map(is_live), [false, false]);
     }
 
     /// A frame open above is part of the system: it can add to it still.

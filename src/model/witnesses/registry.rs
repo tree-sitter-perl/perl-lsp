@@ -12945,7 +12945,7 @@ impl ReducerRegistry {
             Ok(Some(t)) => super::solver::engine::aux_reached(t),
             _ => Vec::new(),
         };
-        super::solver::engine::forget_aux(&loaded.iter().copied().filter(|n| !held.contains(n)).collect::<Vec<_>>());
+        super::solver::engine::forget_unread(&loaded.iter().copied().filter(|n| !held.contains(n)).collect::<Vec<_>>());
         match r {
             Ok(Some(t)) => Some(ReducedValue::Type(t)),
             Ok(None) => Some(ReducedValue::None),
