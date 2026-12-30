@@ -41,10 +41,10 @@
 
 ; ---- written types ----
 ; `self` names the class it is written in, and `parent` the class it
-; extends, nullable or not (`?T`, `T|null`, `null|T` alike), wherever a
-; type is written: a return, a parameter, a property, the class an
-; `instanceof` tests for. `static` is late-bound: the class the call is
-; made on, the class it is written in where no call says.
+; extends, wherever a type is written: a return, a parameter, a property,
+; the class an `instanceof` tests for. `static` is late-bound: the class
+; the call is made on, the class it is written in where no call says.
+; Whether null is one of the type's values is a mark of its own.
 ; TODO(static-union-arms): a union with another class (`static|Foo`) is
 ; no mark; its arms are read as text, where no relative class resolves.
 (([
@@ -77,6 +77,12 @@
   (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
  ] @type.super)
  (#eq? @_class "parent") (#eq? @_null "null"))
+; `?T`, `T|null`, and the type of a parameter whose default is null, which
+; PHP reads as `?T`: `string $m = null` takes null.
+(optional_type) @type.nullable
+((union_type (primitive_type) @_null) @type.nullable
+ (#eq? @_null "null"))
+(simple_parameter type: (type) @type.nullable default_value: (null))
 ((binary_expression operator: "instanceof" right: (name) @type.enclosing)
  (#eq? @type.enclosing "self"))
 ((binary_expression operator: "instanceof" right: (name) @type.called)
@@ -87,8 +93,8 @@
 ; ---- callables ----
 ; A declared return is the callable's value at every call; without one,
 ; what its body returns is. A closure's `return` is the closure's own.
-(function_definition name: (name) @def.sub.name return_type: [(named_type) (primitive_type) (optional_type) (union_type)]? @rettype) @def.sub
-(method_declaration name: (name) @def.method.name return_type: [(named_type) (primitive_type) (optional_type) (union_type)]? @rettype) @def.method
+(function_definition name: (name) @def.sub.name return_type: (type)? @rettype) @def.sub
+(method_declaration name: (name) @def.method.name return_type: (type)? @rettype) @def.method
 (return_statement (_) @expr.return.value)
 ; A callable that yields returns a generator, whatever its `return` says.
 ((yield_expression) @expr.return.class
@@ -112,17 +118,15 @@
 ; Its declared type bounds it on entry: PHP checks it when the call binds
 ; the argument, and a later write may retype the local. A variadic's
 ; declared type is its elements', so the local holds a list of them.
-; TODO(php-implicit-nullable): `string $m = null` declares `?string`; the
-; bound is `string`, so a `null === $m` guard reads as both.
 ; A parameter is also the key a call may pass it by (`f(a: 1)`): the one
 ; token declares the local and the key. A closure's keys are its own, and
 ; a call reaches them through the value that holds it (`$g(a: 1)`).
 (formal_parameters
   (simple_parameter
-    type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.entry
+    type: (type)? @type.annot.entry
     name: (variable_name (name) @def.local.name @def.input.name @flow.target) @def.local.spelled) @def.local @def.input @def.pair)
 (variadic_parameter
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.places
+  type: (type)? @type.annot.places
   name: (variable_name (name) @def.local.name @flow.target) @def.local.spelled) @def.local
 
 ; A parameter list, in order: a parameter is reached by place or by name,
@@ -140,12 +144,11 @@
 ; A property is a data member of its class, named without the `$` it is
 ; declared with: `$obj->x` reads the member `x`. The `$x` it is written as
 ; is the spelling it is listed by. A declared type is the member's value,
-; a union the join of its arms; an intersection names no single type, so
-; it is not captured. `readonly` is the attribute that makes the member
-; write-once.
+; a union the join of its arms. `readonly` is the attribute that makes the
+; member write-once.
 (property_declaration
   (readonly_modifier)? @sym.attr
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot
+  type: (type)? @type.annot
   (property_element
     name: (variable_name (name) @def.field.name @flow.target) @def.field.spelled
     default_value: (_)? @flow.source) @def.field)
@@ -206,7 +209,7 @@
 ; captures; tree-sitter drops the rest silently.)
 (property_promotion_parameter
   readonly: (readonly_modifier)? @sym.attr
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.entry
+  type: (type)? @type.annot.entry
   name: [
     (variable_name (name) @def.field.name @def.local.name @flow.target) @def.field.spelled @def.local.spelled
     (by_ref

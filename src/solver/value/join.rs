@@ -1263,6 +1263,14 @@ impl<K: Kinds> Value<K> {
 
     /// The wrapped type of an `Optional<T>`, else `None`. The `defined` /
     /// `blessed` guards strip an optional to its inner via this.
+    pub fn or_undef(self) -> Value<K> {
+        match self {
+            t @ Value::Optional(_) => t,
+            Value::Hopefully(inner) => Value::Optional(inner),
+            t => Value::Optional(Box::new(t)),
+        }
+    }
+
     pub fn optional_inner(&self) -> Option<&Value<K>> {
         match self {
             Value::Optional(inner) => Some(inner),

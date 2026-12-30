@@ -281,8 +281,17 @@ pub(super) fn resolve_returns(st: &mut ExtractState) {
                 stated.map(|r| r.map_stated(|t| written_type_at(&st.out, &st.pack.names, t, written.start)))
             }
         };
-        st.out.symbols[i].return_type = t;
+        st.out.symbols[i].return_type = match takes_null(ad, written) {
+            true => t.map(StatedReturn::or_null),
+            false => t,
+        };
     }
+}
+
+/// Whether null is a value of the written type `t`: a `@type.nullable`
+/// another pattern states on its node.
+pub(super) fn takes_null(ad: &Adorned, t: &Event) -> bool {
+    ad.on(t).any(|x| x.cap == Capture::TypeNullable)
 }
 
 /// The class the written type `t` names by where it is written: a

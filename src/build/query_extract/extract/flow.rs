@@ -870,14 +870,18 @@ pub(super) fn finish(st: &mut ExtractState) {
             .get(&(name.clone(), *scope))
             .copied()
             .unwrap_or(Span { start: *at, end: *at });
-        if let Some((annot, extent, collects)) = ad.annot_in_match(mid).map(|(a, x, c)| (&a.text, x, c)) {
+        if let Some((annot, extent, collects)) = ad.annot_in_match(mid) {
             // A type naming a class by where it is written is that class,
             // already an identity; any other spelling resolves at its site.
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
             let annot_type = match relative {
                 Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class),
-                None => (st.pack.annot_type)(annot).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
+                None => (st.pack.annot_type)(&annot.text).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
+            };
+            let annot_type = match super::defs::takes_null(ad, annot) {
+                true => annot_type.map(StatedType::maybe_undef),
+                false => annot_type,
             };
             // A variadic holds what it collects: a list of the places, a map
             // of the names.

@@ -192,10 +192,11 @@ left out.
   hop by hop. The spelling is read like a parameter's declared type (the
   pack's `annot_type`, then the use-map at the return's site), and
   `@type.enclosing` marks a written type naming the class it is written in
-  (php's `self`, nullable or not), in a return, a parameter or a property
+  (php's `self`), in a return, a parameter or a property
   alike: that class. `@type.called` marks one naming the class the call is
   made on (php's `static`): a callable declaring it returns
-  `ReceiverOr(that class)`. `@type.super` marks one naming the class its
+  `ReceiverOr(that class)`, under `OrNull` where the type takes null
+  (`?static`, `@type.nullable`). `@type.super` marks one naming the class its
   `@parent.super` edge names (php's `parent`), resolved with the receiver
   mark of the same name. A callable that declares no return returns what
   its body returns (`@expr.return.value`), each site an arm of the nearest

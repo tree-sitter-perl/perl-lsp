@@ -146,11 +146,7 @@ impl<K: Kinds> Stated<K> {
 
     /// This, or the null value.
     pub fn maybe_undef(self) -> Self {
-        Stated(match self.0 {
-            t @ Value::Optional(_) => t,
-            Value::Hopefully(inner) => Value::Optional(inner),
-            t => Value::Optional(Box::new(t)),
-        })
+        Stated(self.0.or_undef())
     }
 
     /// What a slot holds that may be missing, which null in it is not.
@@ -212,6 +208,14 @@ impl<K: Kinds> Stated<K> {
             [Value::Undef] => None,
             _ => join_all(&all, order).map(Stated),
         }
+    }
+
+    /// An object that is of every class `facts` name (`A&B`), a class another
+    /// stands below left out. One nothing reads, or that is no class, leaves
+    /// the whole unread.
+    pub fn all_of(facts: impl IntoIterator<Item = Option<Self>>, order: &dyn TypeOrder) -> Option<Self> {
+        let all: Vec<Value<K>> = facts.into_iter().map(|a| a.map(|s| s.0)).collect::<Option<_>>()?;
+        all.iter().all(|f| f.class_name().is_some()).then(|| Value::all_of(all, order)).flatten().map(Stated)
     }
 
     /// What a constraint value admits, `None` for a type that is no

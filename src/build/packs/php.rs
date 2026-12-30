@@ -155,7 +155,7 @@ fn docblock_description(comment: &str) -> Option<String> {
 
 /// A declared type as written (`int`, `?Foo`, `\App\User`, `int|string`).
 /// A union is the join of its arms and `?T` is `T|null`; a spelling with
-/// an arm this can't read (an intersection, `array`) types nothing, rather
+/// an arm this can't read (`object`, `static&T`) types nothing, rather
 /// than claiming the arms it can. A lone `self`, `static` or `parent` is
 /// marked `@type.enclosing` / `@type.called` / `@type.super` and never
 /// reaches here; inside a union it is an arm this can't read. A class
@@ -169,8 +169,18 @@ fn declared_type(text: &str) -> Option<StatedType> {
     StatedType::any_of(alternatives.into_iter().map(arm_type), &PHP_LATTICE)
 }
 
-/// One arm of a declared type.
+/// One arm of a declared type: a name, or several joined by `&`
+/// (`A&B`, in parentheses inside a union), which an object is all of.
 fn arm_type(arm: &str) -> Option<StatedType> {
+    let group = arm.strip_prefix('(').and_then(|a| a.strip_suffix(')')).unwrap_or(arm);
+    if group.contains('&') {
+        return StatedType::all_of(group.split('&').map(|a| named_type(a.trim())), &PHP_LATTICE);
+    }
+    named_type(arm)
+}
+
+/// The type one name spells.
+fn named_type(arm: &str) -> Option<StatedType> {
     match arm.to_ascii_lowercase().as_str() {
         "int" | "float" => Some(StatedType::number()),
         "string" => Some(StatedType::string()),
@@ -182,8 +192,7 @@ fn arm_type(arm: &str) -> Option<StatedType> {
         // what an `iterable` is read as.
         "array" | "iterable" => Some(StatedType::any_map()),
         "object" | "mixed" | "void" | "never" | "self" | "static" | "parent" => None,
-        // A class spelling is a name, possibly qualified; anything else
-        // (an intersection or DNF group) names no single class.
+        // A class spelling is a name, possibly qualified.
         _ if !arm.is_empty() && arm.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\\') => {
             Some(StatedType::class(arm))
         }

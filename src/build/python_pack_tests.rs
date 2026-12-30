@@ -1008,6 +1008,17 @@ fn an_attribute_default_leaves_what_its_annotation_says() {
     }
 }
 
+/// A parameter whose default is `None` takes `None` whatever its annotation
+/// says, so a test for it leaves `None`.
+#[test]
+fn a_parameter_that_defaults_to_none_takes_none() {
+    let fa = py_in("def f(x: str = None):\n    return x\ndef g(x: str = None):\n    if x is None:\n        return x\n    return 1\ndef h(x: str = 'a'):\n    return x\n", None);
+    let ret = |f: &str| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(ret("f").as_deref(), Some("String|None"));
+    assert_eq!(ret("g").as_deref(), Some("Numeric|None"), "the string is tested away");
+    assert_eq!(ret("h").as_deref(), Some("String"));
+}
+
 /// The first write through a method's receiver declares an instance slot
 /// on the receiver's class; later writes declare nothing, a write through
 /// an untyped name declares nothing, a write of a class-body name declares

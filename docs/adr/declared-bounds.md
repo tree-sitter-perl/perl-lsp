@@ -333,10 +333,6 @@ its parameters with the same binding site
   (`docs/adr/cfg-tier.md`) of the path through the arm and the path
   around it, each read by the rule above, exactly as an undeclared local
   joins.
-- **PHP's implicit nullable.** `string $m = null` declares `?string`, but
-  the bound is the spelled `string`, so inside `if (null === $m)` the
-  proof decidedly misfits and reads as both (`?string`), not `null`.
-  `TODO(php-implicit-nullable)` in `queries/php/skeleton.scm`.
 - **A class under `callable`.** The lattice places no class under
   `CodeRef`, so in `function f(callable $c) { if ($c instanceof Closure) … }`
   the guard decidedly misfits and reads as `Closure | callable`; `Closure`'s

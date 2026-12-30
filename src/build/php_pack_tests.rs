@@ -626,16 +626,16 @@ fn a_declared_property_type_is_the_members_value() {
     assert_eq!(value("plain"), None, "a plain parameter is no property");
 }
 
-/// An intersection or a DNF group names no single class, and an arm that
-/// can't be read types nothing rather than claiming the arms that can.
+/// A type with a part that can't be read types nothing rather than claiming
+/// the parts that can.
 #[cfg(feature = "php")]
 #[test]
 fn a_type_with_an_unreadable_arm_types_nothing() {
     use crate::model::file_analysis::InferredType as T;
     let fa = php("<?php
 class Box {
-    public Clock&Countable $both;
-    public (A&B)|null $group;
+    public static&Countable $both;
+    public (A&static)|null $group;
     public object|string $mixed;
     public array|string $listed;
     public ?string $maybe;
@@ -651,6 +651,44 @@ class Box {
     let maybe = value("maybe");
     assert_eq!(maybe, crate::model::file_analysis::join_all(&[T::String, T::Undef], &crate::model::file_analysis::Unordered));
     assert_eq!(fa.render_type(&maybe.unwrap()), "string|null", "a nullable reads in PHP's words");
+}
+
+const WRITTEN: &str = "<?php
+namespace App;
+use Lib\\Clock;
+class Node {
+    private Clock&\\Countable $both;
+    function both(Clock&Node $x) { return $x; }
+    function group(): (Clock&Node)|null {}
+    function of() { return $this->both; }
+    function text(string $m = null) { return $m; }
+    function none(string $m = null) { if ($m === null) { return $m; } return 1; }
+    function own(self $n = NULL) { return $n; }
+    function mine(?self $n) { if ($n === null) { return $n; } return 1; }
+    function plain(string $m = 'a') { return $m; }
+    function hop() { }
+    function use(Clock&Node $x) { $x->hop(); }
+}
+";
+
+/// `A&B` is an object of both classes, each read through the file's `use`
+/// lines, and a parameter whose default is null takes null whatever its type
+/// says, so a null test of one leaves null.
+#[cfg(feature = "php")]
+#[test]
+fn a_written_type_says_every_class_and_whether_it_takes_null() {
+    let fa = php(WRITTEN);
+    let ret = |m: &str| fa.find_method_return_type("App\\Node", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ret("both").as_deref(), Some("App\\Node&Lib\\Clock"));
+    assert_eq!(ret("group").as_deref(), Some("App\\Node&Lib\\Clock|null"));
+    assert_eq!(ret("of").as_deref(), Some("Countable&Lib\\Clock"));
+    assert_eq!(ret("text").as_deref(), Some("string|null"));
+    assert_eq!(ret("none").as_deref(), Some("int|float|null"), "the string is tested away");
+    assert_eq!(ret("own").as_deref(), Some("App\\Node|null"));
+    assert_eq!(ret("mine").as_deref(), Some("int|float|null"), "so is the class");
+    assert_eq!(ret("plain").as_deref(), Some("string"));
+    let ws = Workspace::new(&[("/w/node.php", WRITTEN)]);
+    assert_eq!(ws.defs("node.php", "$x->hop()", 4), [site("node.php", 13, 13)]);
 }
 
 #[cfg(feature = "php")]
@@ -1457,13 +1495,13 @@ fn a_declared_return_is_the_callables_value() {
     assert_eq!(ret("again"), builder, "`self`");
     let or = |a: T, b: T| crate::model::file_analysis::join_all(&[a, b], &crate::model::file_analysis::Unordered);
     assert_eq!(ret("maybe"), or(T::ClassName("App\\Builder".into()), T::Undef), "a nullable class");
-    assert_eq!(ret("nullable"), builder, "a nullable `static`");
+    assert_eq!(ret("nullable"), or(T::ClassName("App\\Builder".into()), T::Undef), "a nullable `static`");
     assert_eq!(ret("clock"), clock, "an imported class");
     assert_eq!(ret("full"), clock, "a fully qualified class");
     assert_eq!(ret("count"), Some(T::Numeric));
     assert_eq!(ret("either"), or(T::ClassName("Lib\\Clock".into()), T::Numeric), "a union is the join of its arms");
     let union = php("<?php\nclass A {\n    public function orNull(): self|null {}\n    public function either(): self|int {}\n}\n");
-    let a = Some(T::ClassName("A".into()));
+    let a = or(T::ClassName("A".into()), T::Undef);
     assert_eq!(union.find_method_return_type("A", "orNull", None, None), a, "`self|null` reads as `?self`");
     assert_eq!(union.find_method_return_type("A", "either", None, None), None, "a union of `self` with another type");
     assert_eq!(ret("nothing"), None);
@@ -2086,7 +2124,9 @@ fn parent_names_the_class_extended() {
     assert_eq!(ty("d", kid_end), base, "a parameter typed `parent`");
     assert_eq!(ty("e", kid_end), base, "a property typed `parent`");
     let ret = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None);
-    assert_eq!(ret("App\\Kid", "own"), base, "a nullable `parent` return");
+    let base_or_null =
+        crate::model::file_analysis::join_all(&[T::ClassName("App\\Base".into()), T::Undef], &crate::model::file_analysis::Unordered);
+    assert_eq!(ret("App\\Kid", "own"), base_or_null, "a nullable `parent` return");
     // an interface or a trait is never what `parent` names
     let lone_end = at(PARENT, "        $z = new $u();", 0);
     assert_eq!(ty("x", lone_end), None);
@@ -4740,8 +4780,8 @@ function run(Users $u) {
 }
 ";
 
-/// A declared `static` return is the class the call is made on, nullable
-/// (`?static`, `static|null`, `null|static`) or not, and `self` the class
+/// A declared `static` return is the class the call is made on, or null
+/// where the type says so (`?static`, `static|null`, `null|static`), and `self` the class
 /// the method is written in.
 #[cfg(feature = "php")]
 #[test]
@@ -4763,7 +4803,11 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
             ("active", "Users"),
         ])
     );
-    assert_eq!(fa.find_method_return_type("Query", "orNull", None, None), Some(T::ClassName("Query".into())));
+    let or_null = |class: &str| {
+        crate::model::file_analysis::join_all(&[T::ClassName(class.into()), T::Undef], &crate::model::file_analysis::Unordered)
+    };
+    assert_eq!(fa.find_method_return_type("Query", "orNull", None, None), or_null("Query"));
+    assert_eq!(fa.find_method_return_type("Users", "maybe", None, None), or_null("Users"));
     assert_eq!(fa.find_method_return_type("Users", "where", None, None), Some(T::ClassName("Users".into())));
     assert_eq!(fa.find_method_return_type("Query", "where", None, None), Some(T::ClassName("Query".into())));
     assert_eq!(fa.find_method_return_type("Users", "again", None, None), Some(T::ClassName("Query".into())));

@@ -1089,6 +1089,9 @@ pub enum Capture {
     /// A written type (a declared return, a parameter's or property's
     /// declared type) that names a class by where it is written.
     TypeRelative(RelativeClass),
+    /// A written type null is a value of (php's `?T`, `T|null`, and the type
+    /// of a parameter whose default is null).
+    TypeNullable,
     /// A declared type, bounding its target's value for as long as the
     /// extent says: `@type.annot` for the binding's life, `@type.annot.entry`
     /// on entry only (a parameter a write may retype).
@@ -1262,6 +1265,7 @@ impl Capture {
             ["type", "annot", "entry"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::One),
             ["type", "annot", "places"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Places),
             ["type", "annot", "names"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Names),
+            ["type", "nullable"] => C::TypeNullable,
             ["type", k] => C::TypeRelative(RelativeClass::parse(k)?),
             ["sym", "attr"] => C::SymAttr,
             ["spec", "primary"] => C::SpecPrimary,
@@ -1349,6 +1353,7 @@ impl fmt::Display for Capture {
             C::OolDef => f.write_str("ool.def"),
             C::RetType => f.write_str("rettype"),
             C::EndsNever => f.write_str("ends.never"),
+            C::TypeNullable => f.write_str("type.nullable"),
             C::TypeRelative(k) => write!(f, "type.{k}"),
             C::TypeAnnot(_, Collects::Places) => f.write_str("type.annot.places"),
             C::TypeAnnot(_, Collects::Names) => f.write_str("type.annot.names"),

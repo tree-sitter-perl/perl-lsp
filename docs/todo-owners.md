@@ -98,7 +98,7 @@ commitment.
 
 ### Would fit: PHP's next round
 
-`php-implicit-nullable`, `static-union-arms`
+`static-union-arms`
 
 ### Would fit: Epic 13 (pack languages)
 

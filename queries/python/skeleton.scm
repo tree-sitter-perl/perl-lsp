@@ -262,6 +262,8 @@
 ; assignment's target does.
 (typed_parameter . (identifier) @flow.target type: (type) @type.annot)
 (typed_default_parameter name: (identifier) @flow.target type: (type) @type.annot)
+; One whose default is `None` takes `None`, whatever its annotation says.
+(typed_default_parameter type: (type) @type.nullable value: (none))
 ; A starred parameter's annotation is each value it collects: `*args: int`
 ; holds a list of them, `**kw: int` a map from their keys.
 (typed_parameter . (list_splat_pattern (identifier) @flow.target) type: (type) @type.annot.places)

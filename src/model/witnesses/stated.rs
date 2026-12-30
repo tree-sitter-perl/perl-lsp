@@ -268,14 +268,33 @@ pub enum StatedReturn {
     /// The object the call running the code is made on (php's `static`,
     /// Perl's `$self`), this type where no call supplies one.
     Receiver(StatedType),
+    /// That, or null (php's `?static`).
+    OrNull(Box<StatedReturn>),
 }
 
 impl StatedReturn {
+    /// This, or null.
+    pub fn or_null(self) -> StatedReturn {
+        match self {
+            StatedReturn::Type(t) => StatedReturn::Type(t.maybe_undef()),
+            late => StatedReturn::OrNull(Box::new(late)),
+        }
+    }
+
+    /// The value where it is read from what the call hands over.
+    fn of_the_call(self) -> ReturnExpr {
+        match self {
+            StatedReturn::Type(t) => ReturnExpr::Concrete(t.into()),
+            StatedReturn::Receiver(otherwise) => ReturnExpr::receiver_or(otherwise),
+            StatedReturn::OrNull(inner) => ReturnExpr::OrNull(Box::new(inner.of_the_call())),
+        }
+    }
+
     /// The value at the site itself.
     pub fn value(self) -> WitnessPayload {
         match self {
             StatedReturn::Type(t) => t.into(),
-            StatedReturn::Receiver(otherwise) => WitnessPayload::ReturnExpr(ReturnExpr::receiver_or(otherwise)),
+            late => WitnessPayload::ReturnExpr(late.of_the_call()),
         }
     }
 

@@ -176,7 +176,9 @@ in rather than a class by its spelling (php's `self`); `@type.called` one
 naming the class the call is made on (php's `static`), so a callable
 declaring it returns `ReceiverOr` of the class it is written in;
 `@type.super` one naming the class that class's `@parent.super` edge names
-(php's `parent`). Each is a pattern of its own, joined to the writing
+(php's `parent`). `@type.nullable` marks one null is a value of: php's `?T`
+and `T|null`, and the type of a parameter whose default is null, which php
+reads as `?T`. Each is a pattern of its own, joined to the writing
 site's capture by span. `@parent.super` is a `@parent` edge the document
 marks as the one its parent keyword names (php's `extends`, not an
 `implements` or a trait `use`). `@parent.mixin` is one whose members stand in
