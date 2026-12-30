@@ -622,11 +622,12 @@ impl FileAnalysis {
     }
 
     /// The kind of the value of the expression occupying `span`
-    /// (`Reads::Kind`), where it settles what `expr_top` would say of kind and
-    /// class: a value that is known and never undef. It asks for nothing the
-    /// value holds.
+    /// (`Reads::Kind`), asking for nothing the value holds. None where it may
+    /// be undef: a write to a part of it may have made that a container, which
+    /// `expr_top` says. A write to a part changes nothing else of a value, and
+    /// one that is open stays so.
     pub fn expr_kind(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
-        self.expr_type_reading(span, module_index, Reads::Kind).map(Top::of).filter(Top::is_settled)
+        self.expr_type_reading(span, module_index, Reads::Kind).map(Top::of).filter(|t| !t.may_be_undef())
     }
 
     /// Test-only spelling of `expr_type_whole`.

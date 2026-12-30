@@ -409,6 +409,7 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
     own_names.add(fa);
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut names_run = NamesRun::default();
     for w in fa.witnesses.all() {
         let WitnessPayload::Invoke { args: Some(args), callee, .. } = &w.payload else { continue };
         if args.is_empty() {
@@ -424,7 +425,7 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
         }
         count("needs.calls_resolved");
         let asker = File::Asker(fa);
-        let Some((at, class)) = fa.body_run(call, idx, scope) else { continue };
+        let Some((at, class)) = fa.body_run(call, idx, scope, &mut names_run) else { continue };
         let Some((body, theirs)) = pass.body(at, class.as_ref(), &None, &asker) else { continue };
         let solved = pass.solve(body, theirs);
         let receiver = usize::from(matches!(call.kind, RefKind::MethodCall { .. }));

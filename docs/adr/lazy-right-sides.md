@@ -138,8 +138,8 @@ entries typed 1,245 right sides that way and types 222 asking by key
 
 `Top` takes the writes under a computed key, and in a loop the solver needs
 their right sides typed. A reader that needs only the kind or the class asks
-`Kind` first (`FileAnalysis::expr_kind`), and `Top` where the kind is not known
-or may be undef. JSON::PP fills a hash with `$o->{$k} = value()` and passes it
+`Kind` first (`FileAnalysis::expr_kind`), and `Top` where the value may be
+undef. JSON::PP fills a hash with `$o->{$k} = value()` and passes it
 on: checking the file took 9 s by `Top`, through Math::BigInt, and takes 0.5 s
 (2026-12-30).
 

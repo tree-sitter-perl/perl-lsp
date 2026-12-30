@@ -199,6 +199,17 @@ impl FileAnalysis {
     /// call has no single callee (a union receiver reaches one per arm);
     /// an open receiver's one class (`Foo|…`) is hoped to be the one.
     pub fn callee_of(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
+        self.callee_by(call, index, |name, scope, pinned| self.elsewhere_callee(name, scope, pinned, index))
+    }
+
+    /// `callee_of`, with `elsewhere` for the one step that asks other files
+    /// what a bare name runs (`elsewhere_callee`).
+    pub(super) fn callee_by(
+        &self,
+        call: &Ref,
+        index: Option<&dyn CrossFileLookup>,
+        elsewhere: impl FnOnce(&str, ImportScope<'_>, Option<&str>) -> Option<Callee>,
+    ) -> Option<Callee> {
         // A value call reaches the callable its operand holds; so does a
         // call by a name that holds one (python's `g = lambda …; g(…)`).
         if matches!(call.kind, RefKind::Variable) {
@@ -250,7 +261,7 @@ impl FileAnalysis {
             return Some(self.callee_here(sym));
         }
         Some(
-            self.elsewhere_callee(name, self.import_scope_at(call.span.start), call.resolved_package(), index)
+            elsewhere(name, self.import_scope_at(call.span.start), call.resolved_package())
                 .unwrap_or_else(|| Callee { input: HashKeyOwner::named_input(None, name), at: None, receiver: None }),
         )
     }

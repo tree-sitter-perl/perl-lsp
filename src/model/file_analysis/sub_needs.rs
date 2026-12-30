@@ -66,6 +66,17 @@ pub enum HandedTo {
     OnValue { at: Span, name: Box<str> },
 }
 
+/// What the bare names one file calls run, for the length of one pass over its
+/// calls: a file calls one name many times (`Log3` in FHEM), and finding a
+/// sub in another file is most of what a call costs.
+#[derive(Default)]
+pub struct NamesRun {
+    /// By name, the package it is called in, and the package the build pinned.
+    elsewhere: std::collections::HashMap<(Box<str>, Box<str>, Option<Box<str>>), Option<Callee>>,
+    /// Whether a wrapper runs in the place of a function, by package and name.
+    wrapped: std::collections::HashMap<(Box<str>, Box<str>), bool>,
+}
+
 impl FileAnalysis {
     /// Which row the body declared at `at` has; none for one that needs
     /// nothing.
@@ -109,7 +120,7 @@ impl FileAnalysis {
     /// (`method_run`). None where a wrapper (`around`) runs in its place.
     /// `types` is the lookup the receiver's type is asked under, `scope` the
     /// file's own view, which says whose `main` a plain call runs.
-    pub fn body_run(&self, call: &Ref, types: &dyn CrossFileLookup, scope: &ScopedLookup<'_>) -> Option<(CalleeAt, Option<OnClass>)> {
+    pub fn body_run(&self, call: &Ref, types: &dyn CrossFileLookup, scope: &ScopedLookup<'_>, known: &mut NamesRun) -> Option<(CalleeAt, Option<OnClass>)> {
         if let RefKind::MethodCall { invocant_span, .. } = &call.kind {
             let on = self.expr_top((*invocant_span)?, Some(types))?.one_class(&self.bag_context(Some(types)))?;
             let (qualifier, name) = split_qualified(&call.target_name, self.names());
@@ -121,8 +132,18 @@ impl FileAnalysis {
             }
             return self.method_run(&on, name, types).map(|at| (at, Some(on)));
         }
-        let at = self.callee_of(call, Some(scope))?.at?;
-        (!self.runs_wrapped(&at, scope)).then_some((at, None))
+        let callee = self.callee_by(call, Some(scope), |name, from, pinned| {
+            let key = (name.into(), from.package().into(), pinned.map(Into::into));
+            known.elsewhere.entry(key).or_insert_with(|| self.elsewhere_callee(name, from, pinned, Some(scope))).clone()
+        });
+        let at = callee?.at?;
+        let wrapped = match self.named_there(&at) {
+            Some((package, name)) => {
+                *known.wrapped.entry((package.into(), name.into())).or_insert_with(|| self.is_wrapped(package, name, scope))
+            }
+            None => false,
+        };
+        (!wrapped).then_some((at, None))
     }
 
     fn is_wrapped(&self, class: &str, name: &str, index: &dyn CrossFileLookup) -> bool {
@@ -131,13 +152,18 @@ impl FileAnalysis {
 
     /// Whether a wrapper runs in the place of the function at `at`.
     fn runs_wrapped(&self, at: &CalleeAt, index: &dyn CrossFileLookup) -> bool {
+        self.named_there(at).is_some_and(|(package, name)| self.is_wrapped(package, name, index))
+    }
+
+    /// The package and name the function at `at` is declared by.
+    fn named_there<'s>(&'s self, at: &'s CalleeAt) -> Option<(&'s str, &'s str)> {
         match at {
             CalleeAt::Here(id) => {
                 let sub = self.symbol(*id);
-                sub.package.as_deref().is_some_and(|package| self.is_wrapped(package, &sub.name, index))
+                Some((sub.package.as_deref()?, &sub.name))
             }
-            CalleeAt::There(at) => at.package.as_deref().is_some_and(|package| self.is_wrapped(package, &at.name, index)),
-            CalleeAt::Installed { .. } => false,
+            CalleeAt::There(at) => Some((at.package.as_deref()?, &at.name)),
+            CalleeAt::Installed { .. } => None,
         }
     }
 
