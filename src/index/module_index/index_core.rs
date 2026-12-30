@@ -159,7 +159,7 @@ pub(crate) struct IndexCore {
     pub(crate) bag_cache:
         std::sync::RwLock<Option<Arc<crate::index::pack_bag_cache::PackBagCache>>>,
     /// The stored-systems lane, once the store's path is known.
-    pub(crate) stored_rows: std::sync::RwLock<Option<Arc<crate::index::stored_rows::StoredRows>>>,
+    pub(crate) stored_rows: std::sync::RwLock<Arc<crate::index::stored_rows::StoredRows>>,
     /// The freshness engine (`docs/adr/storage-engine.md`): per-file
     /// span-free surface records + the reverse-dependency index. Every tier
     /// records here, on the whole analysis before its strip: the front doors
@@ -261,7 +261,7 @@ impl IndexCore {
             reads_wait: std::sync::atomic::AtomicBool::new(false),
             placeable: DashMap::new(),
             bag_cache: std::sync::RwLock::new(None),
-            stored_rows: std::sync::RwLock::new(None),
+            stored_rows: std::sync::RwLock::new(Arc::new(crate::index::stored_rows::StoredRows::kept_nowhere())),
             freshness: Default::default(),
             open_doc_paths: DashMap::new(),
         }

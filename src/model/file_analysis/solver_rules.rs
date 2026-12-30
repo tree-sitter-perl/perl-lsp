@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::solver::graph::{EngineRules, Made, TagArm, TagFacts, WholeKind};
+use crate::solver::graph::{EngineRules, LazyUse, Made, TagArm, TagFacts, WholeKind};
 use crate::solver::object::ObjectOf;
 use crate::solver::ty::{Opaque, OpaqueValue};
 use crate::model::witnesses::ProjectionStep;
@@ -169,9 +169,12 @@ impl EngineRules for SolverRules {
         matches!(value_of(v), Some(InferredType::Lazy(_)))
     }
 
-    fn lazy_escaped(&self, v: &OpaqueValue) -> Option<Opaque> {
+    fn lazy_past(&self, v: &OpaqueValue, by: LazyUse) -> Option<Opaque> {
         let Some(InferredType::Lazy(l)) = value_of(v) else { return None };
-        whole(InferredType::Lazy(l.opened()))
+        whole(InferredType::Lazy(match by {
+            LazyUse::Escape => l.opened(),
+            LazyUse::Admits(needs) => l.admitted(needs),
+        }))
     }
 
     fn objects_of(&self, v: &OpaqueValue) -> Vec<ObjectOf> {

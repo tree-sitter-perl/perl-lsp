@@ -64,6 +64,9 @@ impl<K: Kinds> DispatchTarget<K> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiverClasses {
     values: Vec<Vec<String>>,
+    /// Which of `values` are the class a constructor was called on, put in
+    /// beside an answer nothing types the rest of (`ObjectOf::supposed`).
+    supposed: Vec<usize>,
     open: bool,
 }
 
@@ -90,6 +93,19 @@ impl ReceiverClasses {
     /// is: a member any of them has is one the value has.
     pub fn each_value(&self) -> impl Iterator<Item = &[String]> {
         self.values.iter().map(Vec::as_slice)
+    }
+
+    /// The values that die where only a class `lacks` nothing of lives on: a
+    /// union receiver's own, each for itself. Beside a supposed class the
+    /// rest is unknown and any value may be the object made, so one that does
+    /// not lack it speaks for all, and a supposed one is never reported (Lean
+    /// `HalfKnown.lean`, `warn_no_more`).
+    pub fn values_that_lack(&self, lacks: impl Fn(&[String]) -> bool) -> Vec<&[String]> {
+        let lacking: Vec<usize> = (0..self.values.len()).filter(|i| lacks(&self.values[*i])).collect();
+        if !self.supposed.is_empty() && lacking.len() < self.values.len() {
+            return Vec::new();
+        }
+        lacking.into_iter().filter(|i| !self.supposed.contains(i)).map(|i| self.values[i].as_slice()).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -130,7 +146,18 @@ impl ReceiverClasses {
     /// One more value the receiver may be, of all of `classes`; one of none
     /// adds nothing.
     pub fn push(&mut self, classes: Vec<String>) {
+        if classes.is_empty() {
+            return;
+        }
+        match self.values.iter().position(|held| *held == classes) {
+            Some(held) => self.supposed.retain(|i| *i != held),
+            None => self.values.push(classes),
+        }
+    }
+
+    fn push_supposed(&mut self, classes: Vec<String>) {
         if !classes.is_empty() && !self.values.contains(&classes) {
+            self.supposed.push(self.values.len());
             self.values.push(classes);
         }
     }
@@ -230,7 +257,13 @@ impl<K: Kinds> Value<K> {
     pub fn classes(&self, table: &dyn ClassTable) -> ReceiverClasses {
         let t = self.clone().into_invocant();
         let mut classes = ReceiverClasses::default();
-        t.receiver_arms().iter().filter_map(|arm| arm.dispatch_classes(table)).for_each(|of| classes.push(of));
+        for arm in t.receiver_arms() {
+            let Some(of) = arm.dispatch_classes(table) else { continue };
+            match arm.object_of().is_some_and(|of| of.supposed) {
+                true => classes.push_supposed(of),
+                false => classes.push(of),
+            }
+        }
         if t.dispatches_open() {
             classes.mark_open();
         }
