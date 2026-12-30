@@ -91,7 +91,7 @@ fn a_sub_that_passes_itself_one_more_argument_each_time() {
     for fa in [build("/w/T.pm", GROW), build("/w/U.pm", other)] {
         budget::with_budgets(Budgets::UNBOUNDED, || {
             let _query = budget::enter();
-            assert_eq!(returns(&fa, &idx, "start"), "Sequence<(Sequence<Numeric|…, unknown…>|'z'|…)…>");
+            assert_eq!(returns(&fa, &idx, "start"), "Sequence<Sequence<Numeric|…, unknown…>|…, ('z'|…)…>");
             let work = budget::used().work;
             assert!((1..2_000).contains(&work), "{work}");
         });

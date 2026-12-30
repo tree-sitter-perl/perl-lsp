@@ -18,12 +18,33 @@ enum Step {
     Index(usize),
 }
 
+/// What holds a value.
+#[derive(Clone, Copy)]
+enum By {
+    Container,
+    Object,
+}
+
+impl By {
+    /// How many containers down what it holds may still be told, of `left`.
+    /// An object takes all of them: a circle of methods that wraps its
+    /// argument in an object of any of N classes would else be asked for N
+    /// objects at each level, which multiply.
+    fn leaves(self, left: usize, most: usize) -> usize {
+        left.saturating_sub(match self {
+            By::Container => 1,
+            By::Object => most,
+        })
+    }
+}
+
 /// A value of [`folded`], as a system: what each unknown holds, the value
 /// itself first.
 pub type Folded<K> = Vec<(u32, Value<K>)>;
 
 struct Fold<'a, K: Kinds> {
     order: &'a dyn TypeOrder,
+    most: usize,
     name: &'a mut dyn FnMut() -> u32,
     /// What each value read is told as, by how many containers it may still
     /// be told down.
@@ -40,8 +61,8 @@ struct Below<K: Kinds> {
     by_value: HashMap<Value<K>, usize>,
 }
 
-/// `t` with every value more than `most` containers down told by the way to
-/// it cut after `most` steps, and its last step: two that share both are one
+/// `t` with every value more than `most` containers down, or an object down,
+/// told by the way to it cut there, and its last step: two that share both are one
 /// place, which holds what either does. A value that holds itself once more
 /// each time it is made is then one of finitely many. Whatever makes `t`
 /// wider makes this wider (`Solver/Routed.lean`), which an unknown value past
@@ -54,10 +75,10 @@ struct Below<K: Kinds> {
 /// values are read once and share their places: a hash of `n` keys that each
 /// hold it again has `n` cubed ways three steps long, and one value.
 pub fn folded<K: Kinds>(t: &Value<K>, most: usize, order: &dyn TypeOrder, name: &mut dyn FnMut() -> u32) -> Option<Folded<K>> {
-    if !nests_past(t, most + 1) && !untold_at(t, most + 1) {
+    if !nests_past(t, most + 1, most) && !untold_at(t, most + 1, most) {
         return None;
     }
-    let mut fold = Fold { order, name, told: HashMap::default(), system: Vec::new() };
+    let mut fold = Fold { order, most, name, told: HashMap::default(), system: Vec::new() };
     fold.tell(t.clone(), most);
     Some(fold.system)
 }
@@ -65,7 +86,7 @@ pub fn folded<K: Kinds>(t: &Value<K>, most: usize, order: &dyn TypeOrder, name: 
 impl<K: Kinds> Fold<'_, K> {
     /// `t`, told `left` containers down.
     fn tell(&mut self, t: Value<K>, left: usize) -> Value<K> {
-        if !nests_past(&t, 0) {
+        if !nests_past(&t, 0, self.most) {
             return t;
         }
         if let Some(name) = self.told.get(&(t.clone(), left)) {
@@ -78,7 +99,7 @@ impl<K: Kinds> Fold<'_, K> {
         let order = self.order;
         self.system[at].1 = match left {
             0 => self.tell_below(&t),
-            _ => layer(&t, order, &mut |_, held| self.tell(held, left - 1)),
+            _ => layer(&t, order, &mut |by, _, held| self.tell(held, by.leaves(left, self.most))),
         };
         Value::pending(name)
     }
@@ -87,10 +108,10 @@ impl<K: Kinds> Fold<'_, K> {
     fn tell_below(&mut self, t: &Value<K>) -> Value<K> {
         let order = self.order;
         let mut below = Below { places: Vec::new(), by_step: HashMap::default(), met: Vec::new(), by_value: HashMap::default() };
-        let told = layer(t, order, &mut |step, held| below.place(step, held, self.name));
+        let told = layer(t, order, &mut |_, step, held| below.place(step, held, self.name));
         let mut layers = Vec::new();
         while let Some(met) = below.met.get(layers.len()).cloned() {
-            layers.push(layer(&met, order, &mut |step, held| below.place(step, held, self.name)));
+            layers.push(layer(&met, order, &mut |_, step, held| below.place(step, held, self.name)));
         }
         let untold = layers.iter().any(says_nothing);
         // Places that hold the same values are one.
@@ -139,8 +160,12 @@ fn says_nothing<K: Kinds>(t: &Value<K>) -> bool {
 }
 
 /// `t` with each value it holds read as what `held` makes of it.
-fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(Step, Value<K>) -> Value<K>) -> Value<K> {
-    let slot = |h: &Held<K>, step: Step, held: &mut dyn FnMut(Step, Value<K>) -> Value<K>| Held::new(held(step, h.open().into_owned())).hoped(h.is_hoped());
+fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(By, Step, Value<K>) -> Value<K>) -> Value<K> {
+    layer_by(By::Container, t, order, held)
+}
+
+fn layer_by<K: Kinds>(by: By, t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(By, Step, Value<K>) -> Value<K>) -> Value<K> {
+    let slot = |h: &Held<K>, step: Step, held: &mut dyn FnMut(By, Step, Value<K>) -> Value<K>| Held::new(held(by, step, h.open().into_owned())).hoped(h.is_hoped());
     match t {
         Value::HashWithKeys { keys, rest, form } => Value::HashWithKeys {
             keys: keys.mapped_in(&|_| true, &mut |(k, h)| {
@@ -148,7 +173,7 @@ fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(Ste
                 // A key whose value nothing is known of is a place too.
                 let h = match h {
                     Some(h) => Some(slot(h, step, held)),
-                    None => Some(held(step, Value::Unknown)).filter(|t| !matches!(t, Value::Unknown)).map(Held::new),
+                    None => Some(held(by, step, Value::Unknown)).filter(|t| !matches!(t, Value::Unknown)).map(Held::new),
                 };
                 Some((k.clone(), h))
             }).unwrap_or_else(|| keys.clone()),
@@ -163,49 +188,59 @@ fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(Ste
             form: *form,
         },
         Value::Sequence(seq) => seq.with_slots(seq.slots().iter().enumerate().map(|(i, h)| slot(h, Step::Index(i), held)).collect()),
-        Value::Optional(x) => Value::Optional(Box::new(layer(x, order, held))),
-        Value::Hopefully(x) => Value::Hopefully(Box::new(layer(x, order, held))),
-        Value::Open(x) => Value::Open(Box::new(layer(x, order, held))),
+        Value::Optional(x) => Value::Optional(Box::new(layer_by(by, x, order, held))),
+        Value::Hopefully(x) => Value::Hopefully(Box::new(layer_by(by, x, order, held))),
+        Value::Open(x) => Value::Open(Box::new(layer_by(by, x, order, held))),
         Value::Union(arms) => {
-            let arms: Vec<_> = arms.iter().map(|a| layer(a, order, held)).collect();
+            let arms: Vec<_> = arms.iter().map(|a| layer_by(by, a, order, held)).collect();
             join_all(&arms, order).unwrap_or(Value::Unknown)
         }
-        Value::Object { on, inside } => Value::Object { on: on.clone(), inside: Held::new(layer(&inside.open(), order, held)).hoped(inside.is_hoped()) },
-        Value::Rec(r) => layer(&r.open(), order, held),
+        Value::Object { on, inside } => Value::Object { on: on.clone(), inside: Held::new(layer_by(By::Object, &inside.open(), order, held)).hoped(inside.is_hoped()) },
+        Value::Rec(r) => layer_by(by, &r.open(), order, held),
         t => t.clone(),
     }
 }
 
 /// Whether `t` holds no value.
 fn is_flat<K: Kinds>(t: &Value<K>) -> bool {
-    !nests_past(t, 0)
+    !nests_past(t, 0, 0)
 }
 
-/// Whether `t` holds a value more than `most` containers down.
-fn nests_past<K: Kinds>(t: &Value<K>, most: usize) -> bool {
-    let held = |h: &Held<K>| most == 0 || nests_past(&h.open(), most - 1);
+/// Whether `t`, told `left` containers down of `most`, holds more.
+fn nests_past<K: Kinds>(t: &Value<K>, left: usize, most: usize) -> bool {
+    nests_past_by(By::Container, t, left, most)
+}
+
+fn nests_past_by<K: Kinds>(by: By, t: &Value<K>, left: usize, most: usize) -> bool {
+    let held = |h: &Held<K>| left == 0 || nests_past(&h.open(), by.leaves(left, most), most);
     with_stack_headroom(|| match t {
         Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().is_some_and(held)) || rest.as_ref().is_some_and(|r| held(&r.value) || held(&r.key)),
         Value::Sequence(s) => s.slots().iter().any(held),
-        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => nests_past(x, most),
-        Value::Union(arms) => arms.iter().any(|a| nests_past(a, most)),
-        Value::Object { inside, .. } => nests_past(&inside.open(), most),
-        Value::Rec(r) => nests_past(&r.open(), most),
+        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => nests_past_by(by, x, left, most),
+        Value::Union(arms) => arms.iter().any(|a| nests_past_by(by, a, left, most)),
+        Value::Object { inside, .. } => nests_past_by(By::Object, &inside.open(), left, most),
+        Value::Rec(r) => nests_past_by(by, &r.open(), left, most),
         _ => false,
     })
 }
 
-/// Whether nothing is known of a value `depth` containers down in `t`.
-fn untold_at<K: Kinds>(t: &Value<K>, depth: usize) -> bool {
-    let held = |h: &Held<K>| untold_at(&h.open(), depth - 1);
+/// Whether nothing is known of a value that stands where `t`, told `left`
+/// containers down of `most`, ends.
+fn untold_at<K: Kinds>(t: &Value<K>, left: usize, most: usize) -> bool {
+    untold_at_by(By::Container, t, left, most)
+}
+
+fn untold_at_by<K: Kinds>(by: By, t: &Value<K>, left: usize, most: usize) -> bool {
+    let below = by.leaves(left, most);
+    let held = |h: &Held<K>| untold_at(&h.open(), below, most);
     with_stack_headroom(|| match t {
-        _ if depth == 0 => says_nothing(t),
-        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(depth == 1, held)) || rest.as_ref().is_some_and(|r| held(&r.value) || (!is_flat(&r.key.open()) && held(&r.key))),
+        _ if left == 0 => says_nothing(t),
+        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(below == 0, held)) || rest.as_ref().is_some_and(|r| held(&r.value) || (!is_flat(&r.key.open()) && held(&r.key))),
         Value::Sequence(s) => s.slots().iter().any(held),
-        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => untold_at(x, depth),
-        Value::Union(arms) => arms.iter().any(|a| untold_at(a, depth)),
-        Value::Object { inside, .. } => untold_at(&inside.open(), depth),
-        Value::Rec(r) => untold_at(&r.open(), depth),
+        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => untold_at_by(by, x, left, most),
+        Value::Union(arms) => arms.iter().any(|a| untold_at_by(by, a, left, most)),
+        Value::Object { inside, .. } => untold_at_by(By::Object, &inside.open(), left, most),
+        Value::Rec(r) => untold_at_by(by, &r.open(), left, most),
         _ => false,
     })
 }

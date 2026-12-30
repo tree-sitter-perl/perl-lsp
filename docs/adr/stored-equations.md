@@ -171,53 +171,70 @@ new name with each way round it. So the work follows the ways through the
 circle, not its methods: eight methods that each call two others took 9.5M
 steps, and each method more nearly doubled it.
 
-So a call goes by name two steps, no further (`STEPS_BY_NAME`): one met in the
-body of a call asked by name, itself met in the body of one asked by name, is
-held back (`registry/by_value.rs`). Once nothing else can be filled, the fill solves the system with the cases in hand, asks each
-held call for the values its arguments have there, files the answers, and
-goes on until no call is asked anything new. An argument the solve gives no
-value waits, then is `never` (`sub f { f($x) }` passes one). Where the system
-can't be solved, its calls all go by name.
+So a call that passes a value still being solved is held back
+(`registry/by_value.rs`). Once nothing else can be filled, the fill solves the
+system with the cases in hand, asks each held call for the values its
+arguments have there, files the answers, and goes on until no call is asked
+anything new. An argument the solve gives no value waits, then is `never`
+(`sub f { f($x) }` passes one). Where the system can't be solved, its calls
+all go by name.
 
+- **A question is one entry.** `QueryState::ask_method` is the one way a call
+  asks: a question already asked in the query (callee, receiver, demand,
+  count and arguments: `Asking`) answers with the entry it has, whether it is
+  still being asked or long done. So a circle of methods is one system however
+  many ways lead round it. What an entry gives out is a name, or a term over
+  the names of its callee's body, and never a value: a value read before the
+  circle is solved lacks what the circle adds to it. The entry gets a name
+  only where somebody shares it, since a name is one equation more.
 - **The order is free.** Each value asked for is at or below the solution's,
   and the last ones asked are the solution's own, so the answer is the one
   that walking every way gives (formalisms `Solver/Climb.lean`,
   `climb_within` and `climb_covers`), whichever calls go by name
-  (`Solver/Mixed.lean`, `mixed_within`). Two exceptions are wider, never
+  (`Solver/Mixed.lean`, `mixed_within`). It is free to choose, then, and asks
+  first the calls that pass nothing another held call answers
+  (`engine::waiting_for_none`): asked before, a call is asked again at each
+  step its argument grows by. Math/BigInt.pm asks 1,100 questions for 2,200.
+  Two exceptions are wider, never
   narrower: an argument past `MOST_NESTED`, folded by value and not by name,
   and a call answered by one whose arguments are strictly wider than its own
   (`taken_in_wide`). An argument with no value yet is asked
   as `never`, not as unknown: unknown is above the solution and stays in the
   answer (`guess_wrong`).
-- **A wider argument's answer takes the place of the one before.** Joined, an
-  early half-solved argument would show in the answer wherever a value was cut
-  on the way (`history_wrong`; without a cut joining adds nothing,
-  `climb_harmless`). After
-  `MOST_REPLACED` they are joined, so an argument that goes back and forth
-  still settles, on a wider answer.
-- **The calls a body itself makes go by name.** By name a call is asked once,
-  whatever its argument grows to; by value once for each step. Asked by value
-  alone, Math::BigInt's `objectify` was asked with over 200 half-solved
-  arguments and the file took seven times the steps, and a method with a line
-  `$h->{k} = { a1 => $self->slot($h, 1) }` for each of 32 keys never ended.
-  There are as many such calls as the source has, so they bring no new ways.
-  Which calls these are is read off the call, never counted: with a count of
-  calls over a run, a type would turn on what was asked before it.
-- **Two steps, not one or three.** With one, Math/BigInt.pm took 39M steps for
-  9M: each held call kept what reaches it open, so the file's methods became
-  one system of 41,000 unknowns, where they close as systems of at most
-  10,000. With three, eight methods that hand an argument on took 6.6M steps
-  for 1.1M, and sixteen did not end.
-- **A call that comes back round is held only where nothing takes it in.** A
-  round call already asked, or the call it comes back to, answers it where
-  its arguments take in what this one passes (`QueryState::round_taking_in`):
-  a method that calls itself on a line for each of N keys asks one. Any other
-  would be a round call more, with a name for each argument.
-- **Each solve takes only what is still to be read**: the equations reached
-  from the arguments of the calls not read yet, or whose arguments read
-  something written since (`engine::Changes`). Alone they give what the whole
-  system gives them. Solving the whole each time cost bigint.pm, whose circle
-  is 14,000 unknowns, ten seconds of twenty-five.
+- **What a call answered for less stays in its answer.** Taken out, whoever
+  read it would be solved from nothing, which in a circle is the circle.
+  Joined, it adds nothing the wider answer lacks (`climb_harmless`,
+  `Solver/Grown.lean`).
+- **A call answered nothing reads as nothing until no call is left to ask**,
+  and then as anything, all such calls at once. Read as anything at once, a
+  call it is passed on to would be asked for that or not by which of them is
+  asked first, and keep the answer (`Solver/Weighed.lean`,
+  `missing_as_top_wrong`, `then_top`).
+- **A call that comes back round is not held.** Where the callee on the same
+  receiver is what the call was met under, one round call stands for every
+  such call (`return-expr.md` §Demand), and what they pass joins there. Held,
+  each step of a sub that passes itself its argument in one more object is a
+  question more, and a circle that overrides its methods never ends. One that
+  comes back to it for a value read another way (`{ a => $self->m }` under
+  `return $self->m`) is asked by name, which meets the open body and its round
+  call too: held, a method that calls itself on each of N lines was walked N
+  times.
+- **The system stays open.** The equations reached from what the held calls
+  pass are brought to one solve (`engine::OpenSolve`), which each batch of
+  answers adds to and settles on from where it stood
+  (`Store::stay_open`). The values are the ones a solve of everything at once
+  gives, whatever order the batches come in (formalisms `Solver/Grown.lean`,
+  `grown_exact`, `batches_any_order`). That holds because no cell of it is
+  final: what a cell reads may be given more yet (`frozen_wrong`). An unknown
+  a call answers is an `Op::Grows`, so a case read after its cell settled
+  reaches every reader, and a "does not hold itself" that a cell was told is
+  asked again. A frame grows too: an arm more, or, where whoever sets it aside
+  says it only takes more in (`engine::widen_frame`, what a round call passes),
+  whatever it is spelled as now, beside what it was. An equation written anew
+  starts the solve over. A wider frame taken for one of those started half of
+  them over in a circle whose classes override each other's methods.
+  Solved from nothing each batch, the circle of Math::BigInt's 71 methods
+  cost its size times the number of batches.
 - **A system that reads an equation not of it goes by name**, all of it
   (`engine::whole_system`): it can't be solved, whatever is asked.
 - **An argument is told `MOST_NESTED` containers deep** (`solver::value::nested`).

@@ -2534,6 +2534,8 @@ pub(super) struct QueryState {
     settled: super::QueryMap<u32, Option<InferredType>>,
     /// What each call held back was asked for on each receiver, in order.
     asked_for: super::QueryMap<(u32, super::solver::engine::Receiver), Vec<by_value::Question>>,
+    /// The entry of each question a call was asked (`ask_method`).
+    entries: super::QueryMap<Asking, Entry>,
     /// Each remembered answer that has held a pass, once, so a pass's list
     /// is a list of small ids that dedup without hashing a key.
     holder_table: Vec<Holder>,
@@ -2783,7 +2785,9 @@ impl QueryState {
         match home {
             FoldHome::Run => longest_first(laid, |slot| {
                 let key = (fk.clone(), slot);
-                self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key)).cloned()
+                let kept = self.write_folds.get(&key).or_else(|| self.earlier_write_folds.get(&key))?;
+                // A shape that names what has a value since is laid afresh.
+                (!kept.0.values().any(|t| t.passes_named().iter().any(|n| self.settled.contains_key(n)))).then(|| kept.clone())
             }),
             FoldHome::Memo(stamp) => with_current_memo(stamp, |memo| {
                 longest_first(laid, |slot| match memo.get(&MemoKey::WriteFold(fk.clone(), slot)) {
@@ -2796,6 +2800,11 @@ impl QueryState {
     }
 
     fn keep_write_fold(&mut self, home: &FoldHome, fk: WriteFoldKey, fold: WriteFold, effect: &std::sync::Arc<ChaseTrace>, paid: Paid) {
+        // An unknown is of this run alone, and the memo outlives it.
+        if matches!(home, FoldHome::Memo(_)) && fold.values().any(|t| !t.passes_named().is_empty()) {
+            crate::util::ghost_stats::count("write_fold.names_an_unknown");
+            return;
+        }
         crate::util::ghost_stats::count("write_fold.stored");
         let slot = write_fold_slot(fold.laid.len);
         let fold = std::sync::Arc::new(fold);
@@ -3190,7 +3199,13 @@ impl QueryState {
             name
         }).collect();
         let round = self.name_pass();
-        let held = passed.held(&names, round);
+        let mut held = passed.held(&names, round);
+        // Nothing joins a place that holds anything.
+        for (h, t) in held.iter_mut().zip(passed.iter()) {
+            if matches!(t, InferredType::Unknown) {
+                *h = InferredType::Unknown;
+            }
+        }
         self.round_named.insert(round, self.rounds.0.len());
         self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, with, at: 0 });
         held
@@ -3682,12 +3697,9 @@ impl QueryState {
                         _ => None,
                     };
                     let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
-                    // One round call answers for every call it takes in.
-                    let taken_in = match (&round, &send.op) {
-                        (Some(outer), eng::AuxOp::Send(call)) => self.round_taking_in(outer, &key, call, class_order(q)).is_some(),
-                        _ => false,
-                    };
-                    if !taken_in && held.waits_for_value(send.name, &send.op, &key, self.dispatches.met_by_name(send.name)) {
+                    // One that comes back round is answered by a round call,
+                    // which every such call's arguments join.
+                    if round.is_none() && held.waits_for_value(send.name, &send.op, &key) {
                         // What another fill filed answers for what it had
                         // passed so far.
                         let filed = send.filed.contains_key(&key);
@@ -3703,7 +3715,7 @@ impl QueryState {
                         continue;
                     }
                     let send = &mut filling.sends[i];
-                    let made = self.dispatches.enter(MetUnder::Call { call: send.name, on: key.clone(), by_name: matches!(&send.op, eng::AuxOp::Send(call) if call.passes_unsolved()) });
+                    let made = self.dispatches.enter(MetUnder::Call { call: send.name, on: key.clone() });
                     // The call has no answer yet: a system its dispatch meets
                     // that comes back round to it is this one's to solve.
                     eng::frame_opens(send.name);
@@ -3711,8 +3723,8 @@ impl QueryState {
                     let ret = match (send.filed.remove(&key), &send.op) {
                         (Some(ret), _) => self.settled_case(ret, q),
                         (None, eng::AuxOp::Send(call)) => match round {
-                            Some(outer) => self.dispatch_round(reg, bag, q, name, outer, send.name, &key, receiver, call),
-                            None => reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), call.args.clone(), call.passes, call.demand),
+                            Some(Round::To(outer)) => self.dispatch_round(reg, bag, q, name, outer, send.name, &key, receiver, call),
+                            Some(Round::ReadOtherwise) | None => self.ask_method(reg, bag, q, name, call, receiver, call.args.clone()),
                         },
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
                         (None, eng::AuxOp::Blessed(of)) => Some(reg.object_made(q, receiver, of.made.clone())),
@@ -3770,6 +3782,83 @@ impl QueryState {
         }
         self.file_cases(&mut filling, false, q);
         Ok(())
+    }
+
+    /// What `call` answers on `receiver`, passing `args`: the name of the one
+    /// entry that question has in the query, which is asked once. The entry's
+    /// equation is what the callee answers, set aside under that name: a call
+    /// met again, while the callee is still being read or long after, holds
+    /// the name, and a circle of methods is one system however many ways
+    /// lead round it. Never a value: one read before the circle is solved
+    /// lacks what the circle adds to it later.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_method(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, fill: u32, call: &super::solver::engine::SendCall, receiver: InferredType, args: PassedArgs) -> Option<InferredType> {
+        use super::solver::engine as eng;
+        let asking = Asking {
+            bag: bag.id(),
+            callee: call.callee.clone(),
+            site: matches!(call.callee, Callee::Value(_) | Callee::Held { .. }).then_some(call.site),
+            receiver: receiver.clone(),
+            demand: call.demand,
+            passes: call.passes,
+            args: args.clone(),
+        };
+        let lives = |n: &u32| self.settled.contains_key(n) || eng::is_deferred(*n) || eng::is_aux(*n) || eng::frame_open(*n);
+        match self.entries.get_mut(&asking) {
+            Some(Entry::Nothing) => return None,
+            Some(Entry::Asked { name, met }) if eng::frame_open(*name) => {
+                crate::util::ghost_stats::count("entry.met");
+                *met = true;
+                return Some(InferredType::pending(*name));
+            }
+            Some(Entry::Named(name)) if lives(name) => {
+                crate::util::ghost_stats::count("entry.met");
+                let name = InferredType::pending(*name);
+                return self.settled_case(Some(name), q);
+            }
+            // The first to ask has the answer as it stands. From the second
+            // on it goes by one name.
+            Some(Entry::Answered(t)) if t.passes_named().iter().all(lives) => {
+                crate::util::ghost_stats::count("entry.met");
+                let t = t.clone();
+                let answer = self.settled_case(Some(t), q)?;
+                let name = match &answer {
+                    InferredType::Pending { pass } => *pass,
+                    t if !t.names_a_pass() => return Some(answer),
+                    _ => {
+                        let name = self.name_pass();
+                        eng::defer_frame(name, answer);
+                        eng::waits_for(name, fill);
+                        name
+                    }
+                };
+                self.entries.insert(asking, Entry::Named(name));
+                return Some(InferredType::pending(name));
+            }
+            _ => {}
+        }
+        crate::util::ghost_stats::count("entry.asked");
+        let name = self.name_pass();
+        self.entries.insert(asking.clone(), Entry::Asked { name, met: false });
+        eng::frame_opens(name);
+        let ret = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), args, call.passes, call.demand);
+        eng::frame_closes(name);
+        // Whoever met the question while it was asked holds the name. And a
+        // call held back may be asked again, and its answers joined: by name
+        // that is a name more, not the callee's whole body.
+        let met = matches!(self.entries.get(&asking), Some(Entry::Asked { met: true, .. }));
+        let named = met || (call.passes_unsolved() && !matches!(ret, Some(InferredType::Pending { .. })));
+        if named {
+            eng::defer_frame(name, ret.clone().unwrap_or(InferredType::Unknown));
+            eng::waits_for(name, fill);
+        }
+        let (entry, answer) = match ret {
+            None => (Entry::Nothing, None),
+            Some(_) if named => (Entry::Named(name), Some(InferredType::pending(name))),
+            Some(t) => (Entry::Answered(t.clone()), Some(t)),
+        };
+        self.entries.insert(asking, entry);
+        answer
     }
 
     /// The round calls that may answer a call `of`, which comes back round to
@@ -4472,6 +4561,7 @@ impl QueryState {
             holders: Default::default(),
             settled: Default::default(),
             asked_for: Default::default(),
+            entries: Default::default(),
             holder_table: Vec::new(),
             holder_names: Vec::new(),
             holder_ids: Default::default(),
@@ -6172,14 +6262,10 @@ impl ReducerRegistry {
         let asked = [open, &asked_before].concat();
         let (passed, whole) = state.rounds.widened(&asked, passed, args.whole(), order);
         let held = state.round_call(&passed, whole, with);
+        // Counted as it passes them, not as the call that came back round
+        // counts: a test of `@_` is decided by the count.
         let count = ArgCount::of_call(passed.places(), whole);
-        let asked = q.whole().whole_as(q);
-        let asked = match passed.is_empty() && !whole {
-            // One for any arguments is one for any number of them, whatever
-            // the call that came back round counts.
-            true => asked.same_call(held, count),
-            false => asked.with_args(q.args().standing_for(held, count)),
-        };
+        let asked = q.whole().whole_as(q).same_call(held, count);
         state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
         let v = self.query_rec(bag, &asked, state).filed();
@@ -12086,7 +12172,9 @@ impl Rounds {
     ///
     /// How many places a recursion counts has no end (`f(@_, 1)`), so the
     /// first call that counts them otherwise than one asked before asks for a
-    /// call that passes anything, which takes in every one after it.
+    /// call that passes anything, which takes in every one after it that
+    /// passes no fewer than those did: `f(@_, 1)` never passes the 1 first,
+    /// if no call passes nothing.
     ///
     /// One that counts them alike asks for anything in a place that holds
     /// more than the last one counted alike was solved for, and did so once before. The first time,
@@ -12094,11 +12182,12 @@ impl Rounds {
     /// hold what the last one answered (`{@_}` handed on), so there is no end
     /// of what it is asked for next. A place grows once and is anything the
     /// next time, so a callee has at most twice as many round calls as places,
-    /// one, and the one that passes anything.
+    /// one, and those that pass anything, each fewer than the last.
     fn widened(&self, asked: &[(u32, usize)], mut args: super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> (super::reducers::PassedArgs, bool) {
         let counts_otherwise = |r: &RoundCall| r.whole != whole || r.passed.len() != args.len();
         if asked.iter().any(|(_, r)| counts_otherwise(&self.0[*r])) {
-            return (super::reducers::PassedArgs::default(), false);
+            let least = asked.iter().map(|(_, r)| self.0[*r].passed.at_least()).fold(args.at_least(), usize::min);
+            return (super::reducers::PassedArgs::new(vec![InferredType::Unknown; least]), false);
         }
         let alike: Vec<&super::reducers::PassedArgs> = asked.iter().map(|(_, r)| &self.0[*r]).filter(|r| r.lines_up(&args, whole)).map(|r| &r.passed).collect();
         let Some(last) = alike.last() else { return (args, whole) };
@@ -12124,9 +12213,10 @@ impl RoundCall {
         lines_up(&self.passed, self.whole, args, whole)
     }
 
-    /// Whether it was asked for a call that passes anything.
-    fn passes_anything(&self) -> bool {
-        !self.whole && self.passed.is_empty()
+    /// Whether it was asked for a call that passes anything, and `args` are
+    /// no fewer than it was asked for.
+    fn passes_anything(&self, args: &super::reducers::PassedArgs) -> bool {
+        !self.whole && self.passed.len() <= args.at_least() && self.passed.iter().all(|t| matches!(t, InferredType::Unknown))
     }
 
     /// Take in a call that passes `args`, if it passes them in the same
@@ -12135,7 +12225,7 @@ impl RoundCall {
     /// as much; whether it did.
     fn takes(&mut self, args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
         use super::solver::engine as eng;
-        if self.passes_anything() {
+        if self.passes_anything(args) {
             return true;
         }
         if !self.lines_up(args, whole) {
@@ -12152,7 +12242,7 @@ impl RoundCall {
             // far go by one name, or the last of N calls would list N.
             self.passed[i] = one_past_few(crate::model::file_analysis::join(&self.passed[i], a, order));
             self.met.insert((i, a.clone()));
-            eng::defer_frame(self.names[i], self.passed[i].clone());
+            eng::widen_frame(self.names[i], self.passed[i].clone());
         }
         true
     }
@@ -12199,8 +12289,7 @@ struct Under {
 }
 
 enum MetUnder {
-    /// `by_name`: it passes a value still being solved.
-    Call { call: u32, on: super::solver::engine::Receiver, by_name: bool },
+    Call { call: u32, on: super::solver::engine::Receiver },
     Frame(Walked),
 }
 
@@ -12222,6 +12311,18 @@ struct Walked {
 enum RoundTo {
     Call(u32),
     Frame(Walked),
+}
+
+/// How a call comes back round.
+enum Round {
+    To(RoundTo),
+    /// To the same callee on the same receiver, asked for a value read
+    /// another way (`f()` in a list, met under `scalar f()`): that answers
+    /// nothing for this one, which is asked by name. Its body is open, so
+    /// `ReducerRegistry::answer_round` walks it once for all such calls: for
+    /// what each passes, N lines that call their own method are walked N
+    /// times.
+    ReadOtherwise,
 }
 
 impl Dispatches {
@@ -12254,27 +12355,6 @@ impl Dispatches {
         self.from[i].1
     }
 
-    /// Whether `send` was met `STEPS_BY_NAME` calls down, each asked by name in
-    /// the body of the one before, whatever frames its walk went through.
-    fn met_by_name(&self, send: u32) -> bool {
-        let mut steps = 0;
-        let mut at = self.minted_under(send);
-        while let Some(made) = at.map(|at| &self.all[at]) {
-            match &made.what {
-                MetUnder::Call { by_name: false, .. } => return false,
-                MetUnder::Call { call, .. } => {
-                    steps += 1;
-                    if steps == by_value::STEPS_BY_NAME {
-                        return true;
-                    }
-                    at = self.minted_under(*call);
-                }
-                MetUnder::Frame(_) => at = made.under,
-            }
-        }
-        false
-    }
-
     /// What `send`, on the receiver `on`, comes back round to: the same
     /// callee on the same receiver, that `send` was met under. While the
     /// callee's frame is on the path, `ReducerRegistry::answer_round` answers
@@ -12283,26 +12363,61 @@ impl Dispatches {
     /// so what it came from is read off the names each dispatch and frame set
     /// aside. Without it a recursion that wraps its arguments
     /// (`$self->m({@_})`) meets a new call each round, for ever.
-    fn round_of(&self, send: u32, op: &super::solver::engine::AuxOp, on: &super::solver::engine::Receiver, asked: Option<&(WitnessAttachment, Option<String>)>) -> Option<RoundTo> {
+    fn round_of(&self, send: u32, op: &super::solver::engine::AuxOp, on: &super::solver::engine::Receiver, asked: Option<&(WitnessAttachment, Option<String>)>) -> Option<Round> {
         use super::solver::engine::{aux_of, AuxOp};
         let AuxOp::Send(call) = op else { return None };
         let mut at = self.minted_under(send);
-        loop {
-            let made = &self.all[at?];
+        let mut otherwise = None;
+        while let Some(made) = at.map(|at| &self.all[at]) {
             match &made.what {
-                MetUnder::Call { call: outer, on: outer_on, .. } => match aux_of(*outer).map(|a| a.op) {
-                    Some(AuxOp::Send(o)) if outer_on == on && o.callee == call.callee && o.demand == call.demand => return Some(RoundTo::Call(*outer)),
+                MetUnder::Call { call: outer, on: outer_on } => match aux_of(*outer).map(|a| a.op) {
+                    Some(AuxOp::Send(o)) if outer_on == on && o.callee == call.callee => match o.demand == call.demand {
+                        true => return Some(Round::To(RoundTo::Call(*outer))),
+                        false => {
+                            otherwise = Some(Round::ReadOtherwise);
+                            at = self.minted_under(*outer);
+                        }
+                    },
                     _ => at = self.minted_under(*outer),
                 },
                 MetUnder::Frame(walked) => {
-                    if asked.is_some_and(|(att, on)| *att == walked.att && *on == walked.on) && walked.demand == call.demand.demand {
-                        return Some(RoundTo::Frame(walked.clone()));
+                    if asked.is_some_and(|(att, on)| *att == walked.att && *on == walked.on) {
+                        if walked.demand == call.demand.demand {
+                            return Some(Round::To(RoundTo::Frame(walked.clone())));
+                        }
+                        otherwise = Some(Round::ReadOtherwise);
                     }
                     at = made.under;
                 }
             }
         }
+        otherwise
     }
+}
+
+/// A question a call asks: all that its answer hangs on.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Asking {
+    bag: super::BagId,
+    callee: Callee,
+    /// Where the call stands, for a callee that is a value read there.
+    site: Option<Point>,
+    receiver: InferredType,
+    demand: Handed,
+    passes: ArgCount,
+    args: PassedArgs,
+}
+
+/// What a question a call asks has for its answer.
+enum Entry {
+    /// It is being asked. Whoever meets it holds its name.
+    Asked { name: u32, met: bool },
+    /// What the callee answers, over the unknowns of its body.
+    Answered(InferredType),
+    /// That, as the equation of a name of its own.
+    Named(u32),
+    /// The engine answers nothing for it.
+    Nothing,
 }
 
 /// What answers a call that comes back round.
