@@ -1757,12 +1757,15 @@ impl Store {
                 turns.wake(r);
             }
         }
+        // The rounds end on a walk that woke nothing: nothing was evaluated
+        // since, so what it reached is what the settled cells reach.
+        let reach = std::mem::take(&mut self.marks);
         self.judge_mono(unmono);
-        let reach = self.reached(&cells[..roots], &rd.deps);
         if cfg!(any(test, debug_assertions)) {
             self.check_idempotent(&cells, !incremental, &reach);
         }
         self.close_rounds(&cells, &reach);
+        self.marks = reach;
         self.core.stats.rounds += rounds;
         rounds
     }
@@ -2016,6 +2019,7 @@ impl Store {
             self.check_idempotent(&cells, true, &reach);
         }
         self.close_rounds(&cells, &reach);
+        self.marks = reach;
         self.core.stats.rounds += passes;
         passes
     }
@@ -8116,6 +8120,9 @@ fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
 
 #[cfg(test)]
 mod part_tests;
+
+#[cfg(test)]
+mod walk_tests;
 
 #[cfg(test)]
 mod sites_tests {
