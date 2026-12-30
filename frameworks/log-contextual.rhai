@@ -6,15 +6,15 @@ fn id() { "log-contextual" }
 fn api() { 2 }
 fn language() { "perl" }
 
-fn triggers() { modules().map(|module| #{ UsesModule: module }) }
+fn triggers() { modules().map(|m| #{ UsesModule: m }) }
 
 // The modules it ships that a file imports the same subs from.
 fn modules() { ["Log::Contextual", "Log::Contextual::Easy::Default", "Log::Contextual::Easy::Package"] }
 
 // A name ending in `S` takes one value after the block and returns it.
 fn stubs() {
-    modules().map(|module| {
-        let text = `package ${module};`;
+    modules().map(|m| {
+        let text = `package ${m};`;
         for level in ["trace", "debug", "info", "warn", "error", "fatal"] {
             for f in ["log", "Dlog"] {
                 text += ` sub ${f}_${level}(&@); sub ${f}S_${level}(&$);`;
