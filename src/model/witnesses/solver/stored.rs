@@ -88,6 +88,8 @@ pub enum StoredQuestion {
     HoldsIfAny(super::listed::Calls),
     /// `Question::Spelled`.
     Spelled { writer: Option<Box<str>> },
+    /// `Question::Constructed`.
+    Constructed,
 }
 
 /// Why a system stays with its file.
@@ -146,7 +148,7 @@ impl Spell<'_> {
         if self.nameless.is_empty() {
             return t;
         }
-        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, exact: of.exact }))), &mut |_| None).unwrap_or(t)
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, ..of }))), &mut |_| None).unwrap_or(t)
     }
 
     /// `s` with each such name in it respelled.
@@ -306,6 +308,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
                 Question::HoldsIf(waits) => StoredQuestion::HoldsIf(waits),
                 Question::HoldsIfAny(waits) => StoredQuestion::HoldsIfAny(waits),
                 Question::Spelled { writer } => StoredQuestion::Spelled { writer },
+                Question::Constructed => StoredQuestion::Constructed,
             };
             StoredOp::Ask {
                 question,
@@ -396,6 +399,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
                     StoredQuestion::HoldsIf(waits) => Question::HoldsIf(waits.clone()),
                     StoredQuestion::HoldsIfAny(waits) => Question::HoldsIfAny(waits.clone()),
                     StoredQuestion::Spelled { writer } => Question::Spelled { writer: writer.clone() },
+                    StoredQuestion::Constructed => Question::Constructed,
                 },
                 args: args(a),
                 arity: *arity,

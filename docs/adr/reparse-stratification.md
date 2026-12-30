@@ -174,6 +174,17 @@ built at import (Type::Library), a sub of a package no installed file is named
 for (`AE::cv`), and exports no list in the source holds (Error's `:try`,
 Mouse, MooseX::Types).
 
+A sub's prototype is its package's: a file of two packages that both declare
+`on` keeps two. A typeglob assignment gives a name one too: `*on = sub (&) {
+… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, and a ternary whose
+arms are any of these, where either one's prototype counts. perl reads a call
+by the prototype in force when it compiles the call, so the file's own calls
+are read with it only where a `BEGIN` block above them did the assigning.
+Other files are told of every one, because the file has run by the time they
+compile. Two shapes are missed: a name worked out in a loop
+(`TODO(glob-prototype-computed-name)`), and a glob given an imported sub, which
+the file's own calls are read with but other files are not told of.
+
 Cost (2026-12-27, 6,832 CPAN and core files plus 3,292 they use): 208 files
 read again in 2.4 to 2.9 s of a 45 s cold index, 0.3 s of it asking, and none
 on a warm start. `--check` wall and peak memory do not differ from the commit

@@ -102,6 +102,9 @@ run_case() {
         mapfile -t counters < <(counters_of "$name" "$family" "$verb")
         local known=$(row "$here/xfail.tsv" "$name" "$verb")
         local -a cmd=("$bin" "${lang[@]}" "$verb" "$root")
+        # The off-by-default checks too: an input only they read does no work
+        # otherwise, and a row that sees no work fails.
+        [[ $family/$verb = Checks*/--check ]] && cmd+=(--use-after-move --optional-deref --deref-shape --redundant-guard --unresolved-dispatch --override-breaks-parent --misspelled-class)
         if [ "$verb" = --equiv-dump ]; then
             [ -n "$max$known$grows" ] || [ "$name" = floor ] || continue
             mkdir -p "$work/dump"
@@ -159,7 +162,7 @@ check_growth() {
         [ "$wb" = - ] && [ -n "${STOPPED[$bn]:-}" ] && continue
         local known=$(grows_known "$family" "$verb" "$counter")
         local ok
-        if [ "$ws" = - ] || [ "$wb" = - ]; then ok=FAIL
+        if [ "$ws" = - ] || [ "$wb" = - ] || [ "$wb" -le 0 ]; then ok=FAIL
         # wb/max(ws,1) <= 1.5 * bl/sl, in integers.
         elif [ $((2 * wb * sl)) -le $((3 * bl * (ws > 1 ? ws : 1))) ]; then ok=ok
         else ok=GROWS

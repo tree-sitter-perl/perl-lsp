@@ -105,41 +105,7 @@ impl ModuleIndex {
             loader,
         )));
 
-        // One retained connection for the whole cache's lifetime, not an
-        // open per miss: the consult path misses once per unique path, and
-        // a fresh open (WAL handshake + the CANTOPEN retry ladder) measured
-        // 5.1 ms against the ~µs SELECT it serves — 360 s of a cold
-        // `--check` at 70k paths. `RetainedReader` reopens on inode change,
-        // so `--clear-cache` mid-session is still picked up.
-        {
-            let ckey = ckey.clone();
-            let wkey = ckey.clone();
-            let retained = Arc::new(crate::index::module_cache::RetainedReader::new());
-            // One writer for the lane, opened on the first row: a row is a
-            // point insert, and the mutex is held only for it.
-            let writer: Arc<std::sync::Mutex<Option<rusqlite::Connection>>> = Arc::new(std::sync::Mutex::new(None));
-            self.set_stored_rows(Arc::new(crate::index::stored_rows::StoredRows::new(
-                move |path, key| {
-                    let dir = crate::index::module_cache::cache_dir_for_workspace(ckey.as_deref())?;
-                    let db = crate::index::module_cache::db_path_for(&dir, "perl");
-                    let k = crate::index::module_cache::stored_key_bytes(key)?;
-                    retained
-                        .with(
-                            || crate::index::module_cache::open_reader_retrying(&db).ok(),
-                            |conn| crate::index::module_cache::load_stored_row(conn, &path.to_string_lossy(), &k),
-                        )
-                        .flatten()
-                },
-                move |path, key, fp, row| {
-                    let Some(k) = crate::index::module_cache::stored_key_bytes(key) else { return false };
-                    let Ok(mut w) = writer.lock() else { return false };
-                    if w.is_none() {
-                        *w = crate::index::module_cache::open_cache_db(wkey.as_deref(), "perl");
-                    }
-                    w.as_ref().is_some_and(|c| crate::index::module_cache::save_stored_row(c, &path.to_string_lossy(), &k, fp, row))
-                },
-            )));
-        }
+        self.set_stored_rows(crate::index::stored_rows::StoredRows::on_disk(ckey, "perl"));
     }
 
     /// The workspace root, if set.
@@ -667,7 +633,15 @@ impl ModuleIndex {
 
     #[cfg(test)]
     pub fn new_for_test() -> Self {
+        Self::keeping_rows_for_test(Default::default())
+    }
+
+    /// An index whose stored rows live in `rows`, as the cache keeps them on
+    /// disk.
+    #[cfg(test)]
+    pub(crate) fn keeping_rows_for_test(rows: Arc<std::sync::Mutex<crate::index::stored_rows::InMemory>>) -> Self {
         let idx = Self::new_for_cli();
+        idx.set_stored_rows(crate::index::stored_rows::StoredRows::in_memory(rows));
         // Unit nets exercise the seams' retries; production defaults OFF
         // (the server enables at initialize).
         idx.mark_long_lived();

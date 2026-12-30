@@ -872,3 +872,35 @@ sub bpow {
 "#;
     reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
 }
+
+/// `{PARENT}` holds a value read out of itself, which the solver still holds by
+/// name when it is typed. The use as a hash noted on it meets that name as a
+/// term, so it is a hash once solved. From ExtUtils::MakeMaker.
+#[test]
+fn a_noted_use_meets_a_value_still_being_solved() {
+    let src = r#"my ($class, $self) = @_;
+{
+    $self->{ARGS}{$key} eq $self->{$key};
+    $self->{$key} = $self->{PARENT}{$key};
+    $self->{$key} = $value;
+}
+if ($self->{PARENT}) {
+    $self->{PARENT}{CHILDREN}{$new} = $self;
+    foreach my $opt (qw(A B)) {
+        if (exists $self->{PARENT}{$opt} and not exists $self->{$opt}) {
+            $self->{$opt} = $self->{PARENT}{$opt};
+        }
+    }
+}
+f($self);
+"#;
+    let fa = analyze(src);
+    let start = at(src, "$self->{PARENT}{$opt}");
+    let end = Point::new(start.row, start.column + "$self->{PARENT}".len());
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(Span { start, end }));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = &answers.iter().find(|a| a[0] == asked).expect("asked")[1]["type"];
+        assert!(read.get("HashWithKeys").is_some(), "asked last first: {reverse}: {read}");
+    }
+}
