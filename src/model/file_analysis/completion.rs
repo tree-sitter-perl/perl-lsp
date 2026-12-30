@@ -1086,7 +1086,7 @@ impl FileAnalysis {
         // members; `-as` binds local→origin; `use M ();` binds nothing.
         if !is_method {
             if let Some(idx) = module_index {
-                if let Some((module, remote)) = self.imported_callable(name, point, idx) {
+                if let Some((module, remote)) = self.imported_callable(name, self.import_scope_at(point), idx) {
                     if let Some(at) = declaration_of(idx, &module, &remote) {
                         let whole = idx.bag_present(&at.module);
                         if let Some(sub_info) = at.sub_info(&whole) {

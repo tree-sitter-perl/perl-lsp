@@ -37,6 +37,9 @@ pub(super) struct PrototypeSurvey<'t> {
     /// What each glob the file gives a sub holds (`*info = sub (&) { … }`).
     installed: HashMap<SubKey<'t>, Installed<'t>>,
     modules: HashSet<&'t str>,
+    /// Each package the file names (declares, uses or requires), and where
+    /// it first does.
+    named: HashMap<&'t str, usize>,
     calls: Vec<Call<'t>>,
     /// Its calls with parentheses: they say where the arguments end, and a
     /// prototype still says which are passed by reference.
@@ -230,6 +233,7 @@ impl<'t> PrototypeSurvey<'t> {
             }
             Kind::PackageStatement | Kind::ClassStatement => {
                 let Some(name) = n.field_text(Field::Name, src) else { return };
+                self.named.entry(name).or_insert(n.start_byte());
                 // `package X;` lasts to the end of the block it stands in.
                 let end = if n.elements().any(|c| c.is(Kind::Block)) { n.end_byte() } else { self.open_blocks.last().copied().unwrap_or(usize::MAX) };
                 self.packages.push((end, name));
@@ -258,6 +262,12 @@ impl<'t> PrototypeSurvey<'t> {
             Kind::UseStatement => {
                 if let Some(module) = n.field_text(Field::Module, src) {
                     self.modules.insert(module);
+                    self.named.entry(module).or_insert(n.start_byte());
+                }
+            }
+            Kind::RequireExpression => {
+                if let Some(module) = n.elements().next().filter(|m| m.is(Kind::Bareword)).and_then(|m| m.text(src)) {
+                    self.named.entry(module).or_insert(n.start_byte());
                 }
             }
             _ => {}
@@ -401,10 +411,10 @@ impl<'t> PrototypeSurvey<'t> {
                 }
                 continue;
             }
-            let unary = |name: &str| force.is_unary(call.package, name);
-            let Some(operand) = operand(call.node, src, &unary) else { continue };
+            let last = |node| force.last_argument(Call { node, package: call.package }, src);
+            let Some(operand) = last(call.node) else { continue };
             let Some(callee) = call.node.field(Field::Function) else { continue };
-            let end = effective_end(operand, src, &unary);
+            let end = effective_end(operand, &last);
             // Nothing swallowed: `f $x;` already reads as `f($x)`.
             if end == call.node.end_byte() {
                 continue;
@@ -480,6 +490,29 @@ impl<'t> InForce<'_, 't, '_> {
 
     fn is_unary(&self, package: &str, name: &str) -> bool {
         self.of(package, name).is_some_and(prototype_is_unary)
+    }
+
+    /// The argument a parenless call ends at, where the grammar may have given
+    /// it more: a unary callee's one, or the class of an indirect-object call
+    /// with a comma after it (`f(new Foo, 1)` is `f(Foo->new, 1)`).
+    fn last_argument(&self, call: Call<'t>, src: &[u8]) -> Option<Node<'t>> {
+        let callee = call.node.field_text(Field::Function, src)?;
+        if self.is_unary(call.package, callee) {
+            return operand(call.node, src);
+        }
+        let (site, class) = crate::cst::indirect_object_before_a_comma(call.node, src)?;
+        self.runs_on_its_class(site, call.package, src).then_some(class)
+    }
+
+    /// Whether the file alone says perl reads `meth Class` as a method call: it
+    /// names the package above the call and has no sub `Class`.
+    /// TODO(indirect-list-unnamed-class): a class only another file names keeps
+    /// the grammar's reading here.
+    fn runs_on_its_class(&self, site: crate::cst::IndirectObjectCall<'t>, package: &str, src: &[u8]) -> bool {
+        let (Some(verb), Some(class)) = (site.method.text(src), site.class.text(src)) else { return false };
+        builtin_kind(verb).is_none()
+            && self.survey.named.get(class).is_some_and(|at| *at < site.method.start_byte())
+            && !self.survey.declared.contains_key(&sub_key(package, class))
     }
 }
 
@@ -569,11 +602,7 @@ fn is_clause(after: Node<'_>, src: &[u8], takes_block: &dyn Fn(&str) -> bool) ->
 /// left side past every operator that binds looser than a named unary
 /// operator (`f $x < 3` is `f($x) < 3`; `ArrayRef[Str] | Undef` is
 /// `ArrayRef([Str]) | Undef`).
-fn operand<'t>(call: Node<'t>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> Option<Node<'t>> {
-    let callee = call.field_text(Field::Function, src)?;
-    if !unary(callee) {
-        return None;
-    }
+fn operand<'t>(call: Node<'t>, src: &[u8]) -> Option<Node<'t>> {
     let args = call.field(Field::Arguments)?;
     let mut operand = if args.is(Kind::ListExpression) { crate::cst::nth_element(args, 0)? } else { args };
     loop {
@@ -596,11 +625,11 @@ fn operand<'t>(call: Node<'t>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> Opti
     }
 }
 
-/// Where `node` ends once the unary calls on its right edge give back what
-/// they swallowed.
-fn effective_end(mut node: Node<'_>, src: &[u8], unary: &dyn Fn(&str) -> bool) -> usize {
+/// Where `node` ends once the calls on its right edge give back what they
+/// swallowed: `last` says which argument a call ends at.
+fn effective_end<'t>(mut node: Node<'t>, last: &dyn Fn(Node<'t>) -> Option<Node<'t>>) -> usize {
     loop {
-        let swallowed = node.is(Kind::AmbiguousFunctionCallExpression).then(|| operand(node, src, unary)).flatten();
+        let swallowed = node.is(Kind::AmbiguousFunctionCallExpression).then(|| last(node)).flatten();
         match swallowed.or_else(|| node.elements().last().filter(|last| last.end_byte() == node.end_byte())) {
             Some(inner) => node = inner,
             None => return node.end_byte(),

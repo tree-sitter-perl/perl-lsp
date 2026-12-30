@@ -8,8 +8,52 @@
 //! (`docs/adr/stored-equations.md` §A value still waited for; Lean
 //! `HalfKnown.lean`: `fill_then`, `early_shape_wrong`).
 
+use std::sync::Arc;
+
+use super::super::reducers::ReducedValue;
 use super::super::solver::engine::{self, AuxOp};
+use super::super::types::Ends;
 use crate::model::file_analysis::InferredType;
+
+/// What a chase answered. The engine asks itself for every value it computes
+/// with, and any of them may still be waited for, so the answer comes back
+/// sealed: whoever wants its shape opens it as an [`Operand`] and says what
+/// it does with each case, and whoever only passes it on says that.
+#[must_use]
+pub(in crate::model::witnesses) struct Read(Arc<ReducedValue>);
+
+impl Read {
+    pub(super) fn of(v: Arc<ReducedValue>) -> Read {
+        Read(v)
+    }
+
+    /// The value, to look at.
+    pub(super) fn operand(&self) -> Option<Operand> {
+        self.handed_on().map(Operand::of)
+    }
+
+    /// The value, to pass on as it is ([`Operand::handed_on`]).
+    pub(super) fn handed_on(&self) -> Option<InferredType> {
+        match &*self.0 {
+            ReducedValue::Type(t) => Some(t.clone()),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        }
+    }
+
+    /// How what was asked about ends.
+    pub(super) fn ends(&self) -> Option<Ends> {
+        match &*self.0 {
+            ReducedValue::Effects(e) => Some(*e),
+            ReducedValue::Type(_) | ReducedValue::None => None,
+        }
+    }
+
+    /// The answer as it was filed: for a frame that answers with it, or that
+    /// keeps it. Nothing is read off its shape but the names it holds.
+    pub(in crate::model::witnesses) fn filed(self) -> Arc<ReducedValue> {
+        self.0
+    }
+}
 
 pub(super) enum Operand {
     /// What the value itself is, is settled. A part of it may still be
@@ -50,6 +94,12 @@ impl Waiting {
     /// to be.
     pub(super) fn known_arms(&self) -> impl Iterator<Item = &InferredType> {
         self.0.receiver_arms().into_iter().filter(|a| !a.is_pending())
+    }
+
+    /// Whether an open system of this query holds it: an operation on it is
+    /// a term of that system.
+    pub(super) fn is_solved_here(&self) -> bool {
+        self.0.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(engine::solves))
     }
 
     pub(super) fn term(&self) -> &InferredType {

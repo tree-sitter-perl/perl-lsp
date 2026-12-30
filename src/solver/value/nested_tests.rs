@@ -102,6 +102,18 @@ fn a_value_that_holds_itself_is_told_by_its_places_too() {
     assert_eq!(at(&deep, &["k", "k", "v"]), either(T::String, T::Numeric));
 }
 
+/// What a hash's keys hold is as deep as what it holds: a hash keyed by a
+/// hash keyed by one more, and so on, is told by its places too.
+#[test]
+fn hashes_nested_in_their_keys_are_told_by_their_places() {
+    let keyed_by = |key: T| T::shape_of(Vec::new(), Some((key, T::Numeric)), ListForm::Ref);
+    let nest = |n: usize| (0..n).fold(T::String, |t, _| keyed_by(t));
+    assert_eq!(told(&nest(2)), None);
+    let deep = told(&nest(4)).expect("too deep");
+    assert_eq!(told(&nest(5)).expect("too deep"), deep);
+    assert_eq!(told(&nest(9)).expect("too deep"), deep);
+}
+
 /// Cost: a hash that holds itself under each of its keys is told once,
 /// whatever the ways through it: two unknowns down to the depth, the value at
 /// it, and one for each key below.

@@ -1634,7 +1634,7 @@ impl Store {
             run.due.remove(&c);
             turns.wake(c);
         }
-        let rounds = self.take_turns(&mut run, turns);
+        let (rounds, _) = self.take_turns(&mut run, turns);
         self.core.stats.rounds += rounds;
         if cfg!(any(test, debug_assertions)) && !self.core.spent {
             let reach = self.reached(&run.roots, &run.rd.deps);
@@ -1761,23 +1761,30 @@ impl Store {
         let mut turns = turns;
         run.cells[run.roots.len()..].iter().for_each(|&m| turns.made(m, None));
         run.cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
-        let rounds = self.take_turns(&mut run, turns);
+        let (rounds, walked) = self.take_turns(&mut run, turns);
         if self.core.spent {
             self.core.stats.rounds += rounds;
             return rounds;
         }
-        let reach = self.reached(&run.roots, &run.rd.deps);
+        // Where the turns ended on a walk, nothing was evaluated since: what
+        // it reached is what the settled cells reach.
+        let reach = match walked {
+            true => std::mem::take(&mut self.marks),
+            false => self.reached(&run.roots, &run.rd.deps),
+        };
         if cfg!(any(test, debug_assertions)) {
             self.check_idempotent(&run.cells, whole, &reach);
         }
         self.close_rounds(&run.cells, &reach);
+        self.marks = reach;
         self.core.stats.rounds += rounds;
         rounds
     }
 
     /// Takes the cells of `run` that wait, and those a change wakes, until
-    /// none the system reaches does; the rounds taken.
-    fn take_turns(&mut self, run: &mut Run, mut turns: Turns) -> u64 {
+    /// none the system reaches does; the rounds taken, and whether they ended
+    /// on a walk of what the system reaches (`marks`).
+    fn take_turns(&mut self, run: &mut Run, mut turns: Turns) -> (u64, bool) {
         let Run { roots, cells, rd, due, .. } = run;
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
@@ -1798,8 +1805,10 @@ impl Store {
         loop {
             // The walk is paid by the evaluations since the last one, so
             // walks at most double the rounds' work: a change that wakes a
-            // few cells evaluates them all, whoever names them.
-            if worked >= walk_cost || turns.none_waits() {
+            // few cells evaluates them all, whoever names them. Once none
+            // waits, a walk could only wake a cell that is due.
+            let walked = worked >= walk_cost || (turns.none_waits() && !due.is_empty());
+            if walked {
                 let reach = self.reached(&roots[..], &rd.deps);
                 (worked, walk_cost) = (0, reach.cost);
                 due.extend(turns.set_aside(|c| !reach.has(c)));
@@ -1812,7 +1821,10 @@ impl Store {
                 });
                 self.marks = reach;
             }
-            let Some((c, round)) = turns.next() else { break };
+            let Some((c, round)) = turns.next() else {
+                self.judge_mono(unmono);
+                return (rounds, walked);
+            };
             rounds = round;
             // A cell made here (by the evaluation, or by the join that adds
             // it to what its maker held) reads the table its maker read:
@@ -1877,7 +1889,7 @@ impl Store {
                 }
             }
             if self.core.spent {
-                return rounds;
+                return (rounds, false);
             }
             // a cell made here is the SCC's from now on
             cells.extend((made as N..m as N).filter(|&m| self.live(m)));
@@ -1894,8 +1906,6 @@ impl Store {
                 turns.wake(r);
             }
         }
-        self.judge_mono(unmono);
-        rounds
     }
 
     /// I1 (Lean, identity laws): one more evaluation of every cell against
@@ -2154,6 +2164,7 @@ impl Store {
             self.check_idempotent(&cells, true, &reach);
         }
         self.close_rounds(&cells, &reach);
+        self.marks = reach;
         self.core.stats.rounds += passes;
         passes
     }
@@ -8296,6 +8307,9 @@ mod open_tests;
 
 #[cfg(test)]
 mod part_tests;
+
+#[cfg(test)]
+mod walk_tests;
 
 #[cfg(test)]
 mod sites_tests {

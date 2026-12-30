@@ -66,6 +66,10 @@ impl FileAnalysis {
             computed_subs,
             unread_exports,
             reexport_modules,
+            // A reader compares what it read of them, solved
+            // (`index/sub_needs.rs`), so an edit that changes no need it
+            // reads is not a change to it.
+            sub_needs: _sub_needs,
 
             // The pack and plugin lanes, destructured exhaustively for the
             // same reason the outer struct is: a new pack/plugin fact is a

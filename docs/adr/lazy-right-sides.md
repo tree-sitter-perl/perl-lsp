@@ -122,6 +122,7 @@ leaves the registry has only what was asked in it:
 | `Whole` | every slot |
 | `Keys` | none; the key names are there, their values read as the top |
 | `Top` | none, and a key may be missing: the read of a key nothing writes |
+| `Kind` | none, and no write to a part is taken: an undef told here may have been made a container |
 | `Under(keys)` | the slots those keys go through |
 
 A partial answer looks like a whole one, so its reader must not look further
@@ -134,6 +135,13 @@ counts the callers. The cost this guards: a lint that asks each of a table's N
 keyed reads for the whole table types N slots N times. A callback table of 32
 entries typed 1,245 right sides that way and types 222 asking by key
 (2026-12-24).
+
+`Top` takes the writes under a computed key, and in a loop the solver needs
+their right sides typed. A reader that needs only the kind or the class asks
+`Kind` first (`FileAnalysis::expr_kind`), and `Top` where the value may be
+undef. JSON::PP fills a hash with `$o->{$k} = value()` and passes it
+on: checking the file took 9 s by `Top`, through Math::BigInt, and takes 0.5 s
+(2026-12-30).
 
 A question about one key is nobody else's: N reads of N keys each walk the
 value's writes. So a reader that can stop early on a question they all share

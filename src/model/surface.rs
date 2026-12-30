@@ -639,8 +639,8 @@ impl Surface {
                 returns: mint.witnesses.iter().find_map(|w| match (&w.attachment, &w.payload) {
                     (
                         crate::model::witnesses::WitnessAttachment::Symbol(id),
-                        crate::model::witnesses::WitnessPayload::InferredType(crate::model::witnesses::BagType(t)),
-                    ) if *id == sym.id => Some(despan(t)),
+                        crate::model::witnesses::WitnessPayload::InferredType(t),
+                    ) if *id == sym.id => Some(despan(t.handed_on())),
                     _ => None,
                 }),
             })

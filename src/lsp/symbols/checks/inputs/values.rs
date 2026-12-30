@@ -1,6 +1,7 @@
 //! What the values in a file are where something is done with them.
 
 use super::*;
+use crate::index::sub_needs::{broken_needs, BrokenNeed};
 use crate::model::file_analysis::{
     ClassTest, DerefSite, DerefVerdict, GuardPredicate, GuardRedundancy, KeyTypoSite, MisreadPairs, MisspelledClass, UndefAtDeref,
     UntypedDispatch, UseVerdict,
@@ -130,5 +131,25 @@ pub(in super::super) struct Dispatches(pub(in super::super) Vec<UntypedDispatch>
 impl Dispatches {
     pub(super) fn work_out(file: &File) -> Self {
         Dispatches(file.analysis.untyped_dispatches(Some(file.module_index)))
+    }
+}
+
+/// Each argument the sub it is passed to dies on.
+pub(in super::super) struct BrokenArguments<'a> {
+    pub(in super::super) broken: Vec<BrokenNeed>,
+    analysis: &'a FileAnalysis,
+}
+
+impl<'a> BrokenArguments<'a> {
+    pub(super) fn work_out(file: &'a File<'a>) -> Self {
+        let (broken, read) = broken_needs(file.analysis, file.module_index, &file.scoped);
+        file.module_index.note_needs_read(file.analysis, read);
+        BrokenArguments { broken, analysis: file.analysis }
+    }
+
+    /// What the argument is, as a message says it.
+    pub(in super::super) fn is(&self, b: &BrokenNeed) -> String {
+        let _part = timings::check_part(Self::NAME);
+        b.is.as_ref().map_or_else(|| "nothing it can use".to_string(), |t| self.analysis.render_type(t))
     }
 }

@@ -414,15 +414,15 @@ impl FileAnalysis {
     /// tests that assert on raw seed state.
     #[cfg(test)]
     pub fn inferred_type(&self, var_name: &str, point: Point) -> Option<&InferredType> {
-        use crate::model::witnesses::{BagType, WitnessAttachment, WitnessPayload};
+        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let scope = self.scope_at(point)?;
         let place = Place::variable(self.variable_binding_of(var_name, point, scope).0);
         let mut best: Option<(&InferredType, Point)> = None;
         for w in self.witnesses.iter_attachment(&WitnessAttachment::Place(Box::new(place))) {
             if w.span.start > point { continue; }
-            let (WitnessPayload::InferredType(BagType(t)) | WitnessPayload::OverInvocant(BagType(t))) = &w.payload else { continue };
+            let (WitnessPayload::InferredType(t) | WitnessPayload::OverInvocant(t)) = &w.payload else { continue };
             if best.is_none() || w.span.start > best.unwrap().1 {
-                best = Some((t, w.span.start));
+                best = Some((t.handed_on(), w.span.start));
             }
         }
         best.map(|(t, _)| t)
@@ -619,6 +619,15 @@ impl FileAnalysis {
     /// The top of the value of the expression occupying `span`.
     pub fn expr_top(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
         self.expr_type_reading(span, module_index, Reads::Top).map(Top::of)
+    }
+
+    /// The kind of the value of the expression occupying `span`
+    /// (`Reads::Kind`), asking for nothing the value holds. None where it may
+    /// be undef: a write to a part of it may have made that a container, which
+    /// `expr_top` says. A write to a part changes nothing else of a value, and
+    /// one that is open stays so.
+    pub fn expr_kind(&self, span: Span, module_index: Option<&dyn CrossFileLookup>) -> Option<Top> {
+        self.expr_type_reading(span, module_index, Reads::Kind).map(Top::of).filter(|t| !t.may_be_undef())
     }
 
     /// Test-only spelling of `expr_type_whole`.

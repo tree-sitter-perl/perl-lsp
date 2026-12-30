@@ -82,6 +82,7 @@ inputs! {
     method_calls: MethodCalls<'a> = "method-calls";
     derefs: Derefs<'a> = "derefs";
     parent_uses: ParentUses<'a> = "parent-uses";
+    broken_arguments: BrokenArguments<'a> = "broken-arguments";
     class_tests: ClassTests = "class-tests";
     guards: Guards<'a> = "guards";
     hiding_imports: HidingImports = "hiding-imports";

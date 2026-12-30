@@ -124,3 +124,41 @@ fn a_walk_begun_before_the_index_moved_empties_no_memo() {
     // The index moving on does empty it.
     assert_eq!(with_current_memo(&stamp(3), |memo| memo.lanes_refused.contains(&7)), Some(false));
 }
+
+/// An unknown is of the run that made it. What a run laid of a place's writes
+/// is kept for others only where it names none, and for itself until one it
+/// names has a value.
+#[test]
+fn a_write_fold_is_not_kept_past_the_unknowns_it_names() {
+    let fa = build("package Acme::Laid;\nsub pick { return 1 }\n1;\n");
+    let _scope = FoldMemoScope::enter();
+    let att = WitnessAttachment::returns_of("Acme::Laid".to_string(), "pick".to_string());
+    let q = ReducerQuery::new(&att, None);
+    let run = || QueryState::new(None);
+    let kept = |home: &FoldHome, keep: &mut QueryState, value: InferredType| {
+        let fk = (fold_memo_key(visited_key(&fa.witnesses, &q), &q), Vec::new(), Vec::new());
+        let fold = WriteFold {
+            laid: [0].into_iter().collect(),
+            seen: Listed::default(),
+            grown: vec![(0, value)],
+            current: None,
+            last_effective: None,
+            prev: None,
+            run: None,
+            bare: 0,
+        };
+        keep.keep_write_fold(home, fk.clone(), fold, &Default::default(), Paid::of(None));
+        fk
+    };
+    let memo = FoldHome::Memo(fold_memo_stamp(&fa.witnesses, &q).expect("a scope is open"));
+    let mut first = run();
+    let fk = kept(&memo, &mut first, InferredType::pending(5));
+    assert!(run().write_folds_of(&memo, &fk, &[0]).is_empty());
+    let fk = kept(&memo, &mut first, InferredType::String);
+    assert_eq!(run().write_folds_of(&memo, &fk, &[0]).len(), 1);
+
+    let fk = kept(&FoldHome::Run, &mut first, InferredType::pending(5));
+    assert_eq!(first.write_folds_of(&FoldHome::Run, &fk, &[0]).len(), 1);
+    first.settled.insert(5, Some(InferredType::String));
+    assert!(first.write_folds_of(&FoldHome::Run, &fk, &[0]).is_empty());
+}

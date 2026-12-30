@@ -1072,3 +1072,24 @@ f($self);
         assert!(read.get("HashWithKeys").is_some(), "asked last first: {reverse}: {read}");
     }
 }
+
+/// `$key` is one of two names: the object's class is asked for each, also
+/// where the object is one a loop is still solving. From Math::BigFloat's `bpi`.
+#[test]
+fn a_read_under_one_of_several_names_asks_the_class_for_each() {
+    let src = r#"package Num;
+sub new { my $self = bless {}, shift; $self->{sign} = '+'; $self->{size} = 1; return $self; }
+sub pi {
+    my ($self, $n) = @_;
+    my $pi = $n ? $self->pi($n - 1) : Num->new;
+    return $pi;
+}
+sub half {
+    my ($self, $n) = @_;
+    for my $key (qw(sign size)) { $self->{$key} = $self->pi->{$key}; }
+    return $self->{sign};
+}
+"#;
+    let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::Text("+".into())], &Unordered).expect("a type");
+    reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either))));
+}

@@ -144,6 +144,14 @@ pass that already runs. A file with sites pays about 40 µs per site, up to
 one more parse of the file when every statement has one. Over 2,168 CPAN and
 core files, 8 had a site (39 sites, 2.8 ms of reparse in total).
 
+**An indirect-object call that a comma follows is closed the same way.**
+`f(new Foo, $x)` is `f(Foo->new, $x)`, and the grammar gives the whole list to
+`new`. Where the file names the package `Foo` above the call and has no sub
+`Foo`, the plan writes `new(Foo), $x`. The parentheses read back at zero width,
+which is how the walk knows the call is still the parenless spelling
+(`cst::indirect_object_call`). A class only another file names keeps the
+grammar's reading (`TODO(indirect-list-unnamed-class)`).
+
 **A prototype another file declares arrives through the index, by reading the
 file again.** A build says three things of prototypes
 (`FileAnalysis::prototypes`): the ones its subs declare, the calls another

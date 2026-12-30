@@ -352,6 +352,9 @@ pub struct ModuleIndex {
     /// read under: every call of an imported name asks. One entry per module
     /// asked about, overwritten when the epoch moves.
     exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
+    /// What subs need, solved: whole under one `enrichment_epoch`, a new one
+    /// taking its place when the epoch moves.
+    needs_memo: Arc<std::sync::RwLock<(u64, Arc<crate::index::sub_needs::NeedsMemo>)>>,
     /// Each name's share of those keys (`ModuleIndex::key_share`), under the
     /// same epoch. One entry per name some walk reached, overwritten in
     /// place.

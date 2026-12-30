@@ -1465,6 +1465,8 @@ impl Drop for Scope {
 #[derive(Default)]
 struct FramesOpen {
     frames: HashSet<u32>,
+    /// `frames`, outermost first.
+    nest: Vec<u32>,
     /// The unknowns a fill leaves for later, by the fill. Open to every other
     /// reader, and a plain unknown to the fill itself.
     left: HashMap<u32, u32>,
@@ -1599,16 +1601,33 @@ fn is_left(k: u32) -> bool {
 }
 
 pub fn frame_opens(name: u32) {
-    FRAMES_OPEN.with(|f| f.borrow_mut().frames.insert(name));
+    FRAMES_OPEN.with(|f| {
+        let f = &mut *f.borrow_mut();
+        if f.frames.insert(name) {
+            f.nest.push(name);
+        }
+    });
 }
 
 pub fn frame_closes(name: u32) {
-    FRAMES_OPEN.with(|f| f.borrow_mut().frames.remove(&name));
+    FRAMES_OPEN.with(|f| {
+        let f = &mut *f.borrow_mut();
+        if f.frames.remove(&name) {
+            if let Some(at) = f.nest.iter().rposition(|n| *n == name) {
+                f.nest.remove(at);
+            }
+        }
+    });
     // A call dispatched is an unknown still: what holds it waits for it no more.
     if is_aux(name) {
         retest(name);
     }
     DEFERRED.with(|d| d.borrow().waited.get(&name).into_iter().flatten().for_each(|&w| retest(w)));
+}
+
+/// The frame opened last of those still open.
+fn innermost_open() -> Option<u32> {
+    FRAMES_OPEN.with(|f| f.borrow().nest.last().copied())
 }
 
 /// Whether `t` names unknowns, all of them the solver's to answer for.
@@ -3406,7 +3425,13 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
         // A write since `k` was found ready may hold it open again.
         if is_live(k) && taken(&k) && !look.held_open(k) {
             let inside = reached_from(k);
-            if !waits_for_its_reader(&inside) {
+            // A call in it with a receiver it has no case for is dispatched
+            // by a frame that reads it. While one is open that may, giving
+            // the system up here would lose the call's answer.
+            let undispatched = innermost_open().filter(|_| !sends_filled(&inside));
+            if let Some(frame) = undispatched {
+                waits_for(k, frame);
+            } else if !waits_for_its_reader(&inside) {
                 closed = Some((k, deferred_body(k), inside));
                 break;
             }
@@ -4510,6 +4535,22 @@ mod tests {
         defer_frame(7, body.clone());
         assert!(!stand(7, &body));
         frame_closes(3);
+        forget_aux(&[7]);
+    }
+
+    /// A call nobody has dispatched is left to the frames still open, whichever
+    /// of them asked it. Once none is, its system is given up.
+    #[test]
+    fn a_call_nobody_dispatched_waits_for_every_open_frame() {
+        let _scope = Scope::enter();
+        frame_opens(3);
+        frame_opens(4);
+        defer_frame(7, send_on(InferredType::ClassName("A".into()), vec![]));
+        waits_for(7, 4);
+        frame_closes(4);
+        assert_eq!(set_aside_closed().map(|(k, ..)| k), None);
+        frame_closes(3);
+        assert_eq!(set_aside_closed().map(|(k, ..)| k), Some(7));
         forget_aux(&[7]);
     }
 
