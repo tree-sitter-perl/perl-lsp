@@ -162,6 +162,12 @@ impl<'a> Builder<'a> {
         one
     }
 
+    /// The scalar or element whose own text is all `cond` tests, and the texts
+    /// it leaves it, coming out as `holds`.
+    pub(super) fn tested_text(&self, cond: Node<'a>, holds: bool) -> Option<(Node<'a>, Texts)> {
+        self.one_text(cond, holds).filter(|one| one.of.0.is_none()).map(|one| (one.read, one.texts))
+    }
+
     /// Which string `node` reads, where another node may read the same one: a
     /// place, or what `ref` and its kind say of a place.
     fn string_read(&self, node: Node<'a>) -> Option<(Option<RefTagFn>, Place)> {

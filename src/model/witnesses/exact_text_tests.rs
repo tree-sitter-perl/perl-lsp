@@ -235,3 +235,82 @@ my $r = walk({ op => 'list' });
         &[("$r", "{ op: 'list', sub?: { op?: 'list'|…, sub?: μT1. { op?: 'list'|…, sub?: T1, … }|…, … } }")],
     );
 }
+
+/// Where a value equal to `'read'` is known to be, it is `'read'`: what was
+/// any string, or nothing typed, is that text, a chain of tests leaves the
+/// texts it names, and where the test fails the text is no longer one of them.
+#[test]
+fn a_test_of_a_text_leaves_that_text() {
+    holds(
+        r#"my %class_for = (read => 'Reader', write => 'Writer');
+my $known = $ENV{A} ? 'read' : 'write';
+my ($untyped, $string) = (shift, "a$ENV{B}");
+my ($one, $made, $either, $other, $not);
+if ($untyped eq 'read') { $one = $untyped; $made = $class_for{$untyped}->new } else { exit }
+if ($string eq 'read' || 'write' eq $string) { $either = $string } else { exit }
+if ($known ne 'read') { $other = $known } else { exit }
+for my $k (qw(a b c)) { next if $k eq 'b'; $not = $k }
+"#,
+        &[("$one", "'read'"), ("$made", "Reader"), ("$either", "'read'|'write'"), ("$other", "'write'"), ("$not", "Maybe<'a'|'c'>")],
+    );
+}
+
+/// What a test of a text can't rule out stands: an object may overload `eq`,
+/// a number is no text, and `undef` compares as `''`.
+#[test]
+fn a_test_of_a_text_keeps_what_may_equal_it() {
+    holds(
+        r#"sub same { my ($u) = @_; return $u if $u eq 'http'; return 0 }
+sub blank { my ($u) = @_; return $u if $u eq ''; return 0 }
+my $object = same(Uri->new);
+my $number = same(3);
+my $string = same("a$ENV{A}");
+my $wrong = same('ftp');
+my $undef = blank(undef);
+my $unlike = same(undef);
+"#,
+        &[
+            ("$object", "Numeric|Uri"),
+            ("$number", "Numeric"),
+            ("$string", "Numeric|'http'"),
+            ("$wrong", "Numeric"),
+            ("$undef", "Undef"),
+            ("$unlike", "Numeric"),
+        ],
+    );
+}
+
+/// A test written after what it guards holds there, inside another's region
+/// too, though it reads the value past where its own begins.
+#[test]
+fn a_test_after_what_it_guards_holds_there() {
+    holds(
+        "my $k = $ENV{A} ? 'a' : $ENV{B} ? 'b' : 'c';\nmy $got = 0;\nif ($k ne 'c') { $got = $k if $k eq 'a' }\n",
+        &[("$got", "Numeric|'a'")],
+    );
+}
+
+/// `$r eq 'HASH'` says what `$r` is, and still speaks for the `$x` whose
+/// `ref` it holds.
+#[test]
+fn a_test_of_a_ref_string_says_both_what_it_is_and_what_it_names() {
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nmy ($text, $named);\nif ($r eq 'HASH') { $text = $r; $named = $x } else { exit }\n",
+        &[("$text", "'HASH'"), ("$named", "HashRef")],
+    );
+}
+
+/// A second test of the string asks which `ref` made it, not what the first
+/// one left of it: inside the first, past one that left, and in a copy.
+#[test]
+fn a_ref_string_tested_twice_still_names_what_it_was_read_off() {
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nmy $inside;\n\
+         if ($r eq 'ARRAY' || $r eq 'HASH') {\nif ($r eq 'ARRAY') { $inside = $x } else { exit }\n} else { exit }\n",
+        &[("$inside", "ArrayRef")],
+    );
+    holds(
+        "my $x = shift;\nmy $r = ref $x;\nexit if $r ne 'ARRAY' && $r ne 'HASH';\nmy $c = $r;\nmy $named;\nif ($c eq 'HASH') { $named = $x } else { exit }\n",
+        &[("$named", "HashRef")],
+    );
+}

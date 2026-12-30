@@ -138,7 +138,10 @@ impl<'a> Builder<'a> {
                     SiteDemand::Caller => None,
                 }
             }
-            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::MethodCallExpression
+            Kind::FunctionCallExpression
+            | Kind::AmbiguousFunctionCallExpression
+            | Kind::MethodCallExpression
+            | Kind::CoderefCallExpression
                 if field_is(Field::Arguments) =>
             {
                 let one = crate::cst::callee_word(parent, self.source).is_some_and(crate::model::builtins::gives_operand_as_one_value);
@@ -174,6 +177,8 @@ impl<'a> Builder<'a> {
             | Kind::HashElementExpression
             | Kind::InterpolatedStringLiteral => scalar,
             Kind::MethodCallExpression if field_is(Field::Invocant) => scalar,
+            // What is called (`pick()->(1)`) is one value.
+            Kind::CoderefCallExpression => scalar,
             _ => None,
         }
     }

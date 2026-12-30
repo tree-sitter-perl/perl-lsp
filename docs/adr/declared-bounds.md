@@ -277,7 +277,7 @@ input off one.
 
 ## What a parameter takes
 
-Signature help, an argument slot's expected type and `param_inferred_type`
+Signature help and an argument slot's expected type (`param_type_by`)
 ask what a parameter is declared to take, not what the body leaves in it:
 `FileAnalysis::param_declared_type` reads the bound on the declaration at
 the parameter's binding site (`ParamInfo::binding_site`), chasing its alias

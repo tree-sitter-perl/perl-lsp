@@ -721,7 +721,7 @@ sub match {{
             let met = reads[0].as_ref().map(|t| {
                 let mut t = t.admitted(hash_use, &Unordered);
                 let hops = [WriteKey::Hash("children".into()), WriteKey::Admits(hash_use)];
-                crate::model::witnesses::extend_in_place(&mut t, &hops, None, false, &Unordered);
+                crate::model::witnesses::extend_in_place(&mut t, &hops, None, crate::model::witnesses::Lands::by_reference(false), &Unordered);
                 t
             });
             // The second read is at least what the first leaves past its

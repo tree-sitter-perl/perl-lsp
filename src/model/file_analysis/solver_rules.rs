@@ -193,6 +193,10 @@ impl EngineRules for SolverRules {
         value_of(v).and_then(InferredType::written_text).map(str::to_string)
     }
 
+    fn text(&self, said: &str) -> Option<Opaque> {
+        whole(crate::model::witnesses::BagType::from(crate::model::witnesses::StatedType::text(said)).0)
+    }
+
     fn may_be_text(&self, v: &OpaqueValue, texts: &crate::solver::value::join::Texts) -> bool {
         value_of(v).is_none_or(|v| v.may_be_text(texts))
     }

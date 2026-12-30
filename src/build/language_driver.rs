@@ -44,7 +44,9 @@ pub struct DriverCaps {
     /// analysis-native renderer: POD docs, sigil semantics). Off = hover is
     /// the CandidateSet's language-agnostic projection (`pack_hover`).
     pub hover_info: bool,
-    /// The signatureHelp verb is served (the cursor-context handler).
+    /// The signatureHelp verb is served: for a pack, where its document says
+    /// which argument is passed by name (`@arity.label`), since one read by
+    /// place alone lights the wrong parameter.
     pub signature_help: bool,
     /// The selectionRange verb is served (the tree-shape handler).
     pub selection_range: bool,
@@ -479,6 +481,7 @@ impl LanguageDriver for PackDriver {
             // a cached-only open is already full quality, nothing to heal.
             context_gather: self.gather_macros.is_some() || self.include_closure.is_some(),
             pack_invalidation: true,
+            signature_help: LanguageRegistry::states_labels(self.id()),
             entrypoint_symbols: pack.entrypoint_symbols,
             ..Default::default()
         }
@@ -1922,6 +1925,13 @@ impl LanguageRegistry {
     pub fn has_preprocessor_macros(id: &str) -> bool {
         use crate::build::query_extract::{Capture, DefCap, DefPart};
         Self::document_mints(id, Capture::Def { kind: DefCap::Macro, part: DefPart::Node })
+    }
+
+    /// Whether `id`'s document says which call arguments are passed by name.
+    #[cfg(feature = "pack-langs")]
+    fn states_labels(id: &str) -> bool {
+        use crate::build::query_extract::{ArityCap, Capture};
+        Self::document_mints(id, Capture::Arity(ArityCap::Label))
     }
 
     /// Does `id`'s query document mint `capture`? A capability the document
