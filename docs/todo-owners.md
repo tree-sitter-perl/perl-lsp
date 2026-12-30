@@ -37,7 +37,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
 `escape-own-read`, `held-list-splice`, `list-any-positions`,
-`list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
+`list-context-builtins`, `list-of-top`, `lookup-by-index`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
@@ -81,9 +81,10 @@ commitment.
 ### Would fit: Solver follow-ups
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
-`evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
-`kept-key-after-death`, `nested-modifier-skips`, `prototypes`,
-`ref-of-an-exact-class`, `solver-cycle-none`
+`evaluation-order-later-writes`, `falsy-part`, `held-key-asks-no-class`,
+`held-sub-elsewhere`, `kept-key-after-death`, `nested-modifier-skips`, `ref-of-an-exact-class`,
+`sliced-reference-argument`, `slot-guard-value`, `solver-cycle-none`,
+`waited-concat`, `waited-marks`
 
 ### Would fit: Whole program
 
@@ -92,9 +93,18 @@ commitment.
 `next-method-siblings`, `replaced-elsewhere`, `replaced-methods`,
 `slot-owner-deferred`
 
+### Would fit: Inferred bounds
+
+`method-params`
+
+### Would fit: Callables
+
+`wrapped-ends`, `wrapper-order`
+
 ### Would fit: False warnings
 
-`bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`, `noreturn-callee`
+`bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`,
+`indirect-list-unnamed-class`, `kept-tag-pattern`, `noreturn-callee`
 
 ### Would fit: PHP's next round
 
@@ -115,4 +125,5 @@ commitment.
 
 ### Would fit: Not in an epic (small)
 
-`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`
+`catalyst-attribute-words`, `changed-attributes`, `do-loop-node`,
+`glob-prototype-computed-name`, `method-token-modifiers`
