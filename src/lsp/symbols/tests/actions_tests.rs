@@ -1009,6 +1009,7 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
     let idx = ModuleIndex::new_for_test();
     idx.set_workspace_root(None);
     idx.insert_cache("overload", Some(fake_cached("/usr/lib/perl5/overload.pm", &[], &[])));
+    idx.insert_cache("constant", Some(fake_cached("/usr/lib/perl5/constant.pm", &[], &[])));
     idx.insert_cache("vars", Some(fake_cached("/usr/lib/perl5/vars.pm", &[], &[])));
     idx.insert_cache("Math::Stats", Some(fake_cached("/usr/lib/perl5/Math/Stats.pm", &[], &["mean", "stddev"])));
     let passing_on = "package Math::All;\nuse Math::Stats;\nour @EXPORT = (@Math::Stats::EXPORT, @Math::Stats::EXPORT_OK);\n1;\n";
@@ -1018,6 +1019,7 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
         "use overload\n  '+' => 'add_|';\nsub add_all { }\n",
         "use overload '+' => 'add_|';\nsub add_all { }\n",
         "use overload qw(add_|);\nsub add_all { }\n",
+        "use constant TOTAL => add_|;\nsub add_all { }\n",
     ] {
         assert!(offered(source).iter().any(|l| l == "add_all"), "{source:?}: {:?}", offered(source));
     }

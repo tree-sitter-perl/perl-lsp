@@ -357,7 +357,7 @@ fn detect_slot_tree_native(
     let exports_nothing =
         |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
     let ctx = position
-        .and_then(|position| cursor_context::context_of_position(position, conventions))
+        .map(|position| cursor_context::context_of_position(position, conventions))
         // The list of a module with nothing to import completes as any code.
         .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
         .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))

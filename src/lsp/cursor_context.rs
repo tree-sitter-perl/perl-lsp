@@ -471,32 +471,29 @@ fn outward(node: Node) -> impl Iterator<Item = Node> {
 
 /// The context of a position the language's document marks. `conventions`
 /// say which modules' import lists are a closed vocabulary, and which name
-/// classes. `None` for one that takes neither these nor a name its module
-/// exports: it is code like any other.
-pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> Option<CursorContext> {
+/// classes. Whether another module's list has anything to offer is the index's
+/// to say (`exports_nothing`).
+pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> CursorContext {
     let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
-    Some(match position {
+    match position {
         CursorPosition::Module { prefix } => {
             CursorContext::UseStatement { module_prefix: prefix, in_import_list: false, module_name: None }
         }
         CursorPosition::Import { module, first, prefix, typed, unquoted } => {
             if let Some(slot) = conventions.class_slot(&module) {
-                return Some(CursorContext::Class(ClassAt {
+                return CursorContext::Class(ClassAt {
                     prefix,
                     typed,
                     unquoted,
                     declared_here: slot.finds_declared(first.as_deref()),
                     flag: slot.loads_nothing.filter(|_| first.is_none()),
-                }));
+                });
             }
             let vocabulary = RuntimeVocabulary::PragmaWords(module);
             if !conventions.runtime_words(&vocabulary).is_empty() {
-                return Some(word(vocabulary, typed, unquoted));
+                return word(vocabulary, typed, unquoted);
             }
             let RuntimeVocabulary::PragmaWords(module) = vocabulary else { unreachable!("made above") };
-            if matches!(module.as_str(), "utf8" | "constant" | "lib") {
-                return None;
-            }
             CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
         }
         CursorPosition::Version { typed } => word(RuntimeVocabulary::Versions, typed, false),
@@ -511,7 +508,7 @@ pub fn context_of_position(position: CursorPosition, conventions: &LanguageConve
                 replaces: Some(typed),
             }
         }
-    })
+    }
 }
 
 /// Whether a class named at the cursor is code the file has to have loaded,
