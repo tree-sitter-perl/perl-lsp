@@ -1745,12 +1745,11 @@ fn span_is_zero(span: &Span) -> bool {
 // ---- Branch-arm fold reducer (ternary `$c ? A : B`) ----
 
 /// Folds a ternary's per-arm types on the `BranchArm(span)` attachment.
-/// Agreement across ≥2 arms → that type; a single arm → None (ternaries
-/// always carry both arms syntactically, so one witness means inference
-/// for the other arm failed). Claims by attachment shape — the ternary's
+/// An arm nothing types comes as one (`FACT_UNTYPED_ARM`), so the arms seen
+/// here are all of them. Claims by attachment shape — the ternary's
 /// `Expr(span)` carries one `Edge(BranchArm(span))` so a query on the
 /// expression materializes this fold's answer. Symbol-attached return
-/// arms go through `SymbolReturnArmFold` instead (1+ arms rule).
+/// arms go through `SymbolReturnArmFold` instead.
 pub struct BranchArmFold;
 
 impl WitnessReducer for BranchArmFold {
@@ -1836,9 +1835,7 @@ impl WitnessReducer for BranchArmFold {
         if typed.is_empty() && untyped_arms == 0 && undef_arms > 0 {
             return ReducedValue::Type(InferredType::Undef);
         }
-        // Both arms must have contributed — the ≥2 rule guards a single
-        // materialized arm from masquerading as agreement.
-        if typed.is_empty() || typed.len() + undef_arms + untyped_arms < 2 {
+        if typed.is_empty() {
             return ReducedValue::None;
         }
         // The arms' join; an `undef` arm makes it `Optional`.

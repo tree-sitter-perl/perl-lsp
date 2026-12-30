@@ -905,6 +905,12 @@
 ; An assignment gives what it wrote to (`(p = make())->go()`).
 ((assignment_expression left: (_) @expr.wrapper.inner) @expr.wrapper
  (#not-has-parent? @expr.wrapper expression_statement))
+; A choice gives one of its parts; GNU's `a ?: b` gives `a` where that is
+; true.
+(conditional_expression consequence: (_) @expr.choice.arm) @expr.choice
+(conditional_expression consequence: (_) alternative: (_) @expr.choice.arm) @expr.choice
+(conditional_expression condition: (_) @expr.choice.set !consequence) @expr.choice
+(conditional_expression !consequence alternative: (_) @expr.choice.floor) @expr.choice
 (number_literal) @expr.lit.number
 (string_literal) @expr.lit.string
 (true) @expr.lit.bool

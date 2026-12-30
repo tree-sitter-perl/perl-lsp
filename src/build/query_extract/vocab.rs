@@ -371,6 +371,24 @@ pub enum ExprCap {
     /// `@expr.wrapper.inner` shares the match.
     Wrapper,
     WrapperInner,
+    /// A node whose value is one of several others' (`c ? a : b`): each
+    /// match of it carries one `@expr.choice.*` part.
+    Choice,
+    ChoicePart(ChoicePart),
+    /// An expression that throws and so gives no value (php's `throw`).
+    Throw,
+}
+
+spelled! {
+    /// What the value of an `@expr.choice` may be.
+    pub enum ChoicePart {
+        /// The part's own value.
+        Arm = "arm",
+        /// The part's own value where that holds one: the left of `a ?? b`.
+        Set = "set",
+        /// The part's own value, wherever the `set` one holds none.
+        Floor = "floor",
+    }
 }
 
 spelled! {
@@ -1184,6 +1202,9 @@ impl Capture {
             ["expr", "class"] => C::Expr(ExprCap::Class),
             ["expr", "wrapper"] => C::Expr(ExprCap::Wrapper),
             ["expr", "wrapper", "inner"] => C::Expr(ExprCap::WrapperInner),
+            ["expr", "throw"] => C::Expr(ExprCap::Throw),
+            ["expr", "choice"] => C::Expr(ExprCap::Choice),
+            ["expr", "choice", k] => C::Expr(ExprCap::ChoicePart(ChoicePart::parse(k)?)),
             ["obs", k] => C::Obs(ObsKind::parse(k)?),
             ["narrow", k] => C::Narrow(NarrowCap::parse(k)?),
             ["ctl", rest @ ..] => C::Ctl(CtlCap::parse(&rest.join("."))?),
@@ -1270,6 +1291,9 @@ impl fmt::Display for Capture {
             C::Expr(ExprCap::Class) => f.write_str("expr.class"),
             C::Expr(ExprCap::Wrapper) => f.write_str("expr.wrapper"),
             C::Expr(ExprCap::WrapperInner) => f.write_str("expr.wrapper.inner"),
+            C::Expr(ExprCap::Throw) => f.write_str("expr.throw"),
+            C::Expr(ExprCap::Choice) => f.write_str("expr.choice"),
+            C::Expr(ExprCap::ChoicePart(k)) => write!(f, "expr.choice.{k}"),
             C::Obs(k) => write!(f, "obs.{k}"),
             C::Narrow(k) => write!(f, "narrow.{k}"),
             C::Ctl(k) => write!(f, "ctl.{k}"),

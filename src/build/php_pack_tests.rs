@@ -7208,6 +7208,42 @@ fn returned(body: &str) -> Option<String> {
     fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
 }
 
+/// A choice is one of its arms: `?:` and `??` give the left where it holds a
+/// value, and an arm that throws gives none.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_choice_gives_one_of_its_arms() {
+    for (value, shown) in [
+        ("$n ? new B : new C", "B|C"),
+        ("$n ? new B : null", "B|null"),
+        ("$n ? new B : throw new C", "B"),
+        ("(rand() ? new B : null) ?: new C", "B|C"),
+        ("(rand() ? new B : null) ?? new C", "B|C"),
+        ("(rand() ? new B : null) ?? throw new C", "B"),
+        ("match ($n) { 1, 2 => new B, 3 => new C }", "B|C"),
+        ("match ($n) { 1 => new B, default => throw new C }", "B"),
+        ("match ($n) { default => new B }", "B"),
+    ] {
+        assert_eq!(returned(&format!("return {value};")).as_deref(), Some(shown), "{value}");
+    }
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_copy_or_a_silenced_value_is_its_operand() {
+    assert_eq!(returned("$b = new B; return clone $b;").as_deref(), Some("B"));
+    assert_eq!(returned("$b = new B; return @$b;").as_deref(), Some("B"));
+}
+
+/// The right of `??` runs only where the left is null, so what it writes is
+/// one of two ways here.
+#[cfg(feature = "php")]
+#[test]
+fn a_write_right_of_a_null_test_may_not_have_run() {
+    assert_eq!(returned("$x = null; $n ?? ($x = new B); return $x;").as_deref(), Some("B|null"));
+    assert_eq!(returned("$x = null; $n ??= ($x = new B); return $x;").as_deref(), Some("B|null"));
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn a_php_goto_back_carries_what_was_written_past_the_label() {

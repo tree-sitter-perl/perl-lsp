@@ -483,22 +483,26 @@
  (#has-parent? @expr.lit.number assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ([(string) (encapsed_string)] @expr.lit.string
  (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ((boolean) @expr.lit.bool
  (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ((null) @expr.lit.null
  (#has-parent? @expr.lit.null assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ; An array entry's value is read by the literal's shape; its key is text.
 (array_element_initializer [(integer) (float)] @expr.lit.number .)
 (array_element_initializer [(string) (encapsed_string)] @expr.lit.string .)
@@ -592,6 +596,22 @@
 ([(assignment_expression right: (_) @expr.wrapper.inner)
   (reference_assignment_expression right: (_) @expr.wrapper.inner)] @expr.wrapper
  (#not-has-parent? @expr.wrapper expression_statement))
+
+; A copy is of its operand's class, and `@f()` gives what `f()` does.
+[(clone_expression (_) @expr.wrapper.inner) (error_suppression_expression (_) @expr.wrapper.inner)] @expr.wrapper
+; A choice gives one of its parts. The left of `?:` and `??` is the value
+; where it holds one. An arm that throws gives nothing, and so does a
+; `match` with no arm for its subject.
+(conditional_expression body: (_) @expr.choice.arm) @expr.choice
+(conditional_expression body: (_) alternative: (_) @expr.choice.arm) @expr.choice
+(conditional_expression condition: (_) @expr.choice.set !body) @expr.choice
+(conditional_expression !body alternative: (_) @expr.choice.floor) @expr.choice
+(binary_expression left: (_) @expr.choice.set operator: "??") @expr.choice
+(binary_expression operator: "??" right: (_) @expr.choice.floor) @expr.choice
+(match_expression (match_block [
+  (match_conditional_expression return_expression: (_) @expr.choice.arm)
+  (match_default_expression return_expression: (_) @expr.choice.arm)])) @expr.choice
+(throw_expression) @expr.throw
 
 ; ---- writes ----
 ; A variable belongs to its function: the first write declares it, and
@@ -797,10 +817,11 @@
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["||" "or"] right: (_) @ctl.else) @ctl.branch
-; TODO(php-coalesce-branches): `??`, `??=` and `match` are no branches yet, so
-; what their right side or an arm writes reads as if it always ran. Rule:
-; `A ?? B` and `A ??= B` run `B` only where `A` is null or unset
-; (`@ctl.else.unset`, as Perl's `//`); a `match` runs one arm, or throws where
+; The right of `??` and of `??=` runs where the left is null or unset.
+(binary_expression left: (_) @ctl.cond operator: "??" right: (_) @ctl.else.unset) @ctl.branch
+(augmented_assignment_expression left: (_) @ctl.cond operator: "??=" right: (_) @ctl.else.unset) @ctl.branch
+; TODO(php-match-branches): `match` is no branch yet, so what an arm writes
+; reads as if it always ran. Rule: a `match` runs one arm, or throws where
 ; none matches and there is no `default`.
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a

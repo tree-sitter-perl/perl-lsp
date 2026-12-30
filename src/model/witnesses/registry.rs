@@ -5462,8 +5462,7 @@ impl ReducerRegistry {
         // observations or primary-sym writeback.
         r.register(Box::new(ReturnExprReducer));
         // SymbolReturnArmFold claims the dedicated `SymbolReturnArm(_)`
-        // shape; single-arm answers surface here, where BranchArmFold's
-        // ≥2-arm rule would reject them.
+        // shape.
         r.register(Box::new(SymbolReturnArmFold));
         // BranchArmFold claims the dedicated `BranchArm(_)` shape — no
         // overlap with the Variable/Expr folds below, so order here is

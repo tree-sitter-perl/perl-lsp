@@ -189,6 +189,14 @@ value assigned (php, python, R), or in C++ what it wrote to. As a statement
 of its own it is read by nothing and mints no edge. A value merely inside a source (an argument, an operand) is
 never the source's.
 
+`@expr.choice` sits on a node whose value is one of several others'
+(`c ? a : b`, `a ?? b`, php's `match`). Each match of it carries one part:
+`@expr.choice.arm` gives its own value, `@expr.choice.set` its own where it
+holds one (the left of `a ?? b`), `@expr.choice.floor` its own where the
+`set` part holds none. The parts are the arms Perl's ternary and `//` mint
+(`BranchArm`), folded by the same reducer. `@expr.throw` is an expression
+that throws, so an arm that is one gives nothing.
+
 ## Decision: a function-scoped variable is declared by its first write
 
 A language whose variables belong to their function rather than a block

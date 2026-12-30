@@ -3346,3 +3346,13 @@ fn a_call_asks_the_children_only_where_the_object_may_be_one() {
         assert_eq!(held.as_deref(), Some(reads), "{body}");
     }
 }
+
+/// A conditional expression is one of its arms, and `a or b` is `a` where
+/// that is true.
+#[test]
+fn a_python_choice_gives_one_of_its_arms() {
+    for (value, shown) in [("B() if n else C()", "B|C"), ("(B() if n else None) or C()", "B|C")] {
+        let fa = py_in(&format!("class B: pass\nclass C: pass\ndef t(n):\n    return {value}\n"), None);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{value}");
+    }
+}

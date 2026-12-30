@@ -30,7 +30,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 ### PHP's next round
 
 `closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
-`php-coalesce-branches`, `trait-method-alias`, `unseen-member-writes`
+`php-match-branches`, `trait-method-alias`, `unseen-member-writes`
 
 ### Solver follow-ups
 

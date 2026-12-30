@@ -4513,16 +4513,16 @@ fn cpp_inline_methods_share_the_writes_of_a_member() {
 #[cfg(feature = "php")]
 #[test]
 fn php_an_assignment_stands_past_every_branch_in_its_value() {
-    use crate::model::file_analysis::InferredType as T;
     let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
     assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
-    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+    let shown = after("$c ? 1 : g($x = 's')").as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(shown.as_deref(), Some("Numeric|…"), "1, or whatever `g` gives");
 }
 
 #[cfg(feature = "python")]
 #[test]
 fn python_an_assignment_stands_past_every_branch_in_its_value() {
-    use crate::model::file_analysis::InferredType as T;
     let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
-    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+    let shown = after("1 if c else g(x := 's')").as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(shown.as_deref(), Some("Numeric|…"), "1, or whatever `g` gives");
 }

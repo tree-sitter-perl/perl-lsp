@@ -46,6 +46,8 @@ pub(super) struct State {
     /// finished flow edges (`narrowing::finish`): the observed name, its
     /// scope, the observation, and its region before the cutoff.
     pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::ScalarUse, Span)>,
+    /// The choices whose value already reads their arms.
+    choices: std::collections::HashSet<crate::cst::NodeId>,
 }
 
 /// Where a target event's write lands, and whether it lands there as a
@@ -468,6 +470,39 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     WitnessPayload::Edge(WitnessAttachment::Expr(inner.span())),
                     e.span(),
                 ));
+            }
+        }
+        Capture::Expr(ExprCap::Choice) => {
+            // The value is the fold of its arms, read through one edge
+            // however many matches describe them.
+            if f.choices.insert(e.site) {
+                let arms = WitnessPayload::Edge(WitnessAttachment::BranchArm(e.span()));
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "branch_arm", arms, e.span()));
+            }
+        }
+        Capture::Expr(ExprCap::Throw) => {
+            use crate::model::witnesses::{Effect, Ends};
+            let throws = WitnessPayload::Effect(Effect::Ends(Ends::UNWINDS));
+            out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "leave", throws, e.span()));
+        }
+        Capture::Expr(ExprCap::ChoicePart(part)) => {
+            use crate::build::query_extract::vocab::ChoicePart;
+            use crate::model::witnesses::{tags, FactValue, ProjectionStep, Unstripped};
+            let Some(choice) = ad.in_match(e.match_id, Capture::Expr(ExprCap::Choice)) else { return };
+            let arms = WitnessAttachment::BranchArm(choice.span());
+            let value = WitnessAttachment::Expr(e.span());
+            let mut arm = |source: &str, payload| out.witnesses.push(skeleton_witness(arms.clone(), source, payload, e.span()));
+            match part {
+                ChoicePart::Arm => arm("branch_arm", WitnessPayload::Edge(value)),
+                ChoicePart::Set => {
+                    let set = ProjectionStep::Defined(Unstripped::Itself);
+                    arm("branch_arm", WitnessPayload::Projected { base: value, step: set });
+                }
+                ChoicePart::Floor => {
+                    let family = tags::FACT_SHORT_CIRCUIT;
+                    arm(family, WitnessPayload::Fact { family: family.into(), key: String::new(), value: FactValue::Bool(true) });
+                    arm("fallback_arm", WitnessPayload::Edge(value));
+                }
             }
         }
         Capture::Expr(ExprCap::Member) => {

@@ -420,6 +420,11 @@
 ((assignment right: (_) @expr.wrapper.inner) @expr.wrapper
  (#not-has-parent? @expr.wrapper expression_statement))
 (named_expression value: (_) @expr.wrapper.inner) @expr.wrapper
+; A choice gives one of its parts; `a or b` gives `a` where that is true.
+(conditional_expression (_) @expr.choice.arm . "if") @expr.choice
+(conditional_expression "else" . (_) @expr.choice.arm) @expr.choice
+(boolean_operator left: (_) @expr.choice.set operator: "or") @expr.choice
+(boolean_operator operator: "or" right: (_) @expr.choice.floor) @expr.choice
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number
