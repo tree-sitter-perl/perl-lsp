@@ -56,6 +56,7 @@ impl BagType {
         self.0
     }
 
+    #[cfg(feature = "pack-langs")]
     pub(in crate::model) fn handed_on_mut(&mut self) -> &mut InferredType {
         &mut self.0
     }
