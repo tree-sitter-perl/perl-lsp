@@ -117,7 +117,7 @@
 (subset2
   function: (_) @drill.base
   arguments: (arguments . (argument value: [(float) (integer)] @drill.ordinal) .)) @expr.drill
-; Any other `[[` key drills nothing on a read; written, it may be any entry.
+; Any other `[[` key reads by its value; written, it may be any entry.
 ((subset2
   function: (_) @drill.base
   arguments: (arguments . (argument value: (_) @drill.computed) .)) @expr.drill
