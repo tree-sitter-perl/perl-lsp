@@ -12,6 +12,8 @@ use crate::util::stack::with_stack_headroom;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Step {
     Key(String),
+    /// What a hash's unnamed keys are.
+    Keys,
     Rest,
     Index(usize),
 }
@@ -150,7 +152,14 @@ fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(Ste
                 };
                 Some((k.clone(), h))
             }).unwrap_or_else(|| keys.clone()),
-            rest: rest.as_ref().map(|r| KeyRest { key: r.key.clone(), value: slot(&r.value, Step::Rest, held) }),
+            rest: rest.as_ref().map(|r| KeyRest {
+                // Keys that hold nothing are told as they are: a string is no place.
+                key: match is_flat(&r.key.open()) {
+                    true => r.key.clone(),
+                    false => slot(&r.key, Step::Keys, held),
+                },
+                value: slot(&r.value, Step::Rest, held),
+            }),
             form: *form,
         },
         Value::Sequence(seq) => seq.with_slots(seq.slots().iter().enumerate().map(|(i, h)| slot(h, Step::Index(i), held)).collect()),
@@ -167,11 +176,16 @@ fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(Ste
     }
 }
 
+/// Whether `t` holds no value.
+fn is_flat<K: Kinds>(t: &Value<K>) -> bool {
+    !nests_past(t, 0)
+}
+
 /// Whether `t` holds a value more than `most` containers down.
 fn nests_past<K: Kinds>(t: &Value<K>, most: usize) -> bool {
     let held = |h: &Held<K>| most == 0 || nests_past(&h.open(), most - 1);
     with_stack_headroom(|| match t {
-        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().is_some_and(held)) || rest.as_ref().is_some_and(|r| held(&r.value)),
+        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().is_some_and(held)) || rest.as_ref().is_some_and(|r| held(&r.value) || held(&r.key)),
         Value::Sequence(s) => s.slots().iter().any(held),
         Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => nests_past(x, most),
         Value::Union(arms) => arms.iter().any(|a| nests_past(a, most)),
@@ -186,7 +200,7 @@ fn untold_at<K: Kinds>(t: &Value<K>, depth: usize) -> bool {
     let held = |h: &Held<K>| untold_at(&h.open(), depth - 1);
     with_stack_headroom(|| match t {
         _ if depth == 0 => says_nothing(t),
-        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(depth == 1, held)) || rest.as_ref().is_some_and(|r| held(&r.value)),
+        Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(depth == 1, held)) || rest.as_ref().is_some_and(|r| held(&r.value) || (!is_flat(&r.key.open()) && held(&r.key))),
         Value::Sequence(s) => s.slots().iter().any(held),
         Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => untold_at(x, depth),
         Value::Union(arms) => arms.iter().any(|a| untold_at(a, depth)),
