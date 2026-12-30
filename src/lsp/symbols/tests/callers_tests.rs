@@ -1,4 +1,5 @@
-//! What a sub's callers pass it, in hover (`docs/adr/callers-types.md`).
+//! What a sub's callers pass it, in hover and completion
+//! (`docs/adr/callers-types.md`).
 
 use super::*;
 use crate::index::module_index::ModuleIndex;
@@ -51,6 +52,18 @@ fn shown(name: &str, src: &str, files: &[(&str, &str)]) -> Option<String> {
     let point = tree_sitter::Point::new(at.line as usize, at.character as usize + 1);
     let hover = parsed(name, &src).hover_info(point, &src, Some(&idx))?;
     hover.lines().find_map(|l| Some(l.strip_prefix("*type: ")?.strip_suffix('*')?.to_string()))
+}
+
+/// The labels offered at the `^` of `src`, sorted.
+fn offered(name: &str, src: &str, files: &[(&str, &str)]) -> Vec<String> {
+    let (src, at) = cursor(src);
+    let files: Vec<_> = files.iter().copied().chain([(name, src.as_str())]).collect();
+    let idx = project(&files);
+    let tree = crate::build::builder::create_parser().parse(&src, None).unwrap();
+    let mut labels: Vec<String> =
+        completion_items_for_test(&parsed(name, &src), &tree, &src, at, &idx, None).into_iter().map(|i| i.label).collect();
+    labels.sort();
+    labels
 }
 
 #[test]
@@ -114,6 +127,22 @@ fn a_value_the_body_types_is_not_the_callers() {
     assert_eq!(shown("View.pm", view, &files).as_deref(), Some("Numeric"));
 }
 
+#[test]
+fn an_object_the_callers_pass_completes() {
+    let files = [("Bug.pm", BUG), ("a.pl", "use View; use Bug;\nView::show(Bug->new(1));\n")];
+    let labels = offered("View.pm", "package View;\nsub show { my ($bug) = @_; $bug->^; }\n1;\n", &files);
+    assert_eq!(labels, ["new", "title"]);
+}
+
+#[test]
+fn a_hash_the_callers_pass_completes_its_keys() {
+    let files = [("a.pl", "use View;\nView::show({ colour => 'red', depth => 2 });\n")];
+    let labels = offered("View.pm", "package View;\nsub show { my ($o) = @_; print $o->{width}; $o->{^}; }\n1;\n", &files);
+    assert_eq!(labels, ["colour", "depth", "width"]);
+}
+
+/// `$bug->nope` dies where a `Bug` is passed, and other callers may pass
+/// something else: a check says nothing.
 #[test]
 fn no_check_rests_on_what_callers_pass() {
     let view = "package View;\nuse strict;\nsub show { my ($bug) = @_; return $bug->nope }\n1;\n";

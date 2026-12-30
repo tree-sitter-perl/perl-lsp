@@ -572,6 +572,15 @@ impl FileAnalysis {
         out
     }
 
+    /// The keys the value `t` has: those of each class it may be of, with
+    /// where they are declared, then those it states itself.
+    pub fn complete_keys_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> Vec<CompletionCandidate> {
+        let owners = KeyOwners::each(self.column_classes_of(t, module_index).into_iter().map(HashKeyOwner::Class));
+        let mut keys = self.complete_hash_keys_for_owners(&owners, module_index);
+        add_unnamed(&mut keys, Self::complete_stated_keys(t.stated_keys()));
+        keys
+    }
+
     /// The keys a value states, for a hash no name owns the keys of
     /// (`{ host => 1 }->{`, `\%h` held by another variable).
     pub fn complete_stated_keys(keys: Vec<&str>) -> Vec<CompletionCandidate> {
@@ -1381,4 +1390,10 @@ fn cross_file_resolved(sub_info: &SubInfo<'_>, idx: Option<&dyn CrossFileLookup>
         param_types,
         input_keys: sub_info.input_keys().to_vec(),
     }
+}
+
+/// `more`'s candidates that `to` has under no label yet.
+pub fn add_unnamed(to: &mut Vec<CompletionCandidate>, more: Vec<CompletionCandidate>) {
+    let named: HashSet<String> = to.iter().map(|c| c.label.clone()).collect();
+    to.extend(more.into_iter().filter(|c| !named.contains(&c.label)));
 }

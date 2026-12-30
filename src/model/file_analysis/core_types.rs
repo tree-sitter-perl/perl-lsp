@@ -3479,6 +3479,8 @@ pub(super) struct ReceiverSite<'a> {
     /// The member asked for, unqualified: what a plugin's token matches its
     /// class by.
     pub member: &'a str,
+    /// The calls its reader stands in, where it stands in some.
+    pub entered: Option<&'a crate::model::witnesses::EnteredBy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

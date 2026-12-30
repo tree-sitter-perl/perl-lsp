@@ -630,6 +630,7 @@ impl FileAnalysis {
             scope: r.scope,
             read_point: r.read_point(),
             member: r.unqualified_target_name(self.names()),
+            entered: None,
         };
         // A chain asks its receiver from here, once per call before it.
         crate::util::stack::with_stack_headroom(|| self.receiver_value(&site, module_index, source, reads)).map(|t| t.into_invocant())
@@ -642,12 +643,23 @@ impl FileAnalysis {
         receiver: &WrittenReceiver,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
+        self.written_receiver_entered(receiver, module_index, None)
+    }
+
+    /// `written_receiver_type` inside a sub that `entered` entered.
+    pub(super) fn written_receiver_entered(
+        &self,
+        receiver: &WrittenReceiver,
+        module_index: Option<&dyn CrossFileLookup>,
+        entered: Option<&crate::model::witnesses::EnteredBy>,
+    ) -> Option<InferredType> {
         let site = super::ReceiverSite {
             invocant: &receiver.invocant,
             span: Some(receiver.span),
             scope: self.scope_at(receiver.span.start).unwrap_or(ScopeId(0)),
             read_point: self.read_at(receiver.span).unwrap_or(crate::model::witnesses::ReadPoint::position(receiver.span.start)),
             member: "",
+            entered,
         };
         self.receiver_value(&site, module_index, &mut ReceiverSource::Stated, crate::model::witnesses::Reads::Whole)
             .map(|t| t.into_invocant())
@@ -709,7 +721,7 @@ impl FileAnalysis {
         // A narrowed place receiver: what a guard proves of it, no class
         // included.
         if let (Some(place), Some(_)) = (receiver_place, invocant_span) {
-            if let Some(t) = self.place_type_reading(place, site.read_point, module_index, reads) {
+            if let Some(t) = self.place_type_entered(place, site.read_point, module_index, site.entered, reads) {
                 if !t.leaves_class_unsaid(&self.classes_in_reach(module_index)) {
                     return Some(t);
                 }
@@ -717,7 +729,7 @@ impl FileAnalysis {
         }
 
         // The value of the expression at the invocant's span.
-        let read = invocant_span.and_then(|span| self.expr_type_reading(span, module_index, reads));
+        let read = invocant_span.and_then(|span| self.expr_type_entered(span, module_index, site.entered, reads));
         if read.as_ref().is_some_and(|t| !self.dispatch_classes_of(t, module_index).is_empty()) {
             return read;
         }
@@ -748,7 +760,7 @@ impl FileAnalysis {
         // uses; only the var name (which lives on the ref, not the span)
         // brings us here instead of `expr_type_whole`.
         if matches!(written, Some(InvocantText::Scalar(_) | InvocantText::NonScalar(_))) {
-            let read = self.variable_type_reading(invocant, site.read_point, module_index, reads).or(read);
+            let read = self.variable_type_entered(invocant, site.read_point, module_index, site.entered, reads).or(read);
             if self.is_receiver_at(invocant, point) && read.as_ref().is_none_or(|t| t.leaves_class_unsaid(&self.classes_in_reach(module_index))) {
                 *source = ReceiverSource::EnclosingClass;
                 return self.enclosing_class_for_scope(site.scope).map(object_of);

@@ -82,6 +82,7 @@ fn test_detect_hashkey_arrow() {
             var_text: "$self".to_string(),
             source_sub: None,
             held: None,
+            written: Some(WrittenReceiver::name("$self", Point::new(0, 0))),
         }
     );
 }
@@ -97,6 +98,7 @@ fn test_detect_hashkey_arrow_midword() {
             var_text: "$self".to_string(),
             source_sub: None,
             held: None,
+            written: Some(WrittenReceiver::name("$self", Point::new(0, 0))),
         }
     );
 }
@@ -112,6 +114,7 @@ fn test_detect_hashkey_direct_midword() {
             var_text: "$hash".to_string(),
             source_sub: None,
             held: None,
+            written: None,
         }
     );
 }
@@ -127,6 +130,7 @@ fn test_detect_hashkey_direct() {
             var_text: "$hash".to_string(),
             source_sub: None,
             held: None,
+            written: None,
         }
     );
 }
