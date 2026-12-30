@@ -9,7 +9,7 @@ use super::*;
 
 mod constructed;
 mod operand;
-use operand::Operand;
+use operand::{Operand, Read};
 
 // ---- Reducer registry ----
 
@@ -410,8 +410,8 @@ fn read_as_one_value(arm: &WitnessPayload, reads: super::ScalarReads) -> Option<
     use super::{ProjectionStep, ScalarReads};
     Some(match (arm, reads) {
         (arm, ScalarReads::Value) => arm.clone(),
-        (_, ScalarReads::Count) => WitnessPayload::InferredType(BagType(InferredType::Numeric)),
-        (_, ScalarReads::Gives(kind)) => WitnessPayload::InferredType(BagType(kind.ty())),
+        (_, ScalarReads::Count) => WitnessPayload::InferredType(BagType::of(InferredType::Numeric)),
+        (_, ScalarReads::Gives(kind)) => WitnessPayload::InferredType(BagType::of(kind.ty())),
         (_, ScalarReads::Unknown) => return None,
         (_, ScalarReads::Of(s)) => WitnessPayload::Edge(WitnessAttachment::Expr(s)),
         (WitnessPayload::Edge(base), ScalarReads::Last) => {
@@ -4791,14 +4791,16 @@ impl ReducerRegistry {
                         .uncounted()
                         .with_receiver(None)
                         .with_args(super::reducers::CallArgs::default());
-                    let set: Vec<(String, String)> = match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(src) => src
+                    let set: Vec<(String, String)> = match self.query_rec(bag, &sub_q, state).operand() {
+                        Some(Operand::Known(src)) => src
                             .marks()
                             .iter()
                             .filter(|m| m.ns == *ns)
                             .map(|m| (m.key.clone(), m.value.clone()))
                             .collect(),
-                        ReducedValue::None | ReducedValue::Effects(_) => Vec::new(),
+                        // TODO(waited-marks): what marks it carries is its
+                        // system's to say, and no term lays them.
+                        Some(Operand::Waits(_)) | None => Vec::new(),
                     };
                     if !set.is_empty() {
                         t = on_instances(t, &|a| is_instance(a, on_class), &mut |a| a.overlay(ns, &set, &[]));
@@ -4851,7 +4853,7 @@ fn passed_window(
     // no call (`ReturnExpr::Passed`'s `known`), never one a call overrides.
     match q.args().by_place().is_empty() && q.receiver().is_none() && q.args().untyped() == super::reducers::Untyped::NOTHING_SAID {
         true => unresolved(),
-        false => ReturnExpr::Concrete(BagType(passed_list(q, stated))),
+        false => ReturnExpr::Concrete(BagType::of(passed_list(q, stated))),
     }
 }
 
@@ -5556,7 +5558,7 @@ impl ReducerRegistry {
         let walk = || {
             let mut own = QueryState::for_query(q);
             own.meter_root = true;
-            let v = self.query_rec(bag, q, &mut own);
+            let v = self.query_rec(bag, q, &mut own).filed();
             (v, own.into_effect(q))
         };
         let stands = |(v, _): &(std::sync::Arc<ReducedValue>, ChaseTrace)| match &**v {
@@ -5599,8 +5601,8 @@ impl ReducerRegistry {
         // Sole boundary where an owned `ReducedValue` is required; the
         // internal recursion threads `Arc` to avoid deep clones per hop.
         let answered = match bag.part_named(q.attachment, &reads.part()) {
-            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), &mut state),
-            Part::Whole | Part::Identity | Part::Written => self.query_rec(bag, q, &mut state),
+            part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), &mut state).filed(),
+            Part::Whole | Part::Identity | Part::Written => self.query_rec(bag, q, &mut state).filed(),
         };
         // The right sides forced below are other questions, asked in what
         // this one left of the budget: one cut there is asked again on a
@@ -5654,13 +5656,13 @@ impl ReducerRegistry {
         bag: &WitnessBag,
         q: &ReducerQuery,
         state: &mut QueryState,
-    ) -> std::sync::Arc<ReducedValue> {
+    ) -> Read {
         if let Some(question) = another_key(bag, q, state) {
             let held = hold_asked(question, q, None);
-            return std::sync::Arc::new(ReducedValue::Type(match self.written_as_called(bag, q, state, q.attachment) {
+            return Read::of(std::sync::Arc::new(ReducedValue::Type(match self.written_as_called(bag, q, state, q.attachment) {
                 Some(written) => crate::model::file_analysis::join(&held, &written, class_order(q)),
                 None => held,
-            }));
+            })));
         }
         // A call's arguments belong to the callable the call reaches
         // (`CallArgs::entering`).
@@ -5672,7 +5674,7 @@ impl ReducerRegistry {
                 let v = self.answered(bag, &entered, state);
                 state.pop_effect(Some(q));
                 state.answered_beneath(&v);
-                return v;
+                return Read::of(v);
             }
         }
         // A place no call enters is the same whoever's call asks of it.
@@ -5681,11 +5683,11 @@ impl ReducerRegistry {
             let v = self.answered(bag, &out, state);
             state.pop_effect(Some(q));
             state.answered_beneath(&v);
-            return v;
+            return Read::of(v);
         }
         let v = self.answered(bag, q, state);
         state.answered_beneath(&v);
-        v
+        Read::of(v)
     }
 
     /// `q`'s answer with the right sides it IS typed. A frame types its own
@@ -6120,7 +6122,7 @@ impl ReducerRegistry {
         };
         state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
-        let v = self.query_rec(bag, &asked, state);
+        let v = self.query_rec(bag, &asked, state).filed();
         let effect = state.pop_effect(Some(q));
         match &*v {
             ReducedValue::Type(t) => state.rounds_met.entry(round_key).or_default().push((round, t.clone(), effect)),
@@ -6208,7 +6210,7 @@ impl ReducerRegistry {
         let Some((package, nth)) = wrappers.get(off as usize) else {
             let declared = Called::unwrapped(WitnessAttachment::returns_of(class, name));
             let sub_q = q.derive(declared.attachment()).with_values_handed(q.receiver().clone(), q.args().clone());
-            return (*self.query_rec(bag, &sub_q, state)).clone();
+            return (*self.query_rec(bag, &sub_q, state).filed()).clone();
         };
         let runs = Called::unwrapped(WitnessAttachment::returns_of(package.clone(), crate::model::conventions::wrapper_name(name, *nth)));
         let original = InferredType::CodeRef { return_edge: Some(WitnessAttachment::beneath(class, name, off + 1)) };
@@ -6221,7 +6223,7 @@ impl ReducerRegistry {
         };
         let arity = arity.with_object(true).with_object(true);
         let sub_q = q.calling(&runs, args, arity).with_receiver(None);
-        (*self.query_rec(bag, &sub_q, state)).clone()
+        (*self.query_rec(bag, &sub_q, state).filed()).clone()
     }
 
     /// What this file says of the callable `q` asks, read off its stored row
@@ -6309,7 +6311,7 @@ impl ReducerRegistry {
             ReducedValue::Type(InferredType::Undef)
                 if untyped_arm
                     && !bag.iter_attachment(q.attachment).any(|w| {
-                        matches!(&w.payload, WitnessPayload::InferredType(BagType(InferredType::Undef)))
+                        matches!(&w.payload, WitnessPayload::InferredType(t) if t.handed_on().is_undef())
                             && q.point().is_none_or(|p| p.reaches(w.span.start))
                     }) =>
             {
@@ -6593,10 +6595,7 @@ impl ReducerRegistry {
                     let next = Called::looked_up(bag, q.context, WitnessAttachment::returns_of(on.class, method.clone()));
                     let on = Some(on.receiver);
                     let sub_q = q.derive(next.attachment()).uncounted().with_receiver(self_receiver(on.clone(), q.context));
-                    match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(t) if t.is_known() => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
-                        ReducedValue::Type(_) | ReducedValue::Effects(_) | ReducedValue::None => None,
-                    }
+                    self.query_rec(bag, &sub_q, state).handed_on().filter(InferredType::is_known).map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q)))
                 })
             })
         })
@@ -6654,13 +6653,10 @@ impl ReducerRegistry {
     /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
         match ty {
-            BoundType::Type(BagType(t)) => Some(bind_invocant(t.clone(), q.supplied_receiver(), class_order(q))),
+            BoundType::Type(t) => Some(bind_invocant(t.handed_on().clone(), q.supplied_receiver(), class_order(q))),
             BoundType::Edge(att) => {
                 let sub_q = ReducerQuery::new(att, q.context);
-                match &*self.query_rec(bag, &sub_q, state) {
-                    ReducedValue::Type(t) => Some(t.clone()),
-                    ReducedValue::Effects(_) | ReducedValue::None => None,
-                }
+                self.query_rec(bag, &sub_q, state).handed_on()
             }
         }
     }
@@ -6675,7 +6671,7 @@ impl ReducerRegistry {
             q.args().map_types(&mut hand)
         };
         let home_q = q.derive(q.attachment).with_context(Some(home_ctx)).with_values_handed(receiver, args);
-        match (*self.query_rec(home, &home_q, state)).clone() {
+        match (*self.query_rec(home, &home_q, state).filed()).clone() {
             ReducedValue::Type(t) => Some(ReducedValue::Type(self.force_crossing(home, home_q.context, state, t))),
             ReducedValue::None => None,
             v @ ReducedValue::Effects(_) => Some(v),
@@ -6751,7 +6747,7 @@ impl ReducerRegistry {
         if let Some(att) = &imported {
             // The class has the sub as its module installed it, wrapped.
             let sub = Called::looked_up(bag, q.context, att.clone());
-            let v = self.query_rec(bag, &ladder.keep_arity(q.derive(sub.attachment())), state);
+            let v = self.query_rec(bag, &ladder.keep_arity(q.derive(sub.attachment())), state).filed();
             if let ControlFlow::Break(v) = rungs.offer(ladder, state, (*v).clone()) {
                 return v;
             }
@@ -6825,7 +6821,7 @@ impl ReducerRegistry {
         for p in parents {
             let parent_att = rekey(q.attachment, p);
             let sub_q = ladder.keep_arity(q.derive(&parent_att));
-            let v = self.query_rec(bag, &sub_q, state);
+            let v = self.query_rec(bag, &sub_q, state).filed();
             // Classes that inherit from each other bring the walk back to a
             // class it is already on. Where none of them defines the member
             // that is no answer, not a value waiting on itself: solved as
@@ -6992,7 +6988,7 @@ impl ReducerRegistry {
                             .with_values_handed(handed_receiver.clone(), handed_args.clone())
                     };
                     // A value leaving its bag leaves no term behind.
-                    match (*self.query_rec(&full.witnesses, &sub_q, state)).clone() {
+                    match (*self.query_rec(&full.witnesses, &sub_q, state).filed()).clone() {
                         ReducedValue::Type(t) => ReducedValue::Type(self.force_all(&full.witnesses, sub_q.context, state, t)),
                         v => v,
                     }
@@ -7276,7 +7272,7 @@ impl ReducerRegistry {
         let mut plain = self.materialize_reaching(bag, q, state, standing.clone());
         // A join of paths that state nothing says the place holds a value
         // nothing types, so a read that goes past one still holds that.
-        let untold = facts.past.map(|join| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Unknown)), ..join.clone() });
+        let untold = facts.past.map(|join| Witness { payload: WitnessPayload::InferredType(BagType::of(InferredType::Unknown)), ..join.clone() });
         if let (Some(untold), ReducedValue::None) = (&untold, self.reduce_materialized(&plain, q)) {
             standing.push(untold);
             plain.push(untold.clone());
@@ -7438,7 +7434,7 @@ impl ReducerRegistry {
         }
         for (object, w) in index.unsettled.iter().filter(|(object, _)| !may_be(object, owner)) {
             if let Some(t) = self.written_when(bag, q, state, object, owner, w) {
-                out.push(Witness { attachment: q.attachment.clone(), source: w.source.clone(), payload: WitnessPayload::InferredType(BagType(t)), span: w.span });
+                out.push(Witness { attachment: q.attachment.clone(), source: w.source.clone(), payload: WitnessPayload::InferredType(BagType::of(t)), span: w.span });
             }
         }
         out
@@ -7454,10 +7450,7 @@ impl ReducerRegistry {
         let callable = q.keyed().args.bound_in(bag)?;
         let att = WitnessAttachment::WrittenAsCalled { slot: Box::new(slot.clone()), callable, every: false };
         let asked = q.derive(&att).at(None).uncounted();
-        match &*self.query_rec(bag, &asked, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        self.query_rec(bag, &asked, state).handed_on()
     }
 
     /// What the body of `callable` writes to `slot` under the call `q`, each
@@ -7477,7 +7470,7 @@ impl ReducerRegistry {
         let read_as = |state: &mut QueryState, q: &ReducerQuery, w: &Witness, of: &WitnessAttachment| {
             let edge = Witness { attachment: slot.clone(), source: w.source.clone(), payload: WitnessPayload::Edge(of.clone()), span: w.span };
             self.materialize_raw(bag, q, state, vec![&edge], true).into_iter().find_map(|h| match h.payload {
-                WitnessPayload::InferredType(BagType(t)) => Some(t),
+                WitnessPayload::InferredType(t) => Some(t.into_handed_on()),
                 _ => None,
             })
         };
@@ -7560,7 +7553,7 @@ impl ReducerRegistry {
             _ => {
                 let held = self.materialize_raw(bag, writers, state, vec![w], false);
                 held.into_iter().find_map(|h| match h.payload {
-                    WitnessPayload::InferredType(BagType(t)) => Some(t),
+                    WitnessPayload::InferredType(t) => Some(t.into_handed_on()),
                     _ => None,
                 })?
             }
@@ -7663,7 +7656,7 @@ impl ReducerRegistry {
             let types: Vec<&InferredType> = object
                 .iter()
                 .filter_map(|o| match &o.payload {
-                    WitnessPayload::InferredType(BagType(t)) => Some(t),
+                    WitnessPayload::InferredType(t) => Some(t.handed_on()),
                     _ => None,
                 })
                 .collect();
@@ -8174,7 +8167,7 @@ impl ReducerRegistry {
         use crate::model::file_analysis::{Held, KeyRest, ListForm, SharedKeys};
         let of = Witness { payload: class.clone(), ..w.clone() };
         let class = self.materialize_raw(bag, q, state, vec![&of], true).into_iter().find_map(|w| match w.payload {
-            WitnessPayload::InferredType(BagType(t)) => Some(t),
+            WitnessPayload::InferredType(t) => Some(t.into_handed_on()),
             _ => None,
         })?;
         let (Some(ctx), Some(sid), false) = (q.context, q.args().bound_in(bag), q.identity()) else { return Some(class) };
@@ -8190,11 +8183,8 @@ impl ReducerRegistry {
         let slot = |state: &mut QueryState, name: &str| {
             let slot = Box::new(WitnessAttachment::holds_of(home.clone(), space, name.to_string()));
             let att = WitnessAttachment::WrittenAsCalled { slot, callable: sid, every: true };
-            let read = self.query_rec(bag, &q.derive(&att).at(None).uncounted().with_args(q.args().clone()), state);
-            match &*read {
-                ReducedValue::Type(t) => Some(t.clone()),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            }
+            let read = self.query_rec(bag, &q.derive(&att).at(None).uncounted().with_args(q.args().clone()), state).handed_on();
+            read
         };
         let mut keys: Vec<(String, Option<Held>)> = Vec::new();
         let open = self.is_touched(bag, q, state, ctx.scopes, None);
@@ -8330,10 +8320,7 @@ impl ReducerRegistry {
                 if open.is_none() {
                     state.sides_open.insert(place, sides.clone());
                 }
-                let typed = slot_value(match &*self.query_rec(bag, &q, state) {
-                    ReducedValue::Type(t) => Some(t.clone()),
-                    ReducedValue::Effects(_) | ReducedValue::None => None,
-                });
+                let typed = slot_value(self.query_rec(bag, &q, state).handed_on());
                 if open.is_none() {
                     state.sides_open.remove(&place);
                 }
@@ -8376,10 +8363,7 @@ impl ReducerRegistry {
             .as_asked(l.arity, l.demand, l.args.clone())
             .with_receiver(l.receiver.clone())
             .forced();
-        let t = match &*self.query_rec(bag, &fq, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        };
+        let t = self.query_rec(bag, &fq, state).handed_on();
         let t = match (t, l.slot) {
             (Some(t), Some(n)) => self.read_step(bag, &fq, state, t, &ProjectionStep::Slot(n)),
             (t, _) => t,
@@ -8498,7 +8482,7 @@ impl ReducerRegistry {
                 let grown = Witness {
                     attachment: att.clone(),
                     source: w.source.clone(),
-                    payload: WitnessPayload::InferredType(BagType(t.clone())),
+                    payload: WitnessPayload::InferredType(BagType::of(t.clone())),
                     span: w.span,
                 };
                 (*i, grown)
@@ -8763,16 +8747,12 @@ impl ReducerRegistry {
                 // `Link` follow would thread.
                 let transparent = sole_witness && !redispatched;
                 let chase = |state: &mut QueryState| {
-                    match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Type(t) => Some(match &dispatched {
-                            // The call's arguments went down the edge with
-                            // it, and count only where Self comes back.
-                            Some(recv) => settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, q.args(), class_order(q)),
-                            None => t.clone(),
-                        }),
-                        ReducedValue::Effects(_)
-                        | ReducedValue::None => None,
-                    }
+                    self.query_rec(bag, &sub_q, state).handed_on().map(|t| match &dispatched {
+                        // The call's arguments went down the edge with
+                        // it, and count only where Self comes back.
+                        Some(recv) => settle_self(state, t, sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, q.args(), class_order(q)),
+                        None => t,
+                    })
                 };
                 if transparent {
                     chase(state)
@@ -8872,7 +8852,7 @@ impl ReducerRegistry {
             _ => q.derive(sub.attachment()).with_values_handed(receiver, args),
         };
         let sub_q = sub_q.at(None).with_context(Some(&code_ctx));
-        let t = match (*self.query_rec(&code.witnesses, &sub_q, state)).clone() {
+        let t = match (*self.query_rec(&code.witnesses, &sub_q, state).filed()).clone() {
             ReducedValue::Type(t) => ReducedValue::Type(self.force_crossing(&code.witnesses, sub_q.context, state, t)),
             ReducedValue::None | ReducedValue::Effects(_) => ReducedValue::None,
         };
@@ -9050,13 +9030,13 @@ impl ReducerRegistry {
                         super::Holds::Text(_) | super::Holds::Object(_) | super::Holds::Untyped => value_q,
                     };
                     // A value nothing types may be any a test asks for.
-                    let ReducedValue::Type(value) = &*self.query_rec(bag, &value_q, state) else { return runs };
-                    match super::solver::engine::may_be_unsolved(value) {
-                        true => {
-                            under[i].tests.push((value.clone(), holds.clone()));
+                    match self.query_rec(bag, &value_q, state).operand() {
+                        Some(Operand::Waits(value)) => {
+                            under[i].tests.push((value.term().clone(), holds.clone()));
                             runs
                         }
-                        false => runs && holds.may_hold(value),
+                        Some(Operand::Known(value)) => runs && holds.may_hold(&value),
+                        None => runs,
                     }
                 })
             });
@@ -9104,18 +9084,19 @@ impl ReducerRegistry {
                 // region its guard decides.
                 WitnessPayload::KeyedArm { key, arm } => {
                     let key_q = q.derive(key).at(Some(ReadPoint::position(w.span.start))).uncounted();
-                    let undef = match &*self.query_rec(bag, &key_q, state) {
-                        ReducedValue::Type(t) => matches!(t, InferredType::Undef | InferredType::Never),
-                        ReducedValue::Effects(_) | ReducedValue::None => false,
+                    let undef = match self.query_rec(bag, &key_q, state).operand() {
+                        Some(Operand::Known(t)) => matches!(t, InferredType::Undef | InferredType::Never),
+                        Some(Operand::Waits(_)) | None => false,
                     };
                     crate::util::ghost_stats::count(if undef { "partition.arm.dropped" } else { "partition.arm.kept" });
                     (!undef).then(|| (**arm).clone())
                 }
                 WitnessPayload::TagGuard(g) => {
                     let tag_q = q.derive(&g.tag).uncounted().for_part(Part::Written);
-                    let read = match &*self.query_rec(bag, &tag_q, state) {
-                        ReducedValue::Type(t) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(*site) == Some(g.site)),
-                        ReducedValue::Effects(_) | ReducedValue::None => false,
+                    let read = match self.query_rec(bag, &tag_q, state).operand() {
+                        Some(Operand::Known(t)) => matches!(t, InferredType::RefTagOf { site, .. } if bag.here(site) == Some(g.site)),
+                        // The guard proves nothing yet: the value stays as wide.
+                        Some(Operand::Waits(_)) | None => false,
                     };
                     read.then(|| g.proves.clone())
                 }
@@ -9129,7 +9110,7 @@ impl ReducerRegistry {
                     }
                     match given {
                         Given::Value(InferredType::Unknown) | Given::Untold => None,
-                        Given::Value(t) => Some(WitnessPayload::InferredType(BagType(t))),
+                        Given::Value(t) => Some(WitnessPayload::InferredType(BagType::of(t))),
                         Given::Nothing => p.default.clone().map(WitnessPayload::Edge),
                     }
                 }
@@ -9142,7 +9123,7 @@ impl ReducerRegistry {
                     opened.push(received.map(|(ty, source)| Witness {
                         attachment: w.attachment.clone(),
                         source,
-                        payload: WitnessPayload::InferredType(BagType(ty)),
+                        payload: WitnessPayload::InferredType(BagType::of(ty)),
                         span: w.span,
                     }));
                     continue;
@@ -9174,7 +9155,7 @@ impl ReducerRegistry {
         // none of them, which is not the same as one that brings nothing. So
         // is a join whose tests let no path through: nothing gets past it.
         let names_ways = |att: &WitnessAttachment| matches!(att, WitnessAttachment::Join { role, .. } if role.names_ways() || failed_a_test);
-        let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType(InferredType::Never)), ..w.clone() };
+        let nowhere = |w: &Witness| Witness { payload: WitnessPayload::InferredType(BagType::of(InferredType::Never)), ..w.clone() };
         if let (true, Some(w)) = (gated && raw.is_empty() && (names_ways(q.attachment) || matches!(q.attachment, WitnessAttachment::ReturnArmsUnder { .. } | WitnessAttachment::Outcome { .. })), first) {
             return vec![nowhere(w)];
         }
@@ -9214,10 +9195,7 @@ impl ReducerRegistry {
                 // never a type (the `Member{.., Effects}` mirror).
                 WitnessPayload::Edge(target) if target.asks_effects() => {
                     let sub_q = q.derive(target);
-                    let ends = match &*self.query_rec(bag, &sub_q, state) {
-                        ReducedValue::Effects(e) => Some(*e),
-                        ReducedValue::Type(_) | ReducedValue::None => None,
-                    };
+                    let ends = self.query_rec(bag, &sub_q, state).ends();
                     if let Some(e) = ends {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
@@ -9285,7 +9263,7 @@ impl ReducerRegistry {
                         Some(t) => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(t)),
+                            payload: WitnessPayload::InferredType(BagType::of(t)),
                             span: w.span,
                         }),
                         // An arm of a value that every arm makes up is
@@ -9297,7 +9275,7 @@ impl ReducerRegistry {
                         None if q.attachment.folds_every_arm() && (!sole_witness || joined) => out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(InferredType::Unknown)),
+                            payload: WitnessPayload::InferredType(BagType::of(InferredType::Unknown)),
                             span: w.span,
                         }),
                         None if target.folds_every_arm() => silent.push(w.span.start),
@@ -9319,18 +9297,15 @@ impl ReducerRegistry {
                 }
                 WitnessPayload::Blessed { held, class } => {
                     if let Some(t) = self.blessed(bag, q, state, w, held, class) {
-                        out.push(Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() });
+                        out.push(Witness { payload: WitnessPayload::InferredType(BagType::of(t)), ..w.clone() });
                     }
                 }
                 WitnessPayload::Kept(slot) => {
-                    let held = self.held_by_the_object(bag, q, state, slot).or_else(|| match &*self.query_rec(bag, &q.derive(slot).at(None).uncounted(), state) {
-                        ReducedValue::Type(t) => Some(t.clone()),
-                        ReducedValue::Effects(_) | ReducedValue::None => None,
-                    });
-                    out.extend(held.map(|t| Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() }));
+                    let held = self.held_by_the_object(bag, q, state, slot).or_else(|| self.query_rec(bag, &q.derive(slot).at(None).uncounted(), state).handed_on());
+                    out.extend(held.map(|t| Witness { payload: WitnessPayload::InferredType(BagType::of(t)), ..w.clone() }));
                 }
                 WitnessPayload::Constructs(_) => {
-                    out.extend(self.constructed(bag, q, state).map(|t| Witness { payload: WitnessPayload::InferredType(BagType(t)), ..w.clone() }));
+                    out.extend(self.constructed(bag, q, state).map(|t| Witness { payload: WitnessPayload::InferredType(BagType::of(t)), ..w.clone() }));
                 }
                 WitnessPayload::Projected { base, step } => {
                     // Materialize the base, then narrow through the step,
@@ -9366,11 +9341,7 @@ impl ReducerRegistry {
                         _ => {
                             let sub_q = q.derive(base)
                                 .uncounted().for_part(whole.part().clone());
-                            match &*self.query_rec(bag, &sub_q, state) {
-                                ReducedValue::Type(t) => Some(t.clone()),
-                                ReducedValue::Effects(_)
-                                | ReducedValue::None => None,
-                            }
+                            self.query_rec(bag, &sub_q, state).handed_on()
                         }
                     };
                     // A use stands past itself whatever its read answers:
@@ -9415,7 +9386,7 @@ impl ReducerRegistry {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(t)),
+                            payload: WitnessPayload::InferredType(BagType::of(t)),
                             span: w.span,
                         });
                     }
@@ -9429,10 +9400,7 @@ impl ReducerRegistry {
                         let sub_q = q.derive(&el.value)
                             .uncounted();
                         let t = {
-                            match &*self.query_rec(bag, &sub_q, state) {
-                                ReducedValue::Type(t) => Some(t.clone()),
-                                ReducedValue::Effects(_) | ReducedValue::None => None,
-                            }
+                            self.query_rec(bag, &sub_q, state).handed_on()
                         };
                         // A slot nothing types is an unknown slot; its
                         // neighbours keep their types.
@@ -9443,7 +9411,7 @@ impl ReducerRegistry {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(list)),
+                            payload: WitnessPayload::InferredType(BagType::of(list)),
                             span: w.span,
                         });
                     }
@@ -9458,17 +9426,15 @@ impl ReducerRegistry {
                     let unbuilt = std::cell::Cell::new(false);
                     let mut part_past = |att: &WitnessAttachment, past: u32| {
                         let sub_q = q.derive(att).uncounted();
-                        let t = match &*self.query_rec(bag, &sub_q, state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::Effects(_) | ReducedValue::None => None,
-                        };
-                        unbuilt.set(unbuilt.get() || t.as_ref().is_some_and(InferredType::is_never));
+                        let t = self.query_rec(bag, &sub_q, state).operand()?;
+                        unbuilt.set(unbuilt.get() || matches!(&t, Operand::Known(t) if t.is_never()));
                         match past {
-                            0 => t,
-                            _ => t.and_then(|t| self.read_step(bag, q, state, t, &ProjectionStep::Tail(past))),
+                            0 => Some(t),
+                            _ => self.read_step(bag, q, state, t.handed_on(), &ProjectionStep::Tail(past)).map(Operand::of),
                         }
                     };
                     let mut part = |att: &WitnessAttachment| part_past(att, 0);
+                    let given = |t: Option<Operand>| t.map(Operand::handed_on);
                     let value = match &**c {
                         super::Composite::Hash { parts, form } => {
                             use crate::model::file_analysis::{Held, SharedKeys, WriteKey};
@@ -9488,7 +9454,7 @@ impl ReducerRegistry {
                             for p in parts {
                                 let spread = match p {
                                     super::HashPart::Key(k, v) => {
-                                        let v = holds.then(|| part_past(v, 0)).flatten().map(|t| Held::new(t.stored()));
+                                        let v = holds.then(|| given(part_past(v, 0))).flatten().map(|t| Held::new(t.stored()));
                                         match at.get(k) {
                                             Some(&i) => keys[i].1 = v,
                                             None => {
@@ -9502,7 +9468,7 @@ impl ReducerRegistry {
                                     super::HashPart::Open => InferredType::HashRef,
                                     // An identity read leaves a spread unread: its keys are values.
                                     super::HashPart::Spread { .. } if !holds => InferredType::HashRef,
-                                    super::HashPart::Spread { of, past } => part_past(of, *past).unwrap_or(InferredType::HashRef),
+                                    super::HashPart::Spread { of, past } => given(part_past(of, *past)).unwrap_or(InferredType::HashRef),
                                 };
                                 if !keys.is_empty() || laid.is_empty() {
                                     at.clear();
@@ -9530,19 +9496,36 @@ impl ReducerRegistry {
                         super::Composite::Array(elems) => Some(InferredType::listed(
                             elems
                                 .iter()
-                                .map(|e| (holds.then(|| part(&e.value)).flatten().unwrap_or(InferredType::Unknown), e.gives))
+                                .map(|e| (holds.then(|| given(part(&e.value))).flatten().unwrap_or(InferredType::Unknown), e.gives))
                                 .collect(),
                             crate::model::file_analysis::ListForm::Ref,
                             class_order(q),
                         )),
-                        super::Composite::Concat(parts) => Some(InferredType::listed(
-                            parts.iter().map(|e| (part(e).unwrap_or(InferredType::Unknown).concatenated(class_order(q)), crate::model::file_analysis::EntryGives::List)).collect(),
-                            crate::model::file_analysis::ListForm::Ref,
-                            class_order(q),
-                        )),
+                        super::Composite::Concat(parts) => {
+                            // How many values a part still waited for gives
+                            // is not known, so it is any number of them.
+                            // TODO(waited-concat): no term splices one.
+                            let held = |t: Option<Operand>| match t {
+                                Some(Operand::Known(t)) => t,
+                                Some(Operand::Waits(_)) | None => InferredType::Unknown,
+                            };
+                            Some(InferredType::listed(
+                                parts.iter().map(|e| (held(part(e)).concatenated(class_order(q)), crate::model::file_analysis::EntryGives::List)).collect(),
+                                crate::model::file_analysis::ListForm::Ref,
+                                class_order(q),
+                            ))
+                        }
                         super::Composite::Bitwise { left, right } => {
-                            let strings = part(left).is_some_and(|t| t.is_string()) && part(right).is_some_and(|t| t.is_string());
-                            (!strings).then_some(InferredType::Numeric)
+                            // Perl's `|` works on numbers where either side is
+                            // one, and on the characters of two strings
+                            // elsewhere (`use feature 'bitwise'` aside, which
+                            // makes it a number always).
+                            let is_number = |t: Option<Operand>| matches!(t, Some(Operand::Known(InferredType::Numeric | InferredType::Bool)));
+                            let number = [part(left), part(right)].map(is_number).contains(&true);
+                            Some(match number {
+                                true => InferredType::Numeric,
+                                false => crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, class_order(q)),
+                            })
                         }
                         super::Composite::Reference { of, hash } => {
                             // A container the solver still holds by name is
@@ -9553,31 +9536,30 @@ impl ReducerRegistry {
                                 // One name among its arms leaves the whole
                                 // container unread: what the open arm or a
                                 // sibling holds is joined with it there.
-                                Some(t) if t.receiver_arms().iter().any(|a| a.without_hope().is_pending() && a.passes_named().into_iter().any(eng::solves)) => {
-                                    eng::mint_aux(t, eng::AuxOp::Reference { hash: *hash })
-                                }
-                                Some(t) => reference_to(&t, *hash, class_order(q)),
+                                Some(Operand::Waits(t)) if t.is_solved_here() => eng::mint_aux(t.term().clone(), eng::AuxOp::Reference { hash: *hash }),
+                                Some(Operand::Waits(t)) => reference_to(t.term(), *hash, class_order(q)),
+                                Some(Operand::Known(t)) => reference_to(&t, *hash, class_order(q)),
                                 None => InferredType::bare_reference(*hash),
                             })
                         }
                         super::Composite::Each { key, value, form } => {
                             use crate::model::file_analysis::{Held, KeyRest, Seq, SharedKeys};
-                            let value = Held::new(part(value).unwrap_or(InferredType::Unknown));
+                            let value = Held::new(given(part(value)).unwrap_or(InferredType::Unknown));
                             Some(match key {
                                 Some(key) => InferredType::HashWithKeys {
                                     keys: SharedKeys::new(Vec::new()),
-                                    rest: Some(KeyRest { key: Held::new(part(key).unwrap_or(InferredType::Unknown)), value }),
+                                    rest: Some(KeyRest { key: Held::new(given(part(key)).unwrap_or(InferredType::Unknown)), value }),
                                     form: *form,
                                 },
                                 None => Seq::new(Vec::new(), vec![value], *form).into_value(),
                             })
                         }
                         super::Composite::Lookup { of, key, by } => {
-                            let pair = part(of).map(|held| held.at_key(|| part(key)));
+                            let pair = given(part(of)).map(|held| held.at_key(|| given(part(key))));
                             pair.and_then(|pair| self.read_step(bag, q, state, pair, &ProjectionStep::Lookup(*by)))
                         }
                         super::Composite::Transform { source, op, pass } => {
-                            let mut entry = |e: &super::ListEntry| part(&e.value).unwrap_or(InferredType::Unknown);
+                            let mut entry = |e: &super::ListEntry| given(part(&e.value)).unwrap_or(InferredType::Unknown);
                             let given = entry(source);
                             let passed = pass.as_ref().map(|p| (entry(p), p.gives));
                             // Over a value the solver holds by name, the list
@@ -9606,7 +9588,7 @@ impl ReducerRegistry {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(t)),
+                            payload: WitnessPayload::InferredType(BagType::of(t)),
                             span: w.span,
                         });
                     }
@@ -9618,7 +9600,10 @@ impl ReducerRegistry {
                         continue;
                     }
                     let stated = raw.iter().find_map(|o| match &o.payload {
-                        WitnessPayload::OverInvocant(BagType(InferredType::Sequence(s))) => Some(s.prefix()),
+                        WitnessPayload::OverInvocant(t) => match t.read() {
+                            Said::Known(InferredType::Sequence(s)) => Some(s.prefix()),
+                            Said::Known(_) | Said::Waits(_) => None,
+                        },
                         _ => None,
                     });
                     out.push(Witness {
@@ -9643,10 +9628,7 @@ impl ReducerRegistry {
                     // args, and the answer is the expression around it.
                     let resolved = re.map_of(&mut |att, read| match read {
                         LeafRead::OfTheObject => self.held_by_the_object(bag, q, state, att),
-                        LeafRead::Whole => match &*self.query_rec(bag, &q.derive(att), state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::Effects(_) | ReducedValue::None => None,
-                        },
+                        LeafRead::Whole => self.query_rec(bag, &q.derive(att), state).handed_on(),
                     });
                     out.push(Witness {
                         attachment: w.attachment.clone(),
@@ -9660,7 +9642,7 @@ impl ReducerRegistry {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(t)),
+                            payload: WitnessPayload::InferredType(BagType::of(t)),
                             span: w.span,
                         });
                     }
@@ -9669,7 +9651,7 @@ impl ReducerRegistry {
                     ReducedValue::Type(t) => out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::InferredType(BagType(t)),
+                        payload: WitnessPayload::InferredType(BagType::of(t)),
                         span: w.span,
                     }),
                     ReducedValue::Effects(_) | ReducedValue::None => {}
@@ -9680,15 +9662,16 @@ impl ReducerRegistry {
                         out.push(Witness {
                             attachment: w.attachment.clone(),
                             source: w.source.clone(),
-                            payload: WitnessPayload::InferredType(BagType(t)),
+                            payload: WitnessPayload::InferredType(BagType::of(t)),
                             span: w.span,
                         });
                     }
                 }
                 // Only where the tag is minted: a copy keeps the names it was
                 // given there.
-                WitnessPayload::InferredType(BagType(InferredType::RefTagOf { of: Some(of), names: None, subject, site, via }))
-                    if bag.here(*site).map(WitnessAttachment::Expr).as_ref() == Some(&w.attachment) =>
+                WitnessPayload::InferredType(t)
+                    if let Said::Known(InferredType::RefTagOf { of: Some(of), names: None, subject, site, via }) = t.read()
+                        && bag.here(*site).map(WitnessAttachment::Expr).as_ref() == Some(&w.attachment) =>
                 {
                     // The class a `ref`/`blessed` string spells is the class
                     // its operand holds, when it holds exactly one
@@ -9698,10 +9681,7 @@ impl ReducerRegistry {
                         // call: `ref $self` names the class the call was
                         // made on, not the one `$self` is declared in.
                         let of_q = q.derive(&of).at(Some(super::ReadPoint::position(w.span.start))).uncounted();
-                        match &*self.query_rec(bag, &of_q, state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::Effects(_) | ReducedValue::None => None,
-                        }
+                        self.query_rec(bag, &of_q, state).handed_on()
                     });
                     use super::solver::engine as eng;
                     let payload = match operand {
@@ -9719,16 +9699,16 @@ impl ReducerRegistry {
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
-                        payload: WitnessPayload::InferredType(BagType(payload)),
+                        payload: WitnessPayload::InferredType(BagType::of(payload)),
                         span: w.span,
                     });
                 }
                 // A call that names no object passes one all the same
                 // (`f($node)`): what it passes first stands, not the guess.
                 WitnessPayload::OverInvocant(_) if passes_first(bag, q) => {}
-                WitnessPayload::OverInvocant(BagType(t)) => {
-                    let bound = bind_invocant(t.clone(), q.supplied_receiver(), class_order(q));
-                    out.push(Witness { payload: WitnessPayload::InferredType(BagType(bound)), ..w.clone() })
+                WitnessPayload::OverInvocant(t) => {
+                    let bound = bind_invocant(t.handed_on().clone(), q.supplied_receiver(), class_order(q));
+                    out.push(Witness { payload: WitnessPayload::InferredType(BagType::of(bound)), ..w.clone() })
                 }
                 _ => out.push(w.clone()),
             }
@@ -9761,10 +9741,7 @@ impl ReducerRegistry {
         }
         let at = w.span.start;
         let before = q.derive(q.attachment).at(Some(ReadPoint { at, skips: Some(Span { start: at, end: at }) }));
-        let standing = match &*self.query_rec(bag, &before, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        };
+        let standing = self.query_rec(bag, &before, state).handed_on();
         on.into_iter().fold(t, |t, on| {
             let args = super::reducers::PassedArgs::new(vec![t]);
             held_if(on, args, standing.clone()).unwrap_or(InferredType::Unknown)
@@ -9793,7 +9770,7 @@ impl ReducerRegistry {
         let answered: Vec<InferredType> = out
             .iter()
             .filter_map(|w| match &w.payload {
-                WitnessPayload::InferredType(BagType(t)) => Some(if t.is_known() { t.clone() } else { InferredType::Unknown }),
+                WitnessPayload::InferredType(t) => Some(if t.handed_on().is_known() { t.handed_on().clone() } else { InferredType::Unknown }),
                 _ => None,
             })
             .collect();
@@ -9812,7 +9789,7 @@ impl ReducerRegistry {
         let holds_head: Vec<usize> = out
             .iter()
             .enumerate()
-            .filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(BagType(t)) if reaches(t)))
+            .filter(|(_, w)| matches!(&w.payload, WitnessPayload::InferredType(t) if reaches(t.handed_on())))
             .map(|(i, _)| i)
             .collect();
         // A head inside another loop's joins that loop's system: no depth
@@ -9832,13 +9809,13 @@ impl ReducerRegistry {
         };
         let head = resolved.first().cloned().flatten().unwrap_or(InferredType::Unknown);
         for i in holds_head {
-            out[i].payload = WitnessPayload::InferredType(BagType(head.clone()));
+            out[i].payload = WitnessPayload::InferredType(BagType::of(head.clone()));
         }
         for (Recurring { w, .. }, resolved) in recurring.into_iter().zip(resolved) {
             out.push(Witness {
                 attachment: w.attachment.clone(),
                 source: w.source.clone(),
-                payload: WitnessPayload::InferredType(BagType(resolved.unwrap_or(InferredType::Unknown))),
+                payload: WitnessPayload::InferredType(BagType::of(resolved.unwrap_or(InferredType::Unknown))),
                 span: w.span,
             });
         }
@@ -9923,10 +9900,7 @@ impl ReducerRegistry {
                 false => sub_q,
             }
         };
-        match &*self.query_rec(bag, &sub_q, state) {
-            ReducedValue::Type(t) => Some(Operand::of(t.clone())),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        self.query_rec(bag, &sub_q, state).operand()
     }
 
     /// The value of an `Invoke`: materialize the receiver and arguments,
@@ -9982,10 +9956,7 @@ impl ReducerRegistry {
                 // The call is still on its way: it entered a name for the
                 // callable, and the callable is what reads the arguments.
                 let sub_q = q.calling(&runs, q.args().passed_values(), q.arity_hint());
-                match &*self.query_rec(bag, &sub_q, state) {
-                    ReducedValue::Type(t) => Some(t.clone()),
-                    ReducedValue::Effects(_) | ReducedValue::None => None,
-                }
+                self.query_rec(bag, &sub_q, state).handed_on()
             };
             return match held {
                 Operand::Known(t) => t.run_over_arms(class_order(q), run),
@@ -10166,10 +10137,7 @@ impl ReducerRegistry {
             let sub_q = q.calling(&method, arg_types.clone(), count)
                 .handed(demand)
                 .with_receiver(self_receiver(on.clone(), q.context));
-            let member = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &arg_types, class_order(q))),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            };
+            let member = self.query_rec(bag, &sub_q, state).handed_on().map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &arg_types, class_order(q)));
             if member.is_some() {
                 return member;
             }
@@ -10440,10 +10408,7 @@ impl ReducerRegistry {
             let this = self_receiver(on.clone(), q.context);
             let args = arg_types.clone().on(on, &this);
             let sub_q = q.calling(called, args, arity).handed(demand).with_receiver(this);
-            match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(settle_self(state, t.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), object, &arg_types, class_order(q))),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            }
+            self.query_rec(bag, &sub_q, state).handed_on().map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), on.as_ref(), object, &arg_types, class_order(q)))
         });
         let looked_up = |att: &WitnessAttachment| lookups.iter().any(|(called, _)| called.attachment() == att);
         // Under an index that holds its exits, a method no class here
@@ -10550,10 +10515,7 @@ impl ReducerRegistry {
         }
         let this = self_receiver(recv.clone(), q.context);
         let sub_q = q.calling(&target, args.clone().on(&recv, &this), arity).handed(demand).with_receiver(this);
-        let found = match &*self.query_rec(bag, &sub_q, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        };
+        let found = self.query_rec(bag, &sub_q, state).handed_on();
         found.map(|t| settle_self(state, t, sub_q.keyed().receiver.as_ref(), recv.as_ref(), None, &args, class_order(q)))
     }
 
@@ -10685,11 +10647,9 @@ impl ReducerRegistry {
                 .at(point)
                 .handed(demand)
                 .with_receiver(receiver.clone());
-            match &*self.query_rec(&full.witnesses, &q, state) {
-                // A value leaving its bag leaves no term behind.
-                ReducedValue::Type(t) => Some(self.force_all(&full.witnesses, q.context, state, t.clone())),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            }
+            // A value leaving its bag leaves no term behind.
+            let t = self.query_rec(&full.witnesses, &q, state).handed_on()?;
+            Some(self.force_all(&full.witnesses, q.context, state, t))
         };
         // Two passes so the R4 retry can never SHADOW a later exporter's raw
         // answer: every exporter answers from its raw bag first; only when
@@ -11144,10 +11104,7 @@ impl ReducerRegistry {
         let sub_q = q.derive(&att)
             .uncalled()
             .uncounted();
-        match &*self.query_rec(bag, &sub_q, state) {
-            ReducedValue::Effects(e) => Some(*e),
-            ReducedValue::Type(_) | ReducedValue::None => None,
-        }
+        self.query_rec(bag, &sub_q, state).ends()
     }
 
     /// `ask_ends` for a callable this file defines. Asked whether it writes
@@ -11199,10 +11156,7 @@ impl ReducerRegistry {
             // subclass it was called on.
             asked_from(from, &att, ctx).at(Some(point))
         };
-        match &*self.query_rec(bag, &q, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        self.query_rec(bag, &q, state).handed_on()
     }
 }
 
@@ -11259,10 +11213,7 @@ impl ReducerRegistry {
         let asked = if from.is_some() { q.part().clone() } else { reads.part() };
         let part = bag.part_met(&att, &bag.part_named(&att, &asked), point);
         let q = q.for_part(part);
-        match &*self.query_rec(bag, &q, state) {
-            ReducedValue::Type(t) => Some(t.clone()),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        self.query_rec(bag, &q, state).handed_on()
     }
 
     /// `held`, joined with what every `MayBe` on the place standing at the
@@ -11283,10 +11234,7 @@ impl ReducerRegistry {
         for w in may {
             let WitnessPayload::MayBe(target) = &w.payload else { continue };
             let sub_q = q.derive(target).whole_as(q).at(None).with_args(super::reducers::CallArgs::default());
-            let also = match &*self.query_rec(bag, &sub_q, state) {
-                ReducedValue::Type(t) => Some(t.clone()),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            };
+            let also = self.query_rec(bag, &sub_q, state).handed_on();
             // What a body may leave that nothing names is the top, as any
             // arm that answers nothing.
             all.push(also.unwrap_or(InferredType::Unknown));
@@ -12705,7 +12653,7 @@ impl ReducerRegistry {
         own.earlier_by_reads = std::mem::take(&mut solved.by_reads);
         own.earlier_write_folds = std::mem::take(&mut solved.write_folds);
         let before = own.solver_scope.with_exits(std::mem::take(&mut solved.exits));
-        let raw = (*self.query_rec(bag, &free_q, &mut own)).clone();
+        let raw = (*self.query_rec(bag, &free_q, &mut own).filed()).clone();
         // What a system given up says less of, the file's equations say.
         if let Some(reads) = ctx.index.left_open().filter(|_| own.gave_up) {
             reads.unsaid.set(true);
@@ -12835,10 +12783,7 @@ impl ReducerRegistry {
                 let returns = matches!(att, WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. });
                 let under = if returns { self_receiver(recv.clone(), q.context) } else { recv.clone() };
                 let rq = ask.asked(q.derive(att)).with_receiver(under);
-                let read = match &*self.query_rec(bag, &rq, state) {
-                    ReducedValue::Type(t) => Some(t.clone()),
-                    ReducedValue::Effects(_) | ReducedValue::None => None,
-                };
+                let read = self.query_rec(bag, &rq, state).handed_on();
                 if returns { read.map(|t| settle_self(state, t, rq.keyed().receiver.as_ref(), recv.as_ref(), None, &ask.args, class_order(q))) } else { read }
             }
         }
@@ -13367,10 +13312,7 @@ impl ReducerRegistry {
                     if let Some((of, at)) = operand_of {
                         let of = WitnessAttachment::Expr(of);
                         let of_q = q.derive(&of).at(Some(super::ReadPoint::position(at.start))).uncounted();
-                        let operand = match &*self.query_rec(bag, &of_q, state) {
-                            ReducedValue::Type(t) => Some(t.clone()),
-                            ReducedValue::Effects(_) | ReducedValue::None => None,
-                        };
+                        let operand = self.query_rec(bag, &of_q, state).handed_on();
                         match operand {
                             Some(n) if !n.receiver_arms().is_empty() && n.receiver_arms().iter().all(|a| a.without_hope().is_pending()) => {
                                 return n.join_over_arms(class_order(q), |a| Some(super::solver::engine::mint_aux(a.clone(), super::solver::engine::AuxOp::Project(step.clone()))));
@@ -13443,10 +13385,7 @@ impl ReducerRegistry {
                                     let att = WitnessAttachment::holds_of(owner.to_string(), super::reducers::member_spaces(q).values, k.clone());
                                     let sub_q = q.derive(&att)
                                         .uncounted();
-                                    match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(t) => held.push(t.clone()),
-                                        ReducedValue::Effects(_) | ReducedValue::None => {}
-                                    }
+                                    held.extend(self.query_rec(bag, &sub_q, state).handed_on());
                                 }
                                 crate::model::file_analysis::join_all(&held, class_order(q))
                             })
@@ -13498,11 +13437,7 @@ impl ReducerRegistry {
                                     .uncounted()
                                     .with_receiver(self_receiver(on.clone(), q.context));
                                 {
-                                    match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(state, u.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
-                                        ReducedValue::Effects(_)
-                                        | ReducedValue::None => None,
-                                    }
+                                    self.query_rec(bag, &sub_q, state).handed_on().map(|u| settle_self(state, u, sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q)))
                                 }
                             })
                         }
@@ -13531,11 +13466,7 @@ impl ReducerRegistry {
                                     .uncounted()
                                     .with_receiver(self_receiver(on.clone(), q.context));
                                 {
-                                    match &*self.query_rec(bag, &sub_q, state) {
-                                        ReducedValue::Type(u) => Some(settle_self(state, u.clone(), sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q))),
-                                        ReducedValue::Effects(_)
-                                        | ReducedValue::None => None,
-                                    }
+                                    self.query_rec(bag, &sub_q, state).handed_on().map(|u| settle_self(state, u, sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q)))
                                 }
                             })
                         }
@@ -13961,12 +13892,12 @@ fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, under: O
     let Some(under) = under.filter(|under| !under.is_empty()) else { return };
     let open = q.context.and_then(|ctx| Some((ctx, ctx.index.left_open()?)));
     let hold = |w: &mut Witness, value: Option<InferredType>| {
-        w.payload = WitnessPayload::InferredType(BagType(under.clone().held(value).expect("a held value")));
+        w.payload = WitnessPayload::InferredType(BagType::of(under.clone().held(value).expect("a held value")));
     };
     for w in &mut out[from..] {
         match &w.payload {
-            WitnessPayload::InferredType(BagType(t)) => {
-                let t = t.clone();
+            WitnessPayload::InferredType(t) => {
+                let t = t.handed_on().clone();
                 hold(w, Some(t));
             }
             // An arm nothing types: held with no value.

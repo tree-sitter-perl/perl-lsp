@@ -122,7 +122,7 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         _ => None,
     })?;
     let edge = match ty {
-        BoundType::Type(BagType(t)) => return Some(t.clone()),
+        BoundType::Type(t) => return Some(t.handed_on().clone()),
         BoundType::Edge(edge) => edge,
     };
     let q = ReducerQuery::new(edge, Some(ctx));
