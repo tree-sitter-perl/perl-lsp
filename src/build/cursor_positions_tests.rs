@@ -49,6 +49,9 @@ fn an_import_list_is_found_however_unfinished() {
         ("'sig|natures'", "signatures", false),
         ("':5.|36'", ":5.36", false),
         ("':|", ":", false),
+        ("'Shop:|", "Shop:", false),
+        ("'Shop', \"Shop:|", "Shop:", false),
+        ("Shop:|", "Shop:", true),
         ("qw(:|", ":", false),
         ("sig|", "sig", true),
         ("|", "", true),
@@ -59,6 +62,34 @@ fn an_import_list_is_found_however_unfinished() {
                 panic!("no import list in {source:?}: {:?}", at_bar(&source));
             };
             assert_eq!((module.as_str(), replaced.as_str(), bare), ("feature", typed, unquoted), "{source:?}");
+        }
+    }
+}
+
+/// A word knows the first one of its list, where that is an earlier one. A
+/// flag is a word with its dash, however much of it is typed.
+#[test]
+fn a_word_knows_what_its_list_starts_with() {
+    for (list, first, prefix) in [
+        ("|", None, ""),
+        ("'Sh|op'", None, "Sh"),
+        ("-|", None, "-"),
+        ("-nor|", None, "-nor"),
+        ("-nor|, 'Shop'", None, "-nor"),
+        ("-norequire, 'Sh|'", Some("-norequire"), "Sh"),
+        ("-norequire,\n  'Sh|'", Some("-norequire"), "Sh"),
+        ("-norequire => qw(A\n  Sh|)", Some("-norequire"), "Sh"),
+        ("(-norequire, 'Sh|')", Some("-norequire"), "Sh"),
+        ("qw(-norequire Sh|)", Some("-norequire"), "Sh"),
+        ("Store, -nor|", Some("Store"), "-nor"),
+        ("'Store', -|", Some("Store"), "-"),
+    ] {
+        for below in ["", ";", ";\nmy $x = 1;", "\nmy $x = 1;"] {
+            let source = format!("use parent {list}{below}");
+            let Some((CursorPosition::Import { first: got, prefix: typed, .. }, _)) = at_bar(&source) else {
+                panic!("no import list in {source:?}: {:?}", at_bar(&source));
+            };
+            assert_eq!((got.as_deref(), typed.as_str()), (first, prefix), "{source:?}");
         }
     }
 }

@@ -1029,9 +1029,6 @@ fn the_list_of_a_module_exporting_nothing_completes_as_code() {
     for source in ["use Math::Stats 'me|';", "use Math::Stats qw(\n  me|\n);", "use Math::All 'me|';"] {
         assert_eq!(offered(source), ["mean", "stddev"], "{source:?}");
     }
-    for source in ["use parent qw(\n  Math::|\n);", "use parent 'Math::|';", "use base qw(Math::St|);"] {
-        assert!(offered(source).iter().any(|l| l == "Stats"), "{source:?} takes a class: {:?}", offered(source));
-    }
     assert_eq!(offered("use Not::Loaded 'me|';"), ["loading Not::Loaded..."]);
 }
 
@@ -1105,6 +1102,80 @@ fn a_jump_completes_the_labels_it_reaches() {
         assert!(offered.iter().any(|l| l == "abs"), "{source:?}: {offered:?}");
     }
     assert!(!labels("OUTER: for (1) { $h->next |; }").iter().any(|l| l == "OUTER"), "a method, not the jump");
+}
+
+/// `use parent '|'` and `use base '|'` offer classes: the modules in reach,
+/// and a package of this file where the pragma finds one it did not load,
+/// which `parent` does only after `-norequire`. The package written in is no
+/// parent of its own.
+#[test]
+fn a_parent_list_offers_classes() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    for (name, path) in [("Shop::Base", "/w/lib/Shop/Base.pm"), ("Store", "/w/lib/Store.pm")] {
+        idx.insert_cache(name, Some(module_at(path, name)));
+    }
+    let file = |line: &str| format!("package Shop::Local;\nsub new {}\npackage Shop::Child;\n{line}\n", "{}");
+    let at = |line: &str| accepted_at_bar_with(&idx, &file(line));
+    for (line, offered) in [
+        ("use parent 'Shop::|';", &["Shop::Base"][..]),
+        ("use parent qw(Store Sh|);", &["Shop::Base"]),
+        ("use base 'Shop::|';", &["Shop::Base", "Shop::Local"]),
+        ("use parent -norequire, 'Shop::|';", &["Shop::Base", "Shop::Local"]),
+        ("use parent qw(-norequire Shop::|);", &["Shop::Base", "Shop::Local"]),
+        ("use parent -nor|", &["-norequire"]),
+        ("use parent '|';", &["-norequire", "Shop::Base", "Store"]),
+        ("use parent 'Store', '|';", &["Shop::Base", "Store"]),
+        // A list on several lines, closed or not.
+        ("use parent -norequire,\n  'Shop::|';", &["Shop::Base", "Shop::Local"]),
+        ("use parent -norequire,\n  'Shop::|", &["Shop::Base", "Shop::Local"]),
+        ("use parent qw(\n  Store\n  Shop::|\n);", &["Shop::Base"]),
+        // `parent` reads its flag first in the list only.
+        ("use parent 'Store', -norequire, 'Shop::|';", &["Shop::Base"]),
+        ("use parent 'Store', -nor|;", &[]),
+        ("use parent -|;", &["-norequire"]),
+        ("use base '|';", &["Shop::Base", "Shop::Local", "Store"]),
+        // One colon of a `::` typed.
+        ("use parent 'Shop:|';", &["Shop::Base"]),
+        ("use base qw(\n  Store\n  Shop:|\n);", &["Shop::Base", "Shop::Local"]),
+        ("use base Shop:|;", &["Shop::Base", "Shop::Local"]),
+        ("use parent -norequire, Shop:|", &["Shop::Base", "Shop::Local"]),
+        // Past the list, any code: Perl's functions, every package of the file.
+        ("use parent 'Store'; |", &["Shop::Child", "Shop::Local", "abs"]),
+    ] {
+        let mut labels: Vec<String> = at(line).into_iter().map(|(label, _)| label).collect();
+        // The index also lists what the running perl has installed.
+        labels.retain(|l| ["-norequire", "Shop::Base", "Shop::Child", "Shop::Local", "Store", "abs"].contains(&l.as_str()));
+        labels.sort();
+        assert_eq!(labels, offered, "{line:?}");
+    }
+    for (line, label, want) in [
+        ("use parent 'Shop::B|';", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent 'Shop:|';", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent 'Shop:|", "Shop::Base", "use parent 'Shop::Base"),
+        ("use parent 'Shop:|\nmy $x = 1;", "Shop::Base", "use parent 'Shop::Base\nmy $x = 1;"),
+        ("use parent qw(Store Shop:|", "Shop::Base", "use parent qw(Store Shop::Base"),
+        ("use parent Shop:|;", "Shop::Base", "use parent 'Shop::Base';"),
+        ("use parent Shop:|\nif (1) { }", "Shop::Base", "use parent 'Shop::Base'\nif (1) { }"),
+        ("use parent |;", "Store", "use parent 'Store';"),
+        ("use parent -no|;", "-norequire", "use parent -norequire;"),
+        ("use base qw(Store Shop::|);", "Shop::Base", "use base qw(Store Shop::Base);"),
+        ("use parent('Shop::|');", "Shop::Base", "use parent('Shop::Base');"),
+        ("use parent -|;", "-norequire", "use parent -norequire;"),
+        ("use parent -no|\nmy $x = 1;", "-norequire", "use parent -norequire\nmy $x = 1;"),
+        ("use parent -norequire,\n  Shop::B|;", "Shop::Base", "use parent -norequire,\n  'Shop::Base';"),
+    ] {
+        let accepted = at(line).into_iter().find(|(l, _)| l == label).map(|(_, buffer)| buffer);
+        assert_eq!(accepted, Some(file(want)), "{line:?}");
+    }
+}
+
+/// A module file declaring `package`.
+fn module_at(path: &str, package: &str) -> std::sync::Arc<crate::index::module_index::CachedModule> {
+    std::sync::Arc::new(crate::index::module_index::CachedModule::new(
+        crate::util::canonical_path::CanonicalPath::resolve(std::path::PathBuf::from(path)),
+        std::sync::Arc::new(parse_analysis(&format!("package {package};\nsub new {{}}\n1;\n"))),
+    ))
 }
 
 /// Labels offered at `line:character` of `source`, against an empty index.

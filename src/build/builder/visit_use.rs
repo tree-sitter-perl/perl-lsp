@@ -488,11 +488,12 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Extract parent classes from `use parent` / `use base`
-        if module_name == "parent" || module_name == "base" {
+        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
+        let class_slot = crate::model::conventions::PERL_CONVENTIONS.class_slot(&module_name);
+        if let Some(slot) = class_slot {
             if let Some(pkg) = self.current_package.clone() {
                 let parents: Vec<String> = imports.iter()
-                    .filter(|s| !s.starts_with('-')) // skip -norequire etc.
+                    .filter(|word| slot.names_class(word))
                     .cloned()
                     .collect();
                 if !parents.is_empty() {
@@ -528,7 +529,7 @@ impl<'a> Builder<'a> {
         // These refs pin to the module being imported from — the qw list
         // IS the authoritative source. Synthetic uses skip this — there's
         // no source span for the imported names to live on.
-        if module_name != "parent" && module_name != "base" {
+        if class_slot.is_none() {
             if !imports.is_empty() {
                 if let Some(node) = node {
                     self.add_import_name_refs(&module_name, self.argument_words(node));
@@ -540,11 +541,9 @@ impl<'a> Builder<'a> {
         // Exporter::Tiny / Exporter `-as`) overrides matching entries with the
         // renamed local→remote binding so goto-def on the local name reaches the
         // origin sub and references bridge the rename.
-        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
-        let names_classes = module_name == "parent" || module_name == "base";
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
-            .filter(|_| !names_classes)
+            .filter(|_| class_slot.is_none())
             .map(|n| ImportedSymbol::same(crate::model::conventions::exported_name(n).unwrap_or(n)))
             .collect();
         let mut empty_import = false;
@@ -561,7 +560,7 @@ impl<'a> Builder<'a> {
                 //     pin it there so it renames with its local calls (which
                 //     `call_package` also keys to this package), never
                 //     touching the exporter's symbols.
-                if module_name != "parent" && module_name != "base" {
+                if class_slot.is_none() {
                     self.add_bound_ref(
                         RefKind::FunctionCall,
                         remote_span,
@@ -591,7 +590,7 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(module_name.clone(), imported_symbols, span, package)
                 .with_qw_close(qw_close_paren)
-                .binding_nothing(empty_import || names_classes),
+                .binding_nothing(empty_import || class_slot.is_some()),
         );
         // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
         if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {

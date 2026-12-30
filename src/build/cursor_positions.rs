@@ -17,7 +17,7 @@
 use tree_sitter::{Language, Node, Parser, Point, Query, Tree};
 
 use crate::build::cursor_sentinel::{byte_to_point, point_to_byte, reparse_with};
-use crate::cst::{is_callable_boundary, Field, Kind, NodeExt};
+use crate::cst::{is_callable_boundary, node_to_span, Field, Kind, KnownText, NodeExt};
 use crate::model::file_analysis::Span;
 
 /// What stands in for the word being typed: one letter, since `$^W` takes no
@@ -35,6 +35,7 @@ enum Mark {
     Quoted,
     Words,
     Bare,
+    Dash,
     Version,
     Number,
     Half,
@@ -55,6 +56,7 @@ impl Mark {
         ("quoted", Mark::Quoted),
         ("words", Mark::Words),
         ("bare", Mark::Bare),
+        ("dash", Mark::Dash),
         ("version", Mark::Version),
         ("number", Mark::Number),
         ("half", Mark::Half),
@@ -79,8 +81,9 @@ pub struct CursorPositions {
 pub enum CursorPosition {
     /// The name of a module being loaded, `prefix` of it before the cursor.
     Module { prefix: String },
-    /// A word of what `module` is asked for.
-    Import { module: String, typed: Span, unquoted: bool },
+    /// A word of what `module` is asked for, `prefix` of it before the cursor,
+    /// and the list's first word where that is an earlier one.
+    Import { module: String, first: Option<String>, prefix: String, typed: Span, unquoted: bool },
     /// A version of the language.
     Version { typed: Span },
     /// The label of a jump, and those it reaches, the nearest first.
@@ -116,8 +119,8 @@ impl CursorPositions {
 
 /// The position at `point` of `src`, whose tree is `written`; `None` where
 /// the language marks none. One reparse where the placeholder alone finishes
-/// the buffer, two where something is still open, and up to two more behind a
-/// version or half a separator.
+/// the buffer, two where something is still open, and up to three more behind
+/// a version or half a separator.
 pub fn cursor_position(
     doc: &CursorPositions,
     parser: &mut Parser,
@@ -135,27 +138,23 @@ pub fn cursor_position(
     let mut finish = |insert: &str| Finished::new(doc, parser, src, written, cursor, insert);
 
     let word = finish(WORD)?;
-    let whole = word.half_a_separator().map(|half| format!("{half}{WORD}"));
-    // What a letter breaks off rather than goes on with. The name's statement
-    // is ended where it runs into the next line's.
-    let goes_on = [
-        word.breaks_a_number().then(|| DIGIT.to_string()),
-        whole.clone(),
-        whole.map(|name| name + ";"),
-    ];
-    for insert in goes_on.into_iter().flatten() {
-        let position = finish(&insert)?.position();
-        if matches!(position, Some(CursorPosition::Version { .. } | CursorPosition::Module { .. })) {
+    // What a letter breaks off rather than goes on with.
+    if word.breaks_a_number() {
+        let version = finish(DIGIT)?.position();
+        if version.is_some() {
+            return version;
+        }
+    }
+    if let Some(half) = word.half_a_separator() {
+        let whole = format!("{half}{WORD}");
+        let position = finish(&whole)?.closed(&whole, &mut finish);
+        // The statement may run into the next line's.
+        let position = position.or_else(|| finish(&format!("{whole};"))?.position());
+        if position.is_some() {
             return position;
         }
     }
-    let position = word.position();
-    // An open quote leaves its first word looking like one written bare.
-    if position.as_ref().is_some_and(|p| !matches!(p, CursorPosition::Import { unquoted: true, .. })) {
-        return position;
-    }
-    let Some(close) = word.missing_close() else { return position };
-    finish(&format!("{WORD}{close};"))?.position().or(position)
+    word.closed(WORD, &mut finish)
 }
 
 /// The buffer finished with `inserted` bytes at `cursor`.
@@ -179,6 +178,18 @@ impl<'a> Finished<'a> {
     ) -> Option<Self> {
         let (text, tree) = reparse_with(parser, src, written, cursor, insert)?;
         Some(Self { doc, src, cursor, inserted: insert.len(), text, tree })
+    }
+
+    /// The position in this buffer, finished with `insert`, or in the one
+    /// `finish` makes with what is still open closed too.
+    fn closed(&self, insert: &str, finish: &mut impl FnMut(&str) -> Option<Self>) -> Option<CursorPosition> {
+        let position = self.position();
+        // An open quote leaves its first word looking like one written bare.
+        if position.as_ref().is_some_and(|p| !matches!(p, CursorPosition::Import { unquoted: true, .. })) {
+            return position;
+        }
+        let Some(close) = self.missing_close() else { return position };
+        finish(&format!("{insert}{close};"))?.position().or(position)
     }
 
     /// Every node the document marks that touches `bytes`.
@@ -249,21 +260,13 @@ impl<'a> Finished<'a> {
             Some(match mark {
                 Mark::Module => CursorPosition::Module { prefix: self.before(node) },
                 // One that interpolates is no word.
-                Mark::Quoted if node.named().next().is_none() => CursorPosition::Import {
-                    module: self.imported_by(node, &marks)?,
-                    typed: self.written(node),
-                    unquoted: false,
-                },
-                Mark::Words => CursorPosition::Import {
-                    module: self.imported_by(node, &marks)?,
-                    typed: self.word_in(node),
-                    unquoted: false,
-                },
-                Mark::Bare => CursorPosition::Import {
-                    module: self.imported_by(node, &marks)?,
-                    typed: self.written(node),
-                    unquoted: true,
-                },
+                Mark::Quoted if node.named().next().is_none() => self.import(node, &marks, self.written(node), false)?,
+                Mark::Words => self.import(node, &marks, self.word_in(node), false)?,
+                Mark::Bare => {
+                    let dash = marks.iter().find(|(m, dash)| *m == Mark::Dash && dash.end_byte() == node.start_byte());
+                    let start = dash.map_or(node, |(_, dash)| *dash).start_byte();
+                    self.import(node, &marks, self.span(start, self.written_end(node)), true)?
+                }
                 Mark::Version => CursorPosition::Version { typed: self.written(node) },
                 Mark::JumpAround | Mark::JumpBeside => {
                     let labels = self.labels(node, mark == Mark::JumpBeside);
@@ -312,15 +315,34 @@ impl<'a> Finished<'a> {
         Some(self.span(block + command.start, block + command.end - self.inserted))
     }
 
-    /// The module whose import list holds `word` as an item.
-    fn imported_by(&self, word: Node, marks: &[(Mark, Node)]) -> Option<String> {
+    /// The word at `typed`, in the token `word`, as one of an import list;
+    /// `None` where only code lies around it.
+    fn import(&self, word: Node, marks: &[(Mark, Node)], typed: Span, unquoted: bool) -> Option<CursorPosition> {
         let marked = |mark: Mark, node: Node| marks.iter().any(|(m, n)| *m == mark && n.id() == node.id());
         let mut item = word;
+        // The outermost list around the word: the line below a missing `;`
+        // goes on from it, and is none of it.
+        let mut list = None;
         while marked(Mark::Item, item) {
+            list = crate::cst::literal_shape(item).map(|_| item).or(list);
             item = item.parent()?;
         }
         let module = marked(Mark::Import, item).then(|| item.field(Field::Module))??;
-        Some(self.text[module.byte_range()].to_string())
+        Some(CursorPosition::Import {
+            module: self.text[module.byte_range()].to_string(),
+            first: list.and_then(|list| self.first_word(list)).filter(|(_, at)| at.start < typed.start).map(|(first, _)| first),
+            prefix: self.src[point_to_byte(self.src, typed.start)..self.cursor].to_string(),
+            typed,
+            unquoted,
+        })
+    }
+
+    /// The first word of `list`.
+    fn first_word(&self, list: Node) -> Option<(String, Span)> {
+        let text = self.text.as_bytes();
+        let mut bare = |item: Node| KnownText::word(item, text).map(|word| (word, node_to_span(item))).into_iter().collect();
+        let (words, _) = crate::cst::string_list_with_residue(list, text, &mut bare);
+        words.into_iter().next().map(|(word, at)| (word.into(), at))
     }
 
     /// The labels a jump at `node` reaches, the nearest first: those of the

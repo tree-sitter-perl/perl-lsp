@@ -46,6 +46,12 @@
 (quoted_word_list content: (string_content) @words)
 (bareword) @bare
 (ambiguous_function_call_expression function: (function) @bare)
+; A flag (`-norequire`) is a word, dash and all. One letter behind the dash
+; reads as a file test.
+((autoquoted_bareword) @bare (#match? @bare "^-"))
+(func1op_call_expression "-x" @bare @item)
+;   @dash     the dash of a flag no `;` ends, an operator before it
+(unary_expression "-" @dash (ambiguous_function_call_expression function: (function)) @item)
 
 ; ---- `use VERSION` ----
 ;   @version  the version a file asks for, spelled as a v-string
