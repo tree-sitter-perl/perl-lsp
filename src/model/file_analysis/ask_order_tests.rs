@@ -1121,3 +1121,22 @@ fn arms_that_leave_beside_undef_give_undef() {
     let src = "sub mk {\n    my $sub = mk();\n    return $sub if $sub;\n    if ($x) { }\n}\nmk();\n";
     reads_from_either_end(src, "mk()", Some(InferredType::Undef));
 }
+
+/// The class `bless` is given is a string still being solved: it makes an
+/// object of the class the string names, also where `mk` was asked with no
+/// argument first. From Unicode::UCD.
+#[test]
+fn a_string_still_being_solved_names_the_class_of_a_blessed_object() {
+    let src = r#"package Folk;
+sub mk {
+    my ($class, $list) = @_;
+    $o = mk("Kid");
+    if ($o) { return }
+    $held = $o;
+    bless { list => $list, held => $held }, $class;
+}
+$first = mk();
+$all{first} = $first;
+"#;
+    reads_from_either_end(src, r#"mk("Kid")"#, Some(InferredType::Optional(Box::new(an("Kid")))));
+}
