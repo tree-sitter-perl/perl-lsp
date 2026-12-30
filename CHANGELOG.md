@@ -47,7 +47,7 @@ call.
   `Cart`. It works through `SUPER::new` and across files. (#1314)
 - **`if ($mode eq 'read')` tells you what `$mode` is.** Inside it,
   `$class_for{$mode}->new` is a `Reader`, not a `Reader|Writer`. `ne`,
-  `else`, `next if` and `return unless` work the same way. (#1281)
+  `next if` and `return unless` work the same way. (#1281)
 - **Constants have values.** After `use constant READER => 'Reader'`,
   `READER->new` is a `Reader`. A constant list takes as many places in a
   call as it has values. (#1286)
