@@ -107,6 +107,13 @@ tree-sitter-php = { version = "0.24", optional = true }
 [target.'cfg(not(target_os = "wasi"))'.dependencies]
 tokio = { version = "1", features = ["full"] }
 
+# musl's malloc takes one lock for the whole process, which made the static
+# Linux build slower on four cores than on one. The feature also gives the C
+# libraries (tree-sitter, SQLite, zstd) jemalloc's `malloc`.
+# See `docs/adr/linux-allocator.md`.
+[target.'cfg(target_env = "musl")'.dependencies]
+tikv-jemallocator = { version = "0.8", features = ["unprefixed_malloc_on_supported_platforms"] }
+
 [target.'cfg(target_os = "wasi")'.dependencies]
 tokio = { version = "1", features = ["sync", "macros", "io-util", "rt", "time"] }
 # DashMap's shard locks wait through parking_lot_core, whose only wasm thread
