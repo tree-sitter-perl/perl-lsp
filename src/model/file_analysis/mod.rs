@@ -1003,6 +1003,9 @@ mod join_law_tests;
 mod dispatch_tests;
 
 #[cfg(test)]
+#[path = "big_numbers_tests.rs"]
+mod big_numbers_tests;
+#[cfg(test)]
 #[path = "dbic_tests.rs"]
 mod dbic_tests;
 #[cfg(test)]
