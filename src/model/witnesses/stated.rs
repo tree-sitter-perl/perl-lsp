@@ -204,6 +204,15 @@ impl BoundType {
         let t = t.filter(StatedType::is_known)?;
         Some(alias_edge(t).map_or_else(|t| BoundType::Type(t.into()), BoundType::Edge))
     }
+
+    /// What a binding declared twice states: `says`, a comment's type, and
+    /// `under`, the one the language holds it to.
+    pub fn refined(says: Option<BoundType>, under: Option<BoundType>) -> Option<BoundType> {
+        match (says, under) {
+            (Some(says), Some(under)) => Some(BoundType::Refined(Box::new(super::RefinedBound { says, under }))),
+            (says, under) => says.or(under),
+        }
+    }
 }
 
 impl WitnessPayload {
@@ -271,9 +280,20 @@ pub enum StatedReturn {
     /// Any of these, one of them the receiver (php's `static|false`,
     /// `?static`).
     AnyOf(Vec<StatedReturn>),
+    /// Declared twice ([`ReturnExpr::Refined`]).
+    Refined { says: Box<StatedReturn>, under: Box<StatedReturn> },
 }
 
 impl StatedReturn {
+    /// What a callable declaring its return twice gives: `says`, a comment's
+    /// type, and `under`, the one the language holds it to.
+    pub fn refined(says: Option<StatedReturn>, under: Option<StatedReturn>) -> Option<StatedReturn> {
+        match (says, under) {
+            (Some(says), Some(under)) => Some(StatedReturn::Refined { says: Box::new(says), under: Box::new(under) }),
+            (says, under) => says.or(under),
+        }
+    }
+
     /// This, or null.
     pub fn or_null(self) -> StatedReturn {
         match self {
@@ -305,6 +325,7 @@ impl StatedReturn {
         match self {
             StatedReturn::Type(t) | StatedReturn::Receiver(t) => Some(t),
             StatedReturn::AnyOf(arms) => StatedType::any_of(arms.into_iter().map(|a| a.at_the_site(order)), order),
+            StatedReturn::Refined { under, .. } => under.at_the_site(order),
         }
     }
 
@@ -314,6 +335,9 @@ impl StatedReturn {
             StatedReturn::Type(t) => ReturnExpr::Concrete(t.into()),
             StatedReturn::Receiver(otherwise) => ReturnExpr::receiver_or(otherwise),
             StatedReturn::AnyOf(arms) => ReturnExpr::AnyOf(arms.into_iter().map(StatedReturn::of_the_call).collect()),
+            StatedReturn::Refined { says, under } => {
+                ReturnExpr::Refined { says: Box::new(says.of_the_call()), under: Box::new(under.of_the_call()) }
+            }
         }
     }
 

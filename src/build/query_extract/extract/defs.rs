@@ -172,10 +172,23 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     if let Some(primary) = mine(Capture::SpecPrimary) {
         st.out.specializations.push((shaped.clone(), (pack.shape_name)(&primary.text)));
     }
-    // A written return resolves like a parameter's type once the walk is
+    // The def's documentation, off its name token, read under the names the
+    // documentation around it declares.
+    let doc = name_ix.and_then(|n| {
+        let of = ad.on(&ad.events()[n]).find(|t| t.cap == Capture::DocOf)?;
+        let text = &ad.in_match(of.match_id, Capture::Doc)?.text;
+        let none = DocNames::default();
+        Some(Rc::new((pack.doc)(text, st.doc_around().map_or(&none, |d| &d.names))))
+    });
+    // A declared return resolves like a parameter's type once the walk is
     // done (`resolve_returns`).
-    let written_return = mine(Capture::RetType)
-        .and_then(|t| Some((Written::read(pack, &t.text, || super::scopes::enclosing_class(st).map(str::to_string))?, t.start)));
+    let home = || super::scopes::enclosing_class(st).map(str::to_string);
+    let returned = mine(Capture::RetType);
+    let declared = Declared {
+        under: returned.and_then(|t| Written::read(pack, &t.text, home)),
+        says: doc.as_ref().and_then(|d| Some(Written::of(d.returns.clone()?, home))),
+    };
+    let declared_at = returned.map_or(e.start, |t| t.start);
     // Flags another pattern states about the def's name token
     // (`@mark.<flag>`, `@ns.inline`).
     let on_name: Vec<&Event> = name_tok.map(|n| ad.on(n).collect()).unwrap_or_default();
@@ -184,9 +197,9 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         _ => f,
     });
     // A written return type: a hint would echo it.
-    let flags = match mine(Capture::RetType) {
-        Some(_) => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
-        None => flags,
+    let flags = match returned.is_some() || declared.says.is_some() {
+        true => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
+        false => flags,
     };
     let named_by_language = name_tok.is_some_and(|n| n.cap == Capture::Def { kind, part: DefPart::Anchor }) && !defaulted;
     let flags = match named_by_language {
@@ -203,11 +216,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         package: pkg,
         scope,
         spelled: mine(Capture::Def { kind, part: DefPart::Spelled }).map(|t| t.text.to_string()),
-        doc: on_name
-            .iter()
-            .filter(|t| t.cap == Capture::DocOf)
-            .find_map(|t| ad.in_match(t.match_id, Capture::Doc))
-            .and_then(|d| (pack.doc_text)(&d.text)),
+        doc: doc.as_ref().and_then(|d| d.text.clone()),
         pair: mine(Capture::DefPair).map(|_| name_tok.map_or(e.site, |n| n.site).index()),
         return_type: None,
         deref_stack: ad
@@ -254,8 +263,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     match through {
         Some(receiver) => st.out.slot_writes.push(SlotWrite { symbol, receiver }),
         None => {
-            if let Some((written, at)) = written_return {
-                st.returns.push((st.out.symbols.len(), written, at));
+            if declared.under.is_some() || declared.says.is_some() {
+                st.returns.push((st.out.symbols.len(), declared, declared_at));
+            }
+            if let Some(n) = name_ix {
+                st.minted[n].doc = doc;
             }
             st.minted[ix].def_row = Some(st.out.symbols.len());
             st.minted[ix].def_name = name_ix;
@@ -267,8 +279,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
 /// Resolve each written return to the identities it names at its site, the
 /// way a parameter's declared type is.
 pub(super) fn resolve_returns(st: &mut ExtractState) {
-    for (row, written, at) in std::mem::take(&mut st.returns) {
-        st.out.symbols[row].return_type = written.returned(&st.out, st.pack, at);
+    for (row, declared, at) in std::mem::take(&mut st.returns) {
+        st.out.symbols[row].return_type = declared.returned(&st.out, st.pack, at);
     }
 }
 

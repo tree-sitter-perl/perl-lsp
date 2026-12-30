@@ -286,7 +286,7 @@ arm; a group rename refuses only a site that no member's image covers
 answers the refusal as its error, before a name is typed.
 
 Python annotations mint unions: `A | B`, `Union[A, B]`, `Optional[A]`
-(`A | None`). PHP `A|B` docblocks land with the PHP pack.
+(`A | None`). PHP's `A|B`, in code and in docblocks, does the same.
 
 Latest-wins reducers (`ExprReturn`, `SubReturnReducer`) are not joins:
 two witnesses on one attachment keep the latest, union or not.

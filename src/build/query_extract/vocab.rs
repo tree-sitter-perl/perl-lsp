@@ -1115,6 +1115,11 @@ pub enum Capture {
     /// declaration reads its doc off its name token, as a `@mark.<flag>`.
     Doc,
     DocOf,
+    /// The name token of a parameter its callable's documentation may type
+    /// (`@doc.param`, `@doc.param.places` for a variadic), and of a member
+    /// its own may (`@doc.var`).
+    DocParam(Collects),
+    DocVar,
     /// A member namespace the declaration or member site at this token
     /// lives in or may land in, by the pack's own namespace names
     /// (`@space.<name>`, `@space.<name>.<mark>`). Resolved against the
@@ -1280,6 +1285,9 @@ impl Capture {
             ["ns", "inline"] => C::NsInline,
             ["doc"] => C::Doc,
             ["doc", "of"] => C::DocOf,
+            ["doc", "param"] => C::DocParam(Collects::One),
+            ["doc", "param", "places"] => C::DocParam(Collects::Places),
+            ["doc", "var"] => C::DocVar,
             ["anonagg", "member"] => C::AnonAggMember,
             ["link", "from", w] => C::LinkFrom(LinkWalk::parse(w)?),
             ["deref", "leaf", k] => C::DerefLeaf(DefCap::parse(k)?),
@@ -1374,6 +1382,10 @@ impl fmt::Display for Capture {
             C::NsInline => f.write_str("ns.inline"),
             C::Doc => f.write_str("doc"),
             C::DocOf => f.write_str("doc.of"),
+            C::DocParam(Collects::One) => f.write_str("doc.param"),
+            C::DocParam(Collects::Places) => f.write_str("doc.param.places"),
+            C::DocParam(Collects::Names) => f.write_str("doc.param.names"),
+            C::DocVar => f.write_str("doc.var"),
             C::Space { id, mark } => write!(f, "space#{}{}", id.0, mark.map(|m| format!(".{m}")).unwrap_or_default()),
             C::AnonAggMember => f.write_str("anonagg.member"),
             C::LinkFrom(w) => write!(f, "link.from.{w}"),

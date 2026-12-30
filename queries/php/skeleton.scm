@@ -43,6 +43,7 @@
 ; The type of a parameter whose default is null takes null beside what it
 ; spells: PHP reads `string $m = null` as `?string`.
 (simple_parameter type: (type) @type.nullable default_value: (null))
+(simple_parameter !type name: (variable_name (name) @type.nullable) default_value: (null))
 
 ; ---- callables ----
 ; A declared return is the callable's value at every call; without one,
@@ -227,6 +228,20 @@
      (const_declaration (const_element (name) @doc.of))
      (enum_case name: (name) @doc.of)])]
  (#match? @doc "^/\\*\\*"))
+
+; A promoted parameter's own docblock is its property's.
+((formal_parameters
+   (comment) @doc . (property_promotion_parameter
+     name: [(variable_name (name) @doc.of) (by_ref (variable_name (name) @doc.of))]))
+ (#match? @doc "^/\\*\\*"))
+; What a docblock types: a parameter from its callable's (`@param`), a
+; property from its own (`@var`), and a promoted parameter from either.
+(formal_parameters
+  [(simple_parameter name: (variable_name (name) @doc.param))
+   (variadic_parameter name: (variable_name (name) @doc.param.places))
+   (property_promotion_parameter
+     name: [(variable_name (name) @doc.param) (by_ref (variable_name (name) @doc.param))])])
+(property_declaration (property_element name: (variable_name (name) @doc.var)))
 
 ; ---- what a declaration is, stated on its name ----
 ; Modifiers come in any order, so each fact is a pattern of its own.

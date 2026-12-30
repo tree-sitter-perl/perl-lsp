@@ -67,6 +67,19 @@ pub fn fit<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) 
     Fitting { order, opened: Vec::new(), leaned: false, done: Default::default() }.whole(value, bound)
 }
 
+/// What a binding declared twice holds: `says`, the comment's type, and
+/// `under`, the one the language holds it to. The comment is the more exact
+/// of the two, so it is read unless it contradicts the code: a value it
+/// allows is decidedly none of `under`'s. Undef the code allows stays where
+/// the comment leaves it out.
+pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    match fit(says, under, order) {
+        Fit::No => under.clone(),
+        Fit::Yes | Fit::Undecided if under.may_be_undef() => says.clone().or_undef(),
+        Fit::Yes | Fit::Undecided => says.clone(),
+    }
+}
+
 /// One [`fit`] under way.
 struct Fitting<'o, K: Kinds> {
     order: &'o dyn TypeOrder,

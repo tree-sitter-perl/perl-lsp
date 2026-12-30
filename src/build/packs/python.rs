@@ -65,7 +65,7 @@ pub fn python_pack() -> LangPack {
         },
         annot_type: |text| annotation_type(text).map(WrittenType::Says),
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         module_paths: |m| {
             let base = m.replace('.', "/");
             vec![format!("{base}.py"), format!("{base}/__init__.py")]

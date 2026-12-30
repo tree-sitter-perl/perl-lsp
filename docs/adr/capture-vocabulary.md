@@ -118,8 +118,14 @@ A declaration's documentation is a match of its own: `@doc` on the comment
 and `@doc.of` on the name token of the declaration it documents, the way a
 `@mark.<flag>` states a fact about a name token. The document says which
 comments document which declarations (php: a `/**` comment directly before
-one); the pack's `doc_text` reads what the comment says. A comment is a
-grammar extra no other capture lands on.
+one); the pack's `doc` reads what the comment says, its description and the
+types it states, once, under the names (template parameters, aliases) the
+comments around it declare. What a tag or a comment-only type name means is
+data (`queries/php/docblock`). `@doc.param` on a parameter's name token says
+its callable's documentation may type it (`@doc.param.places` for a
+variadic, whose places it types), and `@doc.var` that a member's own may; a
+callable's return is typed by its own. A comment is a grammar extra no other
+capture lands on.
 
 A variable read splits the same way. `@expr.read.var` is the node whose
 value the read is; `@expr.read.var.name`, when the node also writes a sigil

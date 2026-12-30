@@ -8,6 +8,8 @@
 
 use super::*;
 use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 mod commands;
 mod defs;
@@ -252,6 +254,8 @@ struct Minted {
     def_row: Option<usize>,
     /// On a def node: the event of the token that names it.
     def_name: Option<usize>,
+    /// On that name token: what the def's documentation says.
+    doc: Option<Rc<Doc>>,
     /// The name token of a def whose row is kept: a type reference on it
     /// is the declaration.
     names_symbol: bool,
@@ -324,6 +328,8 @@ fn family(cap: Capture) -> Family {
         | C::NsInline
         | C::Doc
         | C::DocOf
+        | C::DocParam(_)
+        | C::DocVar
         | C::Alias(_)
         | C::MacroAlias(_)
         | C::Tmpl(_)
@@ -375,9 +381,11 @@ struct ExtractState<'p, 't> {
     scopes: scopes::State,
     flow: flow::State,
     narrowing: narrowing::State,
-    /// Each written return, with the `symbols` row it is of and where it is
-    /// written.
-    returns: Vec<(usize, Written, Point)>,
+    /// Each declared return, with the `symbols` row it is of.
+    returns: Vec<(usize, Declared, Point)>,
+    /// What the documentation of a callable or a class says, by the scope it
+    /// opens.
+    docs: HashMap<ScopeId, Rc<Doc>>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -440,6 +448,12 @@ impl ExtractState<'_, '_> {
         }
         let mut it = keep.iter();
         self.out.symbols.retain(|_| *it.next().unwrap());
+    }
+
+    /// The documentation in force at the current event: the innermost
+    /// documented callable's or class's around it.
+    fn doc_around(&self) -> Option<&Rc<Doc>> {
+        self.scope_stack.iter().rev().find_map(|(_, id)| self.docs.get(id))
     }
 
     fn bind_scope(&self) -> ScopeId {
@@ -513,11 +527,31 @@ struct Written {
     home: Option<String>,
 }
 
+/// What a declaration states of the one thing it declares, in the code
+/// (`under`, which the language holds it to) and in its documentation.
+#[derive(Clone, Default)]
+struct Declared {
+    under: Option<Written>,
+    says: Option<Written>,
+}
+
+impl Declared {
+    /// What a callable declaring it at `at` returns.
+    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedReturn> {
+        let read = |w: Option<Written>| w?.returned(out, pack, at);
+        StatedReturn::refined(read(self.says), read(self.under))
+    }
+}
+
 impl Written {
-    fn read(pack: &LangPack, text: &str, home: impl FnOnce() -> Option<String>) -> Option<Written> {
-        let ty = (pack.annot_type)(text)?;
+    /// The type `ty`, written where `home` is the class body.
+    fn of(ty: WrittenType, home: impl FnOnce() -> Option<String>) -> Written {
         let home = ty.is_relative().then(home).flatten();
-        Some(Written { ty, home })
+        Written { ty, home }
+    }
+
+    fn read(pack: &LangPack, text: &str, home: impl FnOnce() -> Option<String>) -> Option<Written> {
+        Some(Written::of((pack.annot_type)(text)?, home))
     }
 
     /// What a callable declaring it at `at` returns.
@@ -738,6 +772,7 @@ pub fn extract_in(
         flow: Default::default(),
         narrowing: Default::default(),
         returns: Vec::new(),
+        docs: HashMap::new(),
         commands: Default::default(),
         file_module,
     };

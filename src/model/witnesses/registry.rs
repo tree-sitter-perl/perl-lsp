@@ -6711,12 +6711,11 @@ impl ReducerRegistry {
 
     /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
+        let stated = ty.read(class_order(q), &mut |att| self.query_rec(bag, &ReducerQuery::new(att, q.context), state).handed_on().map(BagType::of));
+        let stated = stated.map(|t| t.handed_on().clone());
         match ty {
-            BoundType::Type(t) => Some(bind_invocant(t.handed_on().clone(), q.supplied_receiver(), class_order(q))),
-            BoundType::Edge(att) => {
-                let sub_q = ReducerQuery::new(att, q.context);
-                self.query_rec(bag, &sub_q, state).handed_on()
-            }
+            BoundType::Edge(_) => stated,
+            BoundType::Type(_) | BoundType::Refined(_) => stated.map(|t| bind_invocant(t, q.supplied_receiver(), class_order(q))),
         }
     }
 

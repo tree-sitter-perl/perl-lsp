@@ -23,7 +23,7 @@ pub fn cmake_pack() -> LangPack {
         default_name: |_, _| None,
         annot_type: |_| None,
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         // include(util.cmake) is a literal path; add_subdirectory(src)
         // means src/CMakeLists.txt. The whole resolution strategy.
         module_paths: |m| {

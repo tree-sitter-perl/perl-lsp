@@ -16,6 +16,15 @@ bounds (a variable's `Variable` / `Place`, a member's declared `Place`).
   declared type edges into the alias graph so a typedef chases, exactly as
   the value-flow edge for the same spelling would (`BoundType::declared`,
   the one spelling of "declared type → bound").
+  `Refined { says, under }` is a binding declared twice: `says` in its
+  documentation (PHP's `@param User[] $x`), `under` in the code (`array
+  $x`), which the language holds the value to. Both are stored as written
+  and read together (`refined`, `solver/value/fit.rs`), because which of
+  them holds turns on classes other files declare. The comment is the more
+  exact syntax, so it is read unless it contradicts the code (`fit` says
+  `No`); undef the code allows stays where the comment leaves it out. A
+  bound documentation has a part in is `Advisory`. A callable's return
+  declared twice is `ReturnExpr::Refined`, by the same rule.
 - `evidence: Evidence` is why the bound holds. Today it has one variant,
   `Declared(Enforcement)`, and `Enforcement` is `Advisory` (Python: nothing
   at run time), `Checked` (PHP's declared types, a C++ pointer or
@@ -194,6 +203,7 @@ language up instead would be the per-language branch rule #10 forbids.
 | Python | `*args: T`, `**kw: T` | a list of `T`, a map from `str` to `T`, on the parameter | Entry | Advisory |
 | Python | class-body `a: T` | on the member's place | Slot | Advisory |
 | PHP | `function f(T $p)`, promoted `T $p` (local half), `catch (E $e)` | on the local | Entry | Checked |
+| PHP | `@param T $p`, `@var T` on a property | as the code's own declaration there, under it where it has one | Entry / Slot | Advisory |
 | PHP | `T ...$xs` | a list of `T`, on the local | Entry | Checked |
 | PHP | `private T $p`, promoted property half | on the member's place | Slot | Checked |
 | C++ | `T x;`, `T x = v;`, `T x[n]` | on the local | Lifetime | Converted |

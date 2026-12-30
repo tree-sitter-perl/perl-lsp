@@ -832,7 +832,6 @@ impl WitnessPayload {
         match self {
             WitnessPayload::Edge(t)
             | WitnessPayload::Projected { base: t, .. }
-            | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::ScalarOf { of: t, .. }
             | WitnessPayload::Starts { from: t, .. }
             | WitnessPayload::Kept(t)
@@ -842,7 +841,7 @@ impl WitnessPayload {
                     f(t);
                 }
             }),
-            WitnessPayload::Bound { ty: BoundType::Type(t), .. } => t.handed_on_mut().for_each_attachment_mut(f),
+            WitnessPayload::Bound { ty, .. } => ty.for_each_attachment_mut(f),
             WitnessPayload::Used { .. } => {}
             WitnessPayload::Tuple(ts) => ts.iter_mut().for_each(|t| f(&mut t.value)),
             WitnessPayload::SlotWrite { receiver, value } => {
@@ -1035,6 +1034,10 @@ impl ReturnExpr {
             ReturnExpr::AnyOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
             ReturnExpr::Passed { known, .. } => known.iter_mut().for_each(|t| t.handed_on_mut().for_each_attachment_mut(f)),
             ReturnExpr::Called(inner) => inner.for_each_attachment_mut(f),
+            ReturnExpr::Refined { says, under } => {
+                says.for_each_attachment_mut(f);
+                under.for_each_attachment_mut(f);
+            }
             ReturnExpr::Receiver | ReturnExpr::Arg(_) => {}
         }
     }
@@ -1057,6 +1060,10 @@ impl ReturnExpr {
             }
             ReturnExpr::AnyOf(arms) => arms.iter().for_each(|a| a.for_each_class_name(f)),
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
+            ReturnExpr::Refined { says, under } => {
+                says.for_each_class_name(f);
+                under.for_each_class_name(f);
+            }
             ReturnExpr::Receiver | ReturnExpr::Arg(_) | ReturnExpr::Of(_) => {}
         }
     }
@@ -1713,6 +1720,52 @@ pub struct TagGuard {
 pub enum BoundType {
     Type(BagType),
     Edge(WitnessAttachment),
+    /// Two declarations of one binding: `says`, a comment's, and `under`,
+    /// which the language holds the value to (php's `@param User[] $x`
+    /// beside `array $x`), read together by
+    /// [`refined`](crate::model::file_analysis::refined).
+    Refined(Box<RefinedBound>),
+}
+
+/// The two halves of a [`BoundType::Refined`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RefinedBound {
+    pub says: BoundType,
+    pub under: BoundType,
+}
+
+impl BoundType {
+    /// The type, each alias edge read through `chase`.
+    pub fn read(
+        &self,
+        order: &dyn crate::model::file_analysis::TypeOrder,
+        chase: &mut dyn FnMut(&WitnessAttachment) -> Option<BagType>,
+    ) -> Option<BagType> {
+        match self {
+            BoundType::Type(t) => Some(t.clone()),
+            BoundType::Edge(att) => chase(att),
+            BoundType::Refined(both) => {
+                let under = both.under.read(order, chase);
+                let says = both.says.read(order, chase);
+                match (says, under) {
+                    (Some(s), Some(u)) => Some(BagType::of(crate::model::file_analysis::refined(s.handed_on(), u.handed_on(), order))),
+                    (s, u) => u.or(s),
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "pack-langs")]
+    fn for_each_attachment_mut(&mut self, f: &mut dyn FnMut(&mut WitnessAttachment)) {
+        match self {
+            BoundType::Type(t) => t.handed_on_mut().for_each_attachment_mut(f),
+            BoundType::Edge(t) => f(t),
+            BoundType::Refined(both) => {
+                both.says.for_each_attachment_mut(f);
+                both.under.for_each_attachment_mut(f);
+            }
+        }
+    }
 }
 
 /// Why a bound holds. Closed: every rule over evidence is an exhaustive
@@ -2742,6 +2795,11 @@ pub enum ReturnExpr {
     ///
     /// Kept at the END for bincode variant-index stability.
     AnyOf(Vec<ReturnExpr>),
+    /// Two declarations of one return, as [`BoundType::Refined`] is two of
+    /// one binding.
+    ///
+    /// Kept at the END for bincode variant-index stability.
+    Refined { says: Box<ReturnExpr>, under: Box<ReturnExpr> },
 }
 
 /// How a `ReturnExpr` leaf is asked for (`ReturnExpr::map_of`).
@@ -2777,6 +2835,9 @@ impl ReturnExpr {
             },
             ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
             ReturnExpr::AnyOf(arms) => ReturnExpr::AnyOf(arms.iter().map(|a| a.map_of(f)).collect()),
+            ReturnExpr::Refined { says, under } => {
+                ReturnExpr::Refined { says: Box::new(says.map_of(f)), under: Box::new(under.map_of(f)) }
+            }
             ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(inner.map_of(f))),
             ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
@@ -2811,6 +2872,7 @@ impl ReturnExpr {
             ReturnExpr::UnionOnArgs { branches } => branches.iter().all(|(_, e)| e.stands_alone()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.stands_alone(),
             ReturnExpr::AnyOf(arms) => arms.iter().all(ReturnExpr::stands_alone),
+            ReturnExpr::Refined { says, under } => says.stands_alone() && under.stands_alone(),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.stands_alone(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().all(ReturnExpr::stands_alone),
         }
@@ -2824,6 +2886,7 @@ impl ReturnExpr {
             ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, e)| e.reads_attachments()),
             ReturnExpr::New(inner) | ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) => inner.reads_attachments(),
             ReturnExpr::AnyOf(arms) => arms.iter().any(ReturnExpr::reads_attachments),
+            ReturnExpr::Refined { says, under } => says.reads_attachments() || under.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::ParamOf { of: r, .. }) => r.reads_attachments(),
             ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(ReturnExpr::reads_attachments),
             ReturnExpr::Concrete(_)

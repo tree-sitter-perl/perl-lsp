@@ -1975,11 +1975,12 @@ fn language_spellings_have_one_home() {
     let seen = count_lines(&files, &|l| twinned.iter().any(|a| l.contains(a.as_str())));
     let allow: &[(&str, usize, &str)] = &[
         ("build/cpp_reparse/defs.rs", 5, "the C++ keyword table: grammar vocabulary in the pack's own tier"),
-        ("build/packs/php.rs", 1, "`static` as a type keyword inside a declared union (`static|null`): the pack parsing its own type spelling, not the attribute"),
+        ("build/packs/php/spelling.rs", 1, "`static` as a type keyword (`static|null`): the pack parsing its own type spelling, not the attribute"),
+        ("build/packs/php/doc.rs", 1, "`param`, a role `queries/php/docblock` gives a tag: a word of that document, not the attribute"),
         ("build/language_driver.rs", 1, "the driver mints the pack attribute `include_guard`: the minting side"),
         ("build/plugin/rhai_host.rs", 3, "a manifest signal name in an inline test fixture"),
         ("build/query_extract/extract/defs.rs", 2, "the extractor mints `anonymous` and `inline`: the minting side"),
-        ("build/query_extract/vocab.rs", 19, "the closed capture vocabulary: capture suffixes, the attribute each def kind marks, and the `@mark` suffixes spelled as the attribute they mint"),
+        ("build/query_extract/vocab.rs", 21, "the closed capture vocabulary: capture suffixes (`doc.param` among them), the attribute each def kind marks, and the `@mark` suffixes spelled as the attribute they mint"),
         ("model/conventions.rs", 2, "Perl's own attribute spellings (`field_attribute_flag`), mapped onto the canonical names: Perl's home"),
         ("model/file_analysis/core_types.rs", 22, "the canonical attribute vocabulary (`TryFrom<&str> for SymbolFlags`): the one table every language maps its spellings onto; plus `DeclKind::label`, a decl kind rendered as outline/completion detail text"),
         ("model/file_analysis/outline.rs", 1, "outline detail text for a union container"),
@@ -2144,6 +2145,7 @@ fn qualified_names_split_through_the_spellings() {
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 1, "`PERL_SEP`: Perl's home"),
         ("build/packs/cpp.rs", 1, "`CPP_SEP`: the cpp pack's own declaration"),
+        ("build/packs/php/spelling.rs", 1, "PHP's constant of a class (`Foo::BAR_*`) in a docblock type: an operator the pack reads past, no separator of a name"),
         (
             "index/resolve/collect.rs",
             1,

@@ -30,7 +30,7 @@ pub fn perl_pack() -> LangPack {
         },
         annot_type: |_| None,
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         module_paths: |m| vec![crate::model::conventions::perl_module_rel_path(m)],
         narrow_guard: |_| None,
         entrypoint_symbols: &[],

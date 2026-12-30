@@ -1,0 +1,67 @@
+# What a docblock's words mean (`build::packs::php::doc`).
+# `tag SPELLING ROLE`: what a tag says. `prefix P`: `@P-return` is `@return`,
+# in a tool's own, more exact syntax, so it is read before the plain one, and
+# the tools in the order they stand here.
+# `word SPELLING TYPE`: a type only a docblock spells, as the type it is.
+# `mixed` says nothing.
+tag param param
+tag return return
+tag var var
+tag template template
+tag template-covariant template
+tag template-contravariant template
+tag phpstan-type alias
+tag psalm-type alias
+tag phan-type alias
+tag import-type import
+prefix phpstan
+prefix psalm
+prefix phan
+
+word integer int
+word positive-int int
+word negative-int int
+word non-positive-int int
+word non-negative-int int
+word non-zero-int int
+word int-mask int
+word int-mask-of int
+word double float
+word number int|float
+word boolean bool
+word array-key int|string
+word scalar int|float|string|bool
+word numeric int|float|string
+word class-string string
+word interface-string string
+word trait-string string
+word enum-string string
+word callable-string string
+word numeric-string string
+word literal-string string
+word lowercase-string string
+word uppercase-string string
+word non-empty-string string
+word non-empty-lowercase-string string
+word non-empty-literal-string string
+word non-falsy-string string
+word truthy-string string
+word html-escaped-string string
+word non-empty-list list
+word non-empty-array array
+word associative-array array
+word callable-array array
+word pure-callable callable
+word pure-Closure \Closure
+word empty mixed
+word resource mixed
+word open-resource mixed
+word closed-resource mixed
+word non-empty-mixed mixed
+word callable-object object
+word key-of mixed
+word value-of mixed
+word no-return never
+word never-return never
+word never-returns never
+word noreturn never

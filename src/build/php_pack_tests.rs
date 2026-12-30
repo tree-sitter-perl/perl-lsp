@@ -4825,6 +4825,155 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
     assert_eq!(fa.find_method_return_type("Users", "again", None, None), Some(T::ClassName("Query".into())));
 }
 
+/// A parameter, a return and a property read the type their docblock
+/// states: a comment is the more exact of two declarations. It never
+/// contradicts the code, a null the code allows stays, and a tool's own tag
+/// is read before the plain one.
+#[test]
+fn a_docblock_types_what_it_documents() {
+    let src = r#"<?php
+namespace App;
+interface Animal {}
+class Dog implements Animal { public string $name; }
+class Rock {}
+class Farm {
+    /** @var Dog[] */
+    private array $dogs = [];
+    /** @var Dog */
+    private $guard;
+    /**
+     * Those of a name.
+     *
+     * @param  list<Dog>  $dogs  the ones to look in
+     * @param  array{
+     *     name: string,
+     *     age?: int,
+     * } $by
+     * @param string|null $or
+     * @return array<string, Dog>
+     */
+    public function named(array $dogs, $by, $or = null) { $dogs; $by; $or; }
+    /** @return Dog */
+    public function animal(): Animal {}
+    /** @return Rock */
+    public function kept(): Dog {}
+    /** @return Dog */
+    public function maybe(): ?Animal {}
+    /**
+     * @return array
+     * @phpstan-return Dog
+     */
+    public function tool() {}
+    /** @return $this the farm */
+    public function open() {}
+    /** @return ($x is null ? Dog : Rock) */
+    public function either($x) {}
+    /** @param Dog ...$all */
+    public function all(...$all) { $all; }
+    public function __construct(
+        /** @var Dog */
+        private Animal $first,
+    ) { $this->dogs; $this->guard; $this->first; }
+}
+class Small extends Farm {}
+"#;
+    let fa = php(src);
+    let returned = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    let farm = |m: &str| returned("App\\Farm", m);
+    assert_eq!(farm("named").as_deref(), Some("array<string, App\\Dog>"));
+    assert_eq!(farm("animal").as_deref(), Some("App\\Dog"), "the comment is the more exact");
+    assert_eq!(farm("kept").as_deref(), Some("App\\Dog"), "the comment contradicts the code");
+    assert_eq!(farm("maybe").as_deref(), Some("App\\Dog|null"), "the code allows null");
+    assert_eq!(farm("tool").as_deref(), Some("App\\Dog"));
+    assert_eq!(returned("App\\Small", "open").as_deref(), Some("App\\Small"));
+    assert_eq!(farm("either").as_deref(), Some("App\\Dog|App\\Rock"));
+    let read = |of: &str| {
+        let start = src.rfind(of).unwrap();
+        let row = src[..start].matches('\n').count();
+        let col = start - src[..start].rfind('\n').unwrap() - 1;
+        let span = Span { start: Point::new(row, col), end: Point::new(row, col + of.len() - 1) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(read("$dogs;").as_deref(), Some("list<App\\Dog>"));
+    assert_eq!(read("$by;").as_deref(), Some("array{age?: int|float, name: string}"));
+    assert_eq!(read("$or;").as_deref(), Some("string|null"));
+    assert_eq!(read("$all;").as_deref(), Some("list<App\\Dog>"));
+    assert_eq!(read("$this->dogs;").as_deref(), Some("array<int|float|string|…, App\\Dog|…>"), "a write elsewhere may put more there");
+    assert_eq!(read("$this->guard;").as_deref(), Some("App\\Dog"));
+    assert_eq!(read("$this->first;").as_deref(), Some("App\\Dog"));
+}
+
+/// A loop reads what a docblock says its collection holds, an array's
+/// values and a class's type arguments alike.
+#[test]
+fn a_loop_reads_what_a_docblock_says_is_in_it() {
+    let src = r#"<?php
+class Dog {}
+/**
+ * @param array<string, Dog> $map
+ * @param \Traversable<int, Dog> $walk
+ */
+function f(array $map, $walk) {
+    foreach ($map as $k => $one) { $k; $one; }
+    foreach ($walk as $two) { $two; }
+}
+"#;
+    let fa = php(src);
+    let read = |row: usize, of: &str| {
+        let col = src.lines().nth(row).unwrap().rfind(of).unwrap();
+        let span = Span { start: Point::new(row, col), end: Point::new(row, col + of.len() - 1) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(read(7, "$k;").as_deref(), Some("string"));
+    assert_eq!(read(7, "$one;").as_deref(), Some("Dog"));
+    assert_eq!(read(8, "$two;").as_deref(), Some("Dog"));
+}
+
+/// A name a docblock declares is no class: a template parameter is its
+/// bound, an alias what it spells, in the class's own docblock and in its
+/// members'. A type nothing reads types nothing.
+#[test]
+fn a_name_a_docblock_declares_is_no_class() {
+    let fa = php(
+        r#"<?php
+class Model {}
+/**
+ * @template T of Model
+ * @template U
+ * @phpstan-type Row array{id: int}
+ * @phpstan-import-type Other from Elsewhere as Theirs
+ */
+class Query {
+    /** @return T */
+    function first() {}
+    /** @return U */
+    function second() {}
+    /** @return Row */
+    function row() {}
+    /** @return Theirs */
+    function theirs() {}
+    /** @return Model::KINDS_* */
+    function kind() {}
+    /** @return Model<int> |> what */
+    function broken() {}
+    /** @return class-string<Model> */
+    function name() {}
+    /** @return \Closure(int $x, string): Model */
+    function make() {}
+}
+"#,
+    );
+    let returned = |m: &str| fa.find_method_return_type("Query", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(returned("first").as_deref(), Some("Model"));
+    assert_eq!(returned("second"), None);
+    assert_eq!(returned("row").as_deref(), Some("array{id: int|float}"));
+    assert_eq!(returned("theirs"), None);
+    assert_eq!(returned("kind"), None);
+    assert_eq!(returned("broken"), None);
+    assert_eq!(returned("name").as_deref(), Some("string"));
+    assert_eq!(returned("make").as_deref(), Some("Closure"));
+}
+
 /// `self` stands in an intersection as in a union, spaces and case are
 /// PHP's to ignore, and a type cut short or with an unknown part in it is
 /// read as nothing.

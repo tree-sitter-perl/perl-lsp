@@ -20,8 +20,10 @@ struct Target {
     /// The target token, and its event.
     token: Span,
     ix: usize,
-    /// The type an annotation writes for it, where one is there to read.
-    written: Option<Written>,
+    /// The type its declaration states, where one is there to read.
+    declared: Declared,
+    /// Which values of it the documentation types, where it may.
+    documented: Option<Collects>,
     /// The namespace the token's `@space.*` names: a data member's
     /// declaration is its member identity's, so two members of one name in
     /// one class (php's `const X` and `$X`) never share a fact.
@@ -271,19 +273,29 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // Record the declared-type text keyed by (var, DECLARING scope)
             // for the token-less optional-engagement narrowing. cur_scope is
             // only known here (scopes mint during this walk).
-            let mut written = None;
+            let mut declared = Declared::default();
+            let documented = ad.on(e).find_map(|t| match t.cap {
+                Capture::DocParam(collects) => Some(collects),
+                Capture::DocVar => Some(Collects::One),
+                _ => None,
+            });
+            if documented.is_some() {
+                let own = ad.on_ixs(e).find_map(|i| st.minted[i].doc.as_ref()?.var(&name));
+                let says = own.or_else(|| st.docs.get(&cur_scope)?.param(&name));
+                declared.says = says.map(|t| Written::of(t.clone(), || enclosing.clone()));
+            }
             if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
                     st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
-                written = Written::read(pack, &annot.text, || enclosing);
+                declared.under = Written::read(pack, &annot.text, || enclosing);
             }
             let space = ad.on(e).find_map(|t| match t.cap {
                 Capture::Space { id, .. } => Some(id),
                 _ => None,
             });
             let constant = ad.on(e).any(|t| t.cap == Capture::Mark(MarkCap::Constant));
-            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, written, space, constant };
+            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, declared, documented, space, constant };
             f.flow_targets.insert(e.match_id, target);
         }
         Capture::Flow(FlowCap::Unbind) => {
@@ -846,7 +858,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     // them to the place of the symbol that token declares. Their fallback
     // attachment is the member, owned by the class its scope names — the one
     // the declaring symbol is filed under (`defs::handle`).
-    for (mid, Target { name, at, resets, token, ix, written, space, constant, .. }, scope) in targets {
+    for (mid, Target { name, at, resets, token, ix, declared, documented, space, constant, .. }, scope) in targets {
         let owner = classes.class_of(*scope).filter(|_| field_scope_span.contains_key(&(name.clone(), *scope)));
         let decl = (owner.is_some() || *constant).then(|| (*scope, token.start, name.clone()));
         let declares = decl.is_some();
@@ -869,33 +881,47 @@ pub(super) fn finish(st: &mut ExtractState) {
             .get(&(name.clone(), *scope))
             .copied()
             .unwrap_or(Span { start: *at, end: *at });
-        if let Some((annot, extent, collects)) = ad.annot_in_match(mid) {
+        let annot = ad.annot_in_match(mid);
+        let documented = documented.filter(|_| declared.says.is_some());
+        // A parameter's documentation types what a call passes it, as its
+        // annotation does.
+        let extent = annot.map(|(_, extent, _)| extent).or(documented.map(|_| crate::model::witnesses::Extent::Entry));
+        let collects = annot.map(|(.., collects)| collects).or(documented);
+        if let (Some(extent), Some(collects)) = (extent, collects) {
+            let nullable = [annot.map(|(t, ..)| t), Some(&ad.events()[*ix])].into_iter().flatten().any(|t| super::defs::takes_null(ad, t));
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
-            let annot_type = written.clone().and_then(|w| w.value(out, st.pack, annot_span.start));
-            let annot_type = match super::defs::takes_null(ad, annot) {
-                true => annot_type.map(StatedType::maybe_undef),
-                false => annot_type,
+            let read = |written: &Option<Written>| {
+                let t = written.clone()?.value(out, st.pack, annot_span.start)?;
+                Some(if nullable { t.maybe_undef() } else { t })
             };
             // A variadic holds what it collects: a list of the places, a map
             // of the names.
-            let annot_type = annot_type.map(|t| match collects {
+            let collected = |t: StatedType| match collects {
                 Collects::One => t,
                 Collects::Places => StatedType::list_of(t, crate::model::file_analysis::ListForm::Ref),
                 Collects::Names => StatedType::map_of(StatedType::string(), t, crate::model::file_analysis::ListForm::Ref),
-            });
+            };
+            let annot_type = read(&declared.under).map(collected);
+            let says = read(&declared.says).map(collected);
             if let (Some(t), true) = (&annot_type, field_scope_span.contains_key(&(name.clone(), *scope))) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
             }
             let is_field = field_scope_span.contains_key(&(name.clone(), *scope));
             let unreadable = annot_type.is_none();
-            if let Some(ty) = crate::model::witnesses::BoundType::declared(annot_type) {
+            let refines = says.is_some();
+            let (says, under) = (crate::model::witnesses::BoundType::declared(says), crate::model::witnesses::BoundType::declared(annot_type));
+            if let Some(ty) = crate::model::witnesses::BoundType::refined(says, under) {
                 // A binding through a pointer or reference holds the
                 // referent, whose type no write converts.
                 let through_reference = ad.of_match(mid).any(|t| {
                     matches!(t.payload.as_deref(), Some(super::Payload::Deref(stack)) if !stack.is_empty())
                 });
-                let enforcement = st.pack.annot_enforcement.of_binding(through_reference);
+                // Nothing holds a value to what a comment says.
+                let enforcement = match refines {
+                    true => crate::model::witnesses::Enforcement::Advisory,
+                    false => st.pack.annot_enforcement.of_binding(through_reference),
+                };
                 // A member declaration declares the slot.
                 let extent = match is_field {
                     true => crate::model::witnesses::Extent::Slot,

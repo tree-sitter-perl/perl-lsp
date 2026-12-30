@@ -74,11 +74,11 @@ pub struct LangPack {
     /// declaration's default, not its last word: a C++ binding through a
     /// pointer or reference is checked where a value binding converts.
     pub annot_enforcement: crate::model::witnesses::Enforcement,
-    /// The documentation a `@doc` comment's text states (php's docblock
-    /// description, its decoration and tags stripped), or `None` when it
-    /// says nothing. Which comments document which declarations is the
-    /// document's.
-    pub doc_text: fn(comment: &str) -> Option<String>,
+    /// What a `@doc` comment says of the declaration it documents: its
+    /// description, its decoration stripped, and the types it states, read
+    /// under the names the comments around it declare. Which comments
+    /// document which declarations is the document's.
+    pub doc: fn(comment: &str, around: &DocNames) -> Doc,
     /// Module-name → workspace-relative candidate paths — the entire
     /// per-language cross-file resolution strategy ("the one executable
     /// line"). Python: `pkg.mod` → pkg/mod.py | pkg/mod/__init__.py.
@@ -188,7 +188,7 @@ impl LangPack {
             default_name: _,
             annot_type: _,
             annot_enforcement: _,
-            doc_text: _,
+            doc: _,
             module_paths: _,
             narrow_guard: _,
             entrypoint_symbols,

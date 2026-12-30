@@ -1,8 +1,10 @@
 //! PHP's pack.
 
+mod doc;
+mod spelling;
+
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{ClassCall, ClassSpelling, ConstructionKey, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId, SpaceSet};
-use crate::model::witnesses::StatedType;
 use std::borrow::Cow;
 
 /// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
@@ -54,9 +56,9 @@ pub fn php_pack() -> LangPack {
             DefCap::Anon => Some("{closure}".to_string()),
             _ => None,
         },
-        annot_type: declared_type,
+        annot_type: spelling::declared,
         annot_enforcement: crate::model::witnesses::Enforcement::Checked,
-        doc_text: docblock_description,
+        doc: doc::docblock,
         // Where a namespace lives is composer's autoload map, not a rule
         // over the name.
         module_paths: |_| Vec::new(),
@@ -132,109 +134,4 @@ fn display_carrier(kind: crate::model::conventions::CarrierKind) -> Option<crate
         CarrierKind::Tuple | CarrierKind::Shape => CarrierSpelling::new("array{", "}"),
         CarrierKind::Map => CarrierSpelling::keyed("array<", ">"),
     })
-}
-
-/// A docblock's description: the text before its first tag, the `/** */`
-/// frame and each line's leading `*` stripped. A block of tags alone
-/// (`/** @var int */`) describes nothing.
-fn docblock_description(comment: &str) -> Option<String> {
-    let body = comment.strip_prefix("/**")?;
-    let body = body.strip_suffix("*/").unwrap_or(body);
-    let lines: Vec<&str> = body
-        .lines()
-        .map(|l| {
-            let l = l.trim();
-            l.strip_prefix('*').map_or(l, |rest| rest.strip_prefix(' ').unwrap_or(rest)).trim_end()
-        })
-        .take_while(|l| !l.starts_with('@'))
-        .collect();
-    let text = lines.join("\n");
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-/// A type as PHP writes it (`int`, `?Foo`, `(A&B)|null`, `static|false`),
-/// read whole or not at all: one it can't read types nothing.
-fn declared_type(text: &str) -> Option<WrittenType> {
-    let mut spelling = Spelling { rest: text.trim_start() };
-    let read = spelling.union();
-    spelling.rest.is_empty().then_some(read).flatten()
-}
-
-/// What is left of a type's spelling, read from its start. A reader
-/// moves past what it reads even where the part means nothing to us, so what
-/// follows is still read as what it is.
-struct Spelling<'s> {
-    rest: &'s str,
-}
-
-impl<'s> Spelling<'s> {
-    fn eat(&mut self, token: char) -> bool {
-        let Some(rest) = self.rest.strip_prefix(token) else { return false };
-        self.rest = rest.trim_start();
-        true
-    }
-
-    fn word(&mut self) -> &'s str {
-        let end = self.rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\')).unwrap_or(self.rest.len());
-        let (word, rest) = self.rest.split_at(end);
-        self.rest = rest.trim_start();
-        word
-    }
-
-    /// `A|B`.
-    fn union(&mut self) -> Option<WrittenType> {
-        let mut arms = vec![self.intersection()];
-        while self.eat('|') {
-            arms.push(self.intersection());
-        }
-        WrittenType::any_of(arms, &PHP_LATTICE)
-    }
-
-    /// `A&B`, which an object is all of.
-    fn intersection(&mut self) -> Option<WrittenType> {
-        let mut parts = vec![self.single()];
-        while self.eat('&') {
-            parts.push(self.single());
-        }
-        match parts.len() {
-            1 => parts.remove(0),
-            _ => WrittenType::all_of(parts, &PHP_LATTICE),
-        }
-    }
-
-    /// `?T`, `(T)` or a name.
-    fn single(&mut self) -> Option<WrittenType> {
-        if self.eat('?') {
-            let null = WrittenType::Says(StatedType::null());
-            return WrittenType::any_of(vec![self.single(), Some(null)], &PHP_LATTICE);
-        }
-        if self.eat('(') {
-            let inner = self.union();
-            return self.eat(')').then_some(inner).flatten();
-        }
-        named_type(self.word())
-    }
-}
-
-/// The type one name spells. A class spelling resolves through the use-map
-/// at its site.
-fn named_type(name: &str) -> Option<WrittenType> {
-    let says = match name.to_ascii_lowercase().as_str() {
-        "self" => return Some(WrittenType::Relative(RelativeClass::Enclosing)),
-        "static" => return Some(WrittenType::Relative(RelativeClass::Called)),
-        "parent" => return Some(WrittenType::Relative(RelativeClass::Super)),
-        "int" | "float" => StatedType::number(),
-        "string" => StatedType::string(),
-        "bool" | "true" | "false" => StatedType::boolean(),
-        "null" => StatedType::null(),
-        // A callable's body is not in its type.
-        "callable" => StatedType::callable(None),
-        // An array is a map (a list is one under `ListIntoMap`), and so is
-        // what an `iterable` is read as.
-        "array" | "iterable" => StatedType::any_map(),
-        "" | "object" | "mixed" | "void" | "never" => return None,
-        _ => StatedType::class(name),
-    };
-    Some(WrittenType::Says(says))
 }

@@ -110,6 +110,13 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 }
                 None => (st.cur_scope, st.package.clone()),
             };
+            // So does a class's scope and its def, where both are the class's
+            // node.
+            for on in st.adorned.on_ixs(e) {
+                if let Some(doc) = st.minted[on].def_name.and_then(|n| st.minted[n].doc.clone()) {
+                    st.docs.insert(id, doc);
+                }
+            }
             // A callable's body scope and its def are captured on one node:
             // the def names the scope it opens.
             if matches!(scope_cap, ScopeCap::Sub | ScopeCap::SubImplicitReceiver | ScopeCap::SubClosed) {

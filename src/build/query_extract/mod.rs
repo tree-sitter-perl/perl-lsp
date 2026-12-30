@@ -250,12 +250,14 @@ mod packs;
 mod places;
 mod skeleton;
 mod vocab;
+mod doc;
 mod written;
 pub use cursor::*;
 pub use extract::*;
 pub use packs::*;
 pub use skeleton::*;
 pub use vocab::*;
+pub use doc::*;
 pub use written::*;
 
 #[cfg(test)]

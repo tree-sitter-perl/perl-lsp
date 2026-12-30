@@ -5,7 +5,7 @@
 
 use super::*;
 pub use crate::solver::shared::Shared;
-pub use crate::solver::value::fit::{fit, written_under, Fit};
+pub use crate::solver::value::fit::{fit, refined, written_under, Fit};
 pub use crate::solver::value::join::*;
 pub use crate::solver::value::{ListForm, Mark, MarkScope, ObjectOf, RefTagFn};
 
