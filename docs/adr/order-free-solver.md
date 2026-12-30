@@ -172,7 +172,11 @@ what it answers now. Lean states the condition (`Solver/Afresh.lean`:
   its printed size fits;
 - a recursion's display name is the question's own. The lowering memo keeps
   the names each entry laid, and a read is served only to a question that
-  gives those cells those names;
+  gives those cells those names. A system solved by
+  its equations keeps the names of the recursions it is handed the same way:
+  both read their answers back through `LowerMemo::read_back`, which takes
+  every name the values brought, and the solve memo serves an answer that
+  holds a recursion only to a system whose recursions go by the same names;
 - a join folds its members exactly and is widened once, at its end
   (`Widening` in `union-types.md`), so the order cells were made in, which
   is what a used store changes, reaches no answer;

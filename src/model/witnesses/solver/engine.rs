@@ -3327,15 +3327,25 @@ pub struct SysKey {
     eqs: Vec<(KTerm, bool)>,
     /// How many of `eqs` were asked for: the rest are the shared lists'.
     asked: usize,
+    /// What each unknown a named recursion's shape became is the value of.
+    shapes: Vec<(u32, DefName)>,
+}
+
+/// What an answer's recursions may be named by: what the asker names each
+/// unknown (`names_of`), and what the recursions the system holds are
+/// (`KTerm::recursion_names`).
+#[derive(PartialEq, Eq)]
+struct NamedBy {
+    asked: Vec<Option<DefName>>,
+    held: std::collections::BTreeSet<(u64, u32, DefName)>,
 }
 
 /// A system's answers, each unknown's by its position.
 struct Solved {
     values: Vec<Option<InferredType>>,
-    /// What the asker names each unknown (`names_of`), where a recursion the
-    /// answers hold is named by it: under other names they are other labels.
-    /// `None` where no answer holds one.
-    named_by: Option<Vec<Option<DefName>>>,
+    /// The names the answers' recursions were written by, under others they
+    /// are other labels. `None` where no answer holds one.
+    named_by: Option<NamedBy>,
 }
 
 impl From<Unlowered> for Unspelled {
@@ -3608,7 +3618,14 @@ impl SysKey {
             out.push((term, aux));
         }
         out.extend(k.shared_eqs().into_iter().map(|t| (t, true)));
-        Ok(SysKey { rules, eqs: out, asked: eqs.len() })
+        Ok(SysKey { rules, eqs: out, asked: eqs.len(), shapes: k.shape_names() })
+    }
+
+    /// The names this system's answers are written by, `asked` the asker's.
+    fn named_by(&self, asked: Vec<Option<DefName>>) -> NamedBy {
+        let mut held = Default::default();
+        self.eqs.iter().for_each(|(t, _)| t.recursion_names(&mut held));
+        NamedBy { asked, held }
     }
 
     /// Type nodes the key holds.
@@ -3660,7 +3677,7 @@ impl SysKey {
         let mut store = crate::solver::graph::Store::with_config(cfg);
         let mut sys = System::default();
         let mut labels = HashMap::default();
-        {
+        let lowered = {
             let mut lower = Lower::new(&mut store);
             for (i, (t, aux)) in self.eqs.iter().enumerate() {
                 let i = i as u32;
@@ -3672,7 +3689,8 @@ impl SysKey {
             if lower.refused {
                 return Err(Refusal::Refused("a value with no spelling".into()));
             }
-        }
+            lower.into_memo()
+        };
         let mut solver = Solver::new(&mut store);
         solver.labels = labels;
         let sol = solve_system(&mut solver, &sys, None);
@@ -3687,13 +3705,10 @@ impl SysKey {
         // Every unknown asked for is printed as the value of its own root (what names
         // a def of a recursion it is).
         let roots: Vec<N> = sys.unknowns[..self.asked].iter().map(|x| sol.get(x).copied().unwrap_or(store.unknown)).collect();
-        let tags: Vec<Option<u32>> = sys.unknowns[..self.asked].iter().map(|&x| Some(x)).collect();
+        let shapes: Vec<(N, DefName)> = self.shapes.iter().filter_map(|(x, n)| Some((*sol.get(x)?, n.clone()))).collect();
         let named_by = std::cell::OnceCell::new();
-        let name_of = |of: &[u32]| {
-            let names = named_by.get_or_init(names);
-            DefName::agreed(of.iter().filter_map(|&i| names.get(i as usize).cloned().flatten()))
-        };
-        let values = store.read_back(&roots, &tags, &[], Some(&name_of));
+        let name_of = |i: usize| named_by.get_or_init(|| self.named_by(names())).asked.get(i).cloned().flatten();
+        let values = lowered.read_back(&mut store, &roots, &name_of, &shapes);
         // printing settles what the solve made, which the budget may stop
         if store.spent() {
             return Err(Refusal::Spent);
@@ -3701,7 +3716,9 @@ impl SysKey {
         if store.stats.print_cut > 0 {
             crate::util::ghost_stats::count("solver.print_cut");
         }
-        Ok(Solved { values, named_by: named_by.into_inner() })
+        // A recursion the system came with may name one of an answer alone.
+        let named_by = named_by.into_inner().or_else(|| lowered.met_names().then(|| self.named_by(names())));
+        Ok(Solved { values, named_by })
     }
 }
 
@@ -3980,11 +3997,11 @@ mod solve_memo {
 
     /// The answers of `k`, solved where none are held. `names` is what the
     /// asker names each unknown: answers that hold a recursion are held for
-    /// askers who name it alike.
+    /// askers who name it alike, and hold recursions named alike.
     pub(super) fn solved(k: &SysKey, names: &dyn Fn() -> Vec<Option<DefName>>, solve: impl FnOnce(&dyn Fn() -> Vec<Option<DefName>>) -> Result<Solved, Unspelled>) -> Result<Every, Unspelled> {
         let Some(m) = memo().filter(|_| k.asked >= MIN_EQUATIONS && !k.holds_lazy()) else { return solve(names).map(Arc::new) };
         let held = m.lock().unwrap_or_else(|e| e.into_inner()).solved.get(k).cloned();
-        let hit = held.filter(|(e, _)| e.named_by.as_ref().is_none_or(|by| *by == names()));
+        let hit = held.filter(|(e, _)| e.named_by.as_ref().is_none_or(|by| *by == k.named_by(names())));
         if let Some((e, _)) = hit.filter(|(_, cost)| replay(*cost)) {
             crate::util::ghost_stats::count("solver.memo.hit");
             return Ok(e);
@@ -4482,6 +4499,26 @@ mod tests {
         for variable in ["$node", "$link"] {
             let told = named_for(variable);
             assert!(told.contains(&format!(r#"{{"Variable":"{variable}"}}"#)), "{told}");
+        }
+    }
+
+    /// A recursion that comes into a system with a name comes out with it,
+    /// whether it is closed or a shape of it holds an unknown; and what the
+    /// system answered for one name is not told of another.
+    #[test]
+    fn a_recursion_a_system_holds_keeps_its_name() {
+        let _query = crate::util::query_budget::enter();
+        for holds in [json!("Numeric"), hold(2)] {
+            for variable in ["$node", "$link"] {
+                let shape = json!({ "HashWithKeys": { "form": 0, "keys": { "Def": [["next", { "RecVar": 0 }], ["of", holds]] }, "rest": null } });
+                let named = json!({ "Def": [{ "name": { "Variable": variable }, "site": null }] });
+                let list = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [{ "Rec": { "defs": { "Def": [shape] }, "root": 0, "names": named } }] } } }));
+                let number = InferredType::Numeric;
+                let eqs: Vec<Equation> = (1..=20).map(|name| Equation { name, term: EqTerm::Body(if name == 1 { &list } else { &number }) }).collect();
+                let out = solve_frames(&eqs, &crate::model::file_analysis::Unordered).expect("spelled");
+                let told = serde_json::to_string(&out[0].1).unwrap();
+                assert!(told.contains(&format!(r#"{{"Variable":"{variable}"}}"#)), "holding {holds}: {told}");
+            }
         }
     }
 
