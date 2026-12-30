@@ -23,6 +23,8 @@ pub(crate) enum TagRole {
     Alias,
     /// `Name from Class as Other`: another class's alias.
     Import,
+    /// `T`: a type that says nothing of the declaration's own.
+    Names,
 }
 
 /// `queries/php/docblock`, read.
@@ -47,6 +49,7 @@ impl Vocabulary {
                         "template" => TagRole::Template,
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
+                        "names" => TagRole::Names,
                         _ => return Err(format!("`{line}`: no tag says `{role}`")),
                     };
                     out.tags.insert(spelling, role);
@@ -86,6 +89,8 @@ fn unframed(line: &str) -> &str {
 /// the text before its first tag: a block of tags alone (`/** @var int */`)
 /// describes nothing.
 pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
+    let mut classes = Vec::new();
+    let mut mentioned = Vec::new();
     let mut doc = Doc { names: around.clone(), ..Doc::default() };
     let Some(body) = comment.strip_prefix("/**") else { return doc };
     let body = body.strip_suffix("*/").unwrap_or(body);
@@ -120,6 +125,7 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
 
     // Every name first: a type may use one declared below it.
     let mut named = Vec::new();
+    let mut imported = Vec::new();
     for &(role, _, text) in &tags {
         let mut said = text.split_whitespace();
         match (role, said.next()) {
@@ -131,6 +137,8 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
             (TagRole::Import, Some(name)) => {
                 let other = said.skip_while(|w| *w != "as").nth(1);
                 named.push((other.unwrap_or(name), None));
+                let (_, from) = text.split_once(" from ").unwrap_or_default();
+                imported.push(from);
             }
             _ => {}
         }
@@ -139,27 +147,45 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
         doc.names.0.insert(name.to_string(), None);
     }
     for (name, spelled) in named {
-        let read = spelled.and_then(|s| documented(s, &doc.names).0);
+        let read = spelled.and_then(|s| documented(s, &doc.names, &mut classes).0);
         doc.names.0.insert(name.to_string(), read);
+    }
+    for from in imported {
+        documented(from, &doc.names, &mut classes);
     }
 
     for (role, _, text) in tags {
         match role {
             TagRole::Param => {
-                let (read, rest) = documented(text, &doc.names);
+                let (read, rest) = documented(text, &doc.names, &mut classes);
                 let taken = variable(rest);
+                mentioned.extend(taken);
                 if let (Some(name), Some(read)) = (taken.filter(|n| doc.param(n).is_none()), read) {
                     doc.params.push((name.to_string(), read));
                 }
             }
-            TagRole::Return => doc.returns = doc.returns.or_else(|| documented(text, &doc.names).0),
+            TagRole::Return => {
+                let (read, _) = documented(text, &doc.names, &mut classes);
+                doc.returns = doc.returns.or(read);
+            }
+            TagRole::Names => {
+                documented(text, &doc.names, &mut classes);
+            }
             TagRole::Var => {
-                let (read, rest) = documented(text, &doc.names);
+                let (read, rest) = documented(text, &doc.names, &mut classes);
                 doc.vars.extend(read.map(|t| (variable(rest).map(str::to_string), t)));
             }
             TagRole::Template | TagRole::Alias | TagRole::Import => {}
         }
     }
+    let places = |names: Vec<&str>| {
+        let at = |name: &str| name.as_ptr() as usize - comment.as_ptr() as usize;
+        let mut places: Vec<_> = names.into_iter().map(|n| at(n)..at(n) + n.len()).collect();
+        places.sort_by_key(|r| r.start);
+        places
+    };
+    doc.classes = places(classes);
+    doc.mentioned = places(mentioned);
     doc
 }
 

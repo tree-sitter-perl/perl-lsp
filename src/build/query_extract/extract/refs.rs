@@ -31,7 +31,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     let Capture::Ref(ref_kind) = e.cap else { return };
     let pack = st.pack;
     if ref_kind == RefCap::Label {
-        st.out.label_refs.push(((pack.shape_name)(&e.text), st.cur_scope, e.span()));
+        st.out.unordered_refs.push(((pack.shape_name)(&e.text), st.cur_scope, e.span()));
         return;
     }
     // A "reference" on a def's own name token is the declaration, not

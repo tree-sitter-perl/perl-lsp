@@ -4903,6 +4903,49 @@ class Small extends Farm {}
     assert_eq!(read("$this->first;").as_deref(), Some("App\\Dog"));
 }
 
+/// A class or a parameter a docblock names is found and renamed with the
+/// ones in the code, whatever tag it stands under; a template parameter is
+/// no class.
+#[test]
+fn a_name_in_a_docblock_is_a_reference() {
+    const LIB: &str = "<?php
+namespace Lib;
+class Dog {}
+";
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\Dog;
+/**
+ * @template T
+ * @extends Base<Dog, T>
+ */
+class Farm {
+    /**
+     * @param array<string, Dog>|\Lib\Dog $dogs all of them
+     * @param T $other
+     * @throws Dog
+     */
+    function named($dogs, $other) { return $dogs; }
+}
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", LIB), ("/w/Farm.php", APP)]);
+    assert_eq!(
+        ws.renames("/w/Dog.php", "Dog", 0),
+        [
+            site("Dog.php", 2, 6),
+            site("Farm.php", 2, 8),
+            site("Farm.php", 5, 17),
+            site("Farm.php", 9, 28),
+            site("Farm.php", 9, 38),
+            site("Farm.php", 11, 15),
+        ]
+    );
+    assert_eq!(
+        ws.renames("/w/Farm.php", "dogs; }", 0),
+        [site("Farm.php", 9, 43), site("Farm.php", 13, 20), site("Farm.php", 13, 44)]
+    );
+}
+
 /// A loop reads what a docblock says its collection holds, an array's
 /// values and a class's type arguments alike.
 #[test]

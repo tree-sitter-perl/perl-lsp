@@ -8,17 +8,18 @@ use crate::model::witnesses::StatedType;
 /// A declared type (`int`, `?Foo`, `(A&B)|null`, `static|false`), read whole
 /// or not at all: one it can't read types nothing.
 pub(super) fn declared(text: &str) -> Option<WrittenType> {
-    let mut spelling = Spelling { rest: text, names: None, depth: 0 };
+    let mut spelling = Spelling { rest: text, names: None, depth: 0, classes: Vec::new() };
     let read = spelling.union();
     spelling.space();
     spelling.rest.is_empty().then_some(read).flatten()
 }
 
 /// The type a docblock's text starts with, under the `names` in force there,
-/// and the text after it.
-pub(super) fn documented<'s>(text: &'s str, names: &DocNames) -> (Option<WrittenType>, &'s str) {
-    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0 };
+/// and the text after it. Each class it spells joins `classes`.
+pub(super) fn documented<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<&'s str>) -> (Option<WrittenType>, &'s str) {
+    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0, classes: Vec::new() };
     let read = spelling.union();
+    classes.append(&mut spelling.classes);
     // A bracket or an operator left over is a spelling this can't read, so
     // what came before it is only a piece of a type.
     let whole = !spelling.rest.starts_with(['<', '>', '{', '}', '(', ')', '[', ']', '|', '=', '\'', '"']);
@@ -37,6 +38,8 @@ struct Spelling<'s, 'n> {
     /// which has only PHP's own spellings.
     names: Option<&'n DocNames>,
     depth: u8,
+    /// The class names passed so far, as written.
+    classes: Vec<&'s str>,
 }
 
 /// What a name heads.
@@ -182,7 +185,11 @@ impl<'s> Spelling<'s, '_> {
             }
         }
         let word = self.word();
-        self.headed(head(word, self.names))
+        let head = head(word, self.names);
+        if matches!(head, Head::Class(c) if c == word) {
+            self.classes.push(word);
+        }
+        self.headed(head)
     }
 
     /// Either branch, whichever the test picks at the call.

@@ -184,6 +184,7 @@
 ; A docblock (`/** … */`) written directly before a declaration documents
 ; it: a class, a callable, a property, a class constant. Any other comment
 ; documents nothing.
+((comment) @doc (#match? @doc "^/\\*\\*"))
 ([(program (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)

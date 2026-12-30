@@ -124,8 +124,11 @@ comments around it declare. What a tag or a comment-only type name means is
 data (`queries/php/docblock`). `@doc.param` on a parameter's name token says
 its callable's documentation may type it (`@doc.param.places` for a
 variadic, whose places it types), and `@doc.var` that a member's own may; a
-callable's return is typed by its own. A comment is a grammar extra no other
-capture lands on.
+callable's return is typed by its own. Every documentation comment carries
+`@doc`, whether or not it documents a declaration, and is read where it
+stands: each class it names is a reference there, and each parameter one in
+its callable's scope, so a jump, a search and a rename take the comment with
+the code. A comment is a grammar extra no other capture lands on.
 
 A variable read splits the same way. `@expr.read.var` is the node whose
 value the read is; `@expr.read.var.name`, when the node also writes a sigil

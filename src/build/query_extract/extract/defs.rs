@@ -172,13 +172,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     if let Some(primary) = mine(Capture::SpecPrimary) {
         st.out.specializations.push((shaped.clone(), (pack.shape_name)(&primary.text)));
     }
-    // The def's documentation, off its name token, read under the names the
-    // documentation around it declares.
+    // The def's documentation, off its name token.
     let doc = name_ix.and_then(|n| {
         let of = ad.on(&ad.events()[n]).find(|t| t.cap == Capture::DocOf)?;
-        let text = &ad.in_match(of.match_id, Capture::Doc)?.text;
-        let none = DocNames::default();
-        Some(Rc::new((pack.doc)(text, st.doc_around().map_or(&none, |d| &d.names))))
+        let comment = ad.in_match(of.match_id, Capture::Doc)?;
+        ad.on_ixs(comment).find_map(|i| st.minted[i].doc.clone())
     });
     // A declared return resolves like a parameter's type once the walk is
     // done (`resolve_returns`).

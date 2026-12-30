@@ -114,6 +114,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // node.
             for on in st.adorned.on_ixs(e) {
                 if let Some(doc) = st.minted[on].def_name.and_then(|n| st.minted[n].doc.clone()) {
+                    super::docs::name_parameters(st, on, id);
                     st.docs.insert(id, doc);
                 }
             }

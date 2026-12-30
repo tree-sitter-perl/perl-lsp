@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 mod commands;
 mod defs;
+mod docs;
 mod flow;
 mod imports;
 mod links;
@@ -254,7 +255,8 @@ struct Minted {
     def_row: Option<usize>,
     /// On a def node: the event of the token that names it.
     def_name: Option<usize>,
-    /// On that name token: what the def's documentation says.
+    /// On a documentation comment, what it says; on the name token of the
+    /// def it documents, the same.
     doc: Option<Rc<Doc>>,
     /// The name token of a def whose row is kept: a type reference on it
     /// is the declaration.
@@ -305,6 +307,7 @@ enum Family {
     Flow,
     Narrowing,
     Commands,
+    Docs,
     Imports,
     /// Read while flattening; a link never becomes an event.
     Links,
@@ -326,7 +329,6 @@ fn family(cap: Capture) -> Family {
         | C::SymAttr
         | C::SpecPrimary
         | C::NsInline
-        | C::Doc
         | C::DocOf
         | C::DocParam(_)
         | C::DocVar
@@ -353,6 +355,7 @@ fn family(cap: Capture) -> Family {
         C::Narrow(_) | C::Ctl(_) | C::Move(_) | C::Unevaluated | C::ParamRegion => {
             Family::Narrowing
         }
+        C::Doc => Family::Docs,
         C::Cmd(_) => Family::Commands,
         C::Import(_) => Family::Imports,
         C::LinkFrom(_) | C::Link(_) | C::Deref(_) | C::DerefLeaf(_) => Family::Links,
@@ -805,6 +808,7 @@ pub fn extract_in(
             Family::Flow => flow::handle(&mut st, ix, e),
             Family::Narrowing => narrowing::handle(&mut st, e),
             Family::Commands => commands::handle(&mut st, e),
+            Family::Docs => docs::handle(&mut st, ix, e),
             Family::Imports => imports::handle(&mut st, e),
             Family::Links => {}
         }

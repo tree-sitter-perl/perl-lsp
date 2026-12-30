@@ -1,6 +1,7 @@
 //! What a documentation comment says of the declaration it documents.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::WrittenType;
 
@@ -22,6 +23,11 @@ pub struct Doc {
     pub params: Vec<(String, WrittenType)>,
     /// What the variable holds, by its name where the comment gives one.
     pub vars: Vec<(Option<String>, WrittenType)>,
+    /// Every class its types and tags name, each where the comment spells it
+    /// (a byte range of the comment), in order.
+    pub classes: Vec<Range<usize>>,
+    /// Every parameter it names, as `classes`.
+    pub mentioned: Vec<Range<usize>>,
     /// The names in force where the declaration's own comments are read:
     /// the ones around it and the ones this one adds.
     pub names: DocNames,

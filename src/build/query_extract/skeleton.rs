@@ -286,11 +286,11 @@ pub struct SkeletonAnalysis {
     /// `@def.assigned` that is not its name's first): (name, scope, name
     /// token span). Each resolves like a read and is minted as a write.
     pub var_writes: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
-    /// `goto LABEL` refs (`@ref.label`): (name, scope, span). Resolve to the
-    /// `LABEL:` def (a Variable symbol from `@def.label`) function-wide —
-    /// scope-chain walk WITHOUT the declared-before constraint (a forward
-    /// goto is valid C).
-    pub label_refs: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
+    /// References to what their scope declares, wherever in it: (name, scope,
+    /// span). A `goto LABEL` (`@ref.label`, C allows a forward one), and a
+    /// parameter a callable's documentation names above it. The scope-chain
+    /// walk has no declared-before constraint.
+    pub unordered_refs: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
     /// Member-access field uses recovered from inside `#define` macro bodies:
     /// `(field name, span)`. A macro body is one opaque `preproc_arg` token, so
     /// a `->op_next` buried in a def has no query capture. `into_file_analysis`
@@ -1647,10 +1647,9 @@ impl SkeletonAnalysis {
                 var_at[r.expr.index()].get_or_insert_with(|| receiver_place(m, r.span));
             }
         }
-        // `goto LABEL` → the `LABEL:` def, function-wide: first matching
-        // Variable on the lookup chain, NO declared-before constraint (a
-        // forward goto is valid).
-        for (name, ref_scope, ref_span) in &self.label_refs {
+        // First matching Variable on the lookup chain, NO declared-before
+        // constraint.
+        for (name, ref_scope, ref_span) in &self.unordered_refs {
             let resolved: Option<SymbolId> = crate::model::file_analysis::lookup_chain(&self.scopes, *ref_scope)
                 .scopes()
                 .find_map(|sc| symbols.first_variable(name, sc));
@@ -1889,7 +1888,7 @@ impl SkeletonAnalysis {
                         binding = Some(RefBinding::Receiver(object_of.get(r.scope.0 as usize).copied().flatten()?));
                         RefKind::Variable
                     }
-                    // A `goto` label resolves through `label_refs`; the
+                    // A `goto` label resolves through `unordered_refs`; the
                     // remaining kinds stay skeleton-only rows.
                     RefCap::Label
                     | RefCap::Method

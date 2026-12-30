@@ -1221,7 +1221,7 @@ fn remap_spans(
         var_reads,
         var_writes,
         key_writes,
-        label_refs,
+        unordered_refs,
         flow_edges,
         moved_from,
         control_regions,
@@ -1507,7 +1507,7 @@ fn remap_spans(
         }
         *source = rspan(*source);
     }
-    for (_, _, span) in label_refs.iter_mut() {
+    for (_, _, span) in unordered_refs.iter_mut() {
         *span = rspan(*span);
     }
     for m in moved_from.iter_mut() {

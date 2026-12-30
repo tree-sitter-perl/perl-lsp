@@ -1,5 +1,6 @@
 # What a docblock's words mean (`build::packs::php::doc`).
-# `tag SPELLING ROLE`: what a tag says. `prefix P`: `@P-return` is `@return`,
+# `tag SPELLING ROLE`: what a tag says; `names` is a type whose classes it
+# names and no more. `prefix P`: `@P-return` is `@return`,
 # in a tool's own, more exact syntax, so it is read before the plain one, and
 # the tools in the order they stand here.
 # `word SPELLING TYPE`: a type only a docblock spells, as the type it is.
@@ -14,6 +15,22 @@ tag phpstan-type alias
 tag psalm-type alias
 tag phan-type alias
 tag import-type import
+tag throws names
+tag extends names
+tag template-extends names
+tag implements names
+tag template-implements names
+tag use names
+tag template-use names
+tag mixin names
+tag require-extends names
+tag require-implements names
+tag param-out names
+tag this-out names
+tag self-out names
+tag assert names
+tag assert-if-true names
+tag assert-if-false names
 prefix phpstan
 prefix psalm
 prefix phan
