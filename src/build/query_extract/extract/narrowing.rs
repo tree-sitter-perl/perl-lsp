@@ -3,6 +3,7 @@
 //! check.
 
 use super::*;
+use crate::solver::graph::KindTest;
 use std::collections::HashMap;
 
 /// A guard subject as the walk reaches it. The narrowing attaches in the
@@ -78,6 +79,8 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
 enum Atom {
     /// The subject is this type where the atom holds.
     Is(StatedType),
+    /// The subject's value is of the kinds the test tells of.
+    Kind(KindTest),
     Set,
     Unset,
     Truthy,
@@ -90,6 +93,8 @@ enum Proof {
     /// The value it held at the test, without its null. Only the query
     /// knows that value, so the region carries a projection of it.
     Defined,
+    /// Those of the values it held at the test that come out of it so.
+    Tested(KindTest),
 }
 
 impl Atom {
@@ -98,6 +103,7 @@ impl Atom {
     fn proves(&self, holds: bool) -> Option<Proof> {
         match (self, holds) {
             (Atom::Is(t), true) => Some(Proof::Is(t.clone())),
+            (Atom::Kind(test), held) => Some(Proof::Tested(KindTest { held, ..*test })),
             (Atom::Set, false) | (Atom::Unset, true) => Some(Proof::Is(StatedType::null())),
             (Atom::Set, true) | (Atom::Unset, false) | (Atom::Truthy, true) => Some(Proof::Defined),
             (Atom::Is(_) | Atom::Truthy, false) => None,
@@ -545,7 +551,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     let mut decided: Vec<(Tested, Proof, crate::cst::NodeId, Span, bool)> = Vec::new();
     let mut choices: std::collections::BTreeMap<(crate::cst::NodeId, bool), Vec<Either>> = Default::default();
     for Subject { mid, name: subject, scope, annot, tested } in subjects {
-        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
+        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Kind, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
             .into_iter()
             .find_map(|k| ad.in_match(mid, Capture::Narrow(k)).map(|e| (k, e)))
         else {
@@ -557,6 +563,10 @@ pub(super) fn finish(st: &mut ExtractState) {
                 None => annot.as_deref().and_then(st.pack.narrow_guard),
             }
             .map(Atom::Is),
+            NarrowCap::Kind => match at_atom.payload.as_deref() {
+                Some(Payload::Kinds(test)) => Some(Atom::Kind(*test)),
+                _ => None,
+            },
             NarrowCap::Unset => Some(Atom::Unset),
             NarrowCap::Truthy => Some(Atom::Truthy),
             _ => Some(Atom::Set),
@@ -619,6 +629,10 @@ pub(super) fn finish(st: &mut ExtractState) {
                 Proof::Defined => WitnessPayload::Projected {
                     base: WitnessAttachment::Expr(tested_of.value),
                     step: ProjectionStep::Defined(unstripped),
+                },
+                Proof::Tested(test) => WitnessPayload::Projected {
+                    base: WitnessAttachment::Expr(tested_of.value),
+                    step: ProjectionStep::Admits(crate::model::witnesses::Use::Kind(*test)),
                 },
             }
         };

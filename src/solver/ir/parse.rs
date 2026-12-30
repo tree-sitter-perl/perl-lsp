@@ -414,6 +414,9 @@ fn proj_step(v: &Value) -> PStep {
         if let Some(test) = a.get("Failed").and_then(need_test) {
             return PStep::Refuses(test);
         }
+        if let Some(test) = a.get("Kind").and_then(|t| serde_json::from_value(t.clone()).ok()) {
+            return PStep::Kind(test);
+        }
         if a.as_str() == Some("Reference") {
             return PStep::Referring;
         }

@@ -2586,6 +2586,10 @@ pub enum Use {
     /// In a scalar context: every arm stands, and the part of the value
     /// nothing types is what the context makes of it, left open.
     Scalar(ScalarUse),
+    /// A test of its kind (`is_string($x)`), by how it came out: the arms
+    /// that may have come out so stand. Kept at the END for bincode
+    /// variant-index stability.
+    Kind(crate::solver::graph::KindTest),
 }
 
 /// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,

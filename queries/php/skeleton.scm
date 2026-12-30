@@ -859,6 +859,68 @@
    arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.unset
  (#eq? @_fn "is_null")
  (#not-eq? @narrow.var "this"))
+; A test of the kind of value it is. A failed one says what it is not where
+; the test holds of every value of the kind: `is_int` holds of some numbers,
+; and `is_numeric` of some strings. TODO(kind-tests): `is_resource`, and the
+; class `is_countable` and `is_iterable` prove of an object.
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_string")
+ (#set! narrow.passes "string")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_array")
+ (#set! narrow.passes "array")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_bool")
+ (#set! narrow.passes "bool")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_object")
+ (#set! narrow.passes "object")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#any-of? @_fn "is_int" "is_integer" "is_long" "is_float" "is_double")
+ (#set! narrow.passes "number")
+ (#set! narrow.surely "")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_numeric")
+ (#set! narrow.passes "number string")
+ (#set! narrow.surely "number")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_scalar")
+ (#set! narrow.passes "string number bool")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#any-of? @_fn "is_iterable" "is_countable")
+ (#set! narrow.passes "array object")
+ (#set! narrow.surely "array")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_callable")
+ (#set! narrow.passes "string array object")
+ (#set! narrow.surely "")
+ (#not-eq? @narrow.var "this"))
 ; The same test of the class an object is of, by its name.
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]

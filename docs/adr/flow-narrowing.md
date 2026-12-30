@@ -459,7 +459,9 @@ its subject (`@narrow.var`) and what it proves on the atom's node:
 it fails), `@narrow.set` (a value where it holds, the null value where it
 fails), `@narrow.unset` (the swap) or `@narrow.truthy` (the subject's own
 truth: a value where it holds, nothing where it fails, since the null value
-is false in Python and PHP alike). A **connective** is a node marked
+is false in Python and PHP alike), or `@narrow.kind` (the kinds of value the
+pattern sets: `narrow.passes` are all it holds of, `narrow.surely` those it
+holds of every value of). A **connective** is a node marked
 `@narrow.not`, `@narrow.and`, `@narrow.or` or `@narrow.group` (a
 parenthesis). A **position** match marks a condition `@ctl.cond` and
 what it decides: `@ctl.then` runs where it holds, `@ctl.else` where
@@ -507,7 +509,17 @@ where the connective does (`Conditions::either`): `$x instanceof A || $x
 instanceof B` is an `A|B`, whatever is nested or negated around it. A write
 past the first of the tests ends it.
 
-PHP's document declares its atoms (`instanceof`, `is_a`, `$x::class ===`,
+A test of the kind of value (`is_string($x)`, `is_array($x)`) carries the same
+edge with its own step (`Admits(Use::Kind(KindTest))`), on both sides: where
+it held, each arm that may have passed stays; where it failed, each arm goes
+that surely would have. The two differ for `is_int` (this engine has one
+number type, and a float fails it) and `is_numeric` (some strings pass). Null
+fails them all. A class type is its objects and its name alike (`Foo::class`),
+so `is_string` keeps it and `is_object` failing does not drop it. A value
+nothing types becomes the one kind the test holds of, or stays untyped where
+the test holds of several.
+
+PHP's document declares its atoms (`is_string` and its kin, `instanceof`, `is_a`, `$x::class ===`,
 `get_class($x) ===`; a single-argument
 `isset`, `!== null`; `=== null`, `is_null`), its connectives and its
 positions; a property of `$this` is a place of the method's object

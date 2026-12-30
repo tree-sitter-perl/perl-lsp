@@ -55,7 +55,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 ### Epic 13 (pack languages)
 
 `dataclass-framework-family`, `dataclass-inherited-fields`,
-`except-tuple-binds`, `pack-collected-keys`, `pack-initializer-kind`
+`except-tuple-binds`, `kind-tests`, `pack-collected-keys`, `pack-initializer-kind`
 
 ### Epic 16 (control flow)
 

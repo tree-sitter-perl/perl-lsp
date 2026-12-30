@@ -54,6 +54,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
             PStep::Every(EveryPassed { defined: *defined, refers: *refers, admits: admits.as_ref().map(needs), refuses: refuses.as_ref().map(need_test) })
         }
         P::Admits(Use::Reference) => PStep::Referring,
+        P::Admits(Use::Kind(test)) => PStep::Kind(*test),
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
         P::Lookup(by) => PStep::Lookup(*by),

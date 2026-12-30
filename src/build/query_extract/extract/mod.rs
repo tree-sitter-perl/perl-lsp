@@ -56,6 +56,8 @@ enum Payload {
     Named(String),
     /// An `@import.file`'s path, as far as the source fixes it.
     Spelled(crate::model::file_analysis::StringPattern),
+    /// The kinds of value a `@narrow.kind` test holds of.
+    Kinds(crate::solver::graph::KindTest),
 }
 
 /// A capture before it is placed: the live node it tags, and the event.
@@ -872,6 +874,13 @@ pub fn extract_in(
             Capture::Expr(ExprCap::ReturnClass) => {
                 let class = setting(&compiled.query, pattern, SettingKey::ReturnClass).unwrap_or_default().to_string();
                 flat.push(Event::at(node, cap, class, match_id))
+            }
+            Capture::Narrow(NarrowCap::Kind) => {
+                use crate::solver::graph::{KindTest, Kinds};
+                let kinds = |key| setting(&compiled.query, pattern, key).map(|s| s.split_whitespace().filter_map(Kinds::named).collect::<Kinds>());
+                let passes = kinds(SettingKey::NarrowPasses).unwrap_or(Kinds::all());
+                let surely = kinds(SettingKey::NarrowSurely).unwrap_or(passes);
+                flat.push(with(Event::at(node, cap, "", match_id), Payload::Kinds(KindTest { passes, surely, held: true })))
             }
             Capture::ParentClass => {
                 let class = setting(&compiled.query, pattern, SettingKey::ParentClass).unwrap_or_default().to_string();

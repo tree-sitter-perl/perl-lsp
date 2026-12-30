@@ -3615,6 +3615,48 @@ fn two_instanceof_tests_prove_both_classes() {
     assert_eq!(read("R $x", "$x instanceof W"), ["R&W", "Numeric", "String"]);
 }
 
+/// `is_string($x)` and its kin keep what may have passed where the test
+/// holds, and drop what surely would have where it fails.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_a_values_kind_filters_what_it_may_be() {
+    let read = |doc: &str, body: &str| {
+        let src = format!("<?php\nclass Dog {{}}\n/** @param {doc} $x */\nfunction f($x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+    };
+    let held = |doc: &str, test: &str| read(doc, &format!("if ({test}($x)) {{ run($x); }}"));
+    let failed = |doc: &str, test: &str| read(doc, &format!("if ({test}($x)) {{ return; }} run($x);"));
+    let any = "array<string, Dog>|string|null";
+    assert_eq!([held(any, "is_array"), held(any, "is_string"), held(any, "is_scalar")], ["HashRef", "String", "String"]);
+    assert_eq!([failed(any, "is_array"), failed(any, "is_string")], ["Maybe<String>", "Maybe<HashRef>"], "null fails every one");
+    assert_eq!([held("Dog|int", "is_int"), held("Dog|int", "is_object")], ["Numeric", "Dog"]);
+    assert_eq!(failed("Dog|int", "is_int"), "Numeric|Dog", "`is_int` fails on a float");
+    assert_eq!(failed("bool|int", "is_bool"), "Numeric");
+    assert_eq!([held("?string", "is_numeric"), failed("?string", "is_numeric")], ["String", "Maybe<String>"], "some strings are numeric");
+    assert_eq!([held("Dog|string", "is_string"), failed("Dog|string", "is_string")], ["String|Dog", "Dog"], "a class type is its name too");
+    assert_eq!([held("callable", "is_string"), held("callable|int", "is_callable")], ["CodeRef", "CodeRef"], "a callable may be a name");
+}
+
+/// A value nothing types is of the one kind the test holds of, and where a
+/// test holds of several it says nothing of it.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_an_untyped_values_kind_types_it() {
+    let read = |body: &str| {
+        let src = format!("<?php\nfunction f($x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+    };
+    let held = |test: &str| read(&format!("if ({test}($x)) {{ run($x); }}"));
+    assert_eq!(
+        ["is_string", "\\is_array", "is_float", "is_bool", "is_numeric", "is_callable", "is_object"].map(held),
+        ["String", "HashRef", "Numeric", "Bool", "", "", ""]
+    );
+    assert_eq!(read("if (is_string($x)) { return; } run($x);"), "unknown");
+    assert_eq!(read("assert(is_string($x)); run($x);"), "String");
+    assert_eq!(read("if (is_string($x) && $x !== '') { run($x); }"), "String");
+    assert_eq!(read("if (is_string($x)) { $x = [1]; run($x); }"), "Sequence<Numeric>", "a write ends it");
+}
+
 /// A test of an assignment tests what it wrote, and each later clause of an
 /// `if` starts from the last test that ran, with what that test wrote.
 #[cfg(feature = "php")]

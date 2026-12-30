@@ -576,7 +576,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Kind(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -737,6 +737,9 @@ pub enum PStep {
     /// `ProjectionStep::Admits(Use::Reference)`: every arm but those that are
     /// no reference.
     Referring,
+    /// `ProjectionStep::Admits(Use::Kind)`: the arms a test of the value's
+    /// kind leaves where it held, or where it failed.
+    Kind(KindTest),
     /// `ProjectionStep::Admits(Use::Scalar)`: the base, its untyped part
     /// named by what the context makes of it (`"String"`, `"Numeric"`,
     /// `"Regexp"`): `InferredType::used`.
@@ -795,7 +798,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Kind(_) | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
@@ -849,6 +852,79 @@ pub struct NeedTest {
 impl NeedTest {
     /// `RefTest::ANY`.
     const ANY: NeedTest = NeedTest { hash: true, array: true, code: true };
+}
+
+bitflags::bitflags! {
+    /// The kinds of value a test may tell apart (`is_string($x)`). Null is
+    /// none of them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub struct Kinds: u8 {
+        const STRING = 1;
+        const NUMBER = 1 << 1;
+        const BOOL = 1 << 2;
+        const ARRAY = 1 << 3;
+        const OBJECT = 1 << 4;
+    }
+}
+
+impl serde::Serialize for Kinds {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.bits().serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Kinds {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        u8::deserialize(d).map(Kinds::from_bits_truncate)
+    }
+}
+
+impl Kinds {
+    /// The kind a document's word names.
+    pub fn named(word: &str) -> Option<Kinds> {
+        Some(match word {
+            "string" => Kinds::STRING,
+            "number" => Kinds::NUMBER,
+            "bool" => Kinds::BOOL,
+            "array" => Kinds::ARRAY,
+            "object" => Kinds::OBJECT,
+            _ => return None,
+        })
+    }
+}
+
+/// A test of a value's kind, and how it came out. It fails on null.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct KindTest {
+    /// Every value it holds of is one of these.
+    pub passes: Kinds,
+    /// It holds of every value that is one of these: `is_int` holds of some
+    /// numbers, `is_string` of all strings.
+    pub surely: Kinds,
+    pub held: bool,
+}
+
+impl KindTest {
+    /// Whether a value of one of `kinds` may have come out this way.
+    pub fn stands(self, kinds: Kinds) -> bool {
+        match self.held {
+            true => kinds.intersects(self.passes),
+            false => !self.surely.contains(kinds),
+        }
+    }
+
+    /// The type that says all a value of the one kind the test holds of is,
+    /// for a value nothing types.
+    pub fn bare(self) -> Option<&'static str> {
+        match self.passes {
+            _ if !self.held => None,
+            Kinds::STRING => Some("String"),
+            Kinds::NUMBER => Some("Numeric"),
+            Kinds::BOOL => Some("Bool"),
+            Kinds::ARRAY => Some("HashRef"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -4858,6 +4934,19 @@ impl Core {
             let rest = Val { arms: v.arms.kept(|a| self.refers(a, NeedTest::ANY) != Some(false)), abs: Abs::Proven, ..v.clone() };
             return (self.norm(rest), vec![]);
         }
+        if let PStep::Kind(test) = ps {
+            if v.top {
+                return (v.clone(), vec![]);
+            }
+            let bare = test.bare().filter(|_| v.open).map(|t| Arm::Atom(t.into()));
+            let kept = v.arms.kept(|a| test.stands(self.may_be(a)));
+            let arms = match &bare {
+                Some(_) => self.joined(kept.into_iter().chain(bare.clone())),
+                None => kept,
+            };
+            let abs = if test.held { Abs::Proven } else { v.abs };
+            return (self.norm(Val { arms, open: v.open && bare.is_none(), abs, ..v.clone() }), vec![]);
+        }
         if let PStep::Scalar(made) = ps {
             // Every arm stands; only an open value's untyped part is named.
             // The top absorbs the arm.
@@ -5131,7 +5220,7 @@ impl Core {
             PStep::RefTag(tag) => self.names_invocant_of(&Arm::Atom(tag.text.as_str().into()), own),
             PStep::Untold(part) => self.step_names_invocant_of(part, own),
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
+            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Kind(_) | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
         }
     }
 
@@ -5928,6 +6017,30 @@ impl Core {
         let arms = self.joined(arms);
         let never = v.never || (!v.open && arms.is_empty() && v.abs == Abs::Proven);
         Val { arms, never, ..v.clone() }
+    }
+
+    /// The kinds a value of `a` may be of. A class type is its objects and
+    /// its name alike, and a callable may be a name or a pair of them.
+    fn may_be(&self, a: &Arm) -> Kinds {
+        match a {
+            Arm::Hash { .. } | Arm::Seq { .. } | Arm::Loc { .. } => Kinds::ARRAY,
+            Arm::Class(_) | Arm::Object { .. } => Kinds::OBJECT | Kinds::STRING,
+            Arm::Atom(x) => match self.opaque.get(&**x) {
+                Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
+                    WholeKind::Code => Kinds::OBJECT | Kinds::STRING | Kinds::ARRAY,
+                    WholeKind::String => Kinds::STRING,
+                    WholeKind::Object => Kinds::OBJECT | Kinds::STRING,
+                    WholeKind::Other => Kinds::all(),
+                },
+                None => match &**x {
+                    "HashRef" | "ArrayRef" => Kinds::ARRAY,
+                    "String" => Kinds::STRING,
+                    "Numeric" => Kinds::NUMBER,
+                    "Bool" => Kinds::BOOL,
+                    _ => Kinds::all(),
+                },
+            },
+        }
     }
 
     /// Whether `test` passes on the values `a` stands for: on each, on

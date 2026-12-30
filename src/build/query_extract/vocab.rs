@@ -440,6 +440,10 @@ spelled! {
         Set = "set",
         /// `set` with the polarity swapped.
         Unset = "unset",
+        /// The subject's value is of a kind the pattern sets
+        /// (`#set! narrow.passes`) where the atom holds, and of no kind it
+        /// surely holds of (`#set! narrow.surely`) where it fails.
+        Kind = "kind",
         /// The subject's own truth: it holds a value where the atom holds
         /// (the null value is false in every language that marks it), and
         /// a false value may be one, so its failure proves nothing.
@@ -704,6 +708,11 @@ spelled! {
         /// return, by identity: the language's own class, never a
         /// spelling the file's imports resolve.
         ReturnClass = "return.class",
+        /// The kinds of value a `@narrow.kind` test holds of, by a space
+        /// between them.
+        NarrowPasses = "narrow.passes",
+        /// Those of them it holds of every value of, where that is not all.
+        NarrowSurely = "narrow.surely",
         /// The class a `@parent.class` site gives the declaration for a
         /// parent, by identity: one the language adds and no code writes
         /// (php's `BackedEnum`).
