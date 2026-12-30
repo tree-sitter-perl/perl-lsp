@@ -259,6 +259,7 @@ pub fn charge_bytes(n: u64) {
 }
 
 pub fn charge(c: Cost) {
+    super::where_now::tell_if_asked(|| None);
     // Work a memo hit saved is `reuse`'s, never counted here.
     super::ghost_stats::count_by("work.steps", c.work);
     super::ghost_stats::count_by("work.bytes", c.bytes);

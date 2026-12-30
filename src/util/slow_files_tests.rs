@@ -1,7 +1,7 @@
 use super::*;
 
 fn open(work: Work, path: &str, since: Instant) -> Open {
-    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None, doing: None }
+    Open { work, path: path.into(), since, warn_at: Duration::from_secs(5), samples: Samples::default(), asking: None, doing: None, asked: Arc::default() }
 }
 
 #[test]
@@ -133,4 +133,36 @@ fn a_part_inside_another_hands_the_outer_part_back() {
         assert_eq!(on(), Some("input.derefs"));
     }
     assert_eq!(on(), Some("never-runs"));
+}
+
+#[test]
+fn a_thread_that_is_asked_is_asked_until_it_says() {
+    let _pass = pass(Work::Checking, Path::new("asked.pl"));
+    assert!(!asked());
+    WORKER.with(|w| lock(w).look(Instant::now() + Duration::from_secs(3600)));
+    assert!(asked());
+    answer(|_| None);
+    assert!(asked(), "it could not say");
+    let mut of = None;
+    answer(|path| {
+        of = Some(path.to_path_buf());
+        Some(Vec::new())
+    });
+    assert_eq!(of, Some("asked.pl".into()));
+    assert!(!asked());
+}
+
+#[test]
+fn a_pass_that_ends_before_it_says_leaves_nothing_asked() {
+    let done = pass(Work::Checking, Path::new("done.pl"));
+    WORKER.with(|w| lock(w).look(Instant::now() + Duration::from_secs(3600)));
+    drop(done);
+    assert!(!asked());
+}
+
+#[test]
+fn a_place_is_written_under_its_file() {
+    let lines = ["$view, line 13".to_string(), "line 9".to_string()];
+    assert_eq!(answered(Path::new("esx.pm"), &lines), Some("[slow] esx.pm is working out:\n  $view, line 13\n  line 9".into()));
+    assert_eq!(answered(Path::new("esx.pm"), &[]), None);
 }

@@ -2025,6 +2025,14 @@ pub enum Callee {
 }
 
 impl Callee {
+    /// The name the call goes by, where it is written with one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Callee::Method { name, .. } | Callee::Function { name, .. } | Callee::Package { name, .. } | Callee::Bare { name, .. } => Some(name),
+            Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } => None,
+        }
+    }
+
     /// The method a call token spells (`m`, `SUPER::m`, `Foo::m`), called
     /// from `writer`. The one rule for a token written at the call and for
     /// one a variable holds. `None`: `SUPER::m` where no package is known.

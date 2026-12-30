@@ -20,3 +20,4 @@ mod shared_memory_refresh;
 pub mod text;
 pub mod timings;
 pub mod watchdog;
+pub mod where_now;
