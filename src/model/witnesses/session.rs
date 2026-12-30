@@ -353,39 +353,6 @@ impl ResolutionSession {
     }
 
 
-    /// Run `f` in a session of its own, whatever the thread remembers set
-    /// aside and put back after, and hand it the walk's count so far: the
-    /// answers of other files worked out in it, remembered ones left out. It
-    /// is a count of the questions `f` asks and of nothing asked before it,
-    /// so a limit on it stops `f` at the same question every time. `f` says
-    /// whether it stopped. Where the index moved meanwhile, answers dropped
-    /// by the move were counted twice and it stopped too soon, so it is asked
-    /// again, `RETRIES` times at most.
-    pub fn apart<R>(idx: &dyn CrossFileLookup, mut f: impl FnMut(&dyn Fn() -> u64) -> (R, bool)) -> R {
-        const RETRIES: u32 = 2;
-        struct Before(Option<SessionState>);
-        impl Drop for Before {
-            fn drop(&mut self) {
-                SESSION.with(|s| *s.borrow_mut() = self.0.take());
-            }
-        }
-        let mut retries = 0;
-        loop {
-            let began = AsOf::now(idx);
-            let (answer, stopped) = {
-                let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
-                let _memo = super::FoldMemoScope::for_request(idx);
-                let _own = Self::enter(Some(idx));
-                f(&|| SESSION.with(|s| s.borrow().as_ref().map_or(0, |st| st.walk.stats.consults)))
-            };
-            if !stopped || retries == RETRIES || began == AsOf::now(idx) {
-                return answer;
-            }
-            retries += 1;
-            crate::util::ghost_stats::count("session.asked_again");
-        }
-    }
-
     /// Declare that this walk answered with less than it could have. Any
     /// degradation a consumer cannot otherwise see routes here — the
     /// budget, and the enrichment depth cap, whose declines silently serve

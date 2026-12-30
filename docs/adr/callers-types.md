@@ -48,20 +48,20 @@ of the caller adds nothing.
 
 ## The limit
 
-`$config->update` is called on 179 objects in Bugzilla that may or may not be
-a config, and each has to be typed to find out. A question stops once it has
-had `ANSWERS_PER_QUESTION` answers worked out of other files. It asks in a
-session of its own (`ResolutionSession::apart`), so what was asked before
-neither pays for it nor counts against it, and it stops at the same call every
-time. Calls that name the sub are read before calls on an object, and the
-files that name the package before the rest. When
-the index moves under a question that stopped (a file landing), it stopped too
-soon, because what it remembered was dropped and counted again; it is asked
-again, twice at most.
+`$x->new` is written 1,280 times in Bugzilla, and each `$x` has to be typed to
+find out whether the call runs the `new` asked about. A question reads
+`CALLS_PER_QUESTION` calls: those that name the sub before those on an object,
+and in each the sub's own file, then the files that name its package, then the
+rest by path. It counts calls and not the work they take. Work depends on what
+the server remembers and on files landing meanwhile, so a limit on it gave the
+same question two answers.
 
-On Bugzilla (400 parameters, editor server, 2026-12-30) 1,000 answers keep
-every parameter typed that no limit types, four of them narrower, and take the
-slowest of them from 3.1 s to 1.4 s.
+In 250 parameters each of Bugzilla and Znuny (2026-12-30), no name but `new`
+has more than 500 calls. The slowest first question is 3.8 s
+(`Bugzilla::User::can_see_bug`, 60 calls on objects made far away), the median
+0.03 s and the 99th percentile 1.8 s on two cores. An argument is solved with
+all that came before it in its file, so one script passing the same variable in
+480 calls takes 3 s the first time.
 
 ## Not counted
 

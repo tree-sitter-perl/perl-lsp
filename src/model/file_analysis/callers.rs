@@ -74,11 +74,11 @@ impl PassedIn {
 /// What `CrossFileLookup::with_callers` hands the files that call a name to.
 pub type ReadCallers<'a> = dyn FnMut(&dyn CrossFileLookup, Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>) + 'a;
 
-/// How many answers of other files one question of what callers pass works
-/// out before it leaves the calls after unread, about a millisecond each. A
-/// few names every class has (`update`, `login`) are called on hundreds of
-/// objects, each to be typed to learn whether the call is the sub's own.
-const ANSWERS_PER_QUESTION: u64 = 1_000;
+/// How many calls one question of what callers pass reads. Only a name most
+/// classes have (`new`) is called more often, and each call on an object is
+/// typed to learn whether it runs the sub. The calls are counted, not the work
+/// they take: what the server remembers changes the work and not the count.
+const CALLS_PER_QUESTION: usize = 500;
 
 /// The file a call is written in: the asker's as it stands, or one the index
 /// holds, whose stored equations answer for it.
@@ -169,32 +169,30 @@ impl FileAnalysis {
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
             let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c), sites))).collect();
-            passed = crate::model::witnesses::ResolutionSession::apart(index, |worked_out| self.passed_by(&callers, target, index, worked_out));
+            // One memo for all of them: calls of one name share receivers.
+            let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
+            let _session = crate::model::witnesses::ResolutionSession::enter(Some(index));
+            passed = self.passed_by(&callers, target, index);
         });
         passed
     }
 
-    /// What the calls of `target` by `callers` pass it, as far as the work
-    /// allowed for one question goes, and whether that stopped it.
-    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, index: &dyn CrossFileLookup, worked_out: &dyn Fn() -> u64) -> (PassedIn, bool) {
+    /// What the first `CALLS_PER_QUESTION` calls of `target` by `callers` pass
+    /// it. A call that names its sub goes first: which object a call is on is a
+    /// question of its own.
+    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, index: &dyn CrossFileLookup) -> PassedIn {
         let mut passed = PassedIn::default();
         let mut runs: HashMap<(String, bool), bool> = HashMap::new();
-        // A call that names its sub first: which object it is on is a
-        // question of its own.
-        for on_an_object in [false, true] {
-            for (caller, sites) in callers {
-                for site in sites.iter().filter(|site| matches!(site.runs, CallRuns::On { .. }) == on_an_object) {
-                    if worked_out() >= ANSWERS_PER_QUESTION {
-                        crate::util::ghost_stats::count("callers.cut");
-                        return (passed, true);
-                    }
-                    if self.site_runs(caller, &site.runs, target, index, &mut runs) {
-                        passed.call(caller, site, index);
-                    }
-                }
+        let calls = |on_an_object: bool| {
+            let every = callers.iter().flat_map(|(caller, sites)| sites.iter().map(move |site| (caller, site)));
+            every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object)
+        };
+        for (caller, site) in calls(false).chain(calls(true)).take(CALLS_PER_QUESTION) {
+            if self.site_runs(caller, &site.runs, target, index, &mut runs) {
+                passed.call(caller, site, index);
             }
         }
-        (passed, false)
+        passed
     }
 
     /// Whether the call `runs` names runs `target`, or may.
