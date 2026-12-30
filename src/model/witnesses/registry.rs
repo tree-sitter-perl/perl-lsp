@@ -13324,13 +13324,21 @@ impl ReducerRegistry {
     /// any other key reads any part, as the solver does (`Core::looked_up`).
     fn looked_up(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, base: InferredType, by: crate::solver::graph::LookupBy) -> Option<InferredType> {
         let step = ProjectionStep::Lookup(by);
-        if super::solver::engine::holds_unsolved(&base) {
-            return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::read(step)));
-        }
-        let (held, texts) = base.container_and_texts()?;
-        let steps = texts.and_then(|texts| texts.iter().map(|t| ProjectionStep::at_text(by, t)).collect::<Option<Vec<_>>>());
-        let Some(steps) = steps else {
-            return super::solver::engine::read_closed(&base, &step, class_order(q));
+        let waits = super::solver::engine::holds_unsolved(&base);
+        // Known texts name the parts, however much of the container is known:
+        // each is a read that asks the container's classes once it has them.
+        let named = base.container_and_texts().and_then(|(held, texts)| {
+            Some((held, texts?.iter().map(|t| ProjectionStep::at_text(by, t)).collect::<Option<Vec<_>>>()?))
+        });
+        let Some((held, steps)) = named else {
+            // TODO(held-key-asks-no-class): a key still held may turn out to
+            // be texts, and the solver then reads an object's part as
+            // anything, where a key closed first asks its class. Met in none
+            // of the core files. Rule: a case per text the key may be.
+            return match waits {
+                true => Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::read(step))),
+                false => super::solver::engine::read_closed(&base, &step, class_order(q)),
+            };
         };
         let parts = steps.iter().map(|s| self.read_step(bag, q, state, held.clone(), s)).collect();
         InferredType::joined_answers(parts, class_order(q))
