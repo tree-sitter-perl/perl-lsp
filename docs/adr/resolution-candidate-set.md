@@ -237,8 +237,17 @@ The spike's axes live in CandidateSet construction:
   spellings canonicalize at extraction (the LangPack `shape_name` hook,
   cpp's `canonical_template_spelling`).
 - **import facts, not edits** — import-sourced completion candidates
-  carry `ImportFact` (`AddToQw`/`NewUse`); the adapter composes fact +
-  slot affordance (`complete(prefix, import_slot: bool)`) into the edit.
+  carry `ImportFact` (`AddToQw`/`NewUse`/`Load`); the adapter composes
+  fact + slot affordance (`complete(prefix, import_slot: bool)`) into the
+  edit.
+- **a class says what loads it** — a class the origin has not loaded
+  (`FileAnalysis::has_package_loaded`) carries `Load { module }`, in the
+  `Shop::|` drill and, from its first letter, among the identifiers
+  (`complete_classes`). The module is the one whose file declares the class
+  (`CachedModule::loader_of`): `use Shop;` for a `Shop::Line` that `Shop.pm`
+  holds, and none for a class only a script declares. The slot has the
+  affordance where the name is code (`cursor_context::takes_use_line`), not
+  in a string, a comment or a `package` line.
 
 The invariant test has a per-language instance:
 `candidate_set_visibility_axis_flows_to_every_projection` (Perl,

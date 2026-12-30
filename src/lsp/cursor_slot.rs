@@ -102,7 +102,10 @@ pub enum Slot {
     /// prefix-shaped slot folds together are told apart by the slot's
     /// `DetectorArm` (`UseModule` vs `QualifiedPath`), not a local field —
     /// the arm is the generic "which detector fired" fact every slot carries.
-    ModulePath { prefix: String },
+    /// `typed` is the word after a drill's qualifier (`Foo::Ba|` → `Ba`),
+    /// which its labels start with; empty for a loadable name, whose whole
+    /// spelling is `prefix`.
+    ModulePath { prefix: String, typed: String },
     /// A type is expected here. No current detector populates this —
     /// reserved for pack languages' declaration positions.
     #[expect(dead_code, reason = "no detector finds one yet")]
@@ -276,7 +279,7 @@ pub fn detect_slot(
     // global pool.
     if let Some(owner) = crate::index::resolve::qualifier_at_point(source, point) {
         return DetectedSlot {
-            slot: Slot::ModulePath { prefix: owner.to_string() },
+            slot: Slot::ModulePath { prefix: owner.to_string(), typed: identifier_prefix(source, cursor).to_string() },
             arm: DetectorArm::QualifiedPath,
         };
     }
@@ -284,7 +287,7 @@ pub fn detect_slot(
     // whole (an import, or a reference written absolute) names a module the
     // dependency map may place unparsed, so it completes from the listing.
     if let Some(prefix) = sp.as_ref().and_then(|sp| crate::build::cursor_sentinel::identity_prefix(sp, &lang_pack)) {
-        return DetectedSlot { slot: Slot::ModulePath { prefix }, arm: DetectorArm::UseModule };
+        return DetectedSlot { slot: Slot::ModulePath { prefix, typed: String::new() }, arm: DetectorArm::UseModule };
     }
     // `f(ti|` — a bare word in a call's arguments may be a label; the
     // identifier universe still answers, the callee's named inputs join it.
@@ -361,11 +364,11 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             if in_import_list {
                 (Slot::Import { module: module_name }, DetectorArm::ImportList)
             } else {
-                (Slot::ModulePath { prefix: module_prefix }, DetectorArm::UseModule)
+                (Slot::ModulePath { prefix: module_prefix, typed: String::new() }, DetectorArm::UseModule)
             }
         }
         CursorContext::QualifiedPath { package } => {
-            (Slot::ModulePath { prefix: package }, DetectorArm::QualifiedPath)
+            (Slot::ModulePath { prefix: package, typed: typed.to_string() }, DetectorArm::QualifiedPath)
         }
         CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };

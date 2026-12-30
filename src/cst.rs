@@ -2689,7 +2689,9 @@ pub(crate) fn entry_gives<'a>(
         | Kind::AmbiguousFunctionCallExpression
         | Kind::Func0opCallExpression
         | Kind::Func1opCallExpression => builtin(node).unwrap_or(Call),
-        Kind::MethodCallExpression | Kind::CoderefCallExpression => Call,
+        // A word that is no string calls the sub it names, a constant above
+        // all, which may give any number of values.
+        Kind::MethodCallExpression | Kind::CoderefCallExpression | Kind::Bareword => Call,
         _ => List,
     }
 }

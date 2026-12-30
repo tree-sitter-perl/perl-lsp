@@ -306,7 +306,7 @@ fn complete_qualified_path_pack_gathers_owner_members_only() {
     );
 
     let labels: Vec<String> =
-        cs.complete_qualified_path(&idx, "fmtx").into_iter().map(|c| c.label).collect();
+        cs.complete_qualified_path(&idx, "fmtx", false).into_iter().map(|c| c.label).collect();
     for want in ["format_to", "print", "detail", "inline_fn"] {
         assert!(labels.iter().any(|l| l == want), "missing {want}: {labels:?}");
     }
@@ -316,7 +316,7 @@ fn complete_qualified_path_pack_gathers_owner_members_only() {
 
     // Nested drill: `fmtx::detail::` is the inner namespace's members only.
     let labels: Vec<String> =
-        cs.complete_qualified_path(&idx, "detail").into_iter().map(|c| c.label).collect();
+        cs.complete_qualified_path(&idx, "detail", false).into_iter().map(|c| c.label).collect();
     assert!(labels.iter().any(|l| l == "detail_helper"), "missing detail_helper: {labels:?}");
     assert!(!labels.iter().any(|l| l == "format_to"), "parent member leaked: {labels:?}");
 }
@@ -513,7 +513,7 @@ fn complete_qualified_path_offers_perls_own_functions() {
         None,
         OverrideScope::default(),
     );
-    let labels = |pkg: &str| -> Vec<String> { cs.complete_qualified_path(&idx, pkg).into_iter().map(|c| c.label).collect() };
+    let labels = |pkg: &str| -> Vec<String> { cs.complete_qualified_path(&idx, pkg, false).into_iter().map(|c| c.label).collect() };
     for pkg in ["CORE", "CORE::GLOBAL"] {
         let got = labels(pkg);
         for want in ["say", "push", "die", "sprintf"] {

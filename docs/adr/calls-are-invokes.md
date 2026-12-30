@@ -130,7 +130,8 @@ left out.
   says. Its value is `ReturnExpr::ReceiverOr(class)`, Perl's `$self`
   shape, and the registry threads each call's receiver into the callee's
   body (`ReturnExprReducer`), so an inherited `static::m()` dispatches on
-  the subclass and `return new static` is an instance of it.
+  the subclass and `return new static` is an instance of it. `new $c` on a value of
+  several classes makes one of each, as a method call on it runs each (`dispatch_on_each`).
   `@receiver.super` names the parent the writing class's `@parent.super`
   edge marks (php's `parent`, its `extends`: never an interface or a
   trait), and `@receiver.declared` the class the same token anchors (php's

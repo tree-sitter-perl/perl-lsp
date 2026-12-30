@@ -128,8 +128,9 @@ apart (`is_read_by_key`): of a bare `HashRef` or an untyped value every key
 reads alike, and most dynamic reads in real code are of those.
 
 Known limits: a set of more than sixteen texts is `String` (`OBJECT_CAP`), so a
-table of more class names gives a call on what it holds no class; and a test
-of the key (`if ($k eq 'read')`) does not narrow what `$k` reads.
+table of more class names gives a call on what it holds no class. A test of
+the key (`if ($k eq 'read')`) narrows it, and so the part it reads
+(`flow-narrowing.md` §Polarity).
 
 ### Canonical `%h` is the one identity for the container spelling
 
