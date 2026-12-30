@@ -112,6 +112,45 @@ impl<'a> NodeExt<'a> for Node<'a> {
     }
 }
 
+/// The parts of a pattern Perl puts values into: all but those a comment
+/// holds. `(?# … )` is one in any pattern, and `# …` to the end of its line
+/// under `/x`. Neither starts inside `[…]`, and Perl looks for both afresh
+/// past each value it put in.
+pub(crate) fn pattern_code<'a>(syn: &SyntaxForest<'a>, content: Node<'a>, src: &[u8]) -> Vec<Node<'a>> {
+    let modifiers = syn.parent(content).and_then(|p| p.field(Field::Modifiers)).and_then(|m| m.text(src)).unwrap_or_default();
+    let extended = modifiers.contains('x');
+    let end = content.end_byte().min(src.len());
+    let mut at = content.start_byte();
+    let mut code = Vec::new();
+    for part in content.elements() {
+        let mut in_class = false;
+        while at < part.start_byte() {
+            let closer = match src[at] {
+                b'(' if !in_class && src[at..end].starts_with(b"(?#") => Some(b')'),
+                b'#' if !in_class && extended => Some(b'\n'),
+                _ => None,
+            };
+            match src[at] {
+                b'[' => in_class = true,
+                b']' => in_class = false,
+                // What it escapes is passed over with it.
+                b'\\' => at += 1,
+                _ => {}
+            }
+            if let Some(closer) = closer {
+                at = src[at..end].iter().position(|b| *b == closer).map_or(end, |k| at + k);
+            }
+            at += 1;
+        }
+        // Past its start already where a comment ran over it.
+        if at == part.start_byte() {
+            code.push(part);
+            at = part.end_byte();
+        }
+    }
+    code
+}
+
 /// The replacement of an `s///e` (or `/ee`, which evals the result once
 /// more): Perl compiles it as code, the grammar reads it as a string.
 pub(crate) fn eval_replacement<'a>(node: Node<'a>, src: &[u8]) -> Option<Node<'a>> {

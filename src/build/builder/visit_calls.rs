@@ -1302,8 +1302,6 @@ impl<'a> Builder<'a> {
             .flatten()
             .collect();
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
-        let sel_span = node_to_span(glob_node);
-        let def_span = node_to_span(assign_node);
         let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
             let params = self.extract_params(sub);
             self.ensure_anon_sub_symbol(sub, &params)
@@ -1326,25 +1324,7 @@ impl<'a> Builder<'a> {
             if local.is_empty() {
                 continue;
             }
-            let alias = self.add_symbol_in_package(
-                local,
-                SymKind::Sub,
-                def_span,
-                sel_span,
-                SymbolDetail::Sub {
-                    params: vec![],
-                    is_method: false,
-                    doc: None,
-                    opaque_return: false,
-                    is_constant: false,
-                    lexical: false,
-                    returns_own_keys: false,
-                    installs: None,
-                },
-                Namespace::Language,
-                target_pkg,
-            );
-            self.glob_installs.insert(alias);
+            let alias = self.add_glob_sub(local, glob_node, assign_node, target_pkg);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
@@ -1358,72 +1338,73 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `*a = *Pkg::b` — the alias binds `a` to whatever `Pkg::b` is. An
-    /// imported `b` becomes an import row of the same binding in `a`'s
-    /// package, so the call resolves to the producer (IO::Socket::SSL's
-    /// `*weaken = *IO::Socket::SSL::weaken` lands on Scalar::Util). A `b`
-    /// the file declares as a sub mints a local sub, as `\&Pkg::b` does.
-    /// Anything else (a scalar or array glob, a name declared elsewhere)
-    /// binds nothing: a glob alias copies every slot, so its name alone
-    /// does not say it is callable.
-    fn alias_glob(&mut self, glob_node: Node<'a>, right: Node<'a>, assign_node: Node<'a>) {
-        let at = assign_node.start_position();
-        let spellings = &crate::model::conventions::PERL_SPELLINGS;
-        let sources = self.glob_install_names(right, assign_node);
+    /// `*a = *Pkg::b` copies the glob, so `a` is whatever `Pkg::b` is. What
+    /// that is may be declared further down (Test::Warn copies its globs above
+    /// its subs), so the copy waits for the whole file (`bind_glob_copies`).
+    fn alias_glob(&mut self, glob_node: Node<'a>, right: Node<'a>, assign: Node<'a>) {
+        let sources = self.glob_install_names(right, assign);
         let [source] = sources.as_slice() else { return };
-        let source = source.clone();
-        let (src_pkg, src_local) = match crate::model::file_analysis::split_qualified(&source, spellings) {
-            (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
-            _ => (self.import_scope_at(at).package().to_string(), source.clone()),
-        };
-        let imported = self
-            .imports
-            .binding(ImportScope::in_package(&src_pkg).parsed_before(at), &src_local)
-            .map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
-        let declared = imported.is_none()
-            && self.symbols.callables_in(&src_local, Some(&src_pkg)).any(|s| s.kind == SymKind::Sub);
-        if imported.is_none() && !declared {
-            return;
+        let from = self.glob_named(source, assign);
+        let to: Vec<(String, String)> =
+            self.glob_install_names(glob_node, assign).iter().map(|n| self.glob_named(n, assign)).filter(|(_, local)| !local.is_empty()).collect();
+        if !to.is_empty() {
+            self.glob_copies.push(GlobCopy { from, to, glob: glob_node, assign });
         }
-        let def_span = node_to_span(assign_node);
-        for name in self.glob_install_names(glob_node, assign_node) {
-            let (dst_pkg, local) = match crate::model::file_analysis::split_qualified(&name, spellings) {
-                (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
-                _ => (self.import_scope_at(at).package().to_string(), name.clone()),
-            };
-            if local.is_empty() {
+    }
+
+    /// The package and name the glob spelled `name` at `at` is.
+    fn glob_named(&self, name: &str, at: Node<'a>) -> (String, String) {
+        match crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
+            (Some(prefix), tail) if !prefix.is_empty() => (prefix.to_string(), tail.to_string()),
+            _ => (self.import_scope_at(at.start_position()).package().to_string(), name.to_string()),
+        }
+    }
+
+    /// Give each copied glob what the one it copies holds. An imported sub
+    /// becomes an import row of the same binding, so the call resolves to the
+    /// producer (IO::Socket::SSL's `*weaken = *IO::Socket::SSL::weaken` lands
+    /// on Scalar::Util). One the file declares makes a local sub, as
+    /// `\&Pkg::b` does. Anything else (a scalar or array glob, a name declared
+    /// elsewhere) binds nothing: a copy takes every slot, so its name alone
+    /// does not say it is callable.
+    pub(super) fn bind_glob_copies(&mut self) {
+        for GlobCopy { from: (package, name), to, glob, assign } in std::mem::take(&mut self.glob_copies) {
+            let scope = ImportScope::in_package(&package).parsed_before(assign.start_position());
+            let imported = self.imports.binding(scope, &name).map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
+            let declared = || self.symbols.callables_in(&name, Some(&package)).any(|s| s.kind == SymKind::Sub);
+            if imported.is_none() && !declared() {
                 continue;
             }
-            match &imported {
-                Some((module, remote)) => self.imports.push(Import::new(
-                    module.clone(),
-                    vec![ImportedSymbol::renamed(local, remote.clone())],
-                    def_span,
-                    dst_pkg,
-                )),
-                None => {
-                    let alias = self.add_symbol_in_package(
-                        local,
-                        SymKind::Sub,
-                        def_span,
-                        node_to_span(glob_node),
-                        SymbolDetail::Sub {
-                            params: vec![],
-                            is_method: false,
-                            doc: None,
-                            opaque_return: false,
-                            is_constant: false,
-                            lexical: false,
-                            returns_own_keys: false,
-                            installs: None,
-                        },
-                        Namespace::Language,
-                        Some(dst_pkg),
-                    );
-                    self.glob_installs.insert(alias);
+            for (into, local) in to {
+                match &imported {
+                    Some((module, remote)) => {
+                        let row = vec![ImportedSymbol::renamed(local, remote.clone())];
+                        self.imports.push(Import::new(module.clone(), row, node_to_span(assign), into));
+                    }
+                    None => {
+                        let alias = self.add_glob_sub(local, glob, assign, Some(into));
+                        self.glob_aliases.push((alias, super::GlobSource::Named(package.clone(), name.clone(), assign)));
+                    }
                 }
             }
         }
+    }
+
+    /// The sub the assignment `assign` puts under `name` in `package`.
+    fn add_glob_sub(&mut self, name: String, glob: Node<'a>, assign: Node<'a>, package: Option<String>) -> SymbolId {
+        let detail = SymbolDetail::Sub {
+            params: vec![],
+            is_method: false,
+            doc: None,
+            opaque_return: false,
+            is_constant: false,
+            lexical: false,
+            returns_own_keys: false,
+            installs: None,
+        };
+        let sub = self.add_symbol_in_package(name, SymKind::Sub, node_to_span(assign), node_to_span(glob), detail, Namespace::Language, package);
+        self.glob_installs.insert(sub);
+        sub
     }
 
     /// Is this RHS node a sub/coderef rvalue (anon sub, `\&name` alias, or a
