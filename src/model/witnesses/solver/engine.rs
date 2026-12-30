@@ -4791,11 +4791,11 @@ mod tests {
         forget_aux(&[2, 3, 4]);
     }
 
-    /// `{ k => X }` settled on an object of `B`, where `X` was a string: it was
-    /// kept as holding no object of the caller's, and `X` may be one then. The
-    /// solve is begun again, and puts the object there.
+    /// `{ k => X }` settled on an object of `B`, where `X` was a string and
+    /// then may be the caller's own object too: the solve goes on, and puts
+    /// the object there.
     #[test]
-    fn a_solve_given_its_first_invocant_begins_again() {
+    fn a_solve_goes_on_past_its_first_invocant() {
         let _query = crate::util::query_budget::enter();
         let _scope = Scope::enter();
         let order = &crate::model::file_analysis::Unordered;
@@ -4817,8 +4817,7 @@ mod tests {
         let with = |v: InferredType| Some(ty(json!({ "HashWithKeys": { "form": 1, "keys": { "Def": [["k", serde_json::to_value(crate::model::file_analysis::join(&InferredType::String, &v, order)).unwrap()]] }, "rest": null } })));
         assert_eq!(told(&mut open, &[]), with(InferredType::String));
         widen_frame(3, crate::model::file_analysis::join(&InferredType::String, &own, order));
-        assert_eq!(told(&mut open, &[3]), None);
-        assert_eq!(told(&mut OpenSolve::new(order), &[]), with(object));
+        assert_eq!(told(&mut open, &[3]), with(object));
         forget_aux(&[3, 4, name]);
     }
 
