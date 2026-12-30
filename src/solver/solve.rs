@@ -286,7 +286,8 @@ impl OpenSystem {
     /// have, which may name one another, and gives the unknowns of `more`,
     /// each brought as one that grows, what stands beside them. `false` where
     /// the names its positions went by are no longer the ones the whole
-    /// system has: it has to be brought anew.
+    /// system has, or cells were settled as holding no invocant and one came
+    /// (`Store::given_an_invocant`): it has to be brought anew.
     #[must_use]
     pub fn bring(&mut self, new: Vec<(u32, Brought)>, more: Vec<(u32, T)>) -> bool {
         let clamp = self.store.index_clamp();
@@ -327,7 +328,7 @@ impl OpenSystem {
         for (x, n) in given {
             self.store.gives(x, n);
         }
-        true
+        !self.store.given_an_invocant()
     }
 
     /// The cell `x` is, solved with all that was brought.
@@ -373,7 +374,7 @@ fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
             note_shapes(b, store, seen);
             note_shapes(v, store, seen);
         }
-        Term::When(a, _, b) => {
+        Term::When(a, _, b) | Term::Settled(a, _, b) => {
             note_shapes(a, store, seen);
             note_shapes(b, store, seen);
         }

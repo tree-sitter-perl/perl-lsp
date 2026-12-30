@@ -355,6 +355,11 @@ impl Says<'_> {
                 self.plain(holds);
                 self.ty(value);
             }
+            StoredOp::Settled(on) => {
+                self.plain(&on.own);
+                self.ty(&on.object);
+                on.args.iter().for_each(|a| self.ty(a));
+            }
             StoredOp::Blessed(made) => {
                 self.plain(&(&made.home, made.space));
                 self.ty(&made.inside);

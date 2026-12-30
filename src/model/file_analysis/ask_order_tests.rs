@@ -875,6 +875,172 @@ sub bpow {
     reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
 }
 
+/// `Rat->new` builds a Rat and nothing else, also where its answer was still
+/// being worked out when the call took it: putting the object it was called
+/// on into that answer waits for it. From Math::BigRat.
+#[test]
+fn an_answer_still_worked_out_is_about_the_object_it_was_called_on() {
+    let src = r#"package Rat;
+sub new {
+    my ($class, $n) = @_;
+    my $self = bless {}, $class;
+    if (ref($n)) { return }
+    $self
+}
+sub root {
+    my $x = $_[0];
+    my $text = $lib->str($x->{n});
+    my $other = Rat->new($text);
+    $x->{n} = $other;
+}
+"#;
+    reads_from_either_end(src, "Rat->new($text)", Some(InferredType::Optional(Box::new(an("Rat")))));
+}
+
+/// The object a method was called on goes into an answer that holds itself.
+#[test]
+fn an_answer_that_holds_itself_is_about_the_object_it_was_called_on() {
+    let src = "package Tree;\nsub new { bless {}, shift }\nsub node { my $self = shift; return { tag => 1, next => Tree->new->node }; }\n1;\n";
+    assert_eq!(returned(src, "node"), "{ next: node(), tag: Numeric }");
+}
+
+/// `with` answers the box it was called on, whatever it was passed: a call
+/// still being worked out that can hold no box of `go`'s own is not waited
+/// for, so nothing is set aside for the solver.
+#[test]
+fn a_known_answer_waits_for_no_argument_that_cannot_be_its_object() {
+    let src = r#"package Box;
+sub with { my ($self, $x) = @_; $self->{v} = $x; return $self }
+package Walk;
+sub go {
+    my ($n, $box) = @_;
+    return 1 unless $n;
+    my $inner = go($n - 1, $box);
+    return unless $box->isa('Box');
+    return [$box->with($inner)];
+}
+"#;
+    let of = InferredType::ClassName(ObjectOf::or_below("Box"));
+    let (_, waited) = crate::util::ghost_stats::counted("solver.aux.settled", || reads_from_either_end(src, "$box->with($inner)", Some(of)));
+    assert_eq!(waited, 0, "answers set aside for what the call passes");
+}
+
+/// Each object an answer is settled on is put into what the answer holds, and
+/// an answer that holds itself meets its own members again: they are settled
+/// a bounded number of times, whatever was asked first. Math::BigInt's `new`,
+/// `round` and `bfround`, half typed; it ran on past any budget.
+#[test]
+fn an_object_goes_into_an_answer_that_holds_itself_once() {
+    let src = r#"package Math
+sub new
+    my$self=shift;my@r;$self->round}sub round{($self)=ref?():objectify(@_;if(~$/) {
+        $self = $self->bfround(int }
+    $self;
+}
+sub bfround {($x) =  ( @_)objectify(1,$x; $mant   = $x ;
+    $mant {value}
+      =( $mant unless wantarray;
+     =new}
+sub objectify { @a = @_;{$class = __PACKAGE__;
+    }
+    unshift @a, $class;for($count) {
+        $a[$i] = $a[0] -> new}
+    return @a"#;
+    let fa = analyze(src);
+    let before = crate::util::query_budget::cuts();
+    fa.registry_answers(true);
+    assert_eq!(crate::util::query_budget::cuts() - before, 0, "questions given up on");
+}
+
+/// A read makes no key where the hash's other keys already may hold anything,
+/// whichever question the value those hold was solved by.
+#[test]
+fn a_read_of_a_key_that_may_hold_anything_lists_no_key() {
+    let src = r#"sub pi {
+    unless (blessed($_[0]) && $_[0]->isa(__PACKAGE__)) { }
+    my $self = shift;
+    my $class = $ref || $self;
+    if ($n) { $pi = bless {}; }
+    for my $key (qw/_es _e/) { $self->{$key} = $pi->{$key}; }
+    return $down if $self->is_int;
+    return $self;
+}
+sub atan {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    my $pi = $class->pi;
+    $x->{_es} = $pi->{_es};
+}
+"#;
+    let answer = serde_json::json!({ "Open": { "Union": [
+        { "ClassName": "main" },
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": "String" }, "value": "Unknown" } } },
+    ] } });
+    reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
+}
+
+/// What a class itself writes to a key stands beside what its parent's
+/// methods leave there, where the parent's part is still being solved: it may
+/// come to nothing.
+#[test]
+fn what_a_class_writes_stands_beside_a_parent_still_being_solved() {
+    let src = r#"package Num;
+our @ISA = ('Int');
+sub pi {
+    my $self = shift;
+    my $class = $ref || $self;
+    if ($n) { $pi = bless { _es => '-' }, $class; }
+    for my $key (qw/_es _e/) { $self->{$key} = $pi->{$key}; }
+    return $down->new($self->bdstr) if $down;
+    return $self;
+}
+sub nok {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(2, @_);
+    my $f = Flt->new($i);
+    $x->{_es} = $f->{_es};
+}
+sub atan {
+    my ($class, $x) = ref($_[0]) ? (ref($_[0]), @_) : objectify(1, @_);
+    my $pi = $class->pi;
+    $x->{_e} = $pi->{_e};
+    $x->{_es} = $pi->{_es};
+}
+"#;
+    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())))));
+}
+
+/// A key's right side is typed where the key is read, an answer remembered
+/// from before the right side was put in it included.
+#[test]
+fn a_remembered_answer_types_the_right_side_it_is() {
+    let src = r#"package Rat;
+sub new {
+    my $proto = shift;
+    my $class = $ref || $proto;
+    unless (defined $d) {
+        if ($n->isa('Rat')) {
+            return $class->copy($n);
+        }
+    }
+}
+sub copy {
+    my $copy = bless {}, $class;
+    $copy->{_d} = $LIB->_copy($self->{_d});
+    return $copy if $done;
+    my ($class, $x) = ref($_[0]) ? (undef, $_[0]) : objectify(1, @_);
+    ($x->{_n}, $x->{_d}) = ($x->{_d}, $x->{_n}) if $y->is_negative;
+    my $rat = Rat->new($i);
+    $x->{_d} = $rat->{_d};
+    my $flt = Flt->new($LIB->_str($x->{_n}))->bdiv($xd);
+    $flt->{sign} = $x->{sign};
+}
+"#;
+    let answer = serde_json::json!({ "Union": [
+        { "ClassName": "Rat" },
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [["_d", null], ["_n", { "Hopefully": "Unknown" }]] }, "rest": { "key": "Unknown", "value": "Unknown" } } },
+    ] });
+    reads_from_either_end(src, "$x", Some(serde_json::from_value(answer).expect("a type")));
+}
+
 /// `{PARENT}` holds a value read out of itself, which the solver still holds by
 /// name when it is typed. The use as a hash noted on it meets that name as a
 /// term, so it is a hash once solved. From ExtUtils::MakeMaker.

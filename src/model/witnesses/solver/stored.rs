@@ -57,6 +57,8 @@ pub enum StoredOp {
     Frame,
     /// `AuxOp::When`.
     When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// `AuxOp::Settled`.
+    Settled(super::engine::SettledOn),
     /// `AuxOp::Blessed`. Its cases are the reader's to fill, as a call's are.
     Blessed(super::engine::Made),
 }
@@ -289,6 +291,11 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Member(read) => StoredOp::Project(read.step),
         AuxOp::Reference { hash } => StoredOp::Reference { hash },
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
+        AuxOp::Settled(on) => StoredOp::Settled(engine::SettledOn {
+            object: to_local(&on.object)?,
+            args: on.args.iter().map(to_local).collect::<Result<_, _>>()?,
+            own: on.own,
+        }),
         AuxOp::Blessed(mut of) => {
             for t in of.made.terms_mut() {
                 *t = to_local(t)?;
@@ -391,6 +398,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Project(step) => AuxOp::read(step.clone()),
             StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
+            StoredOp::Settled(on) => AuxOp::Settled(Box::new(engine::SettledOn { own: on.own.clone(), object: read(&on.object), args: on.args.iter().map(read).collect() })),
             StoredOp::Blessed(made) => {
                 let mut made = made.clone();
                 made.terms_mut().for_each(|t| *t = read(t));
