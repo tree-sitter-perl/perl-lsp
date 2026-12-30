@@ -264,6 +264,9 @@ pub trait EngineRules: Sync {
     /// The class a method invocant (`FirstParam`) settles to when no
     /// receiver is asking (`Value::name_invocants`).
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
+    /// Whether the value is an invocant of `class` or holds one, as the
+    /// string `ref` makes of one does.
+    fn names_invocant_of(&self, v: &super::ty::OpaqueValue, class: &str) -> bool;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
     /// A right side nobody has typed yet, past a use that looks into nothing:
@@ -926,6 +929,10 @@ pub enum Guard {
     /// The value, read as a string, may be a text these let through, one rule
     /// with the engine (`Value::may_be_text`).
     Text(super::value::join::Texts),
+    /// The value is, or holds at any depth, an invocant of the class
+    /// (`Value::names_invocant_of`). Read off the cells it reaches
+    /// (`Core::holds_invocant`), never off its arms alone.
+    Holds(String),
 }
 
 /// Which arm of a value a position is in. A value holds at most one arm of
@@ -1016,6 +1023,9 @@ enum Op {
     Read(N, Step),
     Extend(N, Vec<Step>, N),
     When(N, Guard, N),
+    /// The first, each invocant of the class it holds replaced by the last
+    /// (`Core::settled`).
+    Settled(N, Name, N),
     /// e's write, laid on the old value at the site's position of e's base
     Below(Site),
 }
@@ -1029,7 +1039,7 @@ impl Op {
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.clone(),
             Op::Read(b, _) => vec![*b],
-            Op::Extend(b, _, v) | Op::When(b, _, v) => vec![*b, *v],
+            Op::Extend(b, _, v) | Op::When(b, _, v) | Op::Settled(b, _, v) => vec![*b, *v],
             Op::Below(site) => {
                 let (b, _, v) = &sites[&site.e];
                 vec![*b, *v]
@@ -1044,6 +1054,9 @@ enum MemberStep {
     Read(Step),
     /// An escape (`Core::opening`).
     Opened,
+    /// The object in the place of each invocant of the class
+    /// (`Core::settled`).
+    Settled(Name, N),
 }
 
 /// Counters every run reports; `resist` lists what was not eliminated.
@@ -1148,6 +1161,10 @@ pub struct Core {
     holding_cycles: HashMap<N, u32>,
     ext_memo: HashMap<(N, Vec<Step>, N), N>,
     when_memo: HashMap<(N, Guard, N), N>,
+    settled_memo: HashMap<(N, Name, N), N>,
+    /// By the class, which cells may hold an invocant of it, as far as the
+    /// cells were made when it was last asked (`may_hold_invocant`).
+    invocant_in: HashMap<Name, Vec<bool>>,
     atom_memo: HashMap<String, N>,
     /// Each opaque atom's value, by its spelling (`ty::Opaque`).
     opaque: HashMap<Name, Option<super::ty::OpaqueValue>>,
@@ -1282,6 +1299,10 @@ pub const UNION_WIDTH_CAP: usize = 4;
 /// The most members a join of the program holds itself: more are one
 /// `Op::Part` (`Core::seal`).
 const MOST_SPELLED: usize = 4;
+
+/// How many objects one member of a slot is settled on, one inside the other
+/// (`Core::stands_settled`).
+const MOST_SETTLED: usize = 4;
 
 /// How a solve runs. `Default` is the production solve; every other setting
 /// exists for tests and checks that compare a solve with a variant of itself
@@ -1573,6 +1594,20 @@ impl Store {
             of.push(value);
             self.open.as_mut().expect("a store that stays open").gained.push((x, value));
         }
+    }
+
+    /// Whether an unknown was given its first invocant of a class since the
+    /// last settle, where cells were settled as holding none: they stand as
+    /// they are (`Core::stands_settled`), and only a store begun again reads
+    /// them otherwise.
+    pub fn given_an_invocant(&mut self) -> bool {
+        self.flush();
+        let gained = match &self.open {
+            Some(run) if !self.core.invocant_in.is_empty() => run.gained.clone(),
+            _ => return false,
+        };
+        let asked: Vec<Name> = self.core.invocant_in.keys().cloned().collect();
+        asked.iter().any(|own| gained.iter().any(|&(x, value)| !self.core.may_hold_invocant(&self.vals, x, own) && self.core.may_hold_invocant(&self.vals, value, own)))
     }
 
     /// Settles what was made and given since the last time.
@@ -2526,6 +2561,8 @@ impl Core {
             holding_cycles: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
+            settled_memo: HashMap::default(),
+            invocant_in: HashMap::default(),
             atom_memo: HashMap::default(),
             opaque: HashMap::default(),
             lazy: HashSet::default(),
@@ -2717,6 +2754,7 @@ impl Core {
         let first_fresh = n - self.fresh.len();
         // a slot met is named otherwise from here on
         self.keys_met.forget_runs();
+        self.invocant_in.values_mut().for_each(|told| told.truncate(start as usize));
         let mut walked = (n - start as usize) as u64;
         let joins: Vec<N> = (start..n as N).filter(|&c| !self.frozen[c as usize] && matches!(self.ops[c as usize], Op::Join(_))).collect();
         let place: HashMap<N, usize> = joins.iter().enumerate().map(|(i, &c)| (c, i)).collect();
@@ -2782,6 +2820,7 @@ impl Core {
                     self.ops[c] = Op::Extend(b, p, v);
                 }
                 Op::When(x, g, t) => self.ops[c] = Op::When(r(self, x), g, r(self, t)),
+                Op::Settled(x, own, o) => self.ops[c] = Op::Settled(r(self, x), own, r(self, o)),
                 _ => {}
             }
         }
@@ -2992,8 +3031,9 @@ impl Core {
 
     /// The cells the value of `n` holds and is one container with: the
     /// members of a join, what a narrowing or a later write is laid on
-    /// (which leaves the same container), the lists spliced into it, and the
-    /// slots of a literal. A part read off a value is another value.
+    /// (which leaves the same container), what an answer settled is the answer
+    /// of, the lists spliced into it, and the slots of a literal. A part read
+    /// off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
             Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.iter().copied().collect(),
@@ -3005,6 +3045,8 @@ impl Core {
             Op::Extend(b, path, x) if matches!(path[..], [Step::W(Hop::Append | Hop::Prepend | Hop::Insert(_) | Hop::Extend)]) => vec![*b, *x],
             Op::Read(b, Step::P(PStep::Values | PStep::List(_))) => vec![*b],
             Op::Extend(b, _, _) => vec![*b],
+            // the same container, about the object in place of the invocant
+            Op::Settled(b, _, to) => vec![*b, *to],
             Op::Below(site) => vec![self.sites[&site.e].0],
             _ => vec![],
         }
@@ -3518,6 +3560,9 @@ impl Core {
             Op::When(b, g, v) => {
                 drop_from(&mut self.when_memo, &(*b, g.clone(), *v), c);
             }
+            Op::Settled(b, own, v) => {
+                drop_from(&mut self.settled_memo, &(*b, own.clone(), *v), c);
+            }
             Op::Below(site) => {
                 drop_from(&mut self.below_memo, site, c);
             }
@@ -3553,6 +3598,17 @@ impl Core {
         }
         let n = self.thunk(Op::When(key.0, key.1.clone(), key.2));
         self.when_memo.insert(key, n);
+        n
+    }
+
+    /// `n` with each invocant of `own` it holds the object `to` is.
+    pub fn settle_invocants(&mut self, n: N, own: &Name, to: N) -> N {
+        let key = (self.resolve(n), own.clone(), self.resolve(to));
+        if let Some(n) = self.settled_memo.get(&key) {
+            return *n;
+        }
+        let n = self.thunk(Op::Settled(key.0, key.1.clone(), key.2));
+        self.settled_memo.insert(key, n);
         n
     }
 
@@ -3822,6 +3878,14 @@ impl Core {
                 let bv = self.at(vals, b, &site.pi);
                 self.lay(vals, bv, &path, v, &site)
             }
+            Op::Settled(b, own, to) => {
+                let v = self.cur(vals, b);
+                self.settled(vals, v, &own, to)
+            }
+            Op::When(s, Guard::Holds(own), t) => match self.holds_invocant(vals, s, &own.as_str().into()) {
+                true => self.cur(vals, t),
+                false => Val::default(),
+            },
             Op::When(s, g, t) => {
                 let sv = self.cur(vals, s);
                 let sv = self.opened(vals, sv);
@@ -4212,6 +4276,7 @@ impl Core {
                         _ => true,
                     })
             }
+            Guard::Holds(own) => v.arms.iter().any(|a| self.is_invocant_of(a, &own.as_str().into())),
             Guard::Uncased => {
                 v.open
                     || v.arms.iter().any(|a| match &*a.bare() {
@@ -5210,6 +5275,192 @@ impl Core {
                 Arm::Atom(o.text.as_str().into())
             }
         }
+    }
+
+    /// Whether the arm is an invocant of `own`, whatever it is known to hold.
+    fn is_invocant_of(&self, a: &Arm, own: &Name) -> bool {
+        let Arm::Atom(x) = &*a.bare() else { return false };
+        let class = self.opaque.get(&**x).and_then(Option::as_ref).and_then(|v| self.cfg.engine.invocant_class(v));
+        class.is_some_and(|c| c.as_str() == &**own)
+    }
+
+    /// Whether an invocant of `own` can come of the atom: it is one, or what
+    /// it stands for holds one.
+    fn names_invocant_of(&self, a: &Arm, own: &Name) -> bool {
+        let Arm::Atom(x) = &*a.bare() else { return false };
+        self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.names_invocant_of(v, own))
+    }
+
+    /// Whether an invocant of `own` can come of the step itself, whatever it
+    /// reads.
+    fn step_names_invocant_of(&self, st: &PStep, own: &Name) -> bool {
+        match st {
+            PStep::Unsure(on) => self.names_invocant_of(&on.named(|n| Name::from(n.as_str())).bare(), own),
+            PStep::RefTag(tag) => self.names_invocant_of(&Arm::Atom(tag.text.as_str().into()), own),
+            PStep::Untold(part) => self.step_names_invocant_of(part, own),
+            PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Slot(_) | PStep::Tail(_) => false,
+            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
+        }
+    }
+
+    /// Whether the value of `n` is an invocant of `own` or holds one.
+    fn holds_invocant(&mut self, vals: &[Val], n: N, own: &Name) -> bool {
+        let mut seen: HashSet<N> = HashSet::default();
+        let mut stack = vec![n];
+        while let Some(n) = stack.pop() {
+            let n = self.resolve(n);
+            if !seen.insert(n) {
+                continue;
+            }
+            for a in &self.cur(vals, n).arms {
+                if self.is_invocant_of(a, own) {
+                    return true;
+                }
+                stack.extend(a.slots().iter().map(|s| s.n));
+            }
+        }
+        false
+    }
+
+    /// What a slot of a settled answer holds: each of its members settled, by
+    /// one cell for the member wherever it is held, as an escape opens them
+    /// (`escaped`).
+    ///
+    /// The cells stay finite: an answer that holds itself
+    /// (`sub node { { next => R->new->node } }`) meets the member it settled
+    /// again, which stays (`stands_settled`).
+    fn settled_slot(&mut self, vals: &[Val], slot: N, own: &Name, to: N) -> N {
+        let (slot, to) = (self.resolve(slot), self.resolve(to));
+        let members = self.join_base.get(&slot).cloned().unwrap_or_else(|| vec![slot]);
+        let step = MemberStep::Settled(own.clone(), to);
+        let settled: Vec<N> = members
+            .into_iter()
+            .map(|m| {
+                self.part_by_member(m, &step, &mut |s, m| match s.stands_settled(vals, m, own, to) {
+                    true => m,
+                    false => s.settle_invocants(m, own, to),
+                })
+            })
+            .collect();
+        self.join_of(&settled)
+    }
+
+    /// Whether the value of `n` may ever hold an invocant of `own`, by the
+    /// equations: a leaf of some equation under it names one, or the object
+    /// an invocant of `own` was replaced by does. What a method answers holds
+    /// invocants of its own class alone, as each call in it put its own
+    /// object in the place of the callee's, so this keeps an answer that goes
+    /// round a circle of methods from being settled for each way round.
+    ///
+    /// A cell is made after the ones it reads, so what was told of the cells
+    /// before it stays.
+    fn may_hold_invocant(&mut self, vals: &[Val], n: N, own: &Name) -> bool {
+        let mut told = self.invocant_in.remove(own).unwrap_or_default();
+        let from = told.len();
+        if from < self.ops.len() {
+            told.resize(self.ops.len(), false);
+            let mut readers: HashMap<N, Vec<N>> = HashMap::default();
+            let mut found: Vec<N> = Vec::new();
+            for c in from as N..self.ops.len() as N {
+                let (leaf, reads) = match &self.ops[c as usize] {
+                    Op::Settled(_, of, to) if of == own => (false, vec![*to]),
+                    // what it is asked of is none of what it gives
+                    Op::When(_, _, v) => (false, vec![*v]),
+                    Op::Read(b, Step::P(st)) => (self.step_names_invocant_of(st, own), vec![*b]),
+                    Op::Ctor(a) => (self.names_invocant_of(a, own), a.slots().iter().map(|s| s.n).collect()),
+                    Op::Const => {
+                        let v = self.cur_unlogged(vals, c);
+                        (v.arms.iter().any(|a| self.names_invocant_of(a, own)), v.arms.iter().flat_map(|a| a.slots().iter().map(|s| s.n).collect::<Vec<_>>()).collect())
+                    }
+                    op => (false, op.operands(&self.sites)),
+                };
+                if leaf || reads.iter().any(|&m| (m as usize) < from && told[m as usize]) {
+                    found.push(c);
+                }
+                for m in reads.into_iter().filter(|&m| m as usize >= from) {
+                    readers.entry(m).or_default().push(c);
+                }
+            }
+            self.charge((self.ops.len() - from) as u64, 0);
+            while let Some(c) = found.pop() {
+                if !std::mem::replace(&mut told[c as usize], true) {
+                    found.extend(readers.remove(&c).unwrap_or_default());
+                }
+            }
+        }
+        let may = told[n as usize];
+        self.invocant_in.insert(own.clone(), told);
+        may
+    }
+
+    /// Whether `m` stays as it is when each invocant of `own` in it is to be
+    /// the object `to`: it can hold none (`may_hold_invocant`), its value is
+    /// final and holds none, or it was settled on that object before. A
+    /// member settled on `MOST_SETTLED` objects, one inside the other, stays
+    /// too, and an invocant left in it reads as any object of its class.
+    ///
+    /// It goes by equations and final values alone, never by a value still
+    /// growing: a slot settled only once an invocant was seen in it would
+    /// keep what it held before as well.
+    fn stands_settled(&mut self, vals: &[Val], m: N, own: &Name, to: N) -> bool {
+        let mut on: Vec<(Name, N)> = Vec::new();
+        let mut past: Vec<N> = Vec::new();
+        let mut of = self.resolve(m);
+        while !past.contains(&of) {
+            past.push(of);
+            of = match &self.ops[of as usize] {
+                Op::Settled(b, own, to) => {
+                    on.push((own.clone(), self.resolve(*to)));
+                    self.resolve(*b)
+                }
+                Op::Read(b, Step::P(PStep::Stored | PStep::Present)) => self.resolve(*b),
+                Op::Extend(b, path, v) if *v == self.novalue && matches!(path[..], [Step::W(Hop::Unknown)]) => self.resolve(*b),
+                _ => break,
+            };
+        }
+        if on.len() >= MOST_SETTLED || on.iter().any(|(o, t)| o == own && *t == to) {
+            return true;
+        }
+        !self.may_hold_invocant(vals, m, own) || (self.frozen[m as usize] && !self.holds_invocant(vals, m, own))
+    }
+
+    /// `v`, the answer of a method that ran under its own invocant of `own`,
+    /// with the object `to` in the place of each one it holds
+    /// (`Value::settle_self`). Its slots are settled in their turn
+    /// (`settled_slot`).
+    fn settled(&mut self, vals: &[Val], v: Val, own: &Name, to: N) -> Val {
+        if v.top {
+            return v;
+        }
+        let mut objects: Option<Val> = None;
+        let mut arms = Vec::with_capacity(v.arms.len());
+        let mut on: Vec<Val> = Vec::new();
+        for a in &v.arms {
+            let a = a.map_slots(&mut |s| Slot { n: self.settled_slot(vals, s.n, own, to) });
+            if !self.is_invocant_of(&a, own) {
+                arms.push(a);
+                continue;
+            }
+            let object = match &objects {
+                Some(o) => o.clone(),
+                None => objects.insert(self.cur(vals, to)).clone(),
+            };
+            on.push(match &a {
+                Arm::Object { inside, .. } => {
+                    let held = object.arms.iter().map(|o| match &*o.bare() {
+                        Arm::Class(c) => Arm::Object { on: On::Class(c.clone()), inside: *inside },
+                        Arm::Atom(x) => Arm::Object { on: On::Whole(x.clone()), inside: *inside },
+                        o => o.clone(),
+                    });
+                    let held: Vec<Arm> = held.collect();
+                    Val { arms: self.joined(held), ..object }
+                }
+                _ => object,
+            });
+        }
+        let arms = self.joined(arms);
+        let out = self.join_all(Val { arms, ..v }, &on);
+        self.norm(out)
     }
 
     /// `PStep::Invocant`: each string arm as the classes it names.
@@ -6560,6 +6811,14 @@ impl Core {
         })
     }
 
+    /// Whether the cell `n` holds any value: the one cell of that, or another
+    /// that came to it. Which of them a system holds turns on what was solved
+    /// before it.
+    fn says_nothing(&mut self, vals: &[Val], n: N) -> bool {
+        let v = self.cur(vals, n);
+        n == self.unknown || v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
+    }
+
     /// The write `rest` of `vt` under the key `k` of the map arm `a`, whose
     /// keys and rest are `on` as the writes before this one left them. In
     /// place: a write under each of N keys walks the map once (`Hop::Keys`).
@@ -6574,7 +6833,7 @@ impl Core {
             None if (escapes(rest, vt) || edits(rest)) && krest.is_none() => {}
             // and one whose rest already gives anything is told
             // nothing by it
-            None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| v.n == unk) => {}
+            None if escapes(rest, vt) && rest.len() == 1 && krest.is_some_and(|(_, v)| self.says_nothing(vals, v.n)) => {}
             None => {
                 let made = self.vivify(vals, site.e, rest, vt, false);
                 // an unlisted key the rest covers may be there
