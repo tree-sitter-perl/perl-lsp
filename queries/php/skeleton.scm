@@ -624,14 +624,27 @@
 (reference_assignment_expression
   left: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   right: (_) @flow.source) @flow.assign
-; A compound write keeps the kind of value the variable holds; a
-; destructuring and a loop write values they do not name.
+; A compound write keeps the kind of value the variable holds.
 (augmented_assignment_expression
   left: (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
-(assignment_expression
-  left: (list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.assign
-(assignment_expression
-  left: (list_literal (pair (_) . (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled .))) @flow.assign
+; A `list(...)` or `[...]` that is written takes its value apart: each
+; element takes the slot its place or its key names, one nested in it takes
+; its slot apart in turn, and all of them are written where the whole is.
+(assignment_expression left: (list_literal) @flow.unpack right: (_) @flow.source) @flow.assign
+(foreach_statement . (_) @flow.element . (list_literal) @flow.unpack @flow.assign)
+(foreach_statement . (_) @flow.element . (pair (_) . (list_literal) @flow.unpack .) @flow.assign)
+(list_literal (list_literal) @flow.unpack) @flow.slots
+((list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled) @flow.slots
+ (#not-tagged? @def.assigned "slot_key"))
+(list_literal (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.slots
+(list_literal (_) @tag.slot_key . "=>")
+(list_literal "," @flow.slot_next) @flow.slots
+(list_literal "=>" . (_) @flow.slot)
+(list_literal
+  [(string . (string_content) @drill.key .) (encapsed_string . (string_content) @drill.key .) (integer) @drill.key]
+  . "=>" . (_) @flow.slot)
+((list_literal (_) @drill.computed . "=>" . (_) @flow.slot)
+ (#not-is-kind? @drill.computed string encapsed_string integer))
 ; Each pass replaces what the loop variable held: the value with an
 ; element of what the loop iterates, the key with its key.
 (foreach_statement . (_) @flow.element . [

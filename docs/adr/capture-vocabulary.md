@@ -197,6 +197,19 @@ holds one (the left of `a ?? b`), `@expr.choice.floor` its own where the
 (`BranchArm`), folded by the same reducer. `@expr.throw` is an expression
 that throws, so an arm that is one gives nothing.
 
+## Decision: a target that takes a value apart hands out slots
+
+`@flow.unpack` sits on a target that takes the value flowing into it apart
+(`[$a, $b] = f()`, `for k, v in pairs`): its own `Expr` is that value,
+wherever it comes from (`@flow.source`, `@flow.element`, …). Each target in
+it matches with it as `@flow.slots` and holds one slot of the value: by its
+place, which is how many `@flow.slot_next` separators stand before it, so a
+skipped position counts; by its key (`@flow.slot`, the key read
+as a subscript's `@drill.*` is); or, for
+`*rest` (`@flow.slot_rest`), a list of any of the values. A target nested in
+another is `@flow.unpack` in turn and takes its slot apart. Every write in it
+lands where the outermost one does, so `[$a, $b] = [$b, $a]` swaps.
+
 ## Decision: a function-scoped variable is declared by its first write
 
 A language whose variables belong to their function rather than a block

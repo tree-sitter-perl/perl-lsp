@@ -48,30 +48,92 @@ pub(super) struct State {
     pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::ScalarUse, Span)>,
     /// The choices whose value already reads their arms.
     choices: std::collections::HashSet<crate::cst::NodeId>,
+    /// The targets that take a value apart, as far as the walk has read each.
+    unpacks: HashMap<crate::cst::NodeId, Unpacking>,
+}
+
+/// A `@flow.unpack` target the walk is in.
+#[derive(Clone, Copy)]
+struct Unpacking {
+    /// Where every write in it lands, however deep, when one node is the
+    /// whole write (`@flow.assign`).
+    lands: Option<Point>,
+    /// The position its next element takes.
+    next: u32,
+    /// An element before the next one takes a run of values, so how far
+    /// along the next one's stands is not known.
+    past_rest: bool,
 }
 
 /// Where a target event's write lands, and whether it lands there as a
 /// reset. A `@flow.assign` match writes at its assignment's end, after every
 /// read the assignment makes, and resets the variable there
-/// (`docs/adr/flow-narrowing.md`); any other target is bound at its own token.
-fn written_at(ad: &Adorned, e: &Event) -> (Point, bool) {
-    match ad.in_match(e.match_id, Capture::Flow(FlowCap::Assign)) {
-        Some(a) => (a.end, true),
-        None => (e.start, false),
-    }
+/// (`docs/adr/flow-narrowing.md`), and so does every target the assignment
+/// takes its value apart into; any other is bound at its own token.
+fn written_at(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event) -> (Point, bool) {
+    let lands = match ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots)) {
+        Some(holder) => unpacks.get(&holder.site).and_then(|u| u.lands),
+        None => ad.in_match(e.match_id, Capture::Flow(FlowCap::Assign)).map(|a| a.end),
+    };
+    lands.map_or((e.start, false), |at| (at, true))
 }
 
-/// The unpacking target a name sits in and the name's position in it: that
-/// of the target's element it stands in.
-fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event<'e>, i32)> {
-    let target = ad.in_match(e.match_id, Capture::Flow(FlowCap::Unpack))?;
-    let holder = ad.tree.node(target.site);
-    let mut node = ad.tree.node(e.site);
-    while node.parent_raw()? != holder {
-        node = node.parent_raw()?;
+/// The part of `base` match `mid`'s `@drill.*` names: a literal key or index
+/// by its text, a computed one by its value.
+fn drilled(ad: &Adorned, mid: usize, base: &Event) -> Option<WitnessPayload> {
+    use crate::model::witnesses::{Composite, ProjectionStep};
+    let part = |cap: DrillCap| ad.in_match(mid, Capture::Drill(cap));
+    let number = |e: &Event| e.text.trim().parse::<i32>().ok();
+    let base = WitnessAttachment::Expr(base.span());
+    let step = if let Some(k) = part(DrillCap::Key) {
+        ProjectionStep::HashKey(k.text.to_string())
+    } else if let Some(i) = part(DrillCap::Index) {
+        ProjectionStep::ArrayIndex(number(i)?)
+    } else if let Some(i) = part(DrillCap::Ordinal) {
+        ProjectionStep::ArrayIndex(number(i).filter(|&n| n >= 1)? - 1)
+    } else {
+        let key = WitnessAttachment::Expr(part(DrillCap::Computed)?.span());
+        let by = crate::solver::graph::LookupBy::Either;
+        return Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of: base, key, by })));
+    };
+    Some(WitnessPayload::Projected { base, step })
+}
+
+/// The value that flows into target `e`, where its match says: its slot of
+/// the value the target around it takes apart, a piece of what a loop
+/// iterates, or the whole source.
+fn inflow(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event) -> Option<WitnessPayload> {
+    use crate::model::witnesses::{Composite, ProjectionStep};
+    let part = |cap: FlowCap| ad.in_match(e.match_id, Capture::Flow(cap));
+    let of = |c: &Event| WitnessAttachment::Expr(c.span());
+    if let Some(holder) = part(FlowCap::Slots) {
+        let taken = unpacks.get(&holder.site)?;
+        let node = ad.tree.node(e.site);
+        let element = std::iter::once(node).chain(node.enclosing_sites()).take_while(|n| n.id() != holder.site).last()?;
+        let marks = || ad.tags.on(element.id()).map(|ix| &ad.events()[ix]);
+        let mut keyed = marks().filter(|m| m.cap == Capture::Flow(FlowCap::Slot)).peekable();
+        if keyed.peek().is_some() {
+            return keyed.find_map(|m| drilled(ad, m.match_id, holder));
+        }
+        if let Some(rest) = marks().find(|m| m.cap == Capture::Flow(FlowCap::SlotRest)) {
+            let form = crate::model::file_analysis::ListForm::Ref;
+            return Some(WitnessPayload::Composite(Box::new(Composite::Each { key: None, value: of(rest), form })));
+        }
+        let step = match taken.past_rest {
+            true => ProjectionStep::Element,
+            false => ProjectionStep::ArrayIndex(i32::try_from(taken.next).ok()?),
+        };
+        return Some(WitnessPayload::Projected { base: of(holder), step });
     }
-    let n = crate::cst::NodeExt::elements(&holder.ts()).position(|c| c.id() == node.ts().id())?;
-    Some((target, i32::try_from(n).ok()?))
+    let iterated = [
+        (FlowCap::Element, ProjectionStep::Element),
+        (FlowCap::Key, ProjectionStep::Key),
+        (FlowCap::ElementOrKey, ProjectionStep::ElementOrKey),
+    ];
+    iterated
+        .into_iter()
+        .find_map(|(cap, step)| Some(WitnessPayload::Projected { base: of(part(cap)?), step }))
+        .or_else(|| Some(WitnessPayload::Edge(of(part(FlowCap::Source)?))))
 }
 
 fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) {
@@ -178,7 +240,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         }
         Capture::Flow(FlowCap::Target) => {
             let name = (pack.shape_name)(&e.text);
-            let (at, resets) = written_at(ad, e);
+            let (at, resets) = written_at(ad, &f.unpacks, e);
             // Record the declared-type text keyed by (var, DECLARING scope)
             // for the token-less optional-engagement narrowing. cur_scope is
             // only known here (scopes mint during this walk).
@@ -210,53 +272,54 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             f.flow_rebinds.push((name, cur_scope, at, ix));
         }
         Capture::Flow(FlowCap::Rebind) => {
-            let (at, resets) = written_at(ad, e);
+            let (at, resets) = written_at(ad, &f.unpacks, e);
             if resets {
                 reset(&mut out.witnesses, (pack.shape_name)(&e.text), cur_scope, at);
             }
-            // A loop variable holds a piece of what the loop iterates.
-            let iterated = [
-                (FlowCap::Element, crate::model::witnesses::ProjectionStep::Element),
-                (FlowCap::Key, crate::model::witnesses::ProjectionStep::Key),
-                (FlowCap::ElementOrKey, crate::model::witnesses::ProjectionStep::ElementOrKey),
-            ]
-            .into_iter()
-            .find_map(|(cap, step)| ad.in_match(e.match_id, Capture::Flow(cap)).map(|c| (c.span(), step)));
-            if let Some((collection, step)) = iterated {
-                // With no write node the variable holds an element through
+            if let Some(payload) = inflow(ad, &f.unpacks, e) {
+                // With no write node the variable holds its value through
                 // its scope: a comprehension's is read before the `for` that
                 // binds it.
                 let at = match resets {
                     true => at,
                     false => out.scopes[cur_scope.0 as usize].span.start,
                 };
-                // A name in a tuple target (`for k, v in pairs`) holds its
-                // slot of the element: the target's value is the element,
-                // stated once by its first name, and each name reads its
-                // position of it.
-                let (base, step) = match tuple_slot(ad, e) {
-                    Some((target, n)) => {
-                        let first = ad.within(target).map(|ix| &ad.events()[ix]).find(|t| t.cap == e.cap);
-                        if first.is_some_and(|t| t.site == e.site) {
-                            out.witnesses.push(skeleton_witness(
-                                WitnessAttachment::Expr(target.span()),
-                                "iteration",
-                                WitnessPayload::Projected { base: WitnessAttachment::Expr(collection), step },
-                                target.span(),
-                            ));
-                        }
-                        (target.span(), crate::model::witnesses::ProjectionStep::ArrayIndex(n))
-                    }
-                    None => (collection, step),
-                };
                 out.witnesses.push(Witness {
                     attachment: WitnessAttachment::Variable { name: (pack.shape_name)(&e.text), scope: cur_scope },
-                    source: WitnessSource::Builder("iteration".into()),
-                    payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step },
+                    source: WitnessSource::Builder("inflow".into()),
+                    payload,
                     span: Span { start: at, end: at },
                 });
             }
             f.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
+        }
+        Capture::Flow(FlowCap::Unpack) => {
+            // The target's own value is what flows into it, and each target
+            // in it reads its slot of that.
+            let lands = Some(written_at(ad, &f.unpacks, e)).filter(|w| w.1).map(|w| w.0);
+            if let Some(payload) = inflow(ad, &f.unpacks, e) {
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
+            }
+            f.unpacks.insert(e.site, Unpacking { lands, next: 0, past_rest: false });
+        }
+        Capture::Flow(FlowCap::SlotNext) => {
+            // Counted as the walk passes them, so a position nothing takes
+            // (`[, $b]`) still counts and no target lists its siblings.
+            let holder = ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots));
+            if let Some(u) = holder.and_then(|h| f.unpacks.get_mut(&h.site)) {
+                u.next += 1;
+            }
+        }
+        Capture::Flow(FlowCap::SlotRest) => {
+            // Its name holds a list of any of the values: which ones the
+            // elements beside it take is not said.
+            let holder = ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots));
+            if let Some((holder, u)) = holder.and_then(|h| Some((h, f.unpacks.get_mut(&h.site)?))) {
+                let step = crate::model::witnesses::ProjectionStep::Element;
+                let payload = WitnessPayload::Projected { base: WitnessAttachment::Expr(holder.span()), step };
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
+                u.past_rest = true;
+            }
         }
         Capture::AnonAggMember => {
             // A field typed by an anonymous aggregate: its members are
@@ -430,32 +493,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             }
         }
         Capture::Expr(ExprCap::Drill) => {
-            // A subscript read edges to its collection with the step its
-            // literal key or index names; a computed one reads by its value.
-            use crate::model::witnesses::{Composite, ProjectionStep};
-            let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
-            let step = if let Some(k) = part(DrillCap::Key) {
-                Some(ProjectionStep::HashKey(k.text.to_string()))
-            } else if let Some(i) = part(DrillCap::Index) {
-                i.text.trim().parse::<i32>().ok().map(ProjectionStep::ArrayIndex)
-            } else {
-                part(DrillCap::Ordinal)
-                    .and_then(|i| i.text.trim().parse::<i32>().ok())
-                    .filter(|&n| n >= 1)
-                    .map(|n| ProjectionStep::ArrayIndex(n - 1))
-            };
-            let read = part(DrillCap::Base).and_then(|base| {
-                let base = WitnessAttachment::Expr(base.span());
-                let computed = || {
-                    let key = WitnessAttachment::Expr(part(DrillCap::Computed)?.span());
-                    let by = crate::solver::graph::LookupBy::Either;
-                    Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of: base.clone(), key, by })))
-                };
-                match step {
-                    Some(step) => Some(WitnessPayload::Projected { base, step }),
-                    None => computed(),
-                }
-            });
+            let base = ad.in_match(e.match_id, Capture::Drill(DrillCap::Base));
+            let read = base.and_then(|base| drilled(ad, e.match_id, base));
             if let Some(read) = read {
                 out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "skeleton-drill", read, e.span()));
             }
@@ -951,7 +990,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(|v| WrittenValue::Of(WitnessAttachment::Expr(v.span())));
         let tail = ad.in_match(place.match_id, Capture::Flow(FlowCap::Remove)).map(|_| WriteKey::Remove).into_iter().collect();
         let flows = value.is_some();
-        part(&st.minted, out, place, tail, written_at(ad, place).0, value, flows);
+        part(&st.minted, out, place, tail, written_at(ad, &f.unpacks, place).0, value, flows);
         if !ad.on_ixs(place).any(|i| st.minted[i].projects.is_some()) {
             continue;
         }
@@ -966,7 +1005,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             }
             out.place_writes.push(crate::build::query_extract::PlaceWrite {
                 token: place.span(),
-                lands: written_at(ad, place).0,
+                lands: written_at(ad, &f.unpacks, place).0,
                 expr,
             });
         }

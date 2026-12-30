@@ -95,6 +95,9 @@ spelled! {
         Dataclass = "dataclass",
         /// A method that takes no receiver.
         NoReceiver = "no_receiver",
+        /// The key an element of a `@flow.slots` target is named by: read,
+        /// never written.
+        SlotKey = "slot_key",
     }
 }
 
@@ -311,9 +314,23 @@ spelled! {
         /// A name whose value a read hands on by reference (php's `&$a`,
         /// any python argument): whoever holds it may write any key.
         Escape = "escape",
-        /// A target that unpacks the value into its names (`for k, v in
-        /// pairs`): each `Rebind` in it holds its position of the value.
+        /// A target that takes the value flowing into it apart (`[$a, $b] =
+        /// f()`, `for k, v in pairs`).
         Unpack = "unpack",
+        /// The `Unpack` target the match's own target is an element of,
+        /// however wrapped: that target takes its slot of the value, and an
+        /// `Unpack` one takes the slot apart in turn.
+        Slots = "slots",
+        /// What ends one position of the match's `Slots` and starts the next
+        /// (the comma): an element's position is how many stand before it.
+        SlotNext = "slot_next",
+        /// An element of a `Slots` target that is named by a key, not by
+        /// where it stands (`['id' => $id]`): the key is its match's
+        /// `@drill.*`, read as a subscript's is.
+        Slot = "slot",
+        /// An element that takes a list of the values left (python's
+        /// `*rest`).
+        SlotRest = "slot_rest",
     }
 }
 

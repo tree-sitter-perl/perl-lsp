@@ -3356,3 +3356,23 @@ fn a_python_choice_gives_one_of_its_arms() {
         assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{value}");
     }
 }
+
+/// A target tuple or list hands each name the slot its place names, however
+/// deep; `*rest` holds a list of the values, and what stands after it is any
+/// of them. A tuple is one with or without its parens.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_value_is_taken_apart_into_names() {
+    for (body, shown) in [
+        ("x, y = B(), C()\n    return y", "C"),
+        ("[x, (y, z)] = B(), (B(), C())\n    return z", "C"),
+        ("x, y = B(), C()\n    x, y = y, x\n    return x", "C"),
+        ("x, *y = B(), B(), B()\n    return y[1]", "Hopefully<B>"),
+        ("*x, y = [C(), C()]\n    return y", "C"),
+        ("for i, (x, y) in [(1, (B(), C()))]:\n        return y", "C"),
+        ("return [y for x, [y, z] in [(1, [B(), C()])]][0]", "Hopefully<B>"),
+    ] {
+        let fa = py_in(&format!("class B: pass\nclass C: pass\ndef t(n):\n    {body}\n"), None);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{body}");
+    }
+}

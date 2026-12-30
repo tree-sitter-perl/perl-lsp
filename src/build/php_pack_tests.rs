@@ -7228,6 +7228,36 @@ fn a_php_choice_gives_one_of_its_arms() {
     }
 }
 
+/// `[…] =` and `list(…) =` hand each name the slot its place or its key
+/// names, however deep, in an assignment and in a loop.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_array_is_taken_apart_into_names() {
+    for (body, shown) in [
+        ("[$x, $y] = [new B, new C]; return $y;", "C"),
+        ("[, $y] = [new B, new C]; return $y;", "C"),
+        ("[$x, [$y, $z]] = [1, [new B, new C]]; return $z;", "C"),
+        ("list($x, list($y)) = [1, [new B]]; return $y;", "B"),
+        ("['b' => $x, 'c' => $y] = ['c' => new C, 'b' => new B]; return $y;", "C"),
+        ("['b' => ['c' => $x]] = ['b' => ['c' => new C]]; return $x;", "C"),
+        ("[3 => $x] = [3 => new B]; return $x;", "B"),
+        ("$k = 'c'; [$k => $x] = ['c' => new C]; return $x;", "Hopefully<C>"),
+        ("$k = new C; [$k->id => $x] = [1]; [$k => $x] = [1]; return $k;", "C"),
+        ("foreach ([[1, new B]] as [$x, $y]) { return $y; }", "B"),
+        ("foreach ([['c' => new C]] as $i => ['c' => $x]) { return $x; }", "C"),
+    ] {
+        assert_eq!(returned(body).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// The right side is read before any name is written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_swap_swaps() {
+    assert_eq!(returned("$x = new B; $y = new C; [$x, $y] = [$y, $x]; return $x;").as_deref(), Some("C"));
+    assert_eq!(returned("$x = new B; $y = new C; [$x, $y] = [$y, $x]; return $y;").as_deref(), Some("B"));
+}
+
 #[cfg(feature = "php")]
 #[test]
 fn a_php_copy_or_a_silenced_value_is_its_operand() {

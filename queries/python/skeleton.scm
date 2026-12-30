@@ -134,12 +134,10 @@
   left: (identifier) @flow.rebind
   right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.unpack
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.unpack
   right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(identifier) @def.assigned.name @def.assigned
-         (pattern_list (identifier) @def.assigned.name @def.assigned)
-         (tuple_pattern (identifier) @def.assigned.name @def.assigned)])
+  left: (identifier) @def.assigned.name @def.assigned)
 
 ; `nonlocal x` makes the function's `x` the variable of the function
 ; around it; `global x` makes it the module's.
@@ -331,6 +329,22 @@
   left: (identifier) @def.assigned.name @flow.target
   right: (_) @flow.source) @def.assigned @flow.assign
 
+; A tuple or list that is written takes its value apart: each element takes
+; the slot its place names, a `*rest` a list of them, one nested in it
+; takes its slot apart in turn, and all of them are written where the whole
+; is.
+(assignment
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.unpack
+  right: (_) @flow.source) @flow.assign
+([(pattern_list [(tuple_pattern) (list_pattern)] @flow.unpack)
+  (tuple_pattern [(tuple_pattern) (list_pattern) (pattern_list)] @flow.unpack)
+  (list_pattern [(tuple_pattern) (list_pattern) (pattern_list)] @flow.unpack)] @flow.slots)
+([(pattern_list [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
+  (tuple_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
+  (list_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])] @flow.slots)
+[(pattern_list "," @flow.slot_next) (tuple_pattern "," @flow.slot_next) (list_pattern "," @flow.slot_next)] @flow.slots
+[(pattern_list (list_splat_pattern) @flow.slot_rest) (tuple_pattern (list_splat_pattern) @flow.slot_rest) (list_pattern (list_splat_pattern) @flow.slot_rest)] @flow.slots
+
 ; Annotated assignment: `x: int = ...` — ring 3 is partly IN the tree
 ; here; the annotation emits a direct type witness via the pack's
 ; annot_type predicate. With a value it is a write, landing once the value
@@ -352,9 +366,9 @@
 (for_statement
   left: (identifier) @flow.rebind @flow.assign
   right: (_) @flow.element_or_key)
-; `for k, v in pairs:` — each name holds its slot of the element.
+; `for k, v in pairs:` takes the element apart.
 (for_statement
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign @flow.unpack
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.assign @flow.unpack
   right: (_) @flow.element_or_key)
 
 ; ---- calls: a call's value is an Invoke of its callee on its arguments. The
@@ -432,10 +446,12 @@
 
 ; ---- container literals: one match per entry (`@expr.shape.*`) ----
 ; A list or tuple's entries are positions; `*xs` splices its values in.
-[(list) (tuple)] @expr.shape.list
-([(list (_) @shape.element) (tuple (_) @shape.element)] @expr.shape.list
+; `a, b` is the tuple it is with parens around it.
+[(list) (tuple) (expression_list)] @expr.shape.list
+([(list (_) @shape.element) (tuple (_) @shape.element) (expression_list (_) @shape.element)] @expr.shape.list
  (#not-is-kind? @shape.element list_splat comment))
-[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
+[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)
+  (expression_list (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
 ; A dict's string keys are its keys; any other key is computed, and `**d`
 ; merges keys the literal can't name.
 (dictionary) @expr.shape.map
