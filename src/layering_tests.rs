@@ -2362,7 +2362,7 @@ fn the_chase_reads_the_index_through_its_handle() {
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
           the candidate walk beneath the wrapper that holds its reads aside, and what a child's file \
           replaces on an object (`children_writing`)"),
-        ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
+        ("model/witnesses/session.rs", 21, "resolution sessions keyed by the index's identity, the epoch an answer began \
           under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`; a question of its own, asked apart"),
