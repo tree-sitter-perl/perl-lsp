@@ -429,7 +429,7 @@ impl Arm {
         }
     }
 
-    fn slots(&self) -> Vec<Slot> {
+    pub(super) fn slots(&self) -> Vec<Slot> {
         match self {
             Arm::Atom(_) | Arm::Class(_) => vec![],
             Arm::Hash { keys, rest, .. } => {
@@ -1031,6 +1031,10 @@ enum Op {
     /// round, what it would with every member spelled out (Lean:
     /// Solver/PartCells.lean, `round_same`, `lag_wrong`).
     Part(Vec<N>),
+    /// An unknown of a store that stays open (`Store::stay_open`): the join
+    /// of what it was given so far. It may be given more, so nothing finds
+    /// it by its members and no join spells them out in its place.
+    Grows(Vec<N>),
     Read(N, Step),
     Extend(N, Vec<Step>, N),
     When(N, Guard, N),
@@ -1048,7 +1052,7 @@ impl Op {
             Op::Const | Op::Hole => vec![],
             Op::Alias(m) => vec![*m],
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
-            Op::Join(set) | Op::Part(set) => set.clone(),
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.clone(),
             Op::Read(b, _) => vec![*b],
             Op::Extend(b, _, v) | Op::When(b, _, v) | Op::Settled(b, _, v) => vec![*b, *v],
             Op::Below(site) => {
@@ -1161,6 +1165,12 @@ pub struct Core {
     /// Per write cell and value: whether the value is the write's own
     /// result (`holds_itself_at`).
     holds_itself: HashMap<(N, N, Hold), bool>,
+    /// Whether the evaluation under way was told that a value does not hold
+    /// its cell itself, and, of a store that stays open, the cells whose last
+    /// one was: what they read may come to hold them yet.
+    said_no: bool,
+    not_held: HashSet<N>,
+    stays_open: bool,
     /// The cycle of holding each cell is on (`holding_cycle`), for every
     /// cell read from one whose holdings are all built.
     holding_cycles: HashMap<N, u32>,
@@ -1247,6 +1257,28 @@ pub struct Store {
     chaos: Option<super::solve::Rng>,
     /// The table `reached` marks, kept between walks.
     marks: Reach,
+    /// The one settle of a store that stays open (`Store::stay_open`).
+    open: Option<Run>,
+}
+
+/// The cells of a settle and what its rounds know of them.
+struct Run {
+    /// The cells it began with: what they reach is the system.
+    roots: Vec<N>,
+    cells: Vec<N>,
+    rd: Readers,
+    /// The cells a change made due while nothing reached them.
+    due: HashSet<N>,
+    /// Every cell below this one is among `cells`, or never changes.
+    known: usize,
+    /// What unknowns were given since the last settle, each with the unknown.
+    gained: Vec<(N, N)>,
+}
+
+impl Run {
+    fn of(core: &Core, cells: Vec<N>) -> Run {
+        Run { rd: Readers::of(core, &cells), roots: cells.clone(), cells, due: HashSet::default(), known: core.ops.len(), gained: vec![] }
+    }
 }
 
 /// The cells one walk of `Store::reached` met.
@@ -1435,6 +1467,12 @@ impl Core {
 }
 
 impl Store {
+    /// What a read back may print (`SolveConfig::print_budget`), of a store
+    /// brought more since it was made.
+    pub fn print_within(&mut self, budget: usize) {
+        self.core.cfg.print_budget = budget;
+    }
+
     /// Whether the asker's query budget ran out: the rounds stopped short
     /// of the fixed point, so no value in the store is an answer.
     pub fn spent(&self) -> bool {
@@ -1444,7 +1482,7 @@ impl Store {
     pub fn with_config(cfg: SolveConfig) -> Store {
         let chaos = cfg.chaos.map(|seed| super::solve::Rng(0x9E3779B97F4A7C15 ^ seed.wrapping_mul(0x2545F4914F6CDD1D) | 1));
         let core = Core::new(cfg);
-        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default() }
+        Store { core, vals: vec![], settled: 0, seen: (0, 0), chaos, marks: Reach::default(), open: None }
     }
 
     /// A closed hash handed in from outside, by the literal's own rule: a
@@ -1535,10 +1573,86 @@ impl Store {
 
     /// Settles every cell not yet final; the rounds taken (0: nothing to settle).
     pub fn settle(&mut self) -> u64 {
+        if self.open.is_some() {
+            return self.settle_open();
+        }
         let cells: Vec<N> = (self.settled as N..self.core.ops.len() as N).filter(|&c| self.live(c)).collect();
         let r = self.rounds(cells);
         self.settled = self.core.ops.len();
         r
+    }
+
+    /// Keeps the store open: its unknowns are cells that can be given more
+    /// (`unknown_that_grows`, `gives`) after they were read, and each settle
+    /// goes on from the values of the last. What the unknowns were given only
+    /// grows, so the values are the ones a store given all of it at once
+    /// settles to (Lean: Solver/Grown.lean, `grown_exact`,
+    /// `batches_any_order`). No cell is final, as what it reads may be given
+    /// more yet (`frozen_wrong`).
+    pub fn stay_open(&mut self) {
+        assert!(self.vals.is_empty(), "a store that settled cells for good can't stay open");
+        self.core.stays_open = true;
+        self.open = Some(Run { known: 0, ..Run::of(&self.core, vec![]) });
+        self.flush();
+    }
+
+    /// An unknown that has been given nothing yet, of a store that stays open.
+    pub fn unknown_that_grows(&mut self) -> N {
+        self.core.thunk(Op::Grows(vec![]))
+    }
+
+    /// Gives the unknown `x` one more value it may be.
+    pub fn gives(&mut self, x: N, value: N) {
+        let value = self.core.resolve(value);
+        let Op::Grows(of) = &mut self.core.ops[x as usize] else { unreachable!("only an unknown that grows is given more") };
+        if value != x && value != self.core.bottom && !of.contains(&value) {
+            of.push(value);
+            self.open.as_mut().expect("a store that stays open").gained.push((x, value));
+        }
+    }
+
+    /// Settles what was made and given since the last time.
+    fn settle_open(&mut self) -> u64 {
+        self.flush();
+        let mut run = self.open.take().expect("a store that stays open");
+        let made: Vec<N> = (run.known as N..self.core.ops.len() as N).filter(|&c| self.live(c)).collect();
+        run.known = self.core.ops.len();
+        let gained = std::mem::take(&mut run.gained);
+        if made.is_empty() && gained.is_empty() {
+            self.open = Some(run);
+            return 0;
+        }
+        let outer = std::mem::replace(&mut self.core.settling, true);
+        // what holds what may have grown: a "no" said of it is asked again
+        self.core.holds_itself.retain(|_, held| *held);
+        self.core.holding_cycles.clear();
+        let mut woken: Vec<N> = std::mem::take(&mut self.core.not_held).into_iter().collect();
+        for (x, value) in gained {
+            run.rd.gains(x, value);
+            woken.push(x);
+        }
+        run.roots.extend(&made);
+        run.cells.extend(&made);
+        let mut turns = Turns::of(&self.core, &run.cells);
+        let first = run.cells.len();
+        woken.extend(self.bring_parts_current(&[], &made, &mut run.rd, &mut run.cells).readers);
+        run.cells[first..].iter().for_each(|&m| turns.made(m, None));
+        made.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
+        for c in woken {
+            run.due.remove(&c);
+            turns.wake(c);
+        }
+        let (rounds, _) = self.take_turns(&mut run, turns);
+        self.core.stats.rounds += rounds;
+        if cfg!(any(test, debug_assertions)) && !self.core.spent {
+            let reach = self.reached(&run.roots, &run.rd.deps);
+            self.check_idempotent(&run.cells, false, &reach);
+        }
+        self.seen = (0, 0);
+        run.known = self.core.ops.len();
+        self.core.settling = outer;
+        self.open = Some(run);
+        rounds
     }
 
     /// The least cell `n` with `n = body(n)`, settled.
@@ -1637,7 +1751,7 @@ impl Store {
         r
     }
 
-    fn settle_rounds(&mut self, mut cells: Vec<N>) -> u64 {
+    fn settle_rounds(&mut self, cells: Vec<N>) -> u64 {
         self.flush();
         if cells.is_empty() {
             return 0;
@@ -1648,16 +1762,43 @@ impl Store {
             self.chaos = Some(rng);
             return r;
         }
-        let roots = cells.len();
+        let whole = self.core.cfg.check_mono;
+        let turns = Turns::of(&self.core, &cells);
+        let mut run = Run::of(&self.core, cells);
+        self.bring_parts_current(&[], &run.roots, &mut run.rd, &mut run.cells);
+        let mut turns = turns;
+        run.cells[run.roots.len()..].iter().for_each(|&m| turns.made(m, None));
+        run.cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
+        let (rounds, walked) = self.take_turns(&mut run, turns);
+        if self.core.spent {
+            self.core.stats.rounds += rounds;
+            return rounds;
+        }
+        // Where the turns ended on a walk, nothing was evaluated since: what
+        // it reached is what the settled cells reach.
+        let reach = match walked {
+            true => std::mem::take(&mut self.marks),
+            false => self.reached(&run.roots, &run.rd.deps),
+        };
+        if cfg!(any(test, debug_assertions)) {
+            self.check_idempotent(&run.cells, whole, &reach);
+        }
+        self.close_rounds(&run.cells, &reach);
+        self.marks = reach;
+        self.core.stats.rounds += rounds;
+        rounds
+    }
+
+    /// Takes the cells of `run` that wait, and those a change wakes, until
+    /// none the system reaches does; the rounds taken, and whether they ended
+    /// on a walk of what the system reaches (`marks`).
+    fn take_turns(&mut self, run: &mut Run, mut turns: Turns) -> (u64, bool) {
+        let Run { roots, cells, rd, due, .. } = run;
         let check_mono = self.core.cfg.check_mono;
         let mut last_op: HashMap<N, Val> = HashMap::default();
-        let mut rd = Readers::of(&self.core, &cells);
-        let mut turns = Turns::of(&self.core, &cells);
-        // the cells a change made due while nothing reached them
-        let mut due: HashSet<N> = HashSet::default();
         // evaluation work since the last walk of what is reached, and what
         // that walk cost (a first walk costs a mark per cell at the least)
-        let (mut worked, mut walk_cost) = (0u64, roots as u64);
+        let (mut worked, mut walk_cost) = (0u64, roots.len() as u64);
         // evaluations not above the last one by `==`, judged by meaning once
         // the cells they name hold their final values: a write below names
         // a moved slot by another cell than before (`at`), and that cell may
@@ -1669,15 +1810,14 @@ impl Store {
         // end evaluates every cell whole against the settled store.
         let incremental = !check_mono;
         let mut rounds = 1u64;
-        self.bring_parts_current(&[], &cells.clone(), &mut rd, &mut cells);
-        cells[roots..].iter().for_each(|&m| turns.made(m, None));
-        cells.iter().filter(|&&c| !self.core.is_part(c)).for_each(|&c| turns.wake(c));
         loop {
             // The walk is paid by the evaluations since the last one, so
             // walks at most double the rounds' work: a change that wakes a
-            // few cells evaluates them all, whoever names them.
-            if worked >= walk_cost || turns.none_waits() {
-                let reach = self.reached(&cells[..roots], &rd.deps);
+            // few cells evaluates them all, whoever names them. Once none
+            // waits, a walk could only wake a cell that is due.
+            let walked = worked >= walk_cost || (turns.none_waits() && !due.is_empty());
+            if walked {
+                let reach = self.reached(&roots[..], &rd.deps);
                 (worked, walk_cost) = (0, reach.cost);
                 due.extend(turns.set_aside(|c| !reach.has(c)));
                 due.retain(|&c| {
@@ -1689,7 +1829,10 @@ impl Store {
                 });
                 self.marks = reach;
             }
-            let Some((c, round)) = turns.next() else { break };
+            let Some((c, round)) = turns.next() else {
+                self.judge_mono(unmono);
+                return (rounds, walked);
+            };
             rounds = round;
             // A cell made here (by the evaluation, or by the join that adds
             // it to what its maker held) reads the table its maker read:
@@ -1706,11 +1849,11 @@ impl Store {
                     continue;
                 }
                 let (op, work) = match (&self.core.ops[c as usize], incremental) {
-                    (Op::Join(_), true) if rd.joins.met(c) => {
+                    (Op::Join(_) | Op::Grows(_), true) if rd.joins.met(c) => {
                         let moved = rd.joins.take(c);
                         (self.core.join_members(&self.vals, c, &moved), 1 + moved.len() as u64)
                     }
-                    (Op::Join(set), true) => {
+                    (Op::Join(set) | Op::Grows(set), true) => {
                         let mut members: Vec<N> = set.iter().map(|&b| self.core.resolve(b)).collect();
                         let op = self.core.join_members(&self.vals, c, &members);
                         members.sort_unstable();
@@ -1754,8 +1897,7 @@ impl Store {
                 }
             }
             if self.core.spent {
-                self.core.stats.rounds += rounds;
-                return rounds;
+                return (rounds, false);
             }
             // a cell made here is the SCC's from now on
             cells.extend((made as N..m as N).filter(|&m| self.live(m)));
@@ -1763,26 +1905,15 @@ impl Store {
             let moved: Vec<N> = now.iter().map(|(c, _)| *c).collect();
             let mut woken: Vec<N> = vec![];
             for (c, v) in now {
-                woken.extend(self.commit(c, v, &mut rd));
+                woken.extend(self.commit(c, v, rd));
             }
-            woken.extend(self.bring_parts_current(&moved, &parts, &mut rd, &mut cells).readers);
+            woken.extend(self.bring_parts_current(&moved, &parts, rd, cells).readers);
             cells[first..].iter().for_each(|&m| turns.made(m, Some(c)));
             for r in woken {
                 due.remove(&r);
                 turns.wake(r);
             }
         }
-        // The rounds end on a walk that woke nothing: nothing was evaluated
-        // since, so what it reached is what the settled cells reach.
-        let reach = std::mem::take(&mut self.marks);
-        self.judge_mono(unmono);
-        if cfg!(any(test, debug_assertions)) {
-            self.check_idempotent(&cells, !incremental, &reach);
-        }
-        self.close_rounds(&cells, &reach);
-        self.marks = reach;
-        self.core.stats.rounds += rounds;
-        rounds
     }
 
     /// I1 (Lean, identity laws): one more evaluation of every cell against
@@ -1829,6 +1960,7 @@ impl Store {
     /// `op_c(S)`, the cells the evaluation read whole, and the cells it
     /// read one key of.
     fn eval_logged(&mut self, c: N) -> (Val, Vec<N>, Vec<(N, String)>) {
+        self.core.said_no = false;
         self.core.read_log = Some(vec![]);
         self.core.key_log = Some(vec![]);
         let op = self.core.eval(&self.vals, c);
@@ -1838,6 +1970,12 @@ impl Store {
         read.dedup();
         keyed.sort_unstable();
         keyed.dedup();
+        if self.core.stays_open {
+            match self.core.said_no {
+                true => self.core.not_held.insert(c),
+                false => self.core.not_held.remove(&c),
+            };
+        }
         (op, read, keyed)
     }
 
@@ -2353,6 +2491,18 @@ impl Readers {
         self.keyed.insert(c, keyed);
     }
 
+    /// The unknown `x` was given `value`: it takes that in as a member that
+    /// moved.
+    fn gains(&mut self, x: N, value: N) {
+        let held = self.read.entry(x).or_default();
+        if let Err(at) = held.binary_search(&value) {
+            held.insert(at, value);
+            self.deps.insert(x, held.clone());
+            self.whole.entry(value).or_default().push(x);
+        }
+        self.joins.tell(value, &[x]);
+    }
+
     /// Tells the joins that read `c` that it moved, and answers the readers
     /// a change of it can change: every whole reader, and the
     /// key readers of the keys whose entries changed. Asked key by key read:
@@ -2417,6 +2567,9 @@ impl Core {
             keys_met: Default::default(),
             read_memo: HashMap::default(),
             holds_itself: HashMap::default(),
+            said_no: false,
+            not_held: HashSet::default(),
+            stays_open: false,
             holding_cycles: HashMap::default(),
             ext_memo: HashMap::default(),
             when_memo: HashMap::default(),
@@ -2836,6 +2989,7 @@ impl Core {
     fn reaches_itself(&mut self, vals: &[Val], w: N, v: N, hold: Hold) -> bool {
         let w = self.resolve(w);
         if let Some(&b) = self.holds_itself.get(&(w, v, hold)) {
+            self.said_no |= !b;
             return b;
         }
         let mut seen: HashSet<N> = HashSet::default();
@@ -2877,6 +3031,7 @@ impl Core {
         if found || !unbuilt {
             self.holds_itself.insert((w, v, hold), found);
         }
+        self.said_no |= !found;
         found
     }
 
@@ -2908,7 +3063,11 @@ impl Core {
     fn slot_holds(&mut self, vals: &[Val], w: N, v: N) -> bool {
         let (rw, rv) = (self.resolve(w), self.resolve(v));
         match self.holding_cycle(rv) {
-            Some(cycle) => rw == rv || self.holding_cycles.get(&rw) == Some(&cycle),
+            Some(cycle) => {
+                let held = rw == rv || self.holding_cycles.get(&rw) == Some(&cycle);
+                self.said_no |= !held;
+                held
+            }
             None => self.holds_itself_at(vals, w, v),
         }
     }
@@ -2920,7 +3079,7 @@ impl Core {
     /// off a value is another value.
     fn held_in(&self, n: N) -> Vec<N> {
         match &self.ops[n as usize] {
-            Op::Join(set) | Op::Part(set) => set.iter().copied().collect(),
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => set.iter().copied().collect(),
             Op::Ctor(a) => a.slots().iter().map(|s| s.n).collect(),
             Op::Read(b, Step::P(ps)) if ps.keeps_its_base() => vec![*b],
             Op::Read(b, Step::Single | Step::P(PStep::Entries(..))) => vec![*b],
@@ -3343,6 +3502,12 @@ impl Core {
         }
     }
 
+    /// The least list index no position names: a store whose positions were
+    /// named by a lower one has to start again.
+    pub fn index_clamp(&self) -> usize {
+        self.lclamp()
+    }
+
     fn lclamp(&self) -> usize {
         self.l0.max(8)
     }
@@ -3445,7 +3610,7 @@ impl Core {
                 drop_from(&mut self.below_memo, site, c);
             }
             // found by no memo of their own
-            Op::Const | Op::Hole | Op::Alias(_) | Op::Ctor(_) => {}
+            Op::Const | Op::Hole | Op::Alias(_) | Op::Ctor(_) | Op::Grows(_) => {}
         }
     }
 
@@ -3687,7 +3852,7 @@ impl Core {
         let v = match op {
             Op::Const | Op::Hole | Op::Alias(_) => return self.val(vals, c),
             Op::Ctor(arm) => self.ctor_val(vals, c, arm),
-            Op::Join(set) | Op::Part(set) => {
+            Op::Join(set) | Op::Part(set) | Op::Grows(set) => {
                 let held: Vec<Val> = set.into_iter().map(|b| self.cur(vals, b)).collect();
                 self.join_all(Val::default(), &held)
             }
@@ -5250,6 +5415,9 @@ impl Core {
                         let v = self.cur_unlogged(vals, c);
                         (v.arms.iter().any(|a| self.names_invocant_of(a, own)), v.arms.iter().flat_map(|a| a.slots().iter().map(|s| s.n).collect::<Vec<_>>()).collect())
                     }
+                    // It may be given one yet, and a cell that was kept as
+                    // holding none is not settled again (`stands_settled`).
+                    Op::Grows(_) => (true, vec![]),
                     op => (false, op.operands(&self.sites)),
                 };
                 if leaf || reads.iter().any(|&m| (m as usize) < from && told[m as usize]) {
@@ -7236,52 +7404,36 @@ impl Core {
 
 impl Store {
     /// The values of `roots`, everything they reach forced, widened and
-    /// minimised (`minimised`): `None` for nothing. Each recursion's defs are
-    /// named by `names`, from the unknowns `tags` names for the roots whose
-    /// value they are (`tags[i]` for `roots[i]`). A node met again is one
+    /// minimised (`minimised`): `None` for nothing. A node met again is one
     /// value, its lists shared, so a shape held in many places is read once.
-    /// `cell_tags` tags the cells it names as `tags` tags the roots: a
-    /// recursion laid from a named one names its defs by them. A cell is
-    /// tagged by its value, reached or not: what the roots hold of it may be
-    /// a cell of its own (its maybe-missing twin, a copy the solve made).
-    pub fn read_back<K: super::value::Kinds>(
-        &mut self,
-        roots: &[N],
-        tags: &[Option<u32>],
-        cell_tags: &[(N, u32)],
-        names: Option<super::value::readback::DefNameOf<'_, K>>,
-    ) -> Vec<Option<super::value::Value<K>>> {
-        let all: Vec<N> = roots.iter().copied().chain(cell_tags.iter().map(|(n, _)| *n)).collect();
+    /// Each recursion's defs are named by `names`, from the roots, and from
+    /// `held`, the cells laid from a named recursion. Both go by their value,
+    /// reached or not: what the roots hold of a held one may be a cell of its
+    /// own (its maybe-missing twin, a copy the solve made).
+    pub fn read_back<K: super::value::Kinds>(&mut self, roots: &[N], held: &[(N, super::value::DefName<K>)], names: &super::value::named::Names<K>) -> Vec<Option<super::value::Value<K>>> {
+        let all: Vec<N> = roots.iter().copied().chain(held.iter().map(|(n, _)| *n)).collect();
         let (rep, cls, never_roots) = self.minimised(&all, true);
-        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
-        let tags: Vec<Option<u32>> = (0..roots.len()).map(|i| tags.get(i).copied().flatten()).chain(cell_tags.iter().map(|(_, x)| Some(*x))).collect();
-        for (&c, tag) in cls.iter().zip(&tags) {
-            if let Some(x) = tag {
-                let t = w.tags.entry(w.base[c]).or_default();
-                if !t.contains(x) {
-                    t.push(*x);
-                    t.sort_unstable();
-                }
+        let w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
+        let mut nodes = cls.iter().map(|&c| w.base[c]);
+        let of_roots: Vec<usize> = nodes.by_ref().take(roots.len()).collect();
+        let named = super::value::named::Nodes::new(of_roots, nodes.zip(held).map(|(c, (_, n))| (c, n.clone())));
+        let reader = super::value::readback::Reader::new(&w, names, named);
+        let mut cut = vec![];
+        let mut out = vec![None; roots.len()];
+        let mut order: Vec<usize> = (0..roots.len()).collect();
+        if w.cyclic.contains(&true) {
+            order.sort_by_key(|&i| names.asker(i));
+        }
+        for i in order {
+            if w.cyclic.contains(&true) {
+                reader.asked_by(names.asker(i));
+            }
+            out[i] = reader.top(cls[i]).unwrap_or_else(|| never_roots[i].then_some(super::value::Value::Never));
+            if w.cut.get() {
+                cut.push(i);
             }
         }
-        let reader = super::value::readback::Reader::new(&w, names);
-        let mut cut = vec![];
-        let out: Vec<Option<super::value::Value<K>>> = cls
-            .iter()
-            .zip(never_roots)
-            .take(roots.len())
-            .enumerate()
-            .map(|(i, (&c, never))| {
-                let t = match reader.top(c) {
-                    Some(t) => t,
-                    None => never.then_some(super::value::Value::Never),
-                };
-                if w.cut.get() {
-                    cut.push(i);
-                }
-                t
-            })
-            .collect();
+        cut.sort_unstable();
         self.stats.print_cut += cut.len() as u64;
         self.stats.cut_roots.extend(cut);
         out
@@ -7592,8 +7744,6 @@ pub(crate) struct Writer<'a> {
     pub(crate) scc: Vec<usize>,
     pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
-    /// Per class, the unknowns whose value it is.
-    pub(crate) tags: HashMap<usize, Vec<u32>>,
     /// Per recursion (strongly connected class), the defs it was first
     /// written with (the lab's printer).
     #[cfg(test)]
@@ -7703,7 +7853,7 @@ impl<'a> Writer<'a> {
             }
         }
         let cyclic = (0..n).map(|v| held[scc[base[v]]] > 1 || succ[base[v]].contains(&base[v])).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, lists, scc, cyclic, members, tags: HashMap::default(), #[cfg(test)] entered: Default::default(), opaque }
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, lists, scc, cyclic, members, #[cfg(test)] entered: Default::default(), opaque }
     }
 
     /// Defs of the recursion through `c`, in DFS order from `c` (slot order),
@@ -8163,6 +8313,9 @@ fn debug_str_bytes(k: &str) -> impl Iterator<Item = u8> + '_ {
         buf.into_iter().take(n)
     })
 }
+
+#[cfg(test)]
+mod open_tests;
 
 #[cfg(test)]
 mod part_tests;

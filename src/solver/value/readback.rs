@@ -4,9 +4,6 @@
 use super::*;
 use crate::solver::shared::Shared;
 
-/// What names a recursion's def by the unknowns it is the value of.
-pub type DefNameOf<'a, K> = &'a dyn Fn(&[u32]) -> Option<DefName<K>>;
-
 /// Reads a minimised graph (`graph::Writer`'s) into values. A node outside
 /// any recursion reads alike wherever it stands, so it is read once and
 /// every later meeting takes the same value, its lists shared. The print
@@ -16,7 +13,8 @@ pub type DefNameOf<'a, K> = &'a dyn Fn(&[u32]) -> Option<DefName<K>>;
 /// once too, whichever of them a slot leads to.
 pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     w: &'w Writer<'a>,
-    names: Option<DefNameOf<'n, K>>,
+    names: &'n super::named::Names<'n, K>,
+    named: super::named::Nodes<K>,
     /// Per node: its value (`None`: the engine has no spelling for it) and
     /// the budget its tree charged.
     read: std::cell::RefCell<crate::solver::HashMap<usize, (Option<Value<K>>, usize)>>,
@@ -26,6 +24,8 @@ pub(crate) struct Reader<'w, 'a, 'n, K: Kinds> {
     /// Per recursion (strongly connected class), the defs it was first
     /// written with, and the recursion they make.
     entered: std::cell::RefCell<crate::solver::HashMap<usize, Rc<Entered<K>>>>,
+    /// Whose names the values read are told by (`Names::asker`).
+    asker: std::cell::Cell<usize>,
 }
 
 /// A recursion as the first slot into it made it.
@@ -41,8 +41,18 @@ use crate::solver::keyed::Node;
 use std::rc::Rc;
 
 impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
-    pub(crate) fn new(w: &'w Writer<'a>, names: Option<DefNameOf<'n, K>>) -> Self {
-        Reader { w, names, read: Default::default(), keys: Default::default(), entered: Default::default() }
+    pub(crate) fn new(w: &'w Writer<'a>, names: &'n super::named::Names<'n, K>, named: super::named::Nodes<K>) -> Self {
+        Reader { w, names, named, read: Default::default(), keys: Default::default(), entered: Default::default(), asker: Default::default() }
+    }
+
+    /// What is read next is for `asker`: what was read for another goes by
+    /// other names.
+    pub(crate) fn asked_by(&self, asker: usize) {
+        if self.asker.replace(asker) != asker {
+            self.read.borrow_mut().clear();
+            self.keys.borrow_mut().clear();
+            self.entered.borrow_mut().clear();
+        }
     }
 
     /// A root's value: `None` for the bottom, `Some(None)` where the engine
@@ -193,11 +203,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         let read: Option<Vec<Value<K>>> = defs.at.iter().map(|&d| self.head(d, Some(defs))).collect();
         let r = read.map(|read| {
             debug_assert!(!read.iter().any(|d| matches!(d, Value::Hopefully(_))), "a def is never the one that may be missing");
-            let names = match self.names {
-                Some(name) => defs.at.iter().map(|d| self.w.tags.get(d).and_then(|of| name(of))).collect(),
-                None => Vec::new(),
-            };
-            Recursion::from_wire_parts(read, 0, names)
+            Recursion::named(read, |digest| self.names.of_defs(self.w, self.asker.get(), &defs.at, digest, &self.named))
         });
         if !cut_before && !self.w.cut.get() {
             let _ = entered.whole.set((r.clone(), before - self.w.left.get()));

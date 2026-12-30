@@ -602,26 +602,30 @@ impl WitnessAttachment {
     /// what a callable returns — with the declaration's site in `file`,
     /// where the attachment names one declaration. `symbols` are those of
     /// the attachment's own bag (`file`'s); a symbol not among them names
-    /// nothing.
+    /// nothing. `bag` says where a variable is first filled.
     pub fn recursion_name(
         &self,
+        bag: Option<&WitnessBag>,
         symbols: &crate::model::file_analysis::SymbolTable,
         file: Option<&std::path::Path>,
     ) -> Option<crate::model::file_analysis::DefName> {
         use crate::model::file_analysis::{Binding, DeclSite, DefName, RecName, SymKind, Symbol};
         let symbol = |sid: &SymbolId| symbols.get(sid.0 as usize).filter(|s| s.id == *sid);
         let at = |s: &Symbol| file.map(|f| DeclSite { file: f.to_path_buf(), span: s.selection_span });
-        let declared = |s: &Symbol, name: RecName| DefName::new(name, at(s));
+        let declared = |s: &Symbol, name: RecName| {
+            let filled = bag.filter(|_| s.kind == SymKind::Variable).and_then(|b| b.first_filled(s.id));
+            DefName { filled: Some(filled.unwrap_or(s.selection_span)), ..DefName::new(name, at(s)) }
+        };
         match self {
             WitnessAttachment::Variable { name, scope } => {
                 // The one variable of this name the scope declares; a
                 // redeclaration leaves the name without a site.
                 let mut decls = symbols.variables_named_in(name, *scope).filter(|s| s.kind == SymKind::Variable);
-                let site = match (decls.next(), decls.next()) {
-                    (Some(s), None) => at(s),
-                    _ => None,
-                };
-                Some(DefName::new(RecName::Variable(name.clone()), site))
+                let named = RecName::Variable(name.clone());
+                Some(match (decls.next(), decls.next()) {
+                    (Some(s), None) => declared(s, named),
+                    _ => DefName::new(named, None),
+                })
             }
             WitnessAttachment::Place(place) | WitnessAttachment::Join { place, .. } if place.path.is_empty() => {
                 match &place.root {
