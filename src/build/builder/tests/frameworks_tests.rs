@@ -1822,6 +1822,15 @@ fn moo_extends_replaces_the_base() {
     assert_eq!(fa.declared_parents("Foo"), ["Bar".to_string()].as_slice());
 }
 
+/// Test::Warn copies its globs above the subs they hold.
+#[test]
+fn a_glob_copied_above_the_sub_it_holds_is_that_sub() {
+    let fa = build_fa("package Warn;\n*is = *are;\nsub are { return 'text' }\nsub f { is() }\n");
+    let is = fa.symbols().named("is").next().expect("a sub under the copied name");
+    assert_eq!((is.kind, is.package.as_deref()), (SymKind::Sub, Some("Warn")));
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Text("text".into())));
+}
+
 #[test]
 fn extends_replaces_the_parents_the_package_had() {
     let fa = build_fa("package Row;\nuse parent 'Core';\nuse Moose;\nwith 'My::Role';\nextends 'Jobs';\n1;\n");

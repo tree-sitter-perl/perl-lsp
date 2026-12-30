@@ -1811,6 +1811,26 @@ fn an_import_that_hides_an_inherited_method_is_flagged_at_its_word() {
     }
 }
 
+/// Rex::Exporter leaves out what `-no` lists and brings the rest.
+#[test]
+fn a_name_rex_is_told_to_leave_out_hides_no_method() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "Rex::Commands", "package Rex::Commands;\nour @ISA = ('Rex::Exporter');\nour @EXPORT = qw(auth task);\nsub auth { 1 }\nsub task { 1 }\n1;\n");
+    register_module(&idx, "Rex::Exporter", "package Rex::Exporter;\nsub import { }\n1;\n");
+    register_module(&idx, "Box", "package Box;\nsub new { bless {}, shift }\nsub auth { 2 }\nsub task { 2 }\n1;\n");
+    let said = |line: &str| {
+        let src = format!("package VBox;\nuse parent 'Box';\n{line}\ntask(1);\nother(1);\n1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .map(|d| (match &d.code { Some(NumberOrString::String(c)) => c.clone(), _ => String::new() }, d.message.split('\'').nth(1).unwrap_or_default().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let other = ("unresolved-function".to_string(), "other".to_string());
+    let hides = |name: &str| ("import-hides-method".to_string(), name.to_string());
+    assert_eq!(said("use Rex::Commands;"), [other.clone(), hides("auth"), hides("task")]);
+    assert_eq!(said("use Rex::Commands -no => [qw/auth/];"), [other]);
+}
+
 #[test]
 fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();

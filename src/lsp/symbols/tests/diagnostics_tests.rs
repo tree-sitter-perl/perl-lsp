@@ -1049,6 +1049,39 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// `while () { … }` tests nothing, so it goes round until a `last`: the
+/// second loop has what the first one put in `@held`.
+#[test]
+fn a_loop_with_an_empty_test_goes_round() {
+    let src = "my @in = ({ a => 1 }, { a => 2 });\nmy @held;\nwhile () { my $t = shift @in; last unless defined $t; push @held, $t }\nwhile () {\n  my $x = pop @held;\n  last unless defined $x;\n  print $x->{a};\n}\n";
+    assert_eq!(never_runs_lines(src), [0u32; 0]);
+}
+
+/// Checked against a tied variable in perl 5.38: which of these reads it.
+#[test]
+fn a_comment_in_a_pattern_names_no_variable() {
+    let read = |pattern: &str| undeclared_with(&[], &format!("use strict;\nmy $s = 'a';\nprint 1 if $s =~ {pattern};\n"));
+    let none: [&str; 0] = [];
+    assert_eq!(read("m{a # $gone @gone\n}x"), none);
+    assert_eq!(read("s/a # $gone\n/$read/x"), ["$read"]);
+    assert_eq!(read("qr/(?# $gone )$read/"), ["$read"]);
+    assert_eq!(read("m{a # it is\n $read # $gone\n}xi"), ["$read"]);
+    assert_eq!(read("/a # $read/"), ["$read"]);
+    assert_eq!(read("/[#$read]/x"), ["$read"]);
+    assert_eq!(read("/\\#$read/x"), ["$read"]);
+    // Perl forgets it is inside `[…]` past a value it put in.
+    assert_eq!(read("/[$read#$gone]/x"), ["$read"]);
+}
+
+/// `use File::stat;` puts an object where Perl's `stat` gives a list, whose
+/// index a scalar has none of. `use File::stat ();` puts nothing.
+#[test]
+fn a_bare_use_puts_the_modules_function_where_perls_was() {
+    let read = |line: &str| never_runs_lines(&format!("{line}\nif (my $st = stat $0) {{\n  if (my $at = $st->[9] // $st->[8]) {{ print 1; }}\n}}\n"));
+    assert_eq!(read("use File::stat;"), [0u32; 0]);
+    assert_eq!(read("use File::stat ();"), [2]);
+}
+
 /// A block a prototype reads as a sub runs when its callee calls it, so it
 /// sees what the code past the call wrote, as `cv sub { … }` does. Read as
 /// opening where the sub is made, it saw `@res` as it stood there, empty,

@@ -518,6 +518,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         framework_modes: std::collections::HashMap::new(),
         consts: Default::default(),
         glob_aliases: Vec::new(),
+        glob_copies: Vec::new(),
         glob_installs: Default::default(),
         taken_subs: Default::default(),
         name_histories: Default::default(),
@@ -738,6 +739,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // the synthesized symbols attach to the file scope, like every other
     // top-level sub.
     b.synthesize_autoloader_data_subs(tree);
+    b.bind_glob_copies();
 
     // Query-declared plugin capture (SPIKE): dispatch plugin patterns
     // against the finished tree. Post-walk so package ranges, uses,
