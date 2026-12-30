@@ -765,6 +765,17 @@ fn surface_of(module: &str, index: &dyn CrossFileLookup, says: impl Fn(&ExportSu
         .any(|c| says(&c.analysis.export_surface_with_index(module, index)))
 }
 
+/// Whether nobody has a name for `module`'s import list
+/// (`import_list_candidates`): it is loaded and exports none, so what a `use`
+/// hands it is whatever its `import` makes of it (`use overload '+' =>
+/// 'add'`), or it is nowhere to be found. Not while it is still looked for.
+pub fn exports_nothing(module: &str, index: &dyn CrossFileLookup) -> bool {
+    if index.visible_def_candidates(module, Acquire::Land).is_empty() {
+        return index.looked_for_in_vain(module);
+    }
+    !surface_of(module, index, |x| !x.default_set().is_empty() || !x.optional_set().is_empty())
+}
+
 /// A name a class imported that one of its ancestors declares as a method.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HidingImport {

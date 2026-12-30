@@ -939,6 +939,7 @@ impl<'a> Builder<'a> {
                             lexical: false,
                             returns_own_keys: false,
                             installs: None,
+                            prototype: None,
                         },
                         presentation: crate::model::file_analysis::Presentation {
                             hide_in_outline,

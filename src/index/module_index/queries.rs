@@ -244,10 +244,7 @@ impl ModuleIndex {
     /// not while the ask is still open, and not where nobody could say where
     /// installed modules are (`DependencyMap::without_installed`).
     pub fn is_not_installed(&self, name: &str) -> bool {
-        use crate::build::dependency_map::Ask;
-        let (map, map_gen) = self.core.current_map();
-        let answer = self.core.asked.get(&Ask::Name(name.to_string())).map(|e| *e);
-        map.sees_installed() && matches!(answer, Some((at, Outcome::Miss)) if at == map_gen)
+        self.core.current_map().0.sees_installed() && self.core.looked_for_in_vain(name)
     }
 
     /// Readers of this index wait in place for what they miss: a one-shot

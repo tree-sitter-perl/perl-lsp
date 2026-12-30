@@ -142,7 +142,7 @@ impl FileAnalysis {
             .map(|s| s.span.start.row as u32)
     }
 
-    /// True if a sub/method with this name is declared in this module
+    /// True if a sub/method with this name is defined in this module
     /// *attributed to `package`* — not merely declared somewhere in the
     /// file. Cross-package typeglob installs
     /// (`*{'DateTime::'.$sub} = …` inside `package DateTime::PP`)
@@ -150,7 +150,7 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.callables_in(name, Some(package)).next().is_some()
+        self.symbols.callables_in(name, Some(package)).any(|s| !s.flags.contains(SymbolFlags::BODILESS))
     }
 
     /// Every package this file attributes a sub/method to — exactly the
@@ -179,13 +179,15 @@ impl FileAnalysis {
     }
 
     /// Completion candidates for `use Module qw(|)`: what this file says
-    /// `module` exports, `@EXPORT` first (sort tier 10) then `@EXPORT_OK`
-    /// (tier 20), deduped. Detail carries the resolved return type when
-    /// known. The adapter projects these; the "still indexing" affordance for
+    /// `module` exports, another module's names it passes on among them
+    /// (`export_surface_with_index`), `@EXPORT` first (sort tier 10) then
+    /// `@EXPORT_OK` (tier 20), deduped. Detail carries the resolved return
+    /// type when known. The adapter projects these; the "still indexing" affordance for
     /// a not-yet-cached module is the adapter's (there's no entity to gather).
     pub fn import_list_candidates(&self, module: &str, index: &dyn CrossFileLookup) -> Vec<CompletionCandidate> {
         let mut seen = HashSet::new();
-        let lists = [(&self.export, "@EXPORT", 10), (&self.export_ok, "", 20)];
+        let surface = self.export_surface_with_index(module, index);
+        let lists = [(surface.default_set(), "@EXPORT", 10), (surface.optional_set(), "", 20)];
         lists
             .into_iter()
             .flat_map(|(names, list, sort_priority)| names.iter().map(move |name| (name, list, sort_priority)))
@@ -229,6 +231,17 @@ impl<'a> SubInfo<'a> {
     /// (`FileAnalysis::params_of`).
     pub fn params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
         self.analysis.params_of(self.primary)
+    }
+
+    /// The prototype it states (`Symbol::prototype`).
+    pub fn prototype(&self) -> Option<&'a str> {
+        self.primary.prototype()
+    }
+
+    /// The parameters signature help shows
+    /// (`FileAnalysis::signature_params_of`).
+    pub fn signature_params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
+        self.analysis.signature_params_of(self.primary)
     }
 
     /// Pass `module_index` so a return type produced by a cross-file method
@@ -646,12 +659,19 @@ pub trait CrossFileLookup {
         name: &str,
         acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict);
-    /// The files declaring a callable `name` in `package` itself, in path
+    /// The files defining a callable `name` in `package` itself, in path
     /// order: the package's own answer, whichever files fill it.
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The files that only declare a callable `name` in `package`, with no
+    /// body (`sub NAME;`): what answers where `declaring_files` has none
+    /// (`declared_in_package`).
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether `module` was looked for wherever a load would find it and is
+    /// nowhere: `false` while nobody has answered.
+    fn looked_for_in_vain(&self, module: &str) -> bool;
     /// Whether a project file sits at `module`'s path. It provides the module
     /// even where it declares other packages only: `use` loads it, and it
     /// brings nothing.
@@ -1109,6 +1129,16 @@ macro_rules! lookup_defaults {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Land);
             files.retain(|c| self.symbols_present(c).has_sub_in_package(name, package));
             files
+        }
+    };
+    (@one bodiless_files) => {
+        fn bodiless_files(&self, _package: &str, _name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            Vec::new()
+        }
+    };
+    (@one looked_for_in_vain) => {
+        fn looked_for_in_vain(&self, _module: &str) -> bool {
+            false
         }
     };
     (@one files_computing_subs) => {
@@ -1767,6 +1797,17 @@ impl<'a> ScopedLookup<'a> {
         module && self.program.as_ref().is_some_and(|p| !p.is_loaded())
     }
 
+    /// The files of `package` the asker reads, copies of the module first,
+    /// then those that only open it, by program.
+    fn in_reading_order(&self, package: &str, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        let files = self.by_search_path(self.sharing(package, files));
+        if files.len() < 2 {
+            return files;
+        }
+        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
+        Declarers { copies, openers: self.by_program(openers) }.into_files()
+    }
+
     /// `files`, which fill `package`, narrowed to those whose `package` is
     /// the asker's: all of them unless it is `main`.
     fn sharing(&self, package: &str, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
@@ -2040,12 +2081,13 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.def_candidates_split(name, acquire)
     }
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        let files = self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)));
-        if files.len() < 2 {
-            return files;
-        }
-        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
-        Declarers { copies, openers: self.by_program(openers) }.into_files()
+        self.in_reading_order(package, self.inner.declaring_files(package, name))
+    }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
+        self.in_reading_order(package, self.inner.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.inner.looked_for_in_vain(module)
     }
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
         let mut files = self.sharing(package, self.inner.files_computing_subs(package));
