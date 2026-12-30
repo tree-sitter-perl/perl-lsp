@@ -52,6 +52,11 @@ impl Finding {
         self
     }
 
+    pub fn at_severity(mut self, severity: DiagnosticSeverity) -> Self {
+        self.0.severity = Some(severity);
+        self
+    }
+
     /// The text can go: editors fade it.
     pub fn unnecessary(mut self) -> Self {
         self.0.tags = Some(vec![DiagnosticTag::UNNECESSARY]);
@@ -94,27 +99,28 @@ pub(super) fn finding_name(diagnostic: &Diagnostic) -> Option<&str> {
     }
 }
 
-/// The core check a diagnostic came from; `None` for a plugin's.
+/// The core check a diagnostic came from; `None` for a plugin's, whose name
+/// may be a core check's too.
 pub(super) fn check_of(diagnostic: &Diagnostic) -> Option<Check> {
-    finding_name(diagnostic).and_then(Check::named)
+    let core = diagnostic.source.as_deref() == Some(SOURCE);
+    finding_name(diagnostic).filter(|_| core).and_then(Check::named)
 }
 
 /// The findings a person is shown, for every language: the last step of
-/// `collect_diagnostics` and `pack_diagnostics`, so the editor and `--check`
-/// leave out the same ones. `every_check` is what the file's language finds
-/// with all of its checks on, asked only where an ignore hid nothing.
+/// `collect_diagnostics`, so the editor and `--check` leave out the same ones. `found_by` is what the checks it is given
+/// find, on or off, asked only about an ignore that hid nothing.
 pub(super) fn reported(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
     findings: Vec<Finding>,
-    every_check: impl FnOnce() -> Vec<Finding>,
+    found_by: impl FnOnce(&[Check]) -> Vec<Finding>,
 ) -> Vec<Diagnostic> {
     let mut shown = in_readable_text(analysis, findings);
     if !analysis.ignores.is_empty() {
         let mut spent = HashSet::new();
         shown.retain(|f| !hidden(analysis, f, &mut spent));
         let mut about = misread_ignores(analysis);
-        about.extend(leftover_ignores(analysis, module_index, &spent, every_check));
+        about.extend(leftover_ignores(analysis, module_index, &spent, found_by));
         about.retain(|f| !hidden(analysis, f, &mut spent));
         shown.extend(about);
     }
@@ -194,7 +200,7 @@ fn leftover_ignores(
     analysis: &FileAnalysis,
     module_index: &ModuleIndex,
     spent: &HashSet<(Point, &str)>,
-    every_check: impl FnOnce() -> Vec<Finding>,
+    found_by: impl FnOnce(&[Check]) -> Vec<Finding>,
 ) -> Vec<Finding> {
     let unspent: Vec<_> = analysis
         .ignores
@@ -212,7 +218,8 @@ fn leftover_ignores(
     if unspent.is_empty() || missing() {
         return Vec::new();
     }
-    let all = in_readable_text(analysis, every_check());
+    let named: Vec<Check> = unspent.iter().filter_map(|(_, n)| Check::named(&n.name)).collect();
+    let all = in_readable_text(analysis, found_by(&named));
     unspent
         .into_iter()
         .filter(|(i, n)| !all.iter().any(|f| f.name() == n.name && i.covers(f.at())))

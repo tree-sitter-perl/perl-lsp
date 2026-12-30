@@ -83,8 +83,8 @@ calls reach and types none of its arguments.
 
 ## Checking a call
 
-`argument-breaks-sub` (opt-in: `--argument-breaks-sub`, `argumentBreaksSub`)
-warns on an argument every value of which dies on some use the sub makes of it
+`argument-breaks-sub` (on by default; `--disable-argument-breaks-sub`,
+`disableArgumentBreaksSub`) warns on an argument every value of which dies on some use the sub makes of it
 (`index/sub_needs.rs`). It says nothing of:
 
 - an open value, one with an arm the use takes, or one no type is known of;

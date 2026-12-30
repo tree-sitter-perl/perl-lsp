@@ -684,11 +684,11 @@ impl CrossFileLookup for ModuleIndex {
         stamp: u64,
         key: &crate::model::witnesses::solver::stored::StoredKey,
     ) -> Option<std::sync::Arc<crate::model::witnesses::solver::stored::StoredRow>> {
-        self.stored_rows_for()?.get(path, key, stamp)
+        self.stored_rows().get(path, key, stamp)
     }
 
     fn reserve_stored_row(&self, path: &std::path::Path, stamp: u64, key: &crate::model::witnesses::solver::stored::StoredKey) -> bool {
-        self.stored_rows_for().is_some_and(|rows| rows.reserve(path, key, stamp))
+        self.stored_rows().reserve(path, key, stamp)
     }
 
     fn record_stored_row(
@@ -698,9 +698,7 @@ impl CrossFileLookup for ModuleIndex {
         key: &crate::model::witnesses::solver::stored::StoredKey,
         row: crate::model::witnesses::solver::stored::StoredRow,
     ) {
-        if let Some(rows) = self.stored_rows_for() {
-            rows.record(path, key, stamp, row);
-        }
+        self.stored_rows().record(path, key, stamp, row);
     }
 
 
@@ -1057,14 +1055,5 @@ mod member_prefilter_tests {
             !member_prefilter_may_declare(Some(Some(false))),
             "covered and provably absent: the one skip"
         );
-    }
-}
-
-impl ModuleIndex {
-    /// The row lane. Every tier keeps rows: a row is stamped with its
-    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
-    /// to the file moves.
-    fn stored_rows_for(&self) -> Option<std::sync::Arc<crate::index::stored_rows::StoredRows>> {
-        self.stored_rows_ref()
     }
 }

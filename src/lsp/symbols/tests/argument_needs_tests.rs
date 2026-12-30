@@ -7,7 +7,7 @@ use crate::index::module_index::ModuleIndex;
 
 /// `line: argument: message` of each finding, over an index of `files`.
 fn broken_in(src: &str, idx: &ModuleIndex) -> Vec<String> {
-    let on = DiagnosticOptions { argument_breaks_sub: true, ..Default::default() };
+    let on = DiagnosticOptions::default();
     collect_diagnostics(&parse_analysis(src), idx, on)
         .into_iter()
         .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "argument-breaks-sub"))
@@ -289,7 +289,7 @@ fn only_a_need_the_file_reads_calls_for_another_check() {
     open.set_origin(Some(std::path::Path::new("/fake/open.pl")));
     let path = crate::util::canonical_path::CanonicalPath::resolve(std::path::Path::new("/fake/open.pl"));
     idx.mark_doc_open(path.as_path());
-    let on = DiagnosticOptions { argument_breaks_sub: true, ..Default::default() };
+    let on = DiagnosticOptions::default();
     assert!(idx.needs_moved(&path, &open), "not checked yet");
     assert_eq!(collect_diagnostics(&open, &idx, on).len(), 1);
 

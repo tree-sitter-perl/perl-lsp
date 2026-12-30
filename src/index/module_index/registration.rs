@@ -1513,14 +1513,16 @@ impl ModuleIndex {
         Some(cache.raise_cap(cap))
     }
 
-    pub fn set_stored_rows(&self, rows: Arc<crate::index::stored_rows::StoredRows>) {
-        if let Ok(mut g) = self.core.stored_rows.write() {
-            *g = Some(rows);
-        }
+    /// Where this index keeps its files' stored rows, once its store is known.
+    pub fn set_stored_rows(&self, rows: crate::index::stored_rows::StoredRows) {
+        *self.core.stored_rows.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(rows);
     }
 
-    pub(super) fn stored_rows_ref(&self) -> Option<Arc<crate::index::stored_rows::StoredRows>> {
-        self.core.stored_rows.read().ok().and_then(|g| g.clone())
+    /// The row lane. Every tier keeps rows: a row is stamped with its
+    /// file's sealed bag (`FileAnalysis::equations_stamp`), which any edit
+    /// to the file moves.
+    pub(super) fn stored_rows(&self) -> Arc<crate::index::stored_rows::StoredRows> {
+        Arc::clone(&self.core.stored_rows.read().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Install the relational ref index's read-connection opener (once).

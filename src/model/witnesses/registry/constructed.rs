@@ -5,8 +5,8 @@ use super::*;
 
 impl ReducerRegistry {
     /// What a slot starts as, `from` the default its declaration writes.
-    pub(super) fn fill_value(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, from: &WitnessAttachment) -> Option<InferredType> {
-        let read = self.query_rec(bag, &q.derive(from).at(None).with_arity(ArgCount::NoCall).with_demand(None), state);
+    pub(super) fn fill_value(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, from: &Called) -> Option<InferredType> {
+        let read = self.query_rec(bag, &q.derive(from.attachment()).at(None).uncounted(), state);
         match &*read {
             // Every object starts with it, and code that holds the object may
             // add to it since.
@@ -32,6 +32,39 @@ impl ReducerRegistry {
         self.read_step(bag, q, state, object, &ProjectionStep::HashKey(name.clone()))
     }
 
+    /// What a constructor called on `on` answers, `body` being what the one
+    /// that runs says. A body whose answer nothing types the rest of may
+    /// return an object of the class it was called on, whatever else it may
+    /// return: that class goes in beside what is known, marked as supposed
+    /// (`docs/adr/exact-classes.md` §The class a constructor was called on).
+    /// It goes in at every call, one the body makes itself included, and
+    /// where the answer is still being solved, once it is (Lean
+    /// `HalfKnown.lean`: `fill_late`, `fill_mono`). Where no file writes a
+    /// constructor the object is of that class and no other.
+    pub(super) fn constructed_on(&self, bag: &WitnessBag, q: &ReducerQuery, on: InferredType, body: Option<InferredType>, unseen: bool) -> InferredType {
+        let written = |ctx: &BagContext| {
+            // Code a plugin states declares no class: the file it is said of
+            // is the one that may write the constructor.
+            let (bag, ctx) = ctx.stands_in.unwrap_or((bag, ctx));
+            on.class_name().is_some_and(|class| parts_or_written(bag, q, ctx, &on, class).1)
+        };
+        let body = match body {
+            Some(body) => body,
+            None if unseen || q.context.is_some_and(written) => InferredType::Unknown,
+            None => return on,
+        };
+        let class = on.supposed(class_order(q));
+        let class = match super::super::solver::engine::may_be_unsolved(&body) && !super::super::Holds::Untyped.may_hold(&body) {
+            true => {
+                use super::super::solver::engine as eng;
+                eng::mint_aux(body.clone(), eng::AuxOp::When { holds: super::super::Holds::Untyped, value: class })
+            }
+            false if super::super::Holds::Untyped.may_hold(&body) => class,
+            false => return body,
+        };
+        crate::model::file_analysis::join(&body, &class, class_order(q))
+    }
+
     /// The object made by a constructor nobody wrote: each class it is of has
     /// its slots filled from what the call passes under their names, or from
     /// their defaults, parents first (`WitnessPayload::Constructs`). `None`
@@ -48,23 +81,8 @@ impl ReducerRegistry {
         let on = q.receiver().clone()?;
         let class = on.class_name()?.to_string();
         let given = Passed::by_name(q)?;
-        let mut parts: Vec<ClassPart> = Vec::new();
-        let mut runners: Vec<String> = Vec::new();
-        let mut unwritten: Vec<String> = Vec::new();
-        for class in classes_run_on(ctx, &on, &class) {
-            let found = constructor_parts(bag, ctx, &class);
-            if found.is_empty() {
-                unwritten.push(class);
-            }
-            runners.extend(found.iter().filter_map(|p| p.states.runner.clone()));
-            parts.extend(found);
-        }
-        // A class above that writes `new` runs that one.
-        let runs_another = |class: &String| {
-            let new = WitnessAttachment::returns_of(class.clone(), crate::model::conventions::CONSTRUCTOR);
-            !runners.iter().any(|r| r == class || class_order(q).ancestry(r).isa(class)) && class_defines(bag, ctx, &new)
-        };
-        if parts.iter().any(|p| p.states.rewrites) || unwritten.iter().any(runs_another) {
+        let (parts, written) = parts_or_written(bag, q, ctx, &on, &class);
+        if written || parts.iter().any(|p| p.states.rewrites) {
             return None;
         }
         crate::util::ghost_stats::count("object.made");
@@ -77,16 +95,16 @@ impl ReducerRegistry {
         for part in parts.iter().rev() {
             for fill in &part.states.fills {
                 let otherwise = |state: &mut QueryState| {
-                    let att = match &fill.otherwise.as_ref()?.from {
-                        super::super::FillFrom::Value(value) => value.clone(),
-                        super::super::FillFrom::Method(name) => WitnessAttachment::returns_of(class.clone(), name.clone()),
+                    let from = match &fill.otherwise.as_ref()?.from {
+                        super::super::FillFrom::Value(value) => Called::unwrapped(value.clone()),
+                        super::super::FillFrom::Method(name) => Called::looked_up(bag, q.context, WitnessAttachment::returns_of(class.clone(), name.clone())),
                     };
                     let mut ask = |held: Option<InferredType>| {
-                        let args = CallArgs::passed_args(PassedArgs::default().on(&held, &Some(on.clone())), ArgCount::Exactly(0));
+                        let args = PassedArgs::default().on(&held, &Some(on.clone()));
                         let mut ask = |bag: &WitnessBag, q: ReducerQuery| {
-                            let q = q.with_receiver(Some(on.clone())).with_args(args.clone());
+                            let q = q.same_call(args.clone(), ArgCount::Exactly(0)).with_receiver(Some(on.clone()));
                             state.push_effect(Some(&q));
-                            let value = self.fill_value(bag, &q, state, &att);
+                            let value = self.fill_value(bag, &q, state, &from);
                             let effect = state.pop_effect(Some(&q));
                             (value, effect.reads.contains(super::super::Binders::ARGS) || !effect.cuts.is_empty())
                         };
@@ -154,6 +172,28 @@ impl ReducerRegistry {
         crate::util::ghost_stats::count("object.kept");
         Some(object(&keys))
     }
+}
+
+/// Each class's part of the constructor of an object `on`, and whether a
+/// class writes a `new` of its own, which then runs in their place.
+fn parts_or_written(bag: &WitnessBag, q: &ReducerQuery, ctx: &BagContext, on: &InferredType, class: &str) -> (Vec<ClassPart>, bool) {
+    let mut parts: Vec<ClassPart> = Vec::new();
+    let mut runners: Vec<String> = Vec::new();
+    let mut unwritten: Vec<String> = Vec::new();
+    for class in classes_run_on(ctx, on, class) {
+        let found = constructor_parts(bag, ctx, &class);
+        if found.is_empty() {
+            unwritten.push(class);
+        }
+        runners.extend(found.iter().filter_map(|p| p.states.runner.clone()));
+        parts.extend(found);
+    }
+    let runs_another = |class: &String| {
+        let new = WitnessAttachment::returns_of(class.clone(), crate::model::conventions::CONSTRUCTOR);
+        !runners.iter().any(|r| r == class || class_order(q).ancestry(r).isa(class)) && class_defines(bag, ctx, &new)
+    };
+    let written = unwritten.iter().any(runs_another);
+    (parts, written)
 }
 
 /// One class's part of a constructor nobody wrote, and the file that states

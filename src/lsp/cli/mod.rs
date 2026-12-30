@@ -209,7 +209,7 @@ pub(crate) fn print_usage() {
     eprintln!("ANALYSIS:");
     eprintln!("  perl-lsp --check [<root>] [--severity error|warning]    Batch diagnostics (CI)");
     eprintln!("                           [--format json|human]");
-    eprintln!("                           [--timings]                    Per-module build-timing report (stderr, slowest-first)");
+    eprintln!("                           [--timings]                    Time per module built, per check and per check input (stderr, slowest first)");
     eprintln!("  perl-lsp --outline <root> <file>                       Document symbol outline");
     eprintln!("  perl-lsp --hover <root> <file> <line> <col>            Type info and docs");
     eprintln!("  perl-lsp --type-at <root> <file> <line> <col>          Single type query");
