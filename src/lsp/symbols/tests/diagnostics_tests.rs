@@ -2,7 +2,7 @@ use crate::model::checks::Check;
 use super::*;
 use crate::build::builder;
 
-pub(super) fn parse_analysis(source: &str) -> FileAnalysis {
+pub(in crate::lsp::symbols) fn parse_analysis(source: &str) -> FileAnalysis {
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&ts_parser_perl::LANGUAGE.into())
@@ -141,6 +141,26 @@ fn unresolved_dispatch_silent_on_does_not_apply() {
         "DoesNotApply (typed, unrelated receiver) must never diagnose; got {:?}",
         diags.iter().map(|d| &d.message).collect::<Vec<_>>(),
     );
+}
+
+/// A class put in for the unknown part of a constructor's answer is never
+/// warned about, and one that has the method speaks for the rest.
+#[test]
+fn a_constructor_known_in_part_raises_no_guess() {
+    let source = "package Kid1;\nsub new { my $class = shift; return Thing::Unseen::build($class) }\nsub title { return [1] }\n\
+        package Kid2;\nsub new { my $class = shift; return Meta2->new->mk($class) }\nsub title { return [1] }\n\
+        package Meta2;\nsub new { my $c = shift; return bless {}, $c }\nsub mk { my ($s, $k) = @_; return $s->{x} if $s->{y}; return Meta2->new }\nsub describe { return 'd' }\n\
+        package Lib;\nsub new { my $c = shift; return bless {}, $c }\npackage Holder;\nuse Moo;\nuse Types::Standard qw(InstanceOf);\nhas lib => (is => 'ro', isa => InstanceOf['Lib']);\n\
+        package Part;\nour @ISA = ('Lib');\nsub new { my ($class, $o) = @_; return Thing::Unseen::f() if $o; return Holder->new->lib }\nsub only { return [1] }\n\
+        package main;\nmy $one = Kid1->new;\n$one->describe;\nmy $two = Kid2->new;\n$two->title;\n$two->describe;\n$two->nowhere;\nmy $part = Part->new;\n$part->only;\n";
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(lacking, ["'nowhere' is not defined in Meta2, which $two may be"]);
 }
 
 #[test]
@@ -1788,6 +1808,38 @@ fn an_object_of_two_classes_has_a_method_either_has() {
 #[test]
 fn a_method_neither_class_of_an_object_has_names_both() {
     assert_eq!(both_pets_diags("bark"), ["'bark' is not defined in Bird or Cat"]);
+}
+
+/// What warns on `$pet`, a `Cat`, over the statement `code`.
+fn cat_diags(code: &str) -> Vec<String> {
+    let src = format!("{UNION_PETS}use Scalar::Util qw(blessed reftype); sub g {{ my $pet = Cat->new; {code} }}\n1;\n");
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    unresolved_method_diags(&src, &idx, DiagnosticOptions::default())
+}
+
+#[test]
+fn a_pattern_that_picked_the_class_may_have_picked_a_child() {
+    for code in [
+        "$pet->bark if ref($pet) =~ /Loud$/;",
+        "$pet->bark if blessed $pet && blessed($pet) =~ $re;",
+        "return unless ref($pet) =~ /Loud$/; $pet->bark;",
+        "return if ref($pet) !~ /Loud$/; $pet->bark;",
+    ] {
+        assert!(cat_diags(code).is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn a_pattern_speaks_only_for_the_value_it_was_asked_of_where_it_matched() {
+    let warned = ["'bark' is not defined in Cat"];
+    for code in [
+        "$pet->bark if ref($other) =~ /Loud$/;",
+        "$pet->bark if ref($pet) !~ /Loud$/;",
+        "if (ref($pet) =~ /Loud$/) { 1 } $pet->bark;",
+        "$pet->bark if reftype($pet) =~ /HASH/;",
+    ] {
+        assert_eq!(cat_diags(code), warned, "{code}");
+    }
 }
 
 /// `use strict;` and `use Moo;` are bare imports: until their producers are

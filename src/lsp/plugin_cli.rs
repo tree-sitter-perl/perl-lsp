@@ -507,8 +507,14 @@ fn check_plugin_file(path: &Path) -> CheckReport {
                 report.errors.push(e);
             }
             if let Some(served) = LanguageRegistry::compiled().for_id(p.language()) {
-                if let Err(e) = plugin_registry(served.id()).checks_are_its_own(&p) {
-                    report.errors.push(e);
+                let registry = plugin_registry(served.id());
+                for check in p.checks() {
+                    if let Some(other) = registry.check_shared_with(&p, &check.name) {
+                        report.warnings.push(format!(
+                            "{other} has a check called `{0}` too, so `ignore({0})` silences both",
+                            check.name
+                        ));
+                    }
                 }
             }
             report.triggers = p.triggers().iter().map(|t| format!("{:?}", t)).collect();
@@ -517,6 +523,7 @@ fn check_plugin_file(path: &Path) -> CheckReport {
             // doesn't expose them publicly. Scan for `fn on_*`.
             for hook in &[
                 "on_match",
+                "on_check",
                 "on_use",
                 "on_signature_help",
                 "on_completion",
@@ -607,7 +614,7 @@ fn lint_source(source: &str, report: &mut CheckReport) {
         report.warnings.push("no `fn triggers()` defined".to_string());
     }
     // No emit or query hook present at all → plugin does nothing.
-    let has_any_hook = ["on_match", "on_use", "on_signature_help", "on_completion"]
+    let has_any_hook = ["on_match", "on_check", "on_use", "on_signature_help", "on_completion"]
         .iter()
         .any(|h| source.contains(&format!("fn {}", h)));
     if !has_any_hook {
@@ -939,6 +946,28 @@ mod tests {
             !report.warnings.iter().any(|w| w.contains("reserved word")),
             "false positive: {:?}",
             report.warnings,
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn check_warns_of_a_check_name_perl_lsp_has_too() {
+        let path = write_temp(
+            r#"
+                fn id() { "demo" }
+                fn api() { 2 }
+                fn language() { "perl" }
+                fn triggers() { [ #{ Always: () } ] }
+                fn checks() { [ #{ name: "todo-left" }, #{ name: "unresolved-method" } ] }
+                fn on_use(ctx) { [] }
+            "#,
+            ".rhai",
+        );
+        let report = check_plugin_file(&path);
+        assert_eq!(report.errors, [""; 0]);
+        assert_eq!(
+            report.warnings,
+            ["perl-lsp has a check called `unresolved-method` too, so `ignore(unresolved-method)` silences both"]
         );
         let _ = std::fs::remove_file(&path);
     }

@@ -149,7 +149,7 @@ impl Spell<'_> {
         if self.nameless.is_empty() {
             return t;
         }
-        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, exact: of.exact }))), &mut |_| None).unwrap_or(t)
+        t.rewrite(&crate::model::file_analysis::Unordered, &mut |n: &InferredType| n.object_of().and_then(|of| Some(InferredType::ClassName(ObjectOf { class: self.name(&of.class)?, ..of }))), &mut |_| None).unwrap_or(t)
     }
 
     /// `s` with each such name in it respelled.

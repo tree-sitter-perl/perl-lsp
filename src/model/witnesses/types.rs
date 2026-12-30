@@ -766,7 +766,7 @@ impl WitnessPayload {
             | WitnessPayload::OverInvocant(_)
             | WitnessPayload::Composite(_)
             | WitnessPayload::Blessed { .. }
-            | WitnessPayload::Starts(_)
+            | WitnessPayload::Starts { .. }
             | WitnessPayload::Kept(_)
             | WitnessPayload::Projected { .. } => true,
             WitnessPayload::ReturnExpr(_)
@@ -815,7 +815,7 @@ impl WitnessPayload {
             | WitnessPayload::Projected { base: t, .. }
             | WitnessPayload::Bound { ty: BoundType::Edge(t), .. }
             | WitnessPayload::ScalarOf { of: t, .. }
-            | WitnessPayload::Starts(t)
+            | WitnessPayload::Starts { from: t, .. }
             | WitnessPayload::Kept(t)
             | WitnessPayload::MayBe(t) => f(t),
             WitnessPayload::Constructs(c) => c.fills.iter_mut().for_each(|fill| {
@@ -990,7 +990,7 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::Composite(_)
             | WitnessPayload::MayBe(_)
-            | WitnessPayload::Starts(_)
+            | WitnessPayload::Starts { .. }
             | WitnessPayload::Kept(_)
             | WitnessPayload::Constructs(_)
             | WitnessPayload::Unbind => {}
@@ -1354,9 +1354,11 @@ pub enum WitnessPayload {
     Tested(Box<TestedArm>),
     /// What a slot holds until something is put in it (a `has` attribute's
     /// default): read as the edge it is, but no write, so a constructor's
-    /// value in the slot still stands (`docs/adr/object-insides.md`). Kept
-    /// at the END for bincode variant-index stability.
-    Starts(WitnessAttachment),
+    /// value in the slot still stands (`docs/adr/object-insides.md`).
+    /// `called`: `from` names a method the framework calls for it (a
+    /// `builder`), so what answers is what that call runs. Kept at the END
+    /// for bincode variant-index stability.
+    Starts { from: WitnessAttachment, called: bool },
     /// What the object a method runs on holds in this slot; where the call
     /// says nothing of it, what any object of the class may. A field's
     /// variable is this: it is read by name, with no `$self->` to read it
@@ -1388,6 +1390,8 @@ pub enum Holds {
     Length(crate::model::file_analysis::Lengths),
     /// Read as a string, it may be a text these let through.
     Text(crate::model::file_analysis::Texts),
+    /// Some of it nothing types: it may be anything beside what is known.
+    Untyped,
 }
 
 impl Holds {
@@ -1397,6 +1401,7 @@ impl Holds {
             Holds::Object(class) => Guard::Object(class.clone()),
             Holds::Length(lengths) => Guard::Length(*lengths),
             Holds::Text(texts) => Guard::Text(texts.clone()),
+            Holds::Untyped => Guard::Open,
         }
     }
 
@@ -1406,6 +1411,7 @@ impl Holds {
             Holds::Object(class) => t.class_names().any(|c| c == class),
             Holds::Length(lengths) => t.may_have_length(*lengths),
             Holds::Text(texts) => t.may_be_text(texts),
+            Holds::Untyped => t.is_open() || !t.is_known(),
         }
     }
 }

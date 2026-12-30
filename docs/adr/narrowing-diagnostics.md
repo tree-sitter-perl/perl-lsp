@@ -26,7 +26,9 @@ Every diagnostic routes through one of two `FileAnalysis` reads:
   redundant/contradictory-guard verdicts (D3/D4).
 
 A diagnostic that needs a new fact extends a seam; it does not grow a
-parallel walk.
+parallel walk. A check reaches a seam through an input it declares
+(`checks-declare-inputs.md`): the seven on `deref_receiver_sites` read
+`Derefs`.
 
 The structural-shape lint follows the same law: `unknown-hash-key` reads
 the `closed_shape_key_typos` / `projected_key_typos` seams (variable-base

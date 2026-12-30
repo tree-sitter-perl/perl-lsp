@@ -137,7 +137,7 @@ impl std::fmt::Display for Ty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Ty::Unit(s) => write!(f, "{s}"),
-            Ty::Class(c) => write!(f, "{}{}", if c.exact { "=" } else { "" }, c.class),
+            Ty::Class(c) => write!(f, "{}{}{}", if c.supposed { "~" } else { "" }, if c.exact { "=" } else { "" }, c.class),
             Ty::Hash { form, keys, rest } => {
                 write!(f, "{}{{", if *form == 1 { "%" } else { "" })?;
                 for (i, (k, v)) in keys.iter().enumerate() {
