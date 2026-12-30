@@ -91,8 +91,10 @@ copy (`FileIdentity::loads_from`), so nothing there is joined.
 ## Which file a path names
 
 A complete relative path is looked for beside the loader, then in the loader's
-`use lib` directories, the search roots, and the workspace root; a module name
-in the same places with the loader's own directory last. The first base that
+`use lib` directories, the search roots, and each directory above the loader,
+nearest first: `users/t/run.t` run from `users/` finds `./save.cgi` there. A
+module name is looked for in the `use lib` directories, the search roots, the
+workspace root, and beside the loader. The first base that
 has the file wins. When none has it, the program is started from a directory
 the source does not name, and every file whose path ends that way is taken: a
 missed edge is a page of false warnings, a spare one hides a warning. A path

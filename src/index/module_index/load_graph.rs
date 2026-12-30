@@ -329,13 +329,17 @@ impl LoadGraph {
                 LibFolder::Spelled(path) => Base::Spelled(PathShape::of(path), &from),
             })
             .collect();
-        let known: Vec<Base> = roots.search.iter().chain(&roots.workspace).map(|d| Base::At(d.clone())).collect();
-        let own: Option<Base> = dir.clone().map(Base::At);
-        let libs = libs.iter().chain(&known);
+        let search: Vec<Base> = roots.search.iter().map(|d| Base::At(d.clone())).collect();
+        let workspace: Option<Base> = roots.workspace.clone().map(Base::At);
+        // The loader's own directory, then each one above it.
+        let up: Vec<Base> = dir.iter().flat_map(|d| d.ancestors()).map(|d| Base::At(d.to_path_buf())).collect();
+        let (own, above) = up.split_at(up.len().min(1));
+        let libs = libs.iter().chain(&search);
         // `do './x.pl'` starts from the working directory, which for a script
-        // tree is the script's own; a module starts from `@INC`.
-        let for_paths: Vec<&Base> = own.iter().chain(libs.clone()).collect();
-        let for_modules: Vec<&Base> = libs.chain(&own).collect();
+        // tree is the script's own, or one above it (`perl t/run.t`); a module
+        // starts from `@INC`.
+        let for_paths: Vec<&Base> = own.iter().chain(libs.clone()).chain(above).chain(&workspace).collect();
+        let for_modules: Vec<&Base> = libs.chain(&workspace).chain(own).collect();
 
         let mut out = Loads::default();
         let mut load = |spelled: &StringPattern, bases: &[&Base], package: Option<&str>| {
