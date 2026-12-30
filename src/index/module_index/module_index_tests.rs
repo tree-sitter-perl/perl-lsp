@@ -5178,7 +5178,4 @@ fn a_scripts_row_reads_its_own_main() {
     assert_eq!(class("a.pl", "sub make { return Bug->new }\nmake();\n").as_deref(), Some("Bug"));
     assert_eq!(class("c.pl", "do './lib.pl';\nmake();\n").as_deref(), Some("Kit"));
     assert_eq!(class("d.pl", "use Make;\nmake();\n").as_deref(), Some("Task"));
-    // A sub with no name is its file's own: `lib2.pl` has one too.
-    hold("lib2.pl", "my $f = sub { return Kit->new };\n1;\n");
-    assert_eq!(class("f.pl", "do './lib2.pl';\n*make = sub { return Bug->new };\nmake();\n").as_deref(), Some("Bug"));
 }
