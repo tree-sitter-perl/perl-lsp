@@ -594,8 +594,12 @@ struct Picking<'a> {
 
 #[cfg(any(test, feature = "php"))]
 impl super::written::PickedAt for Picking<'_> {
-    fn class(&self, spelled: &str) -> Option<String> {
-        Some(self.site.resolve(StatedType::class(spelled)).bare_class()?.to_string())
+    fn class(&self, named: &WrittenType) -> Option<String> {
+        let read = Written::of(named.clone(), || self.site.on.map(str::to_string)).returned(self.site, self.of.pack)?;
+        match read {
+            StatedReturn::Type(t) | StatedReturn::Receiver(t) => t.bare_class().map(str::to_string),
+            _ => None,
+        }
     }
 
     fn handed(&self, takes: &[WrittenType]) -> Option<Vec<crate::model::witnesses::ReturnExpr>> {

@@ -276,7 +276,7 @@ impl TemplateReader<EngineKinds> for OfReceiver<'_> {
     }
 
     fn instance(&self, base: &str, args: Vec<ReturnExpr>) -> ReturnExpr {
-        ReturnExpr::Operator(ParametricOp::InstanceOf { base: base.to_string(), args })
+        ReturnExpr::Operator(ParametricOp::InstanceOf { of: Box::new(ReturnExpr::stated(StatedType::class(base))), args })
     }
 
     fn plain(&self, arg: StatedType) -> ReturnExpr {

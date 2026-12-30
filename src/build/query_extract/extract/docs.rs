@@ -109,7 +109,7 @@ pub(super) fn construct(st: &mut ExtractState) {
             let read = written.and_then(|t| Written::of(t, || Some(class.clone())).returned(&site, st.pack));
             read.map_or_else(|| ReturnExpr::stated(StatedType::unknown()), StatedReturn::of_the_call)
         });
-        let made = ReturnExpr::Operator(ParametricOp::InstanceOf { base: class.clone(), args: args.collect() });
+        let made = ReturnExpr::Operator(ParametricOp::InstanceOf { of: Box::new(ReturnExpr::stated(StatedType::class(&class))), args: args.collect() });
         let span = Span { start: constructor.name_start, end: constructor.name_end };
         st.out.witnesses.push(Witness {
             attachment: WitnessAttachment::made_of(&class),

@@ -1056,7 +1056,8 @@ impl ReturnExpr {
             ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => Vec::new(),
             ReturnExpr::Operator(op) => match op {
                 ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => vec![of],
-                ParametricOp::InstanceOf { args, .. } | ParametricOp::CallableOf { parts: args, .. } => args.iter().collect(),
+                ParametricOp::InstanceOf { of, args } => std::iter::once(&**of).chain(args).collect(),
+                ParametricOp::CallableOf { parts, .. } => parts.iter().collect(),
                 ParametricOp::MapOf(of) => vec![&of.0, &of.1],
             },
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
@@ -1086,7 +1087,11 @@ impl ReturnExpr {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) => t.handed_on_mut().for_each_attachment_mut(f),
             ReturnExpr::Operator(op) => match op {
                 ParametricOp::ParamOf { of, .. } | ParametricOp::ListOf(of) => of.for_each_attachment_mut(f),
-                ParametricOp::InstanceOf { args, .. } | ParametricOp::CallableOf { parts: args, .. } => args.iter_mut().for_each(|r| r.for_each_attachment_mut(f)),
+                ParametricOp::InstanceOf { of, args } => {
+                    of.for_each_attachment_mut(f);
+                    args.iter_mut().for_each(|r| r.for_each_attachment_mut(f));
+                }
+                ParametricOp::CallableOf { parts, .. } => parts.iter_mut().for_each(|r| r.for_each_attachment_mut(f)),
                 ParametricOp::MapOf(of) => {
                     of.0.for_each_attachment_mut(f);
                     of.1.for_each_attachment_mut(f);
@@ -1129,7 +1134,7 @@ impl ReturnExpr {
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) | ReturnExpr::When { is: ArgTest::Is(t) | ArgTest::Among(t), .. } => t.handed_on().for_each_class_name(f),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { base, .. }) | ReturnExpr::As { class: base, .. } => f(base),
+            ReturnExpr::As { class, .. } => f(class),
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
             _ => {}
         }
@@ -3074,8 +3079,8 @@ impl ReturnExpr {
                 ParametricOp::ParamOf { index, of } => {
                     ParametricOp::ParamOf { index: *index, of: Box::new(f(of)) }
                 }
-                ParametricOp::InstanceOf { base, args } => ParametricOp::InstanceOf {
-                    base: base.clone(),
+                ParametricOp::InstanceOf { of, args } => ParametricOp::InstanceOf {
+                    of: Box::new(f(of)),
                     args: args.iter().map(|a| f(a)).collect(),
                 },
                 ParametricOp::ListOf(of) => ParametricOp::ListOf(Box::new(f(of))),
@@ -3147,7 +3152,9 @@ pub enum ParametricOp {
     /// param nested one hop under a template spelling substitutes. Any
     /// arg evaluating to `None` fails the whole instance (an
     /// under-substituted spelling would lie).
-    InstanceOf { base: String, args: Vec<ReturnExpr> },
+    /// `of` is what the class is read off: the one written, or the receiver
+    /// (php's `static<T>`), whose own arguments these replace.
+    InstanceOf { of: Box<ReturnExpr>, args: Vec<ReturnExpr> },
     /// A list of the inner expression's values.
     ListOf(Box<ReturnExpr>),
     /// A map of these keys to these values.

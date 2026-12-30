@@ -1545,6 +1545,23 @@ impl<K: Kinds> Value<K> {
         })
     }
 
+    /// This object, `args` in place of its class's type arguments. What of it
+    /// is no object of one class stays as it is.
+    pub fn with_type_args(&self, args: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+        let arms: Vec<Value<K>> = self
+            .receiver_arms()
+            .iter()
+            .map(|arm| match arm.without_hope().bare() {
+                Value::AllOf(_) => (*arm).clone(),
+                one => one.object_of().map_or_else(|| (*arm).clone(), |of| Value::Parametric(v::ParametricType::Instance { base: of.class, args: args.to_vec() })),
+            })
+            .collect();
+        join_all(&arms, order).map(|t| match self.receiver_is_open() {
+            true => join(&t, &Value::Unknown, order),
+            false => t,
+        })
+    }
+
     pub fn new_object(self) -> Option<Value<K>> {
         Some(self.into_invocant()).filter(|t| !t.is_string()).and_then(Value::constructed)
     }

@@ -9432,3 +9432,56 @@ $it = $all;
     let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
     assert_eq!(ws.held("Dog.php"), ["Dog", "Cat", "Dog", "Cat", "Cat", "list<Dog>"]);
 }
+
+/// `static<…>` is the class the method is called on, with those type
+/// arguments in place of its own.
+#[cfg(feature = "php")]
+#[test]
+fn static_with_type_arguments_replaces_the_receivers() {
+    const LIB: &str = r#"<?php
+class Dog {}
+/**
+ * @template K
+ * @template V
+ */
+class Bag {
+  /** @param array<K, V> $all */
+  function __construct(array $all) {}
+  /** @return static<int, K> */
+  function keys() {}
+  /** @return self<int, K> */
+  function names() {}
+  /** @return static<int, V>|null */
+  function some() {}
+  /** @return static<int, static<K, V>> */
+  function parts() {}
+  /** @return K */
+  function key() {}
+  /** @return V */
+  function first() {}
+}
+/**
+ * @template K
+ * @template V
+ * @extends Bag<K, V>
+ */
+class Sack extends Bag {}
+"#;
+    const USE: &str = r#"<?php
+$dogs = ['rex' => new Dog];
+$it = (new Bag($dogs))->keys()->first();
+$it = (new Bag($dogs))->keys()->key();
+$it = (new Bag($dogs))->keys()->keys()->first();
+/** @var Sack<string, Dog> $sack */
+$sack = load();
+$it = $sack->keys();
+$it = $sack->names();
+$it = (new Bag($dogs))->some();
+$it = (new Bag($dogs))->parts()->first()->first();
+"#;
+    let ws = Workspace::new(&[("/w/Bag.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(
+        ws.held("Use.php"),
+        ["string", "int|float", "int|float", "Sack<int|float, string>", "Bag<int|float, string>", "Bag<int|float, Dog>|null", "Dog"]
+    );
+}

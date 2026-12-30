@@ -283,6 +283,7 @@ impl<'s> Spelling<'s, '_> {
             return self.signature(on);
         }
         match head {
+            Head::Is(Some(t)) if t.is_relative() && !args.is_empty() => Some(WrittenType::generic(t, args)),
             Head::Is(t) => t,
             Head::Callable => Some(WrittenType::Says(StatedType::callable(None))),
             Head::ClassName => Some(WrittenType::class_name(args.pop())),
@@ -296,12 +297,12 @@ impl<'s> Spelling<'s, '_> {
             Head::Iterable => {
                 let object = match args.is_empty() {
                     true => WrittenType::Says(StatedType::class(TRAVERSABLE)),
-                    false => WrittenType::generic(TRAVERSABLE, args.clone()),
+                    false => WrittenType::generic(WrittenType::Says(StatedType::class(TRAVERSABLE)), args.clone()),
                 };
                 WrittenType::any_of(vec![array(args), Some(object)])
             }
             Head::Class(c) if args.is_empty() => Some(WrittenType::Says(StatedType::class(c))),
-            Head::Class(c) => Some(WrittenType::generic(c, args)),
+            Head::Class(c) => Some(WrittenType::generic(WrittenType::Says(StatedType::class(c)), args)),
         }
     }
 

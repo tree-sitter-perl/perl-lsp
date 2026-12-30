@@ -2628,15 +2628,9 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     _ => None,
                 }
             }
-            ParametricOp::InstanceOf { base, args } => {
-                let mut out = Vec::with_capacity(args.len());
-                for a in args {
-                    out.push(eval_return_expr(a, q)?);
-                }
-                Some(InferredType::Parametric(ParametricType::Instance {
-                    base: base.clone(),
-                    args: out,
-                }))
+            ParametricOp::InstanceOf { of, args } => {
+                let args = args.iter().map(|a| eval_return_expr(a, q)).collect::<Option<Vec<_>>>()?;
+                eval_return_expr(of, q)?.with_type_args(&args, class_order(q))
             }
             ParametricOp::ListOf(of) => Some(InferredType::list_of(eval_return_expr(of, q)?, ListForm::Ref)),
             ParametricOp::MapOf(of) => {

@@ -8,8 +8,8 @@ use crate::model::witnesses::{ArgGuard, ArgTest, ParametricOp, ReturnExpr, State
 
 /// Where a type parameter is being picked.
 pub trait PickedAt {
-    /// The class `spelled` names there.
-    fn class(&self, spelled: &str) -> Option<String>;
+    /// The class `named` names there.
+    fn class(&self, named: &WrittenType) -> Option<String>;
     /// What the callable declaring it passes a callback that takes `takes`;
     /// nothing where the parameter being picked is already being read off one.
     fn handed(&self, takes: &[WrittenType]) -> Option<Vec<ReturnExpr>>;
@@ -31,8 +31,9 @@ pub enum Composed {
     /// Each key, whether it may be missing, and its value; `open` where
     /// there may be others.
     Shape { keys: Vec<(String, bool, WrittenType)>, open: bool },
-    /// A class with its type arguments.
-    Generic(String, Vec<WrittenType>),
+    /// A class, named or by where it stands (`static<T>`), with its type
+    /// arguments.
+    Generic(Box<WrittenType>, Vec<WrittenType>),
     /// A type parameter (`@template T of Bound`), and its bound.
     Parameter(String, Option<Box<WrittenType>>),
     /// The name of a class, of this one or below where it says
@@ -108,8 +109,8 @@ impl WrittenType {
         WrittenType::Composed(Composed::Shape { keys, open })
     }
 
-    pub fn generic(class: &str, args: Vec<WrittenType>) -> WrittenType {
-        WrittenType::Composed(Composed::Generic(class.to_string(), args))
+    pub fn generic(class: WrittenType, args: Vec<WrittenType>) -> WrittenType {
+        WrittenType::Composed(Composed::Generic(Box::new(class), args))
     }
 
     pub fn parameter(name: &str, bound: Option<WrittenType>) -> WrittenType {
@@ -159,7 +160,7 @@ impl WrittenType {
     /// The class it is of, where it gives that type arguments.
     pub fn generic_class(&self) -> Option<&str> {
         match self {
-            WrittenType::Composed(Composed::Generic(class, _)) => Some(class),
+            WrittenType::Composed(Composed::Generic(class, _)) => class.class_word(),
             _ => None,
         }
     }
@@ -252,9 +253,10 @@ impl Composed {
     pub(super) fn is_relative(&self) -> bool {
         match self {
             Composed::Relative(_) => true,
-            Composed::AnyOf(parts) | Composed::AllOf(parts) | Composed::Tuple(parts) | Composed::Generic(_, parts) | Composed::Callable { parts, .. } => {
+            Composed::AnyOf(parts) | Composed::AllOf(parts) | Composed::Tuple(parts) | Composed::Callable { parts, .. } => {
                 parts.iter().any(WrittenType::is_relative)
             }
+            Composed::Generic(class, args) => class.is_relative() || args.iter().any(WrittenType::is_relative),
             Composed::List(of) => of.is_relative(),
             Composed::Map(of) => of.0.is_relative() || of.1.is_relative(),
             Composed::Shape { keys, .. } => keys.iter().any(|(_, _, t)| t.is_relative()),
@@ -352,11 +354,15 @@ impl Composed {
                 StatedReturn::Type(StatedType::shape_of(keys, rest, ListForm::Ref))
             }
             Composed::Generic(class, args) => {
-                let class = site.resolve(StatedType::class(class)).bare_class()?.to_string();
+                let class = class.at(home, site, order)?;
+                class.clone().at_the_site(order)?.bare_class()?;
                 over(
-                    args.into_iter().map(read).collect(),
-                    &|args| StatedType::generic(&class, args),
-                    &|args| ReturnExpr::Operator(ParametricOp::InstanceOf { base: class.to_string(), args }),
+                    std::iter::once(class).chain(args.into_iter().map(read)).collect(),
+                    &|mut parts| {
+                        let class = parts.remove(0);
+                        class.bare_class().map_or_else(StatedType::unknown, |c| StatedType::generic(c, parts))
+                    },
+                    &|mut parts| ReturnExpr::Operator(ParametricOp::InstanceOf { of: Box::new(parts.remove(0)), args: parts }),
                 )
             }
             Composed::Parameter(name, bound) => {
