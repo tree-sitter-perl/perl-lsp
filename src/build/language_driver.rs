@@ -1928,6 +1928,7 @@ impl LanguageRegistry {
     }
 
     /// Whether `id`'s document says which call arguments are passed by name.
+    #[cfg(feature = "pack-langs")]
     fn states_labels(id: &str) -> bool {
         use crate::build::query_extract::{ArityCap, Capture};
         Self::document_mints(id, Capture::Arity(ArityCap::Label))
