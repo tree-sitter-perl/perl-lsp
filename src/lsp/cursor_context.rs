@@ -428,6 +428,40 @@ pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<Cursor
     Some(detect_use_context(after.trim_start(), is_require))
 }
 
+/// Whether a class named at the cursor is code the file has to have loaded,
+/// so that accepting one may write its `use` line. In a string or a comment
+/// the name is text; on a `package` line it is being declared; an `:isa` or
+/// a `use` line loads what it names.
+pub fn takes_use_line(tree: &Tree, point: Point) -> bool {
+    let check_point = Point::new(point.row, point.column.saturating_sub(1));
+    for n in around(tree.root_node().descendant_for_point_range(check_point, check_point)) {
+        match n.kind_of() {
+            Kind::StringLiteral
+            | Kind::InterpolatedStringLiteral
+            | Kind::QuotedWordList
+            | Kind::CommandString
+            | Kind::HeredocContent
+            | Kind::HeredocToken
+            | Kind::MatchRegexp
+            | Kind::QuotedRegexp
+            | Kind::SubstitutionRegexp
+            | Kind::TransliterationExpression
+            | Kind::Comment
+            | Kind::Pod
+            | Kind::DataSection
+            | Kind::PackageStatement
+            | Kind::ClassStatement
+            | Kind::RoleStatement
+            | Kind::Attribute
+            | Kind::UseStatement => return false,
+            // Code again inside any of those: `"@{[ Shop::‸ ]}"`, a class body.
+            Kind::Block => return true,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Extract the invocant token from the text before `->` or `{`.
 /// Detect whether we're completing a module name or an import list on a use/require line.
 /// `text` is the content after "use " / "require ", up to the cursor position.
@@ -1400,20 +1434,16 @@ pub fn build_plugin_query_context(
 
 /// Build selection range spans from innermost to outermost node.
 pub fn selection_ranges(tree: &Tree, point: Point) -> Vec<Span> {
-    let mut node = match tree
-        .root_node()
-        .named_descendant_for_point_range(point, point)
-    {
-        Some(n) => n,
-        None => return vec![],
-    };
+    around(tree.root_node().named_descendant_for_point_range(point, point)).map(node_to_span).collect()
+}
 
-    let mut ranges = vec![node_to_span(node)];
-    while let Some(parent) = node.parent() {
-        ranges.push(node_to_span(parent));
-        node = parent;
-    }
-    ranges
+/// `node` and every node around it, innermost first.
+fn around(mut node: Option<Node>) -> impl Iterator<Item = Node> {
+    std::iter::from_fn(move || {
+        let at = node?;
+        node = at.parent();
+        Some(at)
+    })
 }
 
 #[cfg(test)]

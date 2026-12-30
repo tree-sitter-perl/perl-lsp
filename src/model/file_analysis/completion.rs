@@ -111,6 +111,10 @@ pub enum ImportFact {
     /// No importing `use` exists yet — accepting the candidate needs a new
     /// `use module qw(name);` statement (placement is the adapter's).
     NewUse { module: String, name: String },
+    /// The name is a class no statement of this file loads: accepting it
+    /// needs a new `use module;`, `module` being the one that loads it
+    /// (`CachedModule::loader_of`).
+    Load { module: String },
 }
 
 /// Where a receiver's member stands among the others, compared after its
