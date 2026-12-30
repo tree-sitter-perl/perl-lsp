@@ -1362,25 +1362,22 @@ impl SkeletonAnalysis {
                 if r.object && object_of.get(r.scope.0 as usize).copied().flatten().is_none() {
                     continue;
                 }
+                let around = || class_around.get(r.scope.0 as usize).cloned().flatten();
+                let relative = |rel| around().and_then(|class| self.relative_class(rel, &class));
                 let class = match r.names {
-                    super::vocab::ReceiverCap::Enclosing | super::vocab::ReceiverCap::Called => {
-                        class_around.get(r.scope.0 as usize).cloned().flatten()
-                    }
+                    super::vocab::ReceiverCap::Enclosing => relative(super::vocab::RelativeClass::Enclosing),
+                    super::vocab::ReceiverCap::Called => relative(super::vocab::RelativeClass::Called),
+                    super::vocab::ReceiverCap::Super => relative(super::vocab::RelativeClass::Super),
                     super::vocab::ReceiverCap::Class => {
                         Some(class_identity_at(&r.text, r.span.start).unwrap_or_else(|| r.text.clone()))
                     }
-                    super::vocab::ReceiverCap::Super => class_around
-                        .get(r.scope.0 as usize)
-                        .cloned()
-                        .flatten()
-                        .and_then(|class| self.relative_class(super::vocab::RelativeClass::Super, &class)),
                     super::vocab::ReceiverCap::Declared => symbols
                         .declared_at(r.span.start)
                         .find(|s| s.kind == SymKind::Class && s.selection_span == r.span)
                         .map(|s| s.name.clone()),
                     // One class per mixin, each an arm of the value.
                     super::vocab::ReceiverCap::Mixins => {
-                        let mixins = class_around.get(r.scope.0 as usize).cloned().flatten().map(|c| self.mixins_of(&c)).unwrap_or_default();
+                        let mixins = around().map(|c| self.mixins_of(&c)).unwrap_or_default();
                         for mixin in mixins {
                             bag.push(Witness {
                                 attachment: WA::Expr(r.span),

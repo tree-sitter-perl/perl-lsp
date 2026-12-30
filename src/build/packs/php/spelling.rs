@@ -166,7 +166,7 @@ impl<'s> Spelling<'s, '_> {
         }
         if self.names.is_some() {
             if self.next("$") {
-                return (self.word() == "this").then_some(WrittenType::Relative(RelativeClass::Called));
+                return (self.word() == "this").then_some(WrittenType::relative(RelativeClass::Called));
             }
             if let Some(quote) = self.rest.chars().next().filter(|c| matches!(c, '\'' | '"')) {
                 let (_, past) = self.rest[1..].split_once(quote)?;
@@ -219,7 +219,7 @@ impl<'s> Spelling<'s, '_> {
             Head::Callable => Some(WrittenType::Says(StatedType::callable(None))),
             Head::Array | Head::List if shape.is_some() => shape,
             Head::List => Some(match args.pop() {
-                Some(value) => WrittenType::List(Box::new(value)),
+                Some(value) => WrittenType::list(value),
                 None => WrittenType::Says(StatedType::any_list()),
             }),
             Head::Array => Some(match (args.pop(), args.pop()) {
@@ -227,7 +227,7 @@ impl<'s> Spelling<'s, '_> {
                 (None, _) => WrittenType::Says(StatedType::any_map()),
             }),
             Head::Class(c) if args.is_empty() => Some(WrittenType::Says(StatedType::class(c))),
-            Head::Class(c) => Some(WrittenType::Generic(c.to_string(), args)),
+            Head::Class(c) => Some(WrittenType::generic(c, args)),
         }
     }
 
@@ -271,10 +271,10 @@ impl<'s> Spelling<'s, '_> {
             }
         }
         Some(match keys.is_empty() && !open {
-            true => WrittenType::Tuple(places),
+            true => WrittenType::tuple(places),
             false => {
                 let places = places.into_iter().enumerate().map(|(i, v)| (i.to_string(), false, v));
-                WrittenType::Shape { keys: keys.into_iter().chain(places).collect(), open }
+                WrittenType::shape(keys.into_iter().chain(places).collect(), open)
             }
         })
     }
@@ -321,7 +321,8 @@ impl<'s> Spelling<'s, '_> {
 
 /// What an array spelled without its key type is indexed by.
 fn array_key() -> WrittenType {
-    WrittenType::AnyOf(vec![WrittenType::Says(StatedType::number()), WrittenType::Says(StatedType::string())])
+    let either = [StatedType::number(), StatedType::string()].map(|t| Some(WrittenType::Says(t)));
+    WrittenType::any_of(either.into()).unwrap_or_else(unknown)
 }
 
 /// The type one name spells, under a docblock's `names`. A class spelling
@@ -342,7 +343,7 @@ fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
         }
     }
     let says = |t| Head::Is(Some(WrittenType::Says(t)));
-    let relative = |r| Head::Is(Some(WrittenType::Relative(r)));
+    let relative = |r| Head::Is(Some(WrittenType::relative(r)));
     match word.to_ascii_lowercase().as_str() {
         "self" => relative(RelativeClass::Enclosing),
         "static" => relative(RelativeClass::Called),
