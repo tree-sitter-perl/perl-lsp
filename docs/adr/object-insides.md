@@ -121,6 +121,36 @@ A setter is no write that replaces the slot, unlike `$self->{item} = …`: it is
 declared with the attribute, so its calls can be read back beside what the
 object holds.
 
+## A write that does not say what it leaves
+
+```perl
+sub new  { my $c = shift; return bless { @_ }, $c }
+sub fill { my ($s) = @_; $s->{$_} = Hat->new for keys %$s }
+
+Box->new(item => Cart->new)->{item};    # Cart|…
+```
+
+The object may say a finished type only where every write that can reach the
+slot is told of (Lean `MadeOf.lean`). `slot_origins` tells of those that name a
+slot and store a value. Every other one leaves the slot open, as a setter does
+(`WitnessBag::touches`): a computed key, a slice, `delete`, `undef`, the whole
+hash assigned, a loop that writes its own variable over `values %$s`, a write
+through a reference to the slot, and a slot handed to a sub that writes its
+arguments. One that names no slot opens them all. This holds in the
+constructor, in any code of its file, and in every other file of the object's
+classes (a second file of the constructor's own among them), which say beside their bag whether they write such a slot
+(`FileAnalysis::writes_unnamed_slots`).
+
+A container's one slot (`containers()`, `docs/adr/plugin-system.md`) is not
+opened by a write that names no slot in a file of the object's classes:
+what a class is a container of is declared, and the `$_[0]->{$name} = …` a
+resultset inherits from Class::Accessor::Grouped does not give it other rows.
+A write that names the slot still opens it.
+
+They are read off the writes to the place (`PlaceWrites`), the one list every
+write is on, and not off its spellings. A hash the file only fills (`my %h`)
+or makes and never blesses is no object.
+
 ## A constructor in another file
 
 A stored answer (`docs/adr/stored-equations.md`) is solved before its reader's
@@ -131,6 +161,18 @@ made there. A constructor nobody wrote has parts in several files, so the
 stored answer of one that states a part is the question itself
 (`Question::Constructed`), put together where it is read. It is not the call of
 `new`: a file whose answer to that call is the call again knows nothing of it.
+
+What the constructor blesses may wait for the caller too (`bless { @_ },
+$class`: which slots it brings is the reader's to know). The object then waits
+for that value as for its class (`engine::Taken`), with what the constructor's
+file says of each slot it could bring: written beside it, replaced, or settable.
+Once the value is known the slots go in, by the same code that runs where it
+was known at once (`registry::brought_by`).
+
+A value is read to compute with through `registry::operand::Operand`: known,
+or still waited for. A match on it answers for both, so no reader of an operand
+takes "not yet" for "not a hash". What is only passed on says so
+(`Operand::handed_on`).
 
 A method called on such an object is one of the stored answer's cases
 (`engine::send_receivers`), and the case is asked of the object whole, with
@@ -148,12 +190,20 @@ join as one object holding either (`Core::with_its_twin`).
 
 ## Not covered
 
+- A write to an unnamed slot of an object held by a slot of another
+  (`$x->{box}{$k} = …`): whether `$x->{box}` is an object is not asked.
+- A slot handed to code nothing here has read, which may write its arguments.
+- `delete @$s{qw(item)}`: the slice is recorded as handed on, not as taken out.
 - A slot replaced by a file that declares none of the object's classes:
   the object still says what its constructor put there. A setter called there
   adds nothing, but the slot is open already (`Cart|…`).
 - A slot a method of the file sets (`sub row { … $self->{row} = $_[1] }`), and
   one a helper fills (`$self->_init(@_)`): the class answers.
 - Arrays and code references that were blessed.
+- A constructor that hands itself the object it is making
+  (`TODO(blessed-in-its-own-system)`): the object and what it is made of are
+  one system, and the object says nothing of what it was brought. The answer
+  stays open (`Cart|…`).
 - An attribute a child changes (`has '+x'`): the class answers.
 - A name Mojo::Base's `new` is passed that no `has` declares.
 - `$class->SUPER::new(%args)`: a hash passed on as a list loses the names of

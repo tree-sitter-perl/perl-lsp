@@ -135,6 +135,7 @@ impl FileAnalysis {
             loader_config_params,
             flow_edges,
             unrowed_attachment_names: Vec::new(),
+            writes_unnamed_slots: false,
             degraded: false,
             use_map_pins: Default::default(),
             // Pack drivers re-stamp their id post-construction.
@@ -259,6 +260,7 @@ impl FileAnalysis {
         {
             let _g = crate::util::ghost_stats::ScopedNs::start("finalize::seal_unrowed");
             self.seal_unrowed_attachment_names();
+            self.writes_unnamed_slots = self.witnesses.touches(&self.scopes, None).any(|t| t.by.is_none());
         }
         self.symbols.seal_baseline();
         self.refs.seal_baseline();

@@ -371,6 +371,12 @@ pub struct FileAnalysis {
     /// it speaks for the evicted bag).
     #[serde(default)]
     pub unrowed_attachment_names: Vec<String>,
+    /// Whether code here writes a slot it does not name on what may be an
+    /// object (`$s->{$k} = …`, `%$s = ()`; `WitnessBag::touches`). No row can
+    /// say so, and a reader of an object asks it of every file whose code runs
+    /// on one: kept beside the bag, for when the bag is not.
+    #[serde(default)]
+    pub writes_unnamed_slots: bool,
 
     /// This analysis was produced from degraded inputs — a parse/extract
     /// failure, or a skipped cross-file macro gather (the on-open
