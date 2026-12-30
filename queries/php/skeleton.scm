@@ -170,6 +170,14 @@
   (enum_case
     name: (name) @def.field.name @space.constant @flow.target) @def.field @flow.source @receiver.enclosing)
 
+; ---- the files it runs ----
+; `require` and `include` run a file, whose functions, constants and
+; global variables are this program's from there on.
+[(require_expression (_) @import.file)
+ (require_once_expression (_) @import.file)
+ (include_expression (_) @import.file)
+ (include_once_expression (_) @import.file)]
+
 ; ---- free constants ----
 ; A constant declared outside a class is a free name of its namespace, in
 ; the language's constant table: `const LIMIT` under `namespace App` is

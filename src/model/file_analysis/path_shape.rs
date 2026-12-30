@@ -13,6 +13,9 @@ pub enum Anchor {
     Root,
     /// `./web-lib.pl`, `../web-lib.pl`: this many directories up.
     Relative { up: usize },
+    /// `__DIR__ . '/../x.php'`: this many directories up from the file it is
+    /// written in, and nowhere else.
+    Here { up: usize },
     /// `"$dir/web-lib.pl"`: a directory the source does not name.
     Anywhere,
 }
@@ -31,6 +34,7 @@ impl PathShape {
         let mut shape = PathShape {
             anchor: match path.pieces().first() {
                 Some(Piece::Gap) => Anchor::Anywhere,
+                Some(Piece::Here) => Anchor::Here { up: 0 },
                 Some(Piece::Text(t)) if t.starts_with('/') => Anchor::Root,
                 _ => Anchor::Relative { up: 0 },
             },
@@ -40,6 +44,7 @@ impl PathShape {
         for piece in path.pieces() {
             match piece {
                 Piece::Gap => part.push(Piece::Gap),
+                Piece::Here => {}
                 Piece::Text(text) => {
                     for (i, word) in text.split('/').enumerate() {
                         if i > 0 {
@@ -60,7 +65,7 @@ impl PathShape {
             Some("" | ".") => {}
             Some("..") => {
                 if self.parts.pop().is_none() {
-                    if let Anchor::Relative { up } = &mut self.anchor {
+                    if let Anchor::Relative { up } | Anchor::Here { up } = &mut self.anchor {
                         *up += 1;
                     }
                 }
@@ -95,6 +100,8 @@ impl PathShape {
     pub(crate) fn names_folder(&self, dir: &Path, bases: &[PathBuf]) -> bool {
         self.start_in(dir).is_some_and(|start| match self.anchor {
             Anchor::Root => start == Path::new("/"),
+            // No reader hands over the file such a path is written in.
+            Anchor::Here { .. } => false,
             Anchor::Relative { up } => bases.iter().any(|base| base.ancestors().nth(up) == Some(start)),
             // No part fixed: any folder at all, which says nothing.
             Anchor::Anywhere => !self.parts.is_empty(),

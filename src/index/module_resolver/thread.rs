@@ -371,7 +371,12 @@ pub(super) fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
         }
     }
     asks.retain(|n| !n.is_empty());
-    asks.into_iter().map(Ask::Name).collect()
+    let loads = providers.iter().filter_map(|m| Some((m.path.parent()?, &m.analysis.file_loads)));
+    // What it runs from beside itself (react/promise's Composer entry is a
+    // `require` of the file that declares its functions) is its surface too.
+    let files = loads.flat_map(|(dir, loads)| loads.iter().filter_map(|l| l.path.file_from(dir)));
+    let files = files.map(|f| Ask::File(crate::util::canonical_path::CanonicalPath::resolve(f)));
+    asks.into_iter().map(Ask::Name).chain(files).collect()
 }
 
 /// An ask for a module MEMBER (`jinja2.Environment`, which lands `jinja2`)

@@ -41,6 +41,7 @@ pub fn php_pack() -> LangPack {
         file_identity: FileIdentity::Classes,
         iteration_source: include_str!("../../../queries/php/iteration"),
         comments_source: include_str!("../../../queries/php/comments.scm"),
+        paths_source: include_str!("../../../queries/php/paths.scm"),
         lattice: PHP_LATTICE,
         type_display: display_type,
         carrier_display: display_carrier,

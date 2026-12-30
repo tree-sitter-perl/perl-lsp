@@ -2685,6 +2685,51 @@ fn a_variable_is_never_the_function_of_its_name() {
     assert_eq!(only_function.defs("view.php", "$response;", 1), []);
 }
 
+/// Two files that each declare a function are told apart by which of them
+/// runs with the caller, whether it is the caller that loads the file or a
+/// file that loads them both.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_two_files_declare_is_the_one_that_runs_with_the_caller() {
+    let ws = Workspace::new(&[
+        ("/w/admin/noop.php", "<?php\nfunction __($t) {}\n"),
+        ("/w/admin/load.php", "<?php\nrequire __DIR__ . '/noop.php';\n__('x');\n"),
+        ("/w/inc/l10n.php", "<?php\n\nfunction __($t) { return $t; }\n"),
+        ("/w/inc/post.php", "<?php\nfunction title() { return __('t'); }\n"),
+        ("/w/index.php", "<?php\nrequire ABSPATH . 'inc/l10n.php';\nrequire dirname(__FILE__) . '/inc/post.php';\n__('i');\n"),
+    ]);
+    assert_eq!(ws.defs("index.php", "__('i')", 0), [site("l10n.php", 2, 9)]);
+    assert_eq!(ws.defs("post.php", "__('t')", 0), [site("l10n.php", 2, 9)]);
+    assert_eq!(ws.defs("load.php", "__('x')", 0), [site("noop.php", 1, 9)]);
+}
+
+/// A file that runs under many pages and under the script that stubs its
+/// functions out calls the ones most of its programs run.
+#[cfg(feature = "php")]
+#[test]
+fn a_file_of_several_programs_calls_what_most_of_them_run() {
+    let page = "<?php\nrequire __DIR__ . '/load.php';\n";
+    let ws = Workspace::new(&[
+        ("/w/a/noop.php", "<?php\nfunction __($t) {}\n"),
+        ("/w/a/scripts.php", "<?php\nrequire __DIR__ . '/noop.php';\nrequire __DIR__ . '/../media.php';\n"),
+        ("/w/l10n.php", "<?php\n\nfunction __($t) { return $t; }\n"),
+        ("/w/load.php", "<?php\nrequire __DIR__ . '/l10n.php';\nrequire __DIR__ . '/media.php';\n"),
+        ("/w/media.php", "<?php\nfunction title() { return __('t'); }\n"),
+        ("/w/one.php", page),
+        ("/w/two.php", page),
+    ]);
+    assert_eq!(ws.defs("media.php", "__('t')", 0), [site("l10n.php", 2, 9)]);
+}
+
+/// `main` is a name like any other where files don't share a package: a
+/// function so called is found whether or not its file runs with the caller.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_function_called_main_is_found_in_a_file_nothing_loads() {
+    let ws = Workspace::new(&[("/w/a.php", "<?php\nfunction main() {}\n"), ("/w/b.php", "<?php\nmain();\n")]);
+    assert_eq!(ws.defs("b.php", "main()", 0), [site("a.php", 1, 9)]);
+}
+
 /// An imported function's alias is its own spelling: a rename of the
 /// function rewrites the row's leaf and leaves the alias and the calls
 /// spelled with it alone, and a call through the alias still lands.

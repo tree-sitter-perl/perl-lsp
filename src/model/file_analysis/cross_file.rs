@@ -1393,6 +1393,9 @@ pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, 
 /// in another; a package with a name of its own is one package everywhere.
 pub trait Program: Send + Sync {
     fn runs(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool;
+    /// How many programs run both files, a program being a file nothing
+    /// loads with all it reaches.
+    fn shared(&self, path: &crate::util::canonical_path::CanonicalPath) -> usize;
     /// Whether a project file loads this one.
     fn is_loaded(&self) -> bool;
     /// Those of `files` tied to this one: a program runs both, or runs this
@@ -1420,6 +1423,9 @@ pub struct ScopedLookup<'a> {
     axis: VisibilityAxis,
     /// The files that share the asker's `main`; `None` when nothing says.
     program: Option<std::sync::Arc<dyn Program>>,
+    /// The package every file without a `package` line shares, in a language
+    /// that has one (`NameSpellings::root_package`).
+    root_package: Option<std::borrow::Cow<'static, str>>,
     /// The index and the analysis this scopes it to. Two scopes built for
     /// one origin answer alike, so what one of them worked out the other
     /// reads: a sweep builds a scope per walk on every worker.
@@ -1677,8 +1683,9 @@ impl<'a> ScopedLookup<'a> {
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
         let program = match visibility {
-            PackVisibility::Host => self_path.and_then(|p| inner.program_of(origin, p)),
-            PackVisibility::IncludePaths | PackVisibility::NameKeyed => None,
+            PackVisibility::Host | PackVisibility::NameKeyed => self_path.and_then(|p| inner.program_of(origin, p)),
+            // An include closure is this axis's own reach.
+            PackVisibility::IncludePaths => None,
         };
         Self::new(inner, origin, self_path, axis, program)
     }
@@ -1696,6 +1703,7 @@ impl<'a> ScopedLookup<'a> {
             self_path: None,
             axis: VisibilityAxis::UseMap(std::sync::Arc::new(UseMapPins { names: names.clone(), ..UseMapPins::default() })),
             program: None,
+            root_package: None,
             identity: h.finish() as usize,
         }
     }
@@ -1722,7 +1730,7 @@ impl<'a> ScopedLookup<'a> {
             (inner.identity(), origin.instance.id(), &self_path).hash(&mut h);
             h.finish() as usize
         };
-        ScopedLookup { inner, visible, self_path, axis, program, identity }
+        ScopedLookup { inner, visible, self_path, axis, program, root_package: origin.names().root_package.clone(), identity }
     }
 }
 
@@ -1742,8 +1750,20 @@ impl<'a> ScopedLookup<'a> {
     /// `files`, which fill `package`, narrowed to those whose `package` is
     /// the asker's: all of them unless it is `main`.
     fn sharing(&self, package: &str, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
-        if let (crate::model::conventions::PERL_ROOT_PACKAGE, Some(program)) = (package, &self.program) {
+        if let Some(program) = self.program.as_ref().filter(|_| self.root_package.as_deref() == Some(package)) {
             files.retain(|f| program.runs(&f.path));
+        }
+        files
+    }
+
+    /// `files`, which each declare one name, by how many of the asker's
+    /// programs run them, most first: a library runs under every page, and
+    /// the two scripts that stub its functions out run the stubs. A rank and
+    /// never a filter: what loads a file may be out of sight (an autoloader,
+    /// a path put together at run time).
+    fn nearest_first(&self, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        if let Some(program) = self.program.as_ref().filter(|_| files.len() > 1) {
+            files.sort_by_cached_key(|f| std::cmp::Reverse(program.shared(&f.path)));
         }
         files
     }
@@ -1781,7 +1801,7 @@ impl<'a> ScopedLookup<'a> {
         if let (Some(ns), leaf) = split_qualified(name, &pins.names) {
             let exact = self.inner.def_candidates(name, acquire);
             if !exact.is_empty() {
-                return (exact, CandidateVerdict::Exact);
+                return (self.nearest_first(exact), CandidateVerdict::Exact);
             }
             let mut agree: Vec<std::sync::Arc<CachedModule>> = Vec::new();
             let mut rest: Vec<std::sync::Arc<CachedModule>> = Vec::new();
@@ -1800,7 +1820,7 @@ impl<'a> ScopedLookup<'a> {
             let verdict = if rest.is_empty() { CandidateVerdict::Exact } else { CandidateVerdict::Widened };
             return (rest, verdict);
         }
-        let cands = self.inner.def_candidates(name, acquire);
+        let cands = self.nearest_first(self.inner.def_candidates(name, acquire));
         // One candidate has nothing to disambiguate; the table read
         // below rehydrates symbols, so only a genuinely ambiguous
         // leaf pays it.
@@ -2069,7 +2089,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         match &self.axis {
-            VisibilityAxis::Flat => self.inner.def_candidates(name, acquire),
+            VisibilityAxis::Flat => self.nearest_first(self.inner.def_candidates(name, acquire)),
             VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire).0,
             VisibilityAxis::IncludeClosure => {
                 // Flat linkage: keep candidates CONNECTED to the asker —

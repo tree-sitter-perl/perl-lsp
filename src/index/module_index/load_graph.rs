@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;
 
-use crate::model::conventions::perl_module_rel_path;
+use crate::model::conventions::{perl_module_rel_path, FileIdentity};
 use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
 use crate::util::canonical_path::CanonicalPath;
 
@@ -150,7 +150,12 @@ fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
 
 /// The modules a file loads by name: what it imports, and the parents its
 /// packages declare (`use parent 'Shop::Base'` loads the class it names).
+/// None where a name spells no path (every identity but `Packages`): which
+/// file declares a PHP class, its autoloader's map says.
 fn modules_loaded(analysis: &FileAnalysis) -> std::collections::BTreeSet<&str> {
+    if crate::model::conventions::conventions_of(&analysis.language).file_identity != FileIdentity::Packages {
+        return Default::default();
+    }
     let parents = analysis.package_parent_edges().flat_map(|(_, parents)| parents.iter().map(String::as_str));
     analysis.imports.iter().map(|i| i.module_name.as_str()).chain(parents).collect()
 }
@@ -345,14 +350,14 @@ impl LoadGraph {
                 Arc::new((shape, files))
             });
             let (shape, files) = &**hit;
-            let hits = self.from_bases(shape, files, bases).into_iter().filter(|&f| self.files[f as usize] != *path);
+            let hits = self.from_bases(shape, files, bases, dir.as_deref()).into_iter().filter(|&f| self.files[f as usize] != *path);
             match package.filter(|p| *p != crate::model::conventions::PERL_ROOT_PACKAGE).map(Arc::from) {
                 Some(package) => out.named.extend(hits.map(|f| (f, Arc::clone(&package)))),
                 None => out.files.extend(hits),
             }
         };
         for l in &analysis.file_loads {
-            load(&l.path, &for_paths, Some(&l.package));
+            load(&l.path, &for_paths, l.package.as_deref());
         }
         for module in modules {
             load(&StringPattern::text(perl_module_rel_path(module)), &for_modules, None);
@@ -384,13 +389,15 @@ impl LoadGraph {
     /// under the first base that has it. When no base has it, the program is
     /// started from a directory nothing here names, and any of them may be
     /// the one.
-    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base]) -> Vec<u32> {
+    /// `here`: the directory of the file the load is written in.
+    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base], here: Option<&Path>) -> Vec<u32> {
         let starting = |from: &dyn Fn(&Path) -> bool| -> Vec<u32> {
             files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]).is_some_and(from)).collect()
         };
         match shape.anchor {
             Anchor::Anywhere => files.to_vec(),
             Anchor::Root => starting(&|dir| dir == Path::new("/")),
+            Anchor::Here { up } => starting(&|dir| here.is_some_and(|h| h.ancestors().nth(up) == Some(dir))),
             Anchor::Relative { up } => bases
                 .iter()
                 .map(|base| starting(&|dir| base.is_up_from(dir, up)))
@@ -405,9 +412,15 @@ impl LoadGraph {
             return true;
         }
         let (Some(&a), Some(&b)) = (self.index.get(a), self.index.get(b)) else { return false };
-        let (a, b) = (self.programs.starts_of(a), self.programs.starts_of(b));
-        let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-        few.iter().any(|s| many.binary_search(s).is_ok())
+        self.programs.shared(a, b).next().is_some()
+    }
+
+    /// How many programs run both files.
+    pub(crate) fn programs_shared(&self, a: &CanonicalPath, b: &CanonicalPath) -> usize {
+        match (self.index.get(a), self.index.get(b)) {
+            (Some(&a), Some(&b)) => self.programs.shared(a, b).count(),
+            _ => 0,
+        }
     }
 
     /// Those of `files` a chain of shared programs ties to `file`, each link
@@ -455,6 +468,10 @@ pub(crate) struct ProgramOf {
 impl crate::model::file_analysis::Program for ProgramOf {
     fn runs(&self, path: &CanonicalPath) -> bool {
         self.graph.run_together(&self.file, path)
+    }
+
+    fn shared(&self, path: &CanonicalPath) -> usize {
+        self.graph.programs_shared(&self.file, path)
     }
 
     fn is_loaded(&self) -> bool {
@@ -582,6 +599,13 @@ impl Programs {
         }
         let loaded = loaders.iter().map(|by| !by.is_empty()).collect();
         Programs { group, loaded, loaders: group_loaders, starts: vec![OnceLock::new(); groups as usize] }
+    }
+
+    /// The starting groups that reach both files.
+    fn shared(&self, a: u32, b: u32) -> impl Iterator<Item = &u32> {
+        let (a, b) = (self.starts_of(a), self.starts_of(b));
+        let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        few.iter().filter(|s| many.binary_search(s).is_ok())
     }
 
     fn starts_of(&self, file: u32) -> &[u32] {

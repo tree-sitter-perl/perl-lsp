@@ -215,6 +215,10 @@ spelled! {
         /// An import token that is a source PATH, not a name: C/C++
         /// `#include` splices a file and binds no name.
         Path = "path",
+        /// The expression a statement runs a file by (php's `require
+        /// __DIR__ . '/x.php'`), read by the language's path document
+        /// (`build::path_spelling`).
+        File = "file",
         /// The module an import CALL names (R `library(pkg)`, CMake
         /// `include(f)`), as written.
         Arg = "arg",

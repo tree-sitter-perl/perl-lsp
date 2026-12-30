@@ -226,6 +226,8 @@ pub struct SkeletonAnalysis {
     pub symbols: Vec<SkelSymbol>,
     pub refs: Vec<SkelRef>,
     pub imports: Vec<String>,
+    /// The files it runs by path (`@import.file`).
+    pub file_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// `#include`/`import` path tokens with spans: (raw path text, path-token
     /// span). Goto-def on the token resolves the header; the span is what the
     /// bare `imports` list drops. Carried onto `FileAnalysis.pack.include_directives`.
@@ -2228,6 +2230,7 @@ impl SkeletonAnalysis {
             namespace_ranges: std::mem::take(&mut self.namespace_ranges),
             unreadable: std::mem::take(&mut self.unreadable),
             ignores: std::mem::take(&mut self.ignores),
+            file_loads: std::mem::take(&mut self.file_loads),
             ..Default::default()
         });
         fa.language = self.language.to_string();

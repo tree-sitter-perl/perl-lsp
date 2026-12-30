@@ -3,7 +3,7 @@
 use super::*;
 
 fn loads(src: &str) -> Vec<(String, String)> {
-    build_fa(src).file_loads.iter().map(|l| (l.path.to_string(), l.package.clone())).collect()
+    build_fa(src).file_loads.iter().map(|l| (l.path.to_string(), l.package.clone().unwrap())).collect()
 }
 
 fn paths(src: &str) -> Vec<String> {
@@ -65,7 +65,7 @@ fn a_load_carries_the_package_that_runs_it() {
 fn a_load_is_part_of_the_surface() {
     let seen = |src: &str| -> Vec<(String, String)> {
         let loads = crate::model::surface::Surface::project(&build_fa(src)).file_loads;
-        loads.iter().map(|(path, package)| (path.to_string(), package.clone())).collect()
+        loads.iter().map(|(path, package)| (path.to_string(), package.clone().unwrap())).collect()
     };
     let of = |path: &str, package: &str| vec![(path.to_string(), package.to_string())];
     assert_eq!(seen("\n\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "main"));

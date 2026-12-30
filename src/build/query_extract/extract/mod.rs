@@ -51,6 +51,8 @@ enum Payload {
     /// The name an anchored def is declared under, as its pattern's
     /// `#set! def.name` writes it.
     Named(String),
+    /// An `@import.file`'s path, as far as the source fixes it.
+    Spelled(crate::model::file_analysis::StringPattern),
 }
 
 /// A capture before it is placed: the live node it tags, and the event.
@@ -623,6 +625,10 @@ pub fn extract_in(
                 flat.push(members::flatten_recv(node, cap, source, match_id))
             }
             Capture::Qualifier => flat.push(Event::at(node, cap, links.qualifier_text(node, source), match_id)),
+            Capture::Import(ImportCap::File) => {
+                let path = crate::build::path_spelling::path_spelled(node, source, pack.paths_source);
+                flat.push(with(Event::at(node, cap, "", match_id), Payload::Spelled(path)))
+            }
             Capture::Ctl(CtlCap::Gate) => {
                 let event = Event::at(node, cap, "", match_id);
                 flat.push(match syntax.main().lift(links.gate_statement(node)) {

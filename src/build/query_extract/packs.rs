@@ -52,6 +52,11 @@ pub struct LangPack {
     /// The language's comment document (`queries/<lang>/comments.scm`):
     /// what an ignore comment is written on (`build::ignore_comments`).
     pub comments_source: &'static str,
+    /// The language's path document (`queries/<lang>/paths.scm`): how it
+    /// spells the path of a file it runs (`build::path_spelling`), read
+    /// only inside an `@import.file`. Empty for a language that captures
+    /// none.
+    pub paths_source: &'static str,
     /// Shape a captured name token's text into the identity it is filed
     /// under (cpp canonicalizes template spellings). Applied to every
     /// captured name alike.
@@ -178,6 +183,7 @@ impl LangPack {
             // A document, read by its own reader.
             iteration_source: _,
             comments_source: _,
+            paths_source: _,
             shape_name: _,
             default_name: _,
             annot_type: _,

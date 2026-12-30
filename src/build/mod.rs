@@ -31,6 +31,7 @@ pub mod language_driver;
 pub mod inc;
 // `perl-lsp: ignore(...)` comments, for every language
 pub mod ignore_comments;
+pub mod path_spelling;
 pub mod plugin;
 pub mod pod;
 pub mod packs;

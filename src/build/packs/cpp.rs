@@ -32,6 +32,7 @@ pub fn cpp_pack() -> LangPack {
         file_identity: FileIdentity::Classes,
         iteration_source: include_str!("../../../queries/cpp/iteration"),
         comments_source: include_str!("../../../queries/cpp/comments.scm"),
+        paths_source: "",
         // `bool` promotes to `int`.
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("std::nullptr_t"),

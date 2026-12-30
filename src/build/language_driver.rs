@@ -1207,6 +1207,7 @@ fn remap_spans(
         symbols,
         refs,
         imports: _,
+        file_loads,
         import_sites,
         use_rows,
         namespace_ranges,
@@ -1395,6 +1396,9 @@ fn remap_spans(
         sc.span.start = r(sc.span.start);
         sc.span.end = r(sc.span.end);
     });
+    for load in file_loads.iter_mut() {
+        load.span = rspan(load.span);
+    }
     // `#include` path tokens — goto-def on the token is span-keyed.
     for (_, span) in import_sites.iter_mut() {
         *span = rspan(*span);

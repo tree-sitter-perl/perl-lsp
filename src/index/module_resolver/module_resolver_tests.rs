@@ -986,6 +986,22 @@ fn a_composer_files_entry_lands_under_every_name_it_declares() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A dependency that only runs the file declaring its functions (react/promise's
+/// Composer entry) asks for that file, and for none its text leaves open.
+#[cfg(feature = "php")]
+#[test]
+fn a_landed_file_asks_for_the_files_it_runs() {
+    use crate::build::dependency_map::Ask;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let entry = "<?php\nif (!\\function_exists('React\\Promise\\resolve')) {\n    require __DIR__ . '/functions.php';\n    require $dir . '/open.php';\n}\n";
+    let landed = Arc::new(CachedModule::new(
+        crate::util::canonical_path::CanonicalPath::fixture("/no/such/promise/src/functions_include.php"),
+        Arc::new(php.analyze(entry)),
+    ));
+    let functions = crate::util::canonical_path::CanonicalPath::fixture("/no/such/promise/src/functions.php");
+    assert_eq!(super::thread::descent(&[landed]), [Ask::File(functions)]);
+}
+
 /// The indexed names an import path completes to are what each held file
 /// loads as: a landed class, a project class and a class a Composer `files`
 /// entry declares — never a function, a constant or a namespace any of

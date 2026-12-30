@@ -158,7 +158,7 @@ pub struct Surface {
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
-    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)>,
     /// Which export lists hold names that can't be read.
     pub unread_exports: crate::model::file_analysis::UnreadExports,
     /// Subs installed under computed names, by the package they may fill: a
@@ -589,7 +589,7 @@ impl Surface {
         // Stable: where two lines bring one name, the later wins.
         brought.sort_by(|a, b| a.package.cmp(&b.package));
         brought.dedup();
-        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
+        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)> =
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
