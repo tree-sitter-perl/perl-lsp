@@ -55,6 +55,9 @@ impl Drop for Told {
     }
 }
 
+/// Callables named with how often each was asked.
+const MOST: usize = 5;
+
 /// Say where this thread is if it was asked. `within` says what the piece of
 /// work under way does over and over on its own answer, where the one who
 /// charges for it knows.
@@ -72,6 +75,10 @@ pub fn tell_if_asked(within: impl FnOnce() -> Option<String>) {
                 lines.extend(innermost.on_itself()?);
             }
             lines.extend(within());
+            let most = super::tally::most(MOST);
+            if !most.named.is_empty() {
+                lines.push(format!("So far, {most}"));
+            }
             Some(lines)
         });
     }

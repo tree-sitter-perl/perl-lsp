@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::settings::Instrument;
+use super::tally;
 
 /// How often the open passes are looked at.
 const TICK: Duration = Duration::from_millis(50);
@@ -75,6 +76,9 @@ struct Samples {
     elsewhere: HashMap<PathBuf, u32>,
     /// The part of the work under way, where it names its parts.
     parts: HashMap<&'static str, u32>,
+    /// What it asked most often. Not said of work that adds up: its
+    /// passes' largest are not the sum's largest.
+    calls: tally::Most,
 }
 
 impl Samples {
@@ -111,7 +115,8 @@ impl Samples {
     }
 }
 
-/// `: 40% in a.pm, 12% in b.pm; 80% on input.derefs`, each half only when
+/// `: 40% in a.pm, 12% in b.pm; 80% on input.derefs; 9 calls asked: …`,
+/// each part only when
 /// there is something to name.
 impl fmt::Display for Samples {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -126,6 +131,9 @@ impl fmt::Display for Samples {
                 _ => ", ",
             };
             write!(f, "{lead}{share}% on {part}")?;
+        }
+        if !self.calls.named.is_empty() {
+            write!(f, "; {}", self.calls)?;
         }
         Ok(())
     }
@@ -251,7 +259,10 @@ fn watch() {
 
 /// A pass over one file, from here to drop.
 #[must_use]
-pub struct Pass(());
+pub struct Pass {
+    /// Ends after `drop` has read it.
+    _tally: tally::Counting,
+}
 
 /// `None` when the innermost open pass is over the same file: one clock runs,
 /// from the outer start.
@@ -279,7 +290,7 @@ pub fn pass(work: Work, path: &Path) -> Option<Pass> {
     if *open == 1 {
         OPENED.notify_one();
     }
-    Some(Pass(()))
+    Some(Pass { _tally: tally::counting() })
 }
 
 impl Drop for Pass {
@@ -288,9 +299,12 @@ impl Drop for Pass {
         let done = WORKER.with(|w| lock(w).0.pop());
         // Asked of the pass that ends here, not of the next one.
         ASKED.with(|a| a.store(false, Ordering::Relaxed));
-        if let Some(done) = done {
+        if let Some(mut done) = done {
             let took = done.since.elapsed();
             if took >= limit() || done.work.adds_up() {
+                if !done.work.adds_up() {
+                    done.samples.calls = tally::most(NAMED);
+                }
                 lock(slow()).add(done.work, done.path, took, done.samples);
             }
         }

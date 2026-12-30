@@ -166,3 +166,14 @@ fn a_place_is_written_under_its_file() {
     assert_eq!(answered(Path::new("esx.pm"), &lines), Some("[slow] esx.pm is working out:\n  $view, line 13\n  line 9".into()));
     assert_eq!(answered(Path::new("esx.pm"), &[]), None);
 }
+
+#[test]
+fn a_slow_file_names_what_it_asked_most_often() {
+    let mut slow = Slow::default();
+    let calls = tally::Most { total: 3159, named: vec![("round (Math::BigInt)".to_string(), 900), ("new (Math::BigInt)".to_string(), 1)] };
+    slow.add(Work::Checking, "JSON/PP.pm".into(), Duration::from_secs(32), Samples { calls, ..Samples::default() });
+    assert_eq!(
+        slow.report(Duration::from_secs(5)),
+        ["Slow files:", "  32.0s checking JSON/PP.pm; 3159 calls asked: round (Math::BigInt) 900 times, new (Math::BigInt) once"]
+    );
+}
