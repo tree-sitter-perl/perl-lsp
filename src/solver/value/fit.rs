@@ -64,7 +64,7 @@ impl Fit {
 /// `BoundFit.whole_yes_mono`). The value fits when all its choices do, and is
 /// out as soon as one is.
 pub fn fit<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) -> Fit {
-    Fitting { order, opened: Vec::new(), leaned: false, done: Default::default() }.whole(value, bound)
+    Fitting::under(order).whole(value, bound)
 }
 
 /// What a binding declared twice holds: `says`, the comment's type, and
@@ -82,12 +82,14 @@ pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrde
 
 /// What a comment `says` a value is, where the code reads it as `held`: the
 /// comment's, unless that says no more than the code does (what the code
-/// reads fits it) or contradicts it.
+/// reads fits it) or contradicts it. `Box<Dog>` says more than `Box`.
 pub fn sharper<'v, K: Kinds>(says: &'v Value<K>, held: &'v Value<K>, order: &dyn TypeOrder) -> &'v Value<K> {
-    let no_more = fit(held, says, order) == Fit::Yes;
-    match no_more || fit(says, held, order) == Fit::No {
-        true => held,
-        false => says,
+    let mut fitting = Fitting::under(order);
+    match fitting.whole(held, says) {
+        Fit::Yes if fitting.bare => says,
+        Fit::Yes => held,
+        Fit::No | Fit::Undecided if fit(says, held, order) == Fit::No => held,
+        Fit::No | Fit::Undecided => says,
     }
 }
 
@@ -131,9 +133,16 @@ struct Fitting<'o, K: Kinds> {
     /// Containers already weighed, by their shared lists: a value that holds
     /// one list on many paths is weighed once per list, not once per path.
     done: crate::solver::HashMap<(usize, usize), Vec<(Value<K>, Value<K>, Fit)>>,
+    /// Whether a class with its arguments unwritten was taken for the same
+    /// class in a bound that writes them.
+    bare: bool,
 }
 
-impl<K: Kinds> Fitting<'_, K> {
+impl<'o, K: Kinds> Fitting<'o, K> {
+    fn under(order: &'o dyn TypeOrder) -> Self {
+        Fitting { order, opened: Vec::new(), leaned: false, done: Default::default(), bare: false }
+    }
+
     fn whole(&mut self, value: &Value<K>, bound: &Value<K>) -> Fit {
         // Nothing is outside a bound that takes a value nothing names.
         if !bound.is_known() || bound.is_open() {
@@ -158,7 +167,7 @@ impl<K: Kinds> Fitting<'_, K> {
             return Fit::Yes;
         }
         with_stack_headroom(|| match (a, b) {
-            (Value::Pending { .. } | Value::Lazy(_), _) => Fit::Undecided,
+            (Value::Pending { .. } | Value::Lazy(_), _) | (_, Value::Pending { .. } | Value::Lazy(_)) => Fit::Undecided,
             // `HashRef` is the hash, and `ArrayRef` the list, nothing is
             // known of.
             (Value::HashRef, _) => self.one(&Value::map_of(Value::Unknown, Value::Unknown, ListForm::Ref), b),
@@ -202,11 +211,23 @@ impl<K: Kinds> Fitting<'_, K> {
                 // bound's, not one below it.
                 Fit::all(args.iter().zip(takes).map(|(a, t)| self.whole(a, t).and(|| self.whole(t, a))))
             }
-            // An instance of the class a generic bound names, its arguments
-            // unwritten, is one of the bound's.
-            (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
-                if !matches!(a, Value::Parametric(_)) && a.facts().iter().any(|f| f.class_name() == Some(base.as_str())) =>
+            // What the arguments of a class below the bound's make of the
+            // bound's is not said here.
+            (Value::Parametric(v::ParametricType::Instance { base, .. }), Value::Parametric(v::ParametricType::Instance { base: of, .. }))
+                if base != of && self.order.ancestry(base).isa(of) =>
             {
+                Fit::Undecided
+            }
+            // `Box<Dog>` is a `Box`, and whatever a `Box` is.
+            (Value::Parametric(v::ParametricType::Instance { base, .. }), b) if !matches!(b, Value::Parametric(_)) && b.is_object() => {
+                self.one(&questions::receivers::object_of(base.as_str()), b)
+            }
+            // An instance of the class a generic bound names, or of one below
+            // it, its arguments unwritten, is one of the bound's.
+            (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
+                if !matches!(a, Value::Parametric(_)) && a.facts().iter().filter_map(Value::class_name).any(|c| self.order.ancestry(c).isa(base)) =>
+            {
+                self.bare |= a.facts().iter().any(|f| f.class_name() == Some(base.as_str()));
                 Fit::Yes
             }
             // Read off the lattice every fold joins by, so a bound and a

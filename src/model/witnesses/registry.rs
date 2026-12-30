@@ -6780,8 +6780,19 @@ impl ReducerRegistry {
 
     /// The type a bound states, its alias edge chased.
     fn bound_type(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, ty: &BoundType) -> Option<InferredType> {
-        let stated = ty.read(class_order(q), &mut |att| self.query_rec(bag, &ReducerQuery::new(att, q.context), state).handed_on().map(BagType::of));
-        let stated = stated.map(|t| t.handed_on().clone());
+        let stated = match ty {
+            BoundType::Refined(both) => {
+                let halves = (self.bound_type(bag, q, state, &both.says), self.bound_type(bag, q, state, &both.under));
+                Some(match halves {
+                    (Some(says), Some(under)) => refined_by_reader(q, says, under),
+                    (says, under) => under.or(says)?,
+                })
+            }
+            BoundType::Type(_) | BoundType::Edge(_) => {
+                let read = ty.read(class_order(q), &mut |att| self.query_rec(bag, &ReducerQuery::new(att, q.context), state).handed_on().map(BagType::of));
+                read.map(|t| t.handed_on().clone())
+            }
+        };
         match ty {
             BoundType::Edge(_) => stated,
             BoundType::Type(_) | BoundType::Refined(_) => stated.map(|t| bind_invocant(t, q.supplied_receiver(), class_order(q))),
@@ -14164,6 +14175,20 @@ fn hold_since(q: &ReducerQuery, out: &mut [Witness], stood: &mut usize, under: O
             }
         }
     }
+}
+
+/// What a value declared `under` is where a comment `says` more of it. Which
+/// of the two is sharper turns on what the reader of a row fills in, where
+/// one is left to it.
+fn refined_by_reader(q: &ReducerQuery, says: InferredType, under: InferredType) -> InferredType {
+    let left = |t: &InferredType| t.receiver_arms().iter().any(super::solver::engine::is_left_to_reader);
+    if q.context.is_none_or(|c| !c.index.holds_exits()) || !left(&says) && !left(&under) {
+        return crate::model::file_analysis::refined(&says, &under, class_order(q));
+    }
+    let both = ReturnExpr::Refined { says: Box::new(ReturnExpr::Arg(0)), under: Box::new(ReturnExpr::Arg(1)) };
+    let args = super::reducers::PassedArgs::new(vec![says, under]);
+    let question = super::solver::engine::Question::Stated(Box::new(both));
+    hold_exit(q, question, None, args, ArgCount::Exactly(2), super::reducers::Handed::NONE, None)
 }
 
 /// An exit of a chase whose index holds its exits (`IndexReads::residual`):

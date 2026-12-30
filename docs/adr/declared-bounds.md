@@ -23,6 +23,9 @@ bounds (a variable's `Variable` / `Place`, a member's declared `Place`).
   them holds turns on classes other files declare. The comment is the more
   exact syntax, so it is read unless it contradicts the code (`fit` says
   `No`); undef the code allows stays where the comment leaves it out. A
+  declared `Box` is a `Box` of nothing known, so `Box<Dog>` says more of it.
+  A stored row whose half is still another file's to answer holds the pair,
+  and its reader tells which is sharper (`refined_by_reader`). A
   bound documentation has a part in is `Advisory`. A callable's return
   declared twice is `ReturnExpr::Refined`, by the same rule.
   A comment over a statement (`/** @var Dog $d */`, and `@global` for a

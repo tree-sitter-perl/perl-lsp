@@ -7090,7 +7090,52 @@ fn containers_display_in_phps_words() {
     assert_eq!(fa.render_type(&shape), "array{id: int|float}");
 }
 
-/// An `array` (and an `iterable`) is a map; a nullable one is optional.
+/// `Box<Dog>` in a comment says more than the `Box` the code declares, on
+/// whatever it documents.
+#[cfg(feature = "php")]
+#[test]
+fn a_comment_fills_in_the_arguments_of_a_declared_class() {
+    const LIB: &str = r#"<?php
+class Dog {}
+/** @template T */
+class Box { /** @return T */ public function get() {} }
+/** @extends Box<Dog> */
+class Kennel extends Box {}
+class Owner {
+/** @var Box<Dog> */
+public Box $one;
+/** @var Box<Dog>|null */
+public ?Box $maybe;
+/** @var Box<Dog> */
+public Dog $wrong;
+/** @return Box<Dog> */
+public function made(): Box { return unknown(); }
+/** @return Box<Dog> */
+public function kennel(): Kennel { return unknown(); }
+}
+"#;
+    const USE: &str = r#"<?php
+/** @param Box<Dog> $box */
+function takes(Box $box) {
+$it = $box;
+$it = $box->get();
+}
+$o = new Owner;
+$it = $o->one;
+$it = $o->maybe;
+$it = $o->wrong;
+$it = $o->made();
+$it = $o->kennel();
+/** @var Box<Dog> $new */
+$new = new Box;
+$it = $new;
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(ws.held("Use.php"), ["Box<Dog>", "Dog", "Box<Dog>", "Box<Dog>|null", "Dog", "Box<Dog>", "Kennel", "Box<Dog>"]);
+}
+
+/// An `array` is a map, an `iterable` one or an object a loop walks; a
+/// nullable one is optional.
 #[cfg(feature = "php")]
 #[test]
 fn a_declared_array_is_a_map() {
