@@ -266,9 +266,9 @@ pub trait EngineRules: Sync {
     fn invocant_class(&self, v: &super::ty::OpaqueValue) -> Option<String>;
     /// Whether the value is a right side nobody has typed yet.
     fn is_lazy(&self, v: &super::ty::OpaqueValue) -> bool;
-    /// A right side nobody has typed yet, once an escape opened it: what it
-    /// is typed as is opened then.
-    fn lazy_escaped(&self, v: &super::ty::OpaqueValue) -> Option<super::ty::Opaque>;
+    /// A right side nobody has typed yet, past a use that looks into nothing:
+    /// what it is typed as is taken past the use then.
+    fn lazy_past(&self, v: &super::ty::OpaqueValue, by: LazyUse) -> Option<super::ty::Opaque>;
     /// A lab document's atom read from its spelling.
     fn read_spelled(&self, text: &str) -> Option<super::ty::OpaqueValue>;
     /// Every class the value is an object of, at once
@@ -351,7 +351,7 @@ impl Arm {
     pub fn key(&self) -> String {
         match self {
             Arm::Atom(a) => format!("0{a}"),
-            Arm::Class(c) => format!("1{}{}", c.class, if c.exact { "\0" } else { "" }),
+            Arm::Class(c) => format!("1{}{}{}", c.class, if c.exact { "\0" } else { "" }, if c.supposed { "\u{1}" } else { "" }),
             Arm::Hash { form, keys, rest } => {
                 let mut s = format!("2{form}{{");
                 for (k, _) in keys {
@@ -806,6 +806,16 @@ pub struct EveryPassed {
     pub refers: bool,
     pub admits: Option<Needs>,
     pub refuses: Option<NeedTest>,
+}
+
+/// A use of a slot that a right side put off can wait out, noted on it and
+/// applied once it is typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LazyUse {
+    /// Someone who may write to what the slot holds was handed it.
+    Escape,
+    /// It was used as a reference: the values the use dies on are gone.
+    Admits(Needs),
 }
 
 /// `UseNeeds`, as the lab spells it.
@@ -1342,28 +1352,47 @@ impl SolveConfig {
     }
 }
 
-/// Each list form counts once (its lists merge past the cap), and so do the
-/// strings that name a subject and the objects, whichever their classes
-/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts itself. Past
-/// `width_cap` kinds a value is Top.
-fn kinds_of(arms: &[Arm], placeholder: &dyn Fn(&Name) -> bool, tag: &dyn Fn(&Arm) -> bool, object: &dyn Fn(&Arm) -> bool) -> usize {
-    let forms = [0u8, 1].iter().filter(|f| arms.iter().any(|a| matches!(a, Arm::Seq { form, .. } if form == *f))).count();
-    let tags = arms.iter().any(tag) as usize;
-    let objects = arms.iter().any(object) as usize;
-    let other = |a: &&Arm| !matches!(a, Arm::Seq { .. }) && !tag(a) && !object(a) && !matches!(a, Arm::Atom(x) if placeholder(x));
-    forms + tags + objects + arms.iter().filter(other).count()
+/// What one arm of a union counts as, where a cut counts its kinds.
+pub enum CountsAs {
+    /// A list of the form: the lists of one merge past the cap.
+    List(u8),
+    /// A string that says what it is.
+    Tag,
+    Object,
+    Itself,
+    /// It stands for a value still to come, or left out of the question.
+    Nothing,
+}
+
+/// The kinds `arms` are of. Each list form counts once, and so do the strings
+/// that say what they are and the objects, whichever their classes
+/// (`SolveConfig::object_cap` bounds each of the two); every other arm counts
+/// itself. Past `width_cap` kinds a value is Top.
+pub fn kinds(arms: impl Iterator<Item = CountsAs>) -> usize {
+    let (mut lists, mut tags, mut objects, mut others) = ([false; 2], false, false, 0);
+    for a in arms {
+        match a {
+            CountsAs::List(form) => lists[usize::from(form)] = true,
+            CountsAs::Tag => tags = true,
+            CountsAs::Object => objects = true,
+            CountsAs::Itself => others += 1,
+            CountsAs::Nothing => {}
+        }
+    }
+    lists.iter().chain([&tags, &objects]).filter(|met| **met).count() + others
 }
 
 impl Core {
-    /// `kinds_of`, an atom standing for a value still being solved counted
-    /// as none.
     fn kinds_of(&self, arms: &[Arm]) -> usize {
-        kinds_of(arms, &|x| self.placeholders.contains(x), &|a| self.is_tag(a), &|a| !self.objects_of(a).is_empty())
+        kinds(arms.iter().map(|a| match a {
+            Arm::Seq { form, .. } => CountsAs::List(*form),
+            a if self.is_tag(a) => CountsAs::Tag,
+            a if !self.objects_of(a).is_empty() => CountsAs::Object,
+            Arm::Atom(x) if self.placeholders.contains(x) => CountsAs::Nothing,
+            _ => CountsAs::Itself,
+        }))
     }
 }
-
-
-
 
 impl Store {
     /// Whether the asker's query budget ran out: the rounds stopped short
@@ -5834,10 +5863,9 @@ impl Core {
         }
     }
 
-    /// `v`, where an escape ends on it, with its lazy right sides noted as
-    /// opened: the escape looks into nothing, so typing them can wait for a
-    /// read.
-    fn lazy_escaped(&mut self, v: &Val) -> Option<Val> {
+    /// `v` with its lazy right sides noted as past the use `by`, which ends on
+    /// it: typing them can wait for a read. `None` where it holds none.
+    fn lazy_past(&mut self, v: &Val, by: LazyUse) -> Option<Val> {
         if !self.holds_lazy(v) {
             return None;
         }
@@ -5848,7 +5876,7 @@ impl Core {
                 continue;
             };
             let opened = match self.lazy.contains(&**x) {
-                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_escaped(v))?),
+                true => Some(self.opaque.get(&**x)?.as_ref().and_then(|v| self.cfg.engine.lazy_past(v, by))?),
                 false => None,
             };
             if let Some(o) = &opened {
@@ -5861,14 +5889,27 @@ impl Core {
 
     fn write_val(&mut self, vals: &[Val], v: &Val, hops: &[Hop], vt: Option<N>, replaces: bool, site: &Site) -> Val {
         if let ([Hop::Unknown], None) = (hops, vt) {
-            if let Some(v) = self.lazy_escaped(v) {
+            if let Some(v) = self.lazy_past(v, LazyUse::Escape) {
                 return self.write_one(vals, &v, hops, vt, replaces, site);
             }
         }
-        for a in &v.arms {
-            if let Arm::Atom(x) = a {
-                if self.lazy.contains(&**x) {
-                    self.lazy_written.entry(site.e).or_default().insert(x.clone());
+        // A closed value is typed here, as the use may die on all of it. An
+        // open one leaves something whatever its right sides type as, and is
+        // written through at every step of a big object, so they wait.
+        match (hops, v.open) {
+            ([Hop::Admits(n)], true) => {
+                if let Some(v) = self.lazy_past(v, LazyUse::Admits(*n)) {
+                    return self.admitted(&v, *n);
+                }
+            }
+            (_, true) => {}
+            (_, false) => {
+                for a in &v.arms {
+                    if let Arm::Atom(x) = a {
+                        if self.lazy.contains(&**x) {
+                            self.lazy_written.entry(site.e).or_default().insert(x.clone());
+                        }
+                    }
                 }
             }
         }
@@ -7522,17 +7563,16 @@ impl Pairs {
                 }
             }
         }
-        let past = counted.len() * 2..slots;
-        // Past an odd one, and in a group of an odd length, any place may
-        // hold either.
-        match slots % 2 == 0 && rest % 2 == 0 {
-            true => {
-                out.keys.extend(past.clone().step_by(2));
-                out.values.extend(past.skip(1).step_by(2));
+        for place in counted.len() * 2..slots {
+            // A place that stands once is a key or a value by where it stands,
+            // and so is one of a group of an even length. In a group of an odd
+            // length it is each in turn. A key left last has no value.
+            let either = place >= slots - rest && rest % 2 == 1;
+            if either || place % 2 == 0 {
+                out.keys.push(place);
             }
-            false => {
-                out.keys.extend(past.clone());
-                out.values.extend(past);
+            if either || place % 2 == 1 {
+                out.values.push(place);
             }
         }
         out

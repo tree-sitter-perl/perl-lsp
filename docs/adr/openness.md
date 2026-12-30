@@ -129,6 +129,12 @@ reported. Where the test failed, nothing is said: `f` is still reported
 there, as code that makes it (`eval 'sub f {...}' unless defined &f`) states
 it by its own cause.
 
+A pattern that matched the class's name says the same of every method: past
+`ref($x) =~ /^My::/` (or `blessed`) `$x` may be a child nobody told us of, so
+no method called on it is missing. What was known of `$x` stands, and where
+the pattern failed nothing is said. The tag kept in a variable first
+(`my $r = ref $x; $r =~ …`) is not read yet (`TODO(kept-tag-pattern)`).
+
 An invocant is matched as written, so `$self->can('m')` covers `$self->m` and
 no other holder of the same object.
 

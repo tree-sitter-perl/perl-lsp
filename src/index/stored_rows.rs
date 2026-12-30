@@ -24,6 +24,9 @@ fn solve_here(path: &Path, key: &StoredKey) -> Solve {
     (std::thread::current().id(), path.to_path_buf(), key.clone())
 }
 
+#[cfg(test)]
+pub(crate) type InMemory = std::collections::HashMap<(PathBuf, Vec<u8>), (u64, StoredRow)>;
+
 pub struct StoredRows {
     recording: DashMap<Solve, ()>,
     load: Load,
@@ -31,11 +34,65 @@ pub struct StoredRows {
 }
 
 impl StoredRows {
-    pub fn new(
+    fn new(
         load: impl Fn(&Path, &StoredKey) -> Option<(u64, StoredRow)> + Send + Sync + 'static,
         save: impl Fn(&Path, &StoredKey, u64, &StoredRow) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self { recording: DashMap::new(), load: Box::new(load), save: Box::new(save) }
+    }
+
+    /// Rows in the derived store of `lang` under `cache_key`.
+    pub fn on_disk(cache_key: Option<String>, lang: &'static str) -> Self {
+        use crate::index::module_cache as cache;
+        let write_key = cache_key.clone();
+        // One retained connection for the store's lifetime, not an open per
+        // read: a fresh open (WAL handshake + the CANTOPEN retry ladder)
+        // measured 5.1 ms against the ~µs SELECT it serves. `RetainedReader`
+        // reopens on inode change, so `--clear-cache` mid-session is still
+        // picked up.
+        let retained = cache::RetainedReader::new();
+        // One writer for the lane, opened on the first row: a row is a
+        // point insert, and the mutex is held only for it.
+        let writer: std::sync::Mutex<Option<rusqlite::Connection>> = std::sync::Mutex::new(None);
+        Self::new(
+            move |path, key| {
+                let dir = cache::cache_dir_for_workspace(cache_key.as_deref())?;
+                let db = cache::db_path_for(&dir, lang);
+                let k = cache::stored_key_bytes(key)?;
+                retained
+                    .with(|| cache::open_reader_retrying(&db).ok(), |conn| cache::load_stored_row(conn, &path.to_string_lossy(), &k))
+                    .flatten()
+            },
+            move |path, key, fp, row| {
+                let Some(k) = cache::stored_key_bytes(key) else { return false };
+                let Ok(mut w) = writer.lock() else { return false };
+                if w.is_none() {
+                    *w = cache::open_cache_db(write_key.as_deref(), lang);
+                }
+                w.as_ref().is_some_and(|c| cache::save_stored_row(c, &path.to_string_lossy(), &k, fp, row))
+            },
+        )
+    }
+
+    /// Rows solved for each ask and kept by none: an index whose store is not
+    /// known yet answers through them like any other.
+    pub fn kept_nowhere() -> Self {
+        Self::new(|_, _| None, |_, _, _, _| false)
+    }
+
+    /// Rows in `rows`, by file and key.
+    #[cfg(test)]
+    pub(crate) fn in_memory(rows: Arc<std::sync::Mutex<InMemory>>) -> Self {
+        use crate::index::module_cache::stored_key_bytes;
+        let saved = Arc::clone(&rows);
+        Self::new(
+            move |path, key| rows.lock().unwrap().get(&(path.to_path_buf(), stored_key_bytes(key)?)).cloned(),
+            move |path, key, stamp, row| {
+                let Some(k) = stored_key_bytes(key) else { return false };
+                saved.lock().unwrap().insert((path.to_path_buf(), k), (stamp, row.clone()));
+                true
+            },
+        )
     }
 
     /// The row for `key`, when it was solved from the file whose surface

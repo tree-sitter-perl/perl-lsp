@@ -126,3 +126,27 @@ fn a_plugins_check_is_known_where_it_found_nothing() {
         ["0 [bad-ignore] no check is called `ddp-debug-lfet`; did you mean `ddp-debug-left`?"]
     );
 }
+
+/// A plugin may report under a core check's name: both show, and one ignore
+/// covers both.
+#[test]
+fn an_ignore_covers_a_plugins_check_of_the_same_name() {
+    let shown = |source: &str| -> Vec<String> {
+        let mut analysis = parse_analysis(source);
+        let at = Point::new(0, 0);
+        analysis.plugin.diagnostics.push(crate::model::file_analysis::PluginDiagnostic {
+            message: "not one of ours".into(),
+            span: Span { start: at, end: at },
+            severity: crate::model::file_analysis::LintSeverity::Warning,
+            code: "unresolved-function".into(),
+            plugin_id: "house".into(),
+        });
+        let found = collect_diagnostics(&analysis, &ModuleIndex::new_for_test(), DiagnosticOptions::default());
+        found.into_iter().map(|d| format!("{} {}", d.source.unwrap(), d.message)).collect()
+    };
+    assert_eq!(
+        shown("nowhere();\n"),
+        ["perl-lsp/house not one of ours", "perl-lsp 'nowhere' is not defined in this file"]
+    );
+    assert_eq!(shown("nowhere(); # perl-lsp: ignore(unresolved-function)\n"), [""; 0]);
+}

@@ -3,6 +3,7 @@
 //! writes before it.
 
 use super::{LazyRhs, WitnessAttachment};
+use crate::solver::graph::Needs;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -25,6 +26,8 @@ struct Node {
     sites: u128,
     /// Whether every term is opened (`RightSides::opened`).
     opened: bool,
+    /// The uses every term is past (`RightSides::admitted`).
+    admits: std::collections::BTreeSet<Needs>,
     /// The term's digest, or the bits the terms beneath share.
     at: u128,
     side: Side,
@@ -82,9 +85,9 @@ fn place(term: &LazyRhs) -> u128 {
 impl RightSides {
     fn one(term: LazyRhs, at: u128) -> Self {
         let sum = digest(half(|h| (at, term.opened).hash(h)), half(|h| (term.opened, at).hash(h)));
-        let site = (&term.expr, term.slot, term.point, &term.file, term.opened);
+        let site = (&term.expr, term.slot, term.point, &term.file, term.opened, &term.admits);
         let sites = digest(half(|h| site.hash(h)), half(|h| (1u8, site).hash(h)));
-        RightSides(Arc::new(Node { sum, sites, opened: term.opened, at, side: Side::One(term) }))
+        RightSides(Arc::new(Node { sum, sites, opened: term.opened, admits: term.admits.clone(), at, side: Side::One(term) }))
     }
 
     fn both(bit: u32, low: RightSides, high: RightSides) -> Self {
@@ -92,7 +95,7 @@ impl RightSides {
         let at = low.0.at & !below(bit);
         // A sum, so the same whichever way the terms part.
         let sites = low.0.sites.wrapping_add(high.0.sites);
-        RightSides(Arc::new(Node { sum, sites, opened: low.0.opened && high.0.opened, at, side: Side::Both(bit, low, high) }))
+        RightSides(Arc::new(Node { sum, sites, opened: low.0.opened && high.0.opened, admits: low.0.admits.intersection(&high.0.admits).copied().collect(), at, side: Side::Both(bit, low, high) }))
     }
 
     /// The places the terms stand, without the call each is read in: two sets
@@ -156,6 +159,21 @@ impl RightSides {
             _ if self.0.opened => self.clone(),
             Side::One(term) => RightSides::one(LazyRhs { opened: true, ..term.clone() }, self.0.at),
             Side::Both(bit, low, high) => RightSides::both(*bit, low.opened(), high.opened()),
+        }
+    }
+
+    /// The set after the slot was used as a reference that needs `needs`
+    /// (`LazyRhs::admits`). A term past the use is another term: a path that
+    /// skipped the use still holds the first, and both stand where they meet.
+    pub fn admitted(&self, needs: Needs) -> RightSides {
+        match &self.0.side {
+            _ if self.0.admits.contains(&needs) => self.clone(),
+            Side::One(term) => {
+                let mut term = term.clone();
+                term.admits.insert(needs);
+                RightSides::from(term)
+            }
+            Side::Both(_, low, high) => low.admitted(needs).or(&high.admitted(needs)),
         }
     }
 }
