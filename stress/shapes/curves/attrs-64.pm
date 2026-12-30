@@ -1,5 +1,5 @@
 # attrs: loops writing one hash that cycles through an object slot.
-# Grows with the number of loops writing $new->{$_}: 40 here.
+# Grows with the number of loops writing $new->{$_}: 64 here.
 package ResultSet;
 use strict;
 use warnings;
@@ -125,6 +125,78 @@ sub search {
     $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
   }
   for (qw/a39 b39/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a40 b40/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a41 b41/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a42 b42/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a43 b43/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a44 b44/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a45 b45/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a46 b46/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a47 b47/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a48 b48/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a49 b49/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a50 b50/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a51 b51/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a52 b52/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a53 b53/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a54 b54/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a55 b55/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a56 b56/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a57 b57/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a58 b58/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a59 b59/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a60 b60/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a61 b61/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a62 b62/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a63 b63/) {
     $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
   }
   return (ref $self)->new($new);

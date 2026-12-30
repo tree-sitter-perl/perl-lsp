@@ -1,5 +1,5 @@
 # attrs: loops writing one hash that cycles through an object slot.
-# Grows with the number of loops writing $new->{$_}: 10 here.
+# Grows with the number of loops writing $new->{$_}: 16 here.
 package ResultSet;
 use strict;
 use warnings;
@@ -35,6 +35,24 @@ sub search {
     $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
   }
   for (qw/a9 b9/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a10 b10/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a11 b11/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a12 b12/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a13 b13/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a14 b14/) {
+    $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
+  }
+  for (qw/a15 b15/) {
     $new->{$_} = $self->_merge($old->{$_}, $call->{$_});
   }
   return (ref $self)->new($new);
