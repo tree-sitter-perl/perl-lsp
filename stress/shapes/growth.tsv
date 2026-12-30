@@ -46,7 +46,6 @@ guarded-scalar	--check	hop.
 key-ring	--check	work.steps
 listed-objects	--check	work.steps
 typed-late	--check	work.steps
-||||||| 2009526bf
 defaults	--check	work.steps
 loop-keys	--check	materialize.witnesses_read
 merge	--check	solver.system_equations
