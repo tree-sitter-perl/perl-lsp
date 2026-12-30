@@ -7145,7 +7145,31 @@ fn a_declared_array_is_a_map() {
     let shown = |v: &str| fa.inferred_type_via_bag(v, body).map(|t| fa.render_type(&t)).unwrap_or_default();
     assert_eq!(shown("a"), "array");
     assert_eq!(shown("b"), "array|null");
-    assert_eq!(shown("c"), "array");
+    assert_eq!(shown("c"), "array|Traversable");
+}
+
+/// What a comment says an `iterable` holds is what a loop over it binds,
+/// whichever of the two it is.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_an_iterable_binds_what_it_holds() {
+    let ws = Workspace::new(&[("/w/A.php", r#"<?php
+class Dog {}
+/**
+ * @param iterable<string, Dog> $dogs
+ * @param iterable<Dog> $more
+ */
+function each(iterable $dogs, iterable $more) {
+foreach ($dogs as $name => $dog) {
+$it = $name;
+$it = $dog;
+}
+foreach ($more as $dog) {
+$it = $dog;
+}
+}
+"#)]);
+    assert_eq!(ws.held("A.php"), ["string", "Dog", "Dog"]);
 }
 
 /// A loop over an array with named keys binds each of its values, whether the
@@ -8752,7 +8776,7 @@ $it = $o->yields();
 "#;
     let ws = Workspace::new(&[("/w/Owner.php", OWNER), ("/w/Use.php", USE)]);
     let filled = ["Many<Dog>", "Dog", "Rel<Dog>", "Many<Dog>", "Many<Dog>|null", "Cat|Many<Dog>", "Cat", "Dog", "Dog"];
-    assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array"]].concat());
+    assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array|Traversable"]].concat());
 }
 
 /// What a callable written in a function captured is what a call of it

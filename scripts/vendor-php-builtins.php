@@ -97,6 +97,8 @@ final class Reader
         $out .= substr($this->src, $at);
         $out = str_replace(PLACEHOLDER, '', $out);
         $out = preg_replace('/^[ \t]*use JetBrains\\\\[^;]*;\n/m', '', $out);
+        // PHP's `iterable` is no class to extend.
+        $out = str_replace(' extends iterable {', ' {', preg_replace('/^ \* @template-extends iterable<.*\n/m', '', $out));
         return preg_replace("/[ \t]+$/m", '', preg_replace("/\n[ \t]*\n(?:[ \t]*\n)+/", "\n\n", $out));
     }
 

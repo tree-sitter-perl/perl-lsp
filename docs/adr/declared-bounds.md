@@ -235,9 +235,10 @@ language up instead would be the per-language branch rule #10 forbids.
 | Perl | `@_` at a sub's entry | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
-`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
+`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` bounds
 to the map, the top of its arrays once a list joins a map (`ListIntoMap`),
-so `?array` is an optional map. A local or parameter still reads its
+so `?array` is an optional map, and `iterable` to that map or a
+`Traversable`. A local or parameter still reads its
 written shape where it fits (`{a: Numeric}` fits `array`).
 
 A C++ plain reassignment (`x = rhs`) is anchored like every other pack's

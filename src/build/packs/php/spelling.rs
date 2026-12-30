@@ -59,6 +59,8 @@ struct Spelling<'s, 'n> {
 /// What a name heads.
 enum Head<'s> {
     Array,
+    /// An array, or an object `foreach` walks.
+    Iterable,
     List,
     Callable,
     /// The name of a class (`class-string<T>`).
@@ -289,10 +291,15 @@ impl<'s> Spelling<'s, '_> {
                 Some(value) => WrittenType::list(value),
                 None => WrittenType::Says(StatedType::any_list()),
             }),
-            Head::Array => Some(match (args.pop(), args.pop()) {
-                (Some(value), key) => WrittenType::map(key.unwrap_or_else(array_key), value),
-                (None, _) => WrittenType::Says(StatedType::any_map()),
-            }),
+            Head::Array => array(args),
+            // Either half may be what a caller passed.
+            Head::Iterable => {
+                let object = match args.is_empty() {
+                    true => WrittenType::Says(StatedType::class(TRAVERSABLE)),
+                    false => WrittenType::generic(TRAVERSABLE, args.clone()),
+                };
+                WrittenType::any_of(vec![array(args), Some(object)])
+            }
             Head::Class(c) if args.is_empty() => Some(WrittenType::Says(StatedType::class(c))),
             Head::Class(c) => Some(WrittenType::generic(c, args)),
         }
@@ -391,6 +398,17 @@ impl<'s> Spelling<'s, '_> {
     }
 }
 
+/// The class of what a `foreach` takes that is no array.
+const TRAVERSABLE: &str = "\\Traversable";
+
+/// `array<K, V>`, a list being one under `ListIntoMap`.
+fn array(mut args: Vec<WrittenType>) -> Option<WrittenType> {
+    Some(match (args.pop(), args.pop()) {
+        (Some(value), key) => WrittenType::map(key.unwrap_or_else(array_key), value),
+        (None, _) => WrittenType::Says(StatedType::any_map()),
+    })
+}
+
 /// What an array spelled without its key type is indexed by.
 fn array_key() -> WrittenType {
     let either = [StatedType::number(), StatedType::string()].map(|t| Some(WrittenType::Says(t)));
@@ -409,7 +427,7 @@ fn read_as(word: &str, names: Option<&DocNames>) -> ReadAs {
     });
     spelled.unwrap_or_else(|| match word.to_ascii_lowercase().as_str() {
         "int" | "float" | "true" | "false" => ReadAs::Wider,
-        "callable" | "iterable" => ReadAs::Other,
+        "callable" => ReadAs::Other,
         _ => ReadAs::Whole,
     })
 }
@@ -445,9 +463,8 @@ fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
         "null" => says(StatedType::null()),
         // A callable's body is not in its type.
         "callable" => Head::Callable,
-        // An array is a map (a list is one under `ListIntoMap`), and so is
-        // what an `iterable` is read as.
-        "array" | "iterable" => Head::Array,
+        "array" => Head::Array,
+        "iterable" => Head::Iterable,
         "" | "object" | "mixed" | "void" | "never" => Head::Is(None),
         _ => Head::Class(word),
     }
