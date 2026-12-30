@@ -1596,20 +1596,6 @@ impl Store {
         }
     }
 
-    /// Whether an unknown was given its first invocant of a class since the
-    /// last settle, where cells were settled as holding none: they stand as
-    /// they are (`Core::stands_settled`), and only a store begun again reads
-    /// them otherwise.
-    pub fn given_an_invocant(&mut self) -> bool {
-        self.flush();
-        let gained = match &self.open {
-            Some(run) if !self.core.invocant_in.is_empty() => run.gained.clone(),
-            _ => return false,
-        };
-        let asked: Vec<Name> = self.core.invocant_in.keys().cloned().collect();
-        asked.iter().any(|own| gained.iter().any(|&(x, value)| !self.core.may_hold_invocant(&self.vals, x, own) && self.core.may_hold_invocant(&self.vals, value, own)))
-    }
-
     /// Settles what was made and given since the last time.
     fn settle_open(&mut self) -> u64 {
         self.flush();
@@ -5372,6 +5358,9 @@ impl Core {
                         let v = self.cur_unlogged(vals, c);
                         (v.arms.iter().any(|a| self.names_invocant_of(a, own)), v.arms.iter().flat_map(|a| a.slots().iter().map(|s| s.n).collect::<Vec<_>>()).collect())
                     }
+                    // It may be given one yet, and a cell that was kept as
+                    // holding none is not settled again (`stands_settled`).
+                    Op::Grows(_) => (true, vec![]),
                     op => (false, op.operands(&self.sites)),
                 };
                 if leaf || reads.iter().any(|&m| (m as usize) < from && told[m as usize]) {
