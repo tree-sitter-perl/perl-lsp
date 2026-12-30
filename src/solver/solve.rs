@@ -286,8 +286,7 @@ impl OpenSystem {
     /// have, which may name one another, and gives the unknowns of `more`,
     /// each brought as one that grows, what stands beside them. `false` where
     /// the names its positions went by are no longer the ones the whole
-    /// system has, or cells were settled as holding no invocant and one came
-    /// (`Store::given_an_invocant`): it has to be brought anew.
+    /// system has: it has to be brought anew.
     #[must_use]
     pub fn bring(&mut self, new: Vec<(u32, Brought)>, more: Vec<(u32, T)>) -> bool {
         let clamp = self.store.index_clamp();
@@ -328,7 +327,7 @@ impl OpenSystem {
         for (x, n) in given {
             self.store.gives(x, n);
         }
-        !self.store.given_an_invocant()
+        true
     }
 
     /// The cell `x` is, solved with all that was brought.
