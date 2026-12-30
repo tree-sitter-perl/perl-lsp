@@ -169,12 +169,16 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
         // The store's rows stay: a row describes its file, not the map that
         // placed it, and one the new map no longer reaches is `--gc-cache`'s.
         if core.queue.map_moved.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            let before = Arc::clone(&map);
             (map, map_gen) = core.current_map();
             log::info!("Dependency map moved (generation {}); asking {} names again", map_gen, core.asked.len());
             if server.is_some() {
                 warm_available(&core);
             }
-            let again: Vec<Ask> = core.asked.iter().map(|e| e.key().clone()).collect();
+            // A file of the language's own is there for the names that asked
+            // for it, which are asked again and may be another file's now.
+            let by_name = |a: &Ask| matches!(a, Ask::File(p) if before.holds(p));
+            let again: Vec<Ask> = core.asked.iter().map(|e| e.key().clone()).filter(|a| !by_name(a)).collect();
             core.queue.ask(again);
             core.ask(map.declared());
             sweep_owed = true;
@@ -204,26 +208,16 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             if core.asked.get(&ask).is_some_and(|e| e.0 == map_gen) {
                 continue;
             }
-            if let Ask::File(path) = &ask {
-                crate::util::ghost_stats::count("resolver.file_landed");
-                let landing = crate::util::ghost_stats::timed("resolver.land", || {
-                    land_file(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared, true)
-                });
-                if let Some(providers) = &landing.whole {
-                    core.ask(descent(providers));
-                }
-                let outcome = if landing.stored.is_some() { Outcome::Landed } else { Outcome::Miss };
-                core.asked.insert(ask, (map_gen, outcome));
-                notify_resolved(&core);
-                resolved_any = true;
-                continue;
-            }
-            let names: Vec<String> = match &ask {
-                Ask::Name(n) => landing_names(&core, &map, n),
-                Ask::File(_) => unreachable!("a file lands by path, above"),
-            };
             let mut landed = false;
-            for module_name in names {
+            for landing in landings_of(&core, &map, &ask) {
+                let module_name = match landing {
+                    Ask::Name(n) => n,
+                    Ask::Free(_) => unreachable!("a free name lands a file"),
+                    Ask::File(path) => {
+                        landed |= land_once(&core, db.as_ref(), &map, map_gen, path, &mut parse, &mut prepared) == Outcome::Landed;
+                        continue;
+                    }
+                };
                 let shadowing = core.project_answer(&module_name);
                 let answered = shadowing.is_some();
                 if let Some(project_file) = shadowing.or_else(|| core.project_reopens(&module_name)) {
@@ -262,14 +256,14 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
                 }
             }
             let label = match &ask {
-                Ask::Name(n) => n.clone(),
+                Ask::Name(n) | Ask::Free(n) => n.clone(),
                 Ask::File(p) => p.to_string_lossy().into_owned(),
             };
-            core.asked.insert(ask, (map_gen, if landed { Outcome::Landed } else { Outcome::Miss }));
+            core.asked.insert(ask.clone(), (map_gen, if landed { Outcome::Landed } else { Outcome::Miss }));
 
             // Report cpanfile progress.
             if let Some(srv) = &server {
-                if cpanfile_total > 0 && cpanfile_done < cpanfile_total {
+                if matches!(ask, Ask::Name(_)) && cpanfile_total > 0 && cpanfile_done < cpanfile_total {
                     cpanfile_done += 1;
                     let pct = (cpanfile_done * 100 / cpanfile_total) as u32;
                     let token = NumberOrString::String("perl-lsp/indexing".to_string());
@@ -337,6 +331,33 @@ pub(super) fn resolver_loop(core: Arc<IndexCore>, server: Option<ServerSession>)
             }
         }
     }
+}
+
+/// Land one file by path and ask for what it names, once a map generation:
+/// every name a file of many declares asks for it.
+fn land_once(
+    core: &IndexCore,
+    rows: Option<&rusqlite::Connection>,
+    map: &crate::build::dependency_map::DependencyMap,
+    map_gen: u64,
+    path: crate::util::canonical_path::CanonicalPath,
+    parse: &mut Parse,
+    prepared: &mut Prepared,
+) -> Outcome {
+    let ask = Ask::File(path.clone());
+    if let Some((_, outcome)) = core.asked.get(&ask).map(|e| *e).filter(|e| e.0 == map_gen) {
+        return outcome;
+    }
+    crate::util::ghost_stats::count("resolver.file_landed");
+    let landing = crate::util::ghost_stats::timed("resolver.land", || {
+        land_file(core, rows, map, map_gen, &path, parse, prepared, true)
+    });
+    if let Some(providers) = &landing.whole {
+        core.ask(descent(providers));
+    }
+    let outcome = if landing.stored.is_some() { Outcome::Landed } else { Outcome::Miss };
+    core.asked.insert(ask, (map_gen, outcome));
+    outcome
 }
 
 /// What a landed file asks for next. Parents and re-exports always: the

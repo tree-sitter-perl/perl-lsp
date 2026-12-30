@@ -5,6 +5,9 @@
 pub mod builder;
 pub mod core_pods;
 pub mod cpanfile;
+// what a language itself declares, packed as source
+#[cfg(feature = "php")]
+pub mod builtins;
 // Composer's autoload data: php's reader of the dependency map
 #[cfg(feature = "php")]
 pub mod composer;

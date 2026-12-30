@@ -243,6 +243,13 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub referenced_identities: Vec<String>,
 
+    /// Every function and constant this file calls or reads by a bare name it
+    /// does not declare itself, sorted: the last name each may denote, which
+    /// is the one the language itself may declare. Kept for the same reason
+    /// as `referenced_identities`, and asked only of the language's own files.
+    #[serde(default)]
+    pub referenced_free_names: Vec<String>,
+
     /// Per-symbol provenance for return types. Populated for plugin
     /// `overrides()` and for reducer-driven folds over the witness bag.
     /// Missing entry == `TypeProvenance::Inferred`.
@@ -571,27 +578,36 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// `referenced_identities`: each class reference's identity as the file
-    /// spells it and each class its own types name, less what the file
-    /// declares.
-    fn mint_referenced_identities(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .refs()
-            .every()
-            .filter(|r| matches!(r.kind, RefKind::PackageRef))
-            .map(|r| self.spelled_identity(r))
-            .collect();
+    /// `referenced_identities` and `referenced_free_names`, off one walk of
+    /// the refs, less what the file declares: each class reference's identity
+    /// as the file spells it with each class its own types name, and each
+    /// call's or constant's name where the language files one under an
+    /// identity (a use-map).
+    fn mint_referenced_names(&self) -> (Vec<String>, Vec<String>) {
+        let files_free_names = self.pack.names.use_map_sep().is_some();
+        let (mut classes, mut free) = (Vec::new(), Vec::new());
+        for r in self.refs().every() {
+            if matches!(r.kind, RefKind::PackageRef) {
+                classes.push(self.spelled_identity(r));
+            } else if let Some(table) = r.free_name_table().filter(|_| files_free_names) {
+                let last = self.free_name_identities(r).pop();
+                free.extend(last.filter(|n| self.declared_free_name(table, n).is_none()));
+            }
+        }
         // A class the type of one of this file's values names is one its
         // chains walk through, whether or not any token spells it
         // (a plugin's `bless {}, 'Shop::Row'`).
         for w in self.witnesses.all() {
-            w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
+            w.payload.for_each_class_name(&mut |c| classes.push(c.to_string()));
         }
-        out.extend(self.witnesses.code().used_identities());
-        out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
-        out.sort();
-        out.dedup();
-        out
+        classes.extend(self.witnesses.code().used_identities());
+        classes.retain(|id| !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
+        for names in [&mut classes, &mut free] {
+            names.retain(|n| !n.is_empty());
+            names.sort();
+            names.dedup();
+        }
+        (classes, free)
     }
 
     /// Modules `use`-d inside `pkg`.

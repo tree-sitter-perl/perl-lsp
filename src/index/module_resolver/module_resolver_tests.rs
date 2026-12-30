@@ -723,7 +723,8 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
         let mut out = Vec::new();
         for ask in &batch {
             let Ask::Name(n) = ask else { unreachable!() };
-            for m in landing_names(core, &map, n) {
+            for m in landings_of(core, &map, &Ask::Name(n.to_string())) {
+                let Ask::Name(m) = m else { panic!("{n} lands as a module") };
                 let whole = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false).whole;
                 for cm in whole.into_iter().flatten() {
                     let mut syms: Vec<String> = cm.analysis.symbols().iter().map(|s| s.name.clone()).collect();
@@ -983,6 +984,54 @@ fn a_composer_files_entry_lands_under_every_name_it_declares() {
             "{name} answers from the files entry"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file is loaded for the functions PHP itself declares, not only for
+/// classes: it asks by the global name a bare call may have, the ask lands
+/// the one file that declares it, and PHP's own goes ahead of a polyfill a
+/// package's `files` entry declares.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_php_declares_lands_with_the_file_that_declares_it() {
+    use crate::build::dependency_map::Ask;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let dir = std::env::temp_dir().join(format!("builtins_land_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let polyfill = "<?php\nif (!function_exists('str_contains')) { function str_contains($h, $n) {} }\n";
+    let files = [
+        ("composer.json", r#"{"require": {"php": "^8.3"}}"#),
+        (
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "a/polyfill", "install-path": "../a/polyfill", "autoload": {"files": ["boot.php"]}}]}"#,
+        ),
+        ("vendor/a/polyfill/boot.php", polyfill),
+    ];
+    for (rel, body) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
+    let canon = |rel: &str| crate::util::canonical_path::CanonicalPath::resolve(dir.join(rel));
+
+    let caller = php.analyze("<?php\nnamespace App;\nfunction mine() {}\nmine(); str_contains('ab', 'a'); echo \\PHP_EOL;\n");
+    assert_eq!(caller.referenced_free_names, ["PHP_EOL", "str_contains"], "and not what it declares");
+
+    let home = dir.join("cache");
+    let map = crate::build::composer::read_map_with(Some(&dir), Some(&home)).unwrap();
+    let core = IndexCore::new();
+    let own = canon("cache/php/8.3/Core/Core.php");
+    assert_eq!(landings_of(&core, &map, &Ask::Free("str_contains".into())), [Ask::File(own.clone())]);
+    assert_eq!(landings_of(&core, &map, &Ask::Free("mine".into())), [], "nothing is loaded for a name PHP does not declare");
+
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let winner = || idx.get_cached("str_contains", Acquire::Held).map(|m| m.path.clone());
+    let boot = canon("vendor/a/polyfill/boot.php");
+    assert!(idx.land_pack_file(&map, &boot, php).1.is_some());
+    assert_eq!(winner(), Some(boot));
+    assert!(idx.land_pack_file(&map, &own, php).1.is_some());
+    assert_eq!(winner(), Some(own));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

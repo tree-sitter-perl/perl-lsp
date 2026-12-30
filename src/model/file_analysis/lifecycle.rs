@@ -118,6 +118,7 @@ impl FileAnalysis {
             name_guards,
             origin: None,
             referenced_identities: Vec::new(),
+            referenced_free_names: Vec::new(),
             type_provenance,
             witnesses,
             bag_evicted: false,
@@ -143,7 +144,7 @@ impl FileAnalysis {
             export_lookup: HashSet::new(),
         };
         fa.build_indices();
-        fa.referenced_identities = fa.mint_referenced_identities();
+        (fa.referenced_identities, fa.referenced_free_names) = fa.mint_referenced_names();
         fa
     }
 
@@ -1055,6 +1056,7 @@ impl FileAnalysis {
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)
             + vcap(&self.referenced_identities)
+            + vcap(&self.referenced_free_names)
             + vcap(&self.unrowed_attachment_names);
 
         h

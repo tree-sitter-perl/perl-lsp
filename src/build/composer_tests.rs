@@ -342,3 +342,49 @@ fn touching_an_input_stops_a_kept_map_holding() {
     std::fs::write(bare.join("vendor/composer/installed.json"), V2).unwrap();
     assert!(!DependencyMap::stamps_hold(&stamps));
 }
+
+/// PHP's own names come with every project, one file for the many it
+/// declares, for the oldest PHP the project must run on; and the packages'
+/// own lanes still answer beside them.
+#[test]
+fn php_s_own_names_are_those_of_the_php_the_project_asks_for() {
+    let root = project("builtins", &[("composer.json", r#"{"require": {"php": ">=7.4"}, "autoload": {"psr-4": {"App\\": "src/"}}}"#), ("src/User.php", "<?php")]);
+    let home = root.join(".cache");
+    let map = read_map_with(Some(&root), Some(&home)).unwrap();
+    let own = home.join("php/7.4");
+    let free = |map: &DependencyMap, name: &str| names(map, Ask::Free(name.into()));
+    assert_eq!(free(&map, "strlen"), [own.join("Core/Core.php")]);
+    assert_eq!(at(&map, "DateTime"), [own.join("date/date_c.php")]);
+    assert_eq!(free(&map, "str_contains"), Vec::<PathBuf>::new(), "PHP 8.0 added it");
+    assert_eq!(at(&map, "App\\User"), [root.join("src/User.php")]);
+    assert_eq!(free(&map, "App\\User"), Vec::<PathBuf>::new(), "a function is no reason to load a package's class");
+    let core = CanonicalPath::resolve(own.join("Core/Core.php"));
+    assert!(map.holds(&core) && map.owns(&own));
+    assert_eq!(map.locate(&Ask::Free("strlen".into())), [Located { path: core, loads_as: None }]);
+
+    // No manifest: the newest PHP, and nothing else.
+    let bare = project("builtins-bare", &[("a.php", "<?php")]);
+    let map = read_map_with(Some(&bare), Some(&home)).unwrap();
+    assert_eq!(free(&map, "str_contains").len(), 1);
+    assert_eq!(at(&map, "App\\User"), Vec::<PathBuf>::new());
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&bare);
+}
+
+#[test]
+fn the_php_version_is_the_oldest_the_manifest_admits() {
+    let of = |json: &str| php_version(&serde_json::from_str(json).unwrap());
+    let required = |c: &str| of(&format!(r#"{{"require": {{"php": "{c}"}}}}"#));
+    assert_eq!(required("^8.1"), Some((8, 1)));
+    assert_eq!(required("~8.2.0"), Some((8, 2)));
+    assert_eq!(required(">=7.4.3 <8.4"), Some((7, 4)));
+    assert_eq!(required(">= 8.0, < 9"), Some((8, 0)));
+    assert_eq!(required("^7.2.5 || ^8.0"), Some((7, 2)));
+    assert_eq!(required("8.3.*|8.1.*"), Some((8, 1)));
+    assert_eq!(required("8.1 - 8.4"), Some((8, 1)));
+    assert_eq!(required("^8"), Some((8, 0)));
+    assert_eq!(required("<8.4"), None);
+    assert_eq!(required("*"), None);
+    assert_eq!(of(r#"{"config": {"platform": {"php": "8.2.7"}}, "require": {"php": "^8.0"}}"#), Some((8, 2)));
+    assert_eq!(of("{}"), None);
+}
