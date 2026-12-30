@@ -4,7 +4,7 @@ use super::super::vocab::{class_by_site, RelativeClass};
 use super::{WrittenAt, WrittenType};
 use crate::model::file_analysis::{ListForm, TypeOrder};
 use crate::model::file_analysis::CallableForm;
-use crate::model::witnesses::{ArgTest, ParametricOp, ReturnExpr, StatedReturn, StatedType, ValueRead};
+use crate::model::witnesses::{ArgGuard, ArgTest, ParametricOp, ReturnExpr, StatedReturn, StatedType, ValueRead};
 
 /// Where a type parameter is being picked.
 pub trait PickedAt {
@@ -72,6 +72,8 @@ pub enum Subject {
     Given(String),
     /// What the call picks for this type parameter.
     Picked(String),
+    /// Whether the call passes this many values.
+    Passes(u32),
 }
 
 impl WrittenType {
@@ -370,7 +372,15 @@ impl Composed {
             Composed::ClassName(_) => StatedReturn::Type(StatedType::string()),
             Composed::Choice(of) => {
                 let Choice { of, is, whole, then, otherwise } = *of;
+                let unread = |b: Option<StatedReturn>| b.map_or_else(|| ReturnExpr::stated(StatedType::unknown()), StatedReturn::of_the_call);
                 let of = match &of {
+                    Subject::Passes(n) => {
+                        let branches = [then, otherwise].map(|b| b.and_then(|b| b.at(home, site, order)));
+                        let at_site = StatedReturn::any_of(branches.to_vec(), order).and_then(|e| e.at_the_site(order));
+                        let guards = [ArgGuard::Exact(n + u32::from(site.on_an_object())), ArgGuard::Any];
+                        let branches = guards.into_iter().zip(branches.map(unread)).collect();
+                        return Some(StatedReturn::OfCall { gives: Box::new(ReturnExpr::UnionOnArgs { branches }), at_site });
+                    }
                     Subject::Given(name) => site.given(name),
                     Subject::Picked(name) => Some(site.picks(name)).filter(|p| !p.is_empty()).map(|p| picked(p, None)),
                 };
@@ -385,8 +395,7 @@ impl Composed {
                 let either = StatedReturn::any_of(branches.to_vec(), order);
                 let Some(of) = of else { return either };
                 let at_site = either.and_then(|e| e.at_the_site(order));
-                let [then, otherwise] =
-                    branches.map(|b| Box::new(b.map_or_else(|| ReturnExpr::stated(StatedType::unknown()), StatedReturn::of_the_call)));
+                let [then, otherwise] = branches.map(|b| Box::new(unread(b)));
                 StatedReturn::OfCall { gives: Box::new(ReturnExpr::When { of: Box::new(of), is, then, otherwise }), at_site }
             }
         })

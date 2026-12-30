@@ -35,6 +35,10 @@ pub trait WrittenAt {
     /// `name`; nothing where it is no callable's own.
     #[cfg(any(test, feature = "php"))]
     fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr>;
+    /// Whether a call of that callable counts its object among what it is
+    /// passed (`ArgCount::with_object`).
+    #[cfg(any(test, feature = "php"))]
+    fn on_an_object(&self) -> bool;
     /// What a call of that callable gives its parameter `name`.
     #[cfg(any(test, feature = "php"))]
     fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr>;

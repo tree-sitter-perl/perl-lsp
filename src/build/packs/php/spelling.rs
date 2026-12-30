@@ -220,6 +220,9 @@ impl<'s> Spelling<'s, '_> {
             true => Some(Subject::Given(self.word().to_string())),
             false => {
                 let word = self.word();
+                if word == "func_num_args" && self.next("()") && self.eat("is ") {
+                    return Some(Subject::Passes(0));
+                }
                 let named = names.0.get(word).and_then(|t| t.as_ref()?.parameter_name());
                 named.map(|n| Subject::Picked(n.to_string()))
             }
@@ -232,12 +235,21 @@ impl<'s> Spelling<'s, '_> {
     }
 
     /// The test and the two branches after `of`.
-    fn conditional(&mut self, of: Subject) -> Option<WrittenType> {
+    fn conditional(&mut self, mut of: Subject) -> Option<WrittenType> {
         let not = self.eat("not ");
+        if let Subject::Passes(n) = &mut of {
+            self.space();
+            *n = self.word().parse().ok()?;
+            return self.branches(of, None, false, not);
+        }
         let around = std::mem::replace(&mut self.read_as, ReadAs::Whole);
         let is = self.union();
         let read_as = std::mem::replace(&mut self.read_as, around);
         let (is, whole) = (is.filter(|_| read_as != ReadAs::Other), read_as == ReadAs::Whole);
+        self.branches(of, is, whole, not)
+    }
+
+    fn branches(&mut self, of: Subject, is: Option<WrittenType>, whole: bool, not: bool) -> Option<WrittenType> {
         let mut branch = |token| self.eat(token).then(|| self.union()).flatten();
         let (then, otherwise) = (branch("?"), branch(":"));
         let (then, otherwise) = if not { (otherwise, then) } else { (then, otherwise) };

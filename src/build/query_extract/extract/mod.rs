@@ -571,6 +571,11 @@ impl WrittenAt for TypeSite<'_> {
     }
 
     #[cfg(any(test, feature = "php"))]
+    fn on_an_object(&self) -> bool {
+        self.on.is_some()
+    }
+
+    #[cfg(any(test, feature = "php"))]
     fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
         let of = self.of?;
         super::skeleton::given(of.params, &(of.pack.shape_name)(name))

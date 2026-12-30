@@ -11,6 +11,11 @@
 //   #[LanguageLevelTypeAware(['8.4' => 'static'], default: 'static|false')]
 //   public function modify(#[LanguageLevelTypeAware(['8.0' => 'string'], default: '')] $modifier) {}
 //
+// They say `callable` and `array` of a function whose answer is made of what it
+// is passed. scripts/php-builtin-docs.php says the rest of the common ones, and
+// its tags go into their comments, spelled `@phpstan-` as a comment that says
+// more than plain PHP spells it.
+//
 // This writes the plain PHP one version sees, so the server reads a built-in
 // like any other source and knows nothing of those marks:
 //
@@ -35,6 +40,18 @@ const CORE = ['Core', 'FFI', 'PDO', 'Phar', 'Reflection', 'SPL', 'SimpleXML', 'Z
 // How the stubs spell a name that is also a word of the language.
 const PLACEHOLDER = 'PS_UNRESERVE_PREFIX_';
 
+/** The tags of each function scripts/php-builtin-docs.php says more of. */
+function documented(): array
+{
+    preg_match_all('~/\*\*((?:(?!\*/).)*)\*/\s*function (\w+)\(\);~s', file_get_contents(__DIR__ . '/php-builtin-docs.php'), $m, PREG_SET_ORDER);
+    $tags = [];
+    foreach ($m as [, $doc, $name]) {
+        preg_match_all('/@(\w+.*?)\s*$/m', $doc, $lines);
+        $tags[$name] = array_map(fn($t) => "* @phpstan-$t\n ", $lines[1]);
+    }
+    return $tags;
+}
+
 const SKIP = [T_WHITESPACE, T_COMMENT];
 const MODIFIERS = [T_PUBLIC, T_PROTECTED, T_PRIVATE, T_STATIC, T_ABSTRACT, T_FINAL, T_VAR, T_READONLY];
 
@@ -52,8 +69,10 @@ final class Reader
     /** @var array<string, string> alias => JetBrains attribute */
     private array $jb = [];
     private string $ns = '';
+    /** @var array<string, true> the documented functions this file declares */
+    public array $said = [];
 
-    public function __construct(private string $src, private string $v, private bool $core)
+    public function __construct(private string $src, private string $v, private bool $core, private array $docs)
     {
         $this->t = PhpToken::tokenize($src);
         preg_match_all('/^[ \t]*use JetBrains\\\\PhpStorm\\\\(?:Internal\\\\)?(\w+)(?: as (\w+))?;/m', $src, $m, PREG_SET_ORDER);
@@ -259,6 +278,19 @@ final class Reader
         }
     }
 
+    /** Add `$name`'s tags to the comment `$doc` at `$start`, or write one. */
+    private function document(string $name, int $start, ?string $doc): void
+    {
+        $tags = implode('', $this->docs[$this->ns . $name] ?? []);
+        if ($tags === '') {
+            return;
+        }
+        $this->said[$name] = true;
+        $at = $this->pos($start) + ($doc === null ? 0 : strlen($doc) - 2);
+        $line = $doc !== null && str_contains($doc, "\n") ? '' : "\n ";
+        $this->edit($at, $at, $doc === null ? "/**\n $tags*/\n" : $line . $tags);
+    }
+
     private function named(string $name): void
     {
         $this->names[] = $this->ns . $name;
@@ -338,7 +370,10 @@ final class Reader
                 // `isset`, `exit`, `array`: words of the language, not functions
                 $word = $class === null && str_starts_with($this->t[$n]->text, PLACEHOLDER);
                 if (!$word && $this->has($attributes, $doc)) {
-                    $class ?? $this->named($this->t[$n]->text);
+                    if ($class === null) {
+                        $this->named($this->t[$n]->text);
+                        $this->document($this->t[$n]->text, $start, $doc);
+                    }
                     $this->parameters($open, $close - 1);
                     $now = $this->type($attributes);
                     if ($now !== null && ($now !== '' || $ret !== null)) {
@@ -394,19 +429,22 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, Fil
     }
 }
 sort($files);
+$docs = documented();
+$said = [];
 $ids = [];
 $out = '';
 $sets = '';
 foreach (VERSIONS as $v) {
     $sets .= "version $v\n";
     foreach ($files as $rel) {
-        $reader = new Reader(file_get_contents("$root/$rel"), $v, in_array(explode('/', $rel)[0], CORE, true));
+        $reader = new Reader(file_get_contents("$root/$rel"), $v, in_array(explode('/', $rel)[0], CORE, true), $docs);
         try {
             $text = $reader->text();
         } catch (Throwable $e) {
             fwrite(STDERR, "$rel ($v): {$e->getMessage()}\n");
             exit(1);
         }
+        $said += $reader->said;
         if (!$reader->classes && !$reader->names) {
             continue;
         }
@@ -419,6 +457,10 @@ foreach (VERSIONS as $v) {
         $sets .= "{$ids[$key]} $rel\n";
     }
     $sets .= "\n";
+}
+if ($missing = array_diff_key($docs, $said)) {
+    fwrite(STDERR, 'no such function: ' . implode(' ', array_keys($missing)) . "\n");
+    exit(1);
 }
 echo "perl-lsp builtins 1 jetbrains/phpstorm-stubs $release\n" . implode(' ', VERSIONS) . "\n$out$sets";
 fwrite(STDERR, count($ids) . " files\n");

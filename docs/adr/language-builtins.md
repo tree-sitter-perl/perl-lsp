@@ -14,6 +14,20 @@ those and writes the plain PHP one version sees. So the engine learns no
 marks, and `modify(): static` is a return type like any other. Files the
 versions share are packed once: seven versions are 1.2 MB.
 
+## What a function makes of what it is passed
+
+The stubs say `callable` and `array` of `array_map`, so a call would type
+nothing of what comes out. `scripts/php-builtin-docs.php` holds docblock tags for
+the common functions whose answer is made of their arguments, and the vendoring
+script writes them into those functions' comments as `@phpstan-` tags. They are
+read as a project's own comment is: no table in the engine names a PHP function.
+The script refuses a name no stub declares.
+
+A function is left out where the tags can't say what it does. `array_filter`
+passes its callback the value, the key or both, by a third argument whose number
+no type here holds, so its tag asks how many arguments the call passes
+(`func_num_args() is 3`, `Subject::Passes`) and says the value only without one.
+
 ## Unpacked, never piled up
 
 `build::builtins` unpacks the one version a project needs to

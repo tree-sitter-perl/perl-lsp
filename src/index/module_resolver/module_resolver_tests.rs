@@ -1035,6 +1035,75 @@ fn a_function_php_declares_lands_with_the_file_that_declares_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// PHP's own functions say what they pass a callback and what of an array they
+/// give back, called by their bare name from inside a namespace.
+#[cfg(feature = "php")]
+#[test]
+fn phps_own_functions_type_what_they_are_passed() {
+    use crate::build::dependency_map::Ask;
+    use crate::model::witnesses::ReadPoint;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let dir = std::env::temp_dir().join(format!("builtins_type_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
+    let map = crate::build::composer::read_map_with(Some(&dir), Some(&dir.join("cache"))).unwrap();
+    let src = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Sound {}
+/** @var array<string, Dog> $dogs */
+$dogs = load();
+$it = array_map(fn ($d) => $d->bark(), $dogs)['a'];
+$it = array_pop(array_filter($dogs));
+array_filter($dogs, function ($d) {
+$it = $d;
+});
+array_filter($dogs, function ($key) {
+$it = $key;
+}, ARRAY_FILTER_USE_KEY);
+usort($dogs, function ($a, $b) {
+$it = $b;
+});
+$it = array_reduce($dogs, fn ($all, $d) => $d->bark(), 'none');
+$it = call_user_func([$dogs['a'], 'bark']);
+$it = array_merge($dogs, [new Sound])[0];
+$it = array_keys($dogs)[0];
+$it = end($dogs);
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/Use.php".into(), php.analyze(src));
+    let caller = idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let core = IndexCore::new();
+    for name in &caller.referenced_free_names {
+        for ask in landings_of(&core, &map, &Ask::Free(name.clone())) {
+            if let Ask::File(file) = ask {
+                idx.land_pack_file(&map, &file, php);
+            }
+        }
+    }
+    let rows = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, _)| row);
+    let visible = crate::build::language_driver::LanguageRegistry::pack_visibility(&caller.language);
+    let seen = crate::model::file_analysis::ScopedLookup::for_origin(&idx, &caller, None, visible);
+    let held = rows.map(|row| {
+        let after = ReadPoint::position(tree_sitter::Point::new(row, src.lines().nth(row).unwrap().len()));
+        caller.variable_type_whole("it", after, Some(&seen)).map_or("unknown".to_string(), |t| caller.render_type(&t))
+    });
+    assert_eq!(held.collect::<Vec<_>>(), [
+        "Hopefully<App\\Sound>",
+        "App\\Dog|null",
+        "App\\Dog",
+        "unknown",
+        "App\\Dog",
+        "App\\Sound|'none'",
+        "App\\Sound",
+        "Hopefully<App\\Dog|App\\Sound>",
+        "Hopefully<string>",
+        "bool|App\\Dog",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A dependency that only runs the file declaring its functions (react/promise's
 /// Composer entry) asks for that file, and for none its text leaves open.
 #[cfg(feature = "php")]

@@ -1143,7 +1143,8 @@ impl Workspace {
         let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
         let fa = self.idx.workspace_file_for_test(path).unwrap();
         let after = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, l)| tree_sitter::Point::new(row, l.len()));
-        let held = |at| fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(at), Some(&self.idx));
+        let seen = crate::model::file_analysis::ScopedLookup::for_origin(&self.idx, &fa, None, crate::build::language_driver::LanguageRegistry::pack_visibility(&fa.language));
+        let held = |at| fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(at), Some(&seen));
         after.map(|at| held(at).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))).collect()
     }
 
@@ -8163,6 +8164,8 @@ class Box {
     public static function some($n) { return x($n); }
     /** @return ($n is callable ? Dog : Cat) */
     public static function call($n) { return x($n); }
+    /** @return (func_num_args() is 1 ? Dog : Cat) */
+    public function count($a, $b = 1) { return x($a); }
 }
 "#;
     const APP: &str = r#"<?php
@@ -8177,6 +8180,9 @@ $it = Box::either($any);
 $it = Box::some(null);
 $it = Box::some('a');
 $it = Box::call('strlen');
+$it = (new Box)->count(1);
+$it = (new Box)->count(1, 2);
+$it = (new Box)->count(...$any);
 "#;
     let says = [
         "Lib\\Dog",
@@ -8187,6 +8193,9 @@ $it = Box::call('strlen');
         "Lib\\Cat|Lib\\Dog",
         "Lib\\Cat",
         "Lib\\Cat|Lib\\Dog",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Dog",
+        "Lib\\Cat",
         "Lib\\Cat|Lib\\Dog",
     ];
     assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
