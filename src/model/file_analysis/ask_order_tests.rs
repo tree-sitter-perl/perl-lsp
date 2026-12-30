@@ -49,6 +49,61 @@ fn returned(src: &str, f: &str) -> String {
     fa.sub_return_type_at_arity_ctx(f, crate::model::witnesses::ArgCount::NoCall, None).map_or("nothing".into(), |t| fa.render_type(&t))
 }
 
+/// Asserts what sub `f` returns, as a hover spells it, in a pass over the
+/// file's questions, asked first to last and last to first.
+fn returned_from_either_end(src: &str, f: &str, text: &str) {
+    let fa = analyze(src);
+    let sid = fa.symbols().iter().find(|s| s.name == f && s.kind == SymKind::Sub).expect("a sub of the name").id;
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Symbol(sid));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).unwrap_or_else(|| panic!("`{f}` is asked"));
+        let t: InferredType = serde_json::from_value(read[1]["type"].clone()).expect("a type");
+        assert_eq!(fa.render_type(&t), text, "`{f}`, asked last first: {reverse}");
+    }
+}
+
+/// Two subs that return one shape, neither calling the other, each name their
+/// own, whichever was asked first.
+#[test]
+fn two_subs_of_one_shape_go_by_their_own_names() {
+    let src = "sub alpha { my $n = shift; return $n ? [ alpha($n - 1) ] : 'x' }
+sub beta { my $n = shift; return $n ? [ beta($n - 1) ] : 'x' }
+1;
+";
+    returned_from_either_end(src, "alpha", "Sequence<alpha()>|'x'");
+    returned_from_either_end(src, "beta", "Sequence<beta()>|'x'");
+}
+
+/// Of two subs that build one type between them only the one asked first is
+/// an unknown of the solve, and both are in the running to name it.
+#[test]
+fn a_type_two_subs_build_goes_by_one_name() {
+    let src = "sub outer { my $l = inner(); my $r = { left => $l, val => 1 }; return $r }
+sub inner { my $k = outer(); my $q = [$k, 'x']; return $q }
+1;
+";
+    returned_from_either_end(src, "outer", "{ left: Sequence<{ left?: …, val?: Numeric|…, … }|…, 'x'|…, unknown…>, val: Numeric }");
+    returned_from_either_end(src, "inner", "Sequence<{ left?: Sequence<{ left?: inner(), val?: Numeric|…, … }|…, 'x'|…, unknown…>|…, val?: Numeric|…, … }, 'x'>");
+}
+
+/// `my ($kid, $node)` says nothing of which is first: the type goes by the
+/// one filled first.
+#[test]
+fn a_type_goes_by_the_variable_filled_first() {
+    let src = "sub f {
+    my ($kid, $node);
+    while (@_) {
+        $node = [$kid, $node];
+        $kid = [$node];
+    }
+    return $kid;
+}
+1;
+";
+    returned_from_either_end(src, "f", "Maybe<Sequence<Sequence<Sequence<μT1. Sequence<$node, T1, unknown…>|…, unknown…>|…, T1, unknown…>>>");
+}
+
 /// A right side nothing has typed yet counts toward no width. What it turns
 /// out to be does, once the join around it is taken with the answer.
 #[test]
@@ -112,8 +167,8 @@ fn a_call_handed_an_object_and_its_part_does_not_make_the_part_the_object() {
     assert_eq!(returned(src, "f"), "'x'|…");
 }
 
-/// A recursion goes by the name of the variable it is the value of, and
-/// keeps it where the answer holds a copy of that value. From Net::Ping.
+/// A recursion goes by the sub that returns it, and keeps the name where the
+/// answer holds a copy of that value. From Net::Ping.
 #[test]
 fn a_recursion_keeps_its_name_in_a_copy() {
     let src = r#"sub new {
@@ -133,8 +188,29 @@ sub _resolv {
 }
 1;
 "#;
-    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: $name, … }|…, … }");
+    assert_eq!(shown(src, "$ip", "$ip;"), "{ host?: String|{ host?: _resolv(), … }|…, … }");
     assert_eq!(returned(src, "_resolv"), "{ host?: String|…, … }");
+}
+
+/// A recursion solved with the sub it is the return of keeps the sub's name
+/// in a system that reads it afterwards: here the list's writes are asked
+/// before the sub. From Unicode::UCD's `_dclone`.
+#[test]
+fn a_recursion_keeps_its_name_in_a_system_solved_later() {
+    let src = r#"sub deep {
+    return other(shift) if $plain;
+    my $arg = shift;
+    foreach my $element (@$arg) { push @return, &deep($element); }
+    return \@return;
+}
+"#;
+    let fa = analyze(src);
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Symbol(crate::model::file_analysis::SymbolId(0)));
+    for reverse in [false, true] {
+        let answers = fa.registry_answers(reverse);
+        let read = answers.iter().find(|a| a[0] == asked).expect("asked")[1]["type"].to_string();
+        assert!(read.contains(r#""name":{"Returns":"deep"}"#), "asked last first: {reverse}: {read}");
+    }
 }
 
 /// `local $h->{k} = V` runs `V` before it stores, as `$h->{k} = V` does. Read
@@ -696,7 +772,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
 /// A hash stored in one slot of itself, whose other keys nobody names: the
 /// slot is typed inside the recursion the hash is, which joins no arm that
 /// refers back to it. A slot that may be missing over a value that may be is
-/// one that may be missing, so the slot is what `f` returns.
+/// one that may be missing, and the hash goes by `f`, which returns it.
 #[test]
 fn a_slot_typed_inside_the_hash_it_holds_is_that_hash() {
     let src = "sub f {
@@ -764,7 +840,7 @@ sub g {
 }
 1;
 ";
-    assert_eq!(returned(src, "g"), "Hopefully<Sequence<μT1. Maybe<{ m: { k: Numeric } }|Sequence<T1>>>>");
+    assert_eq!(returned(src, "g"), "Hopefully<Sequence<Maybe<{ m: { k: Numeric } }|Sequence<f()>>>>");
 }
 
 /// A builtin that hands its operand back hands on the reference stored
@@ -1092,4 +1168,32 @@ sub half {
 "#;
     let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::Text("+".into())], &Unordered).expect("a type");
     reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either))));
+}
+
+/// Arms that all leave beside one that gives `undef`: `undef` comes back,
+/// and a recursion's own name is no reason to say nothing.
+#[test]
+fn arms_that_leave_beside_undef_give_undef() {
+    assert_eq!(returned("sub f { my ($x) = @_; return die() if $x; return undef }\n", "f"), "Undef");
+    let src = "sub mk {\n    my $sub = mk();\n    return $sub if $sub;\n    if ($x) { }\n}\nmk();\n";
+    reads_from_either_end(src, "mk()", Some(InferredType::Undef));
+}
+
+/// The class `bless` is given is a string still being solved: it makes an
+/// object of the class the string names, also where `mk` was asked with no
+/// argument first. From Unicode::UCD.
+#[test]
+fn a_string_still_being_solved_names_the_class_of_a_blessed_object() {
+    let src = r#"package Folk;
+sub mk {
+    my ($class, $list) = @_;
+    $o = mk("Kid");
+    if ($o) { return }
+    $held = $o;
+    bless { list => $list, held => $held }, $class;
+}
+$first = mk();
+$all{first} = $first;
+"#;
+    reads_from_either_end(src, r#"mk("Kid")"#, Some(InferredType::Optional(Box::new(an("Kid")))));
 }

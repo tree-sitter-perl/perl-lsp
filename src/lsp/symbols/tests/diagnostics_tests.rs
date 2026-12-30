@@ -1049,6 +1049,39 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// `while () { … }` tests nothing, so it goes round until a `last`: the
+/// second loop has what the first one put in `@held`.
+#[test]
+fn a_loop_with_an_empty_test_goes_round() {
+    let src = "my @in = ({ a => 1 }, { a => 2 });\nmy @held;\nwhile () { my $t = shift @in; last unless defined $t; push @held, $t }\nwhile () {\n  my $x = pop @held;\n  last unless defined $x;\n  print $x->{a};\n}\n";
+    assert_eq!(never_runs_lines(src), [0u32; 0]);
+}
+
+/// Checked against a tied variable in perl 5.38: which of these reads it.
+#[test]
+fn a_comment_in_a_pattern_names_no_variable() {
+    let read = |pattern: &str| undeclared_with(&[], &format!("use strict;\nmy $s = 'a';\nprint 1 if $s =~ {pattern};\n"));
+    let none: [&str; 0] = [];
+    assert_eq!(read("m{a # $gone @gone\n}x"), none);
+    assert_eq!(read("s/a # $gone\n/$read/x"), ["$read"]);
+    assert_eq!(read("qr/(?# $gone )$read/"), ["$read"]);
+    assert_eq!(read("m{a # it is\n $read # $gone\n}xi"), ["$read"]);
+    assert_eq!(read("/a # $read/"), ["$read"]);
+    assert_eq!(read("/[#$read]/x"), ["$read"]);
+    assert_eq!(read("/\\#$read/x"), ["$read"]);
+    // Perl forgets it is inside `[…]` past a value it put in.
+    assert_eq!(read("/[$read#$gone]/x"), ["$read"]);
+}
+
+/// `use File::stat;` puts an object where Perl's `stat` gives a list, whose
+/// index a scalar has none of. `use File::stat ();` puts nothing.
+#[test]
+fn a_bare_use_puts_the_modules_function_where_perls_was() {
+    let read = |line: &str| never_runs_lines(&format!("{line}\nif (my $st = stat $0) {{\n  if (my $at = $st->[9] // $st->[8]) {{ print 1; }}\n}}\n"));
+    assert_eq!(read("use File::stat;"), [0u32; 0]);
+    assert_eq!(read("use File::stat ();"), [2]);
+}
+
 /// A block a prototype reads as a sub runs when its callee calls it, so it
 /// sees what the code past the call wrote, as `cv sub { … }` does. Read as
 /// opening where the sub is made, it saw `@res` as it stood there, empty,
@@ -2043,6 +2076,61 @@ fn missing_declaration_knows_use_env() {
     assert_eq!(names.len(), 2, "{names:?}");
     assert!(names[0].contains("'$OTHER'"), "{names:?}");
     assert!(names[1].contains("'@WEBWORK_ROOT'"), "{names:?}");
+}
+
+/// The names `src`'s undeclared variables are reported under, with `modules`
+/// (name, source) to use.
+fn undeclared_with(modules: &[(&str, &str)], src: &str) -> Vec<String> {
+    let module_index = pragma_index();
+    for (name, source) in modules {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/fake/{name}.pm")));
+        module_index.insert_cache(
+            name,
+            Some(std::sync::Arc::new(crate::index::module_index::CachedModule::new(path, std::sync::Arc::new(parse_analysis(source))))),
+        );
+    }
+    missing_declarations(&collect_diagnostics(&parse_analysis(src), &module_index, Default::default()))
+        .into_iter()
+        .map(|(_, m)| m.split('\'').nth(1).unwrap_or_default().to_string())
+        .collect()
+}
+
+#[test]
+fn a_variable_a_modules_import_installs_is_declared() {
+    let common = "package Common;\nour %RE;\nsub import { *{caller() . '::RE'} = \\%RE; }\n1;\n";
+    let used = |line: &str| undeclared_with(&[("Common", common)], &format!("use strict; {line}\nprint $RE{{net}}, $OTHER{{x}}, $RE;\n"));
+    // `%RE` alone: the scalar `$RE` is another variable.
+    assert_eq!(used("use Common;"), ["%OTHER", "$RE"]);
+    // `net` is an argument, and what `import` installs comes with it.
+    assert_eq!(used("use Common 'net';"), ["%OTHER", "$RE"]);
+    assert_eq!(used("use Common ();"), ["%RE", "%OTHER", "$RE"]);
+}
+
+#[test]
+fn a_tag_of_the_module_an_import_exports_brings_its_variables() {
+    let sock = "package Sock;\nour @EXPORT_OK = qw($CRLF $LF);\nour %EXPORT_TAGS = (crlf => [qw($CRLF)]);\n1;\n";
+    let io = "package IO;\nrequire Exporter;\nour @EXPORT_OK = qw(at);\nsub import { my $to = caller; Exporter::export 'Sock', $to, @_; }\n1;\n";
+    assert_eq!(undeclared_with(&[("Sock", sock), ("IO", io)], "use strict; use IO qw(:crlf);\nprint $CRLF, $LF;\n"), ["$LF"]);
+}
+
+#[test]
+fn a_test2_target_declares_the_variable_that_holds_it() {
+    let test2 = [
+        ("Test2::Tools::Target", "package Test2::Tools::Target;\nsub import {}\n1;\n"),
+        ("Test2::V0", "package Test2::V0;\nsub import {}\n1;\n"),
+    ];
+    let used = |line: &str| undeclared_with(&test2, &format!("use strict; {line}\nprint $CLASS, $pkg;\n"));
+    assert_eq!(used("use Test2::Tools::Target 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::Tools::Target pkg => 'My::Class';"), ["$CLASS"]);
+    assert_eq!(used("use Test2::V0 -target => 'My::Class';"), ["$pkg"]);
+    assert_eq!(used("use Test2::V0;"), ["$CLASS", "$pkg"]);
+}
+
+#[test]
+fn a_variable_rex_shares_is_declared() {
+    let rex = [("Rex::Shared::Var", "package Rex::Shared::Var;\nour @EXPORT = qw(share);\nsub share { }\n1;\n")];
+    let src = "use strict;\nBEGIN { use Rex::Shared::Var; share qw($count @hosts); }\nprint $count, @hosts, %left;\n";
+    assert_eq!(undeclared_with(&rex, src), ["%left"]);
 }
 
 /// Log::Log4perl installs its exports from tags at runtime; the bundled

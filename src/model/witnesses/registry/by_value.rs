@@ -246,7 +246,7 @@ impl QueryState {
         }
         let Some(folded) = nested::folded(a, MOST_NESTED, order, &mut || self.name_pass()) else { return };
         let equations: Vec<eng::Equation> = folded.iter().map(|(name, t)| eng::Equation { name: *name, term: eng::EqTerm::Body(t) }).collect();
-        if let Some((_, Some(v))) = eng::solve_frames_named(&equations, order, eng::Untyped::Anything, &|_| None).ok().and_then(|solved| solved.into_iter().next()) {
+        if let Some((_, Some(v))) = eng::solve_frames_named(&equations, order, eng::Untyped::Anything, &|_| crate::model::file_analysis::GoesBy::by(None)).ok().and_then(|solved| solved.into_iter().next()) {
             told.insert(std::mem::replace(a, v.clone()), v);
         }
     }

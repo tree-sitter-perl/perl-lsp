@@ -13,18 +13,10 @@ use super::*;
 /// module_index populate for workspace files.
 /// Does this extensionless file start with a Perl shebang
 /// (`#!...perl`)? The entrypoint-script test — `jobs`, `login`,
-/// Mojo::Lite apps. Peeks 64 bytes; never called on extensioned files.
+/// Mojo::Lite apps. Never read of extensioned files.
 fn has_perl_shebang(path: &std::path::Path) -> bool {
-    if path.extension().is_some() {
-        return false;
-    }
-    use std::io::Read;
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
-    let mut buf = [0u8; 64];
-    let Ok(n) = f.read(&mut buf) else { return false };
-    let head = String::from_utf8_lossy(&buf[..n]);
-    let first = head.lines().next().unwrap_or("");
-    first.starts_with("#!") && first.contains("perl")
+    use crate::build::source_files::{opening, Opening};
+    path.extension().is_none() && matches!(opening(path), Opening::RunBy(line) if line.contains("perl"))
 }
 
 /// Extensionless Perl entrypoint scripts, found by a SHALLOW (depth-1)
@@ -93,7 +85,7 @@ pub fn index_workspace_with_index(
     let cap = PERL.caps().file_cap;
     let walked = source_files::walk(
         root,
-        &source_files::Walk { extensions: PERL.extensions(), cap, skip: &skip, ignores: true, follow_links: false },
+        &source_files::Walk { extensions: PERL.extensions(), takes: &|p| PERL.reads(p), cap, skip: &skip, ignores: true, follow_links: false },
     );
     source_files::report_oversize(&walked.oversize, cap);
     let mut paths = walked.files;

@@ -391,11 +391,14 @@ impl FileAnalysis {
     /// The value at which `call`'s callee takes names; `None` for a callee
     /// that takes none.
     fn names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<u32> {
-        match self.callee_of(call, index).and_then(|c| c.names_start(self, index)) {
-            Some(None) => None,
-            Some(Some(k)) => Some(k as u32),
-            None => Some(0),
-        }
+        self.stated_names_at(call, index).unwrap_or(Some(0))
+    }
+
+    /// `names_at` where the callee is known and says; `None` where its
+    /// names may begin anywhere.
+    fn stated_names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Option<u32>> {
+        let start = self.callee_of(call, index)?.names_start(self, index)?;
+        Some(start.map(|k| k as u32))
     }
 
     /// How many values the expression at `span` gives in an argument list;
@@ -413,6 +416,11 @@ impl FileAnalysis {
     /// argument call giving one value is no key, or no longer decidable,
     /// with each giving what it returns (`get_two(), caller => 1`). One
     /// entry per call, at the first key it moves.
+    ///
+    /// Where nothing says at which value the callee's names begin, a call
+    /// beside the pairs may as well be a pair or more of its own
+    /// (`$es->search(where(), size => 5)`), so only one written as a key's
+    /// value (`size => count()`) moves them.
     pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
         let mut out: Vec<MisreadPairs> = Vec::new();
         for key in self.refs.every() {
@@ -422,7 +430,8 @@ impl FileAnalysis {
             }
             let Some(crate::model::witnesses::RefIdx(i)) = key.arg_key_call() else { continue };
             let Some(call) = self.refs.get(i as usize) else { continue };
-            let Some(names_at) = self.names_at(call, index) else { continue };
+            let stated = self.stated_names_at(call, index);
+            let Some(names_at) = stated.unwrap_or(Some(0)) else { continue };
             if !arg.is_key(names_at) {
                 continue;
             }
@@ -432,10 +441,13 @@ impl FileAnalysis {
                 values.push((span, v));
                 v
             });
-            if read.is_key(names_at) {
+            if read.is_key(names_at) || arg.keeps_pairs(|span| self.list_values_at(span, index)) {
                 continue;
             }
-            let Some(&(span, values)) = values.iter().find(|(_, v)| *v != crate::model::file_analysis::ListValues::Exactly(1)) else {
+            let moves = |span: Span| stated.is_some() || arg.as_one.iter().any(|c| c.span == span && c.after_arrow);
+            let Some(&(span, values)) =
+                values.iter().find(|(span, v)| *v != crate::model::file_analysis::ListValues::Exactly(1) && moves(*span))
+            else {
                 continue;
             };
             if out.iter().any(|m| m.span == span) {

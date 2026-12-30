@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -140,6 +141,36 @@ struct Open {
     asking: Option<PathBuf>,
     /// The part of the work under way.
     doing: Option<&'static str>,
+    /// Its thread's [`ASKED`], which the watcher sets.
+    asked: Arc<AtomicBool>,
+}
+
+thread_local! {
+    /// The watcher wants to know where this thread is, and it has not said
+    /// (`answer`): what the thread looks at, so that no work takes a lock.
+    static ASKED: Arc<AtomicBool> = Arc::default();
+}
+
+/// Whether this thread was asked where it is and has not said.
+#[inline]
+pub fn asked() -> bool {
+    ASKED.with(|a| a.load(Ordering::Relaxed))
+}
+
+/// Print where this thread is. `None`: it can't say just now, and is still
+/// asked.
+pub fn answer(place: impl FnOnce(&Path) -> Option<Vec<String>>) {
+    let path = WORKER.with(|w| lock(w).0.last().map(|open| open.path.clone()));
+    let Some(lines) = path.as_ref().map_or(Some(Vec::new()), |path| place(path)) else { return };
+    ASKED.with(|a| a.store(false, Ordering::Relaxed));
+    if let Some(text) = path.and_then(|path| answered(&path, &lines)) {
+        eprintln!("{text}");
+    }
+}
+
+/// `lines` under the file they are about, as one text: threads print at once.
+fn answered(path: &Path, lines: &[String]) -> Option<String> {
+    (!lines.is_empty()).then(|| format!("[slow] {} is working out:\n  {}", path.display(), lines.join("\n  ")))
 }
 
 /// One thread's open passes, the innermost last.
@@ -151,7 +182,7 @@ impl Worker {
     fn look(&mut self, now: Instant) -> Vec<String> {
         let Some(last) = self.0.last() else { return Vec::new() };
         let at = last.asking.clone().unwrap_or_else(|| last.path.clone());
-        let mut lines = Vec::new();
+        let (mut lines, mut due) = (Vec::new(), false);
         for pass in &mut self.0 {
             pass.samples.note(&pass.path, &at, pass.doing);
             let held = now.saturating_duration_since(pass.since);
@@ -159,7 +190,12 @@ impl Worker {
                 lines.push(format!("[slow] {}s and still {} {}{}", held.as_secs(), pass.work, pass.path.display(), pass.samples));
                 // Doubling, so an hour on one file is a handful of lines.
                 pass.warn_at = held * 2;
+                due = true;
             }
+        }
+        // The thread itself knows where it is: it says so once it looks.
+        if let Some(last) = self.0.last().filter(|_| due) {
+            last.asked.store(true, Ordering::Relaxed);
         }
         lines
     }
@@ -233,6 +269,7 @@ pub fn pass(work: Work, path: &Path) -> Option<Pass> {
             samples: Samples::default(),
             asking: None,
             doing: None,
+            asked: ASKED.with(Arc::clone),
         });
         Some(())
     })?;
@@ -249,6 +286,8 @@ impl Drop for Pass {
     fn drop(&mut self) {
         *lock(&OPEN) -= 1;
         let done = WORKER.with(|w| lock(w).0.pop());
+        // Asked of the pass that ends here, not of the next one.
+        ASKED.with(|a| a.store(false, Ordering::Relaxed));
         if let Some(done) = done {
             let took = done.since.elapsed();
             if took >= limit() || done.work.adds_up() {

@@ -432,7 +432,7 @@ impl Arm {
         }
     }
 
-    fn slots(&self) -> Vec<Slot> {
+    pub(super) fn slots(&self) -> Vec<Slot> {
         match self {
             Arm::Atom(_) | Arm::Class(_) => vec![],
             Arm::Hash { keys, rest, .. } => {
@@ -567,10 +567,19 @@ pub enum Step {
 }
 
 impl Step {
-    /// Whether this read keeps some of its base and builds nothing, so that
-    /// reading its own answer again gives it back.
-    fn is_filter(&self) -> bool {
-        matches!(self, Step::P(PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present))
+    /// Whether this read of what the read `last` answered gives that answer
+    /// back: each keeps some of its base and builds nothing, and `last` left
+    /// out all this one would. Then the read is named by no cell of its own,
+    /// so a loop that stores a slot, reads it where it is there and stores it
+    /// again names one cell and not one each round.
+    fn adds_nothing_after(&self, last: &Step) -> bool {
+        let Step::P(st) = self else { return false };
+        let Step::P(last) = last else { return false };
+        match st {
+            PStep::Stored | PStep::Present => last.leaves_no_absence(),
+            PStep::Defined | PStep::Unblessed => st == last,
+            _ => false,
+        }
     }
 
     /// Whether this read answers a part of its base (a slot's content, which
@@ -792,6 +801,12 @@ pub enum PStep {
 }
 
 impl PStep {
+    /// Whether what this read answers is there, whatever its base: undef may
+    /// stand in it, absence never.
+    fn leaves_no_absence(&self) -> bool {
+        matches!(self, PStep::Stored | PStep::Present | PStep::Defined)
+    }
+
     /// Whether the answer is the base itself, some of its arms or marks
     /// left out: a value read through it is the same container. The one
     /// list of such steps, for the graph (`held_in`) and the terms
@@ -2642,6 +2657,7 @@ impl Core {
     /// timed, so a query is cut at the same place on every box.
     pub fn charge(&mut self, work: u64, bytes: u64) {
         self.held = self.held.saturating_add(bytes);
+        crate::util::where_now::tell_if_asked(|| self.on_itself());
         if self.spent || (work == 0 && bytes == 0) || !self.cfg.metered {
             return;
         }
@@ -2650,6 +2666,36 @@ impl Core {
             self.spent = true;
             self.stats.spent = true;
         }
+    }
+
+    /// The step the cells take over and over on their own answer, in words,
+    /// where one does.
+    fn on_itself(&self) -> Option<String> {
+        let what = |c: N| match &self.ops[c as usize] {
+            Op::Read(_, step) => Some((false, std::slice::from_ref(step))),
+            Op::Extend(_, path, _) => Some((true, &path[..])),
+            _ => None,
+        };
+        let found = crate::util::where_now::most_on_itself(0..self.ops.len() as N, what, |c| self.ops[c as usize].operands(&self.sites))?;
+        found.said(|c| {
+            let (writes, path) = what(c)?;
+            let at: String = path
+                .iter()
+                .filter_map(|step| match step {
+                    Step::W(Hop::Hash(k) | Hop::Default(k)) | Step::P(PStep::HashKey(k)) | Step::UnderKey(k) => Some(format!("{{{k}}}")),
+                    Step::W(Hop::Index(i)) | Step::P(PStep::ArrayIndex(i)) => Some(format!("[{i}]")),
+                    Step::W(Hop::AnyKey | Hop::AnyEntry) => Some("{...}".into()),
+                    Step::W(Hop::AnyIndex) => Some("[...]".into()),
+                    _ => None,
+                })
+                .collect();
+            // A step the source has no spelling for goes by the engine's name.
+            Some(match (at.is_empty(), writes) {
+                (false, true) => format!("a write to {at}"),
+                (false, false) => format!("a read of {at}"),
+                (true, _) => format!("{path:?}"),
+            })
+        })
     }
 
     fn push(&mut self, op: Op, v: Val, frozen: bool) -> N {
@@ -3484,7 +3530,7 @@ impl Core {
                 return self.bottom;
             }
             // read twice is read once: a loop's own copy of a copy is one node
-            if st.is_filter() && matches!(&self.ops[b as usize], Op::Read(_, of) if of == st) {
+            if matches!(&self.ops[b as usize], Op::Read(_, last) if st.adds_nothing_after(last)) {
                 n = b;
                 continue;
             }
@@ -7374,52 +7420,36 @@ impl Core {
 
 impl Store {
     /// The values of `roots`, everything they reach forced, widened and
-    /// minimised (`minimised`): `None` for nothing. Each recursion's defs are
-    /// named by `names`, from the unknowns `tags` names for the roots whose
-    /// value they are (`tags[i]` for `roots[i]`). A node met again is one
+    /// minimised (`minimised`): `None` for nothing. A node met again is one
     /// value, its lists shared, so a shape held in many places is read once.
-    /// `cell_tags` tags the cells it names as `tags` tags the roots: a
-    /// recursion laid from a named one names its defs by them. A cell is
-    /// tagged by its value, reached or not: what the roots hold of it may be
-    /// a cell of its own (its maybe-missing twin, a copy the solve made).
-    pub fn read_back<K: super::value::Kinds>(
-        &mut self,
-        roots: &[N],
-        tags: &[Option<u32>],
-        cell_tags: &[(N, u32)],
-        names: Option<super::value::readback::DefNameOf<'_, K>>,
-    ) -> Vec<Option<super::value::Value<K>>> {
-        let all: Vec<N> = roots.iter().copied().chain(cell_tags.iter().map(|(n, _)| *n)).collect();
+    /// Each recursion's defs are named by `names`, from the roots, and from
+    /// `held`, the cells laid from a named recursion. Both go by their value,
+    /// reached or not: what the roots hold of a held one may be a cell of its
+    /// own (its maybe-missing twin, a copy the solve made).
+    pub fn read_back<K: super::value::Kinds>(&mut self, roots: &[N], held: &[(N, super::value::DefName<K>)], names: &super::value::named::Names<K>) -> Vec<Option<super::value::Value<K>>> {
+        let all: Vec<N> = roots.iter().copied().chain(held.iter().map(|(n, _)| *n)).collect();
         let (rep, cls, never_roots) = self.minimised(&all, true);
-        let mut w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
-        let tags: Vec<Option<u32>> = (0..roots.len()).map(|i| tags.get(i).copied().flatten()).chain(cell_tags.iter().map(|(_, x)| Some(*x))).collect();
-        for (&c, tag) in cls.iter().zip(&tags) {
-            if let Some(x) = tag {
-                let t = w.tags.entry(w.base[c]).or_default();
-                if !t.contains(x) {
-                    t.push(*x);
-                    t.sort_unstable();
-                }
+        let w = Writer::new(&rep, self.cfg.print_budget, &self.opaque);
+        let mut nodes = cls.iter().map(|&c| w.base[c]);
+        let of_roots: Vec<usize> = nodes.by_ref().take(roots.len()).collect();
+        let named = super::value::named::Nodes::new(of_roots, nodes.zip(held).map(|(c, (_, n))| (c, n.clone())));
+        let reader = super::value::readback::Reader::new(&w, names, named);
+        let mut cut = vec![];
+        let mut out = vec![None; roots.len()];
+        let mut order: Vec<usize> = (0..roots.len()).collect();
+        if w.cyclic.contains(&true) {
+            order.sort_by_key(|&i| names.asker(i));
+        }
+        for i in order {
+            if w.cyclic.contains(&true) {
+                reader.asked_by(names.asker(i));
+            }
+            out[i] = reader.top(cls[i]).unwrap_or_else(|| never_roots[i].then_some(super::value::Value::Never));
+            if w.cut.get() {
+                cut.push(i);
             }
         }
-        let reader = super::value::readback::Reader::new(&w, names);
-        let mut cut = vec![];
-        let out: Vec<Option<super::value::Value<K>>> = cls
-            .iter()
-            .zip(never_roots)
-            .take(roots.len())
-            .enumerate()
-            .map(|(i, (&c, never))| {
-                let t = match reader.top(c) {
-                    Some(t) => t,
-                    None => never.then_some(super::value::Value::Never),
-                };
-                if w.cut.get() {
-                    cut.push(i);
-                }
-                t
-            })
-            .collect();
+        cut.sort_unstable();
         self.stats.print_cut += cut.len() as u64;
         self.stats.cut_roots.extend(cut);
         out
@@ -7730,8 +7760,6 @@ pub(crate) struct Writer<'a> {
     pub(crate) scc: Vec<usize>,
     pub(crate) cyclic: Vec<bool>,
     members: Vec<Vec<usize>>,
-    /// Per class, the unknowns whose value it is.
-    pub(crate) tags: HashMap<usize, Vec<u32>>,
     /// Per recursion (strongly connected class), the defs it was first
     /// written with (the lab's printer).
     #[cfg(test)]
@@ -7841,7 +7869,7 @@ impl<'a> Writer<'a> {
             }
         }
         let cyclic = (0..n).map(|v| held[scc[base[v]]] > 1 || succ[base[v]].contains(&base[v])).collect();
-        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, lists, scc, cyclic, members, tags: HashMap::default(), #[cfg(test)] entered: Default::default(), opaque }
+        Writer { left: std::cell::Cell::new(0), cut: std::cell::Cell::new(false), budget, g, base, lists, scc, cyclic, members, #[cfg(test)] entered: Default::default(), opaque }
     }
 
     /// Defs of the recursion through `c`, in DFS order from `c` (slot order),

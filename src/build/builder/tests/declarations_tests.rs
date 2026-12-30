@@ -304,3 +304,65 @@ fn a_sub_named_like_the_function_it_calls_comes_back() {
     let src = "package Q;\nsub push { my $s = shift; push @{$s->{a}}, @_ }\nmy %seen;\nfor my $k (qw(a b)) { $seen{$k} = 1; Q->push($k) }\nmy $v = $seen{a};\n";
     assert_eq!(shown(src, &build_fa(src), "$v"), "Hopefully<Numeric>");
 }
+
+/// Each glob of a list takes its own value of the right side, as one alone
+/// does: `y` is given the second sub, and what `local` gives lasts one call.
+#[test]
+fn a_list_of_globs_is_each_glob_given_its_value() {
+    for (src, line, gives) in [
+        ("sub x { 1 }\n(*w, *x) = (sub { [] }, sub { 'a' });\n", 1, "'a'"),
+        ("sub x { 1 }\n(*x) = (sub { 'a' });\n", 1, "'a'"),
+        ("sub x { 1 }\nsub y { 'a' }\n(*w, *x) = (\\&x, \\&y);\n", 2, "'a'"),
+        // The array takes the rest, so nothing is left for `*x`.
+        ("sub x { 1 }\n(@all, *x) = (sub { [] }, sub { 'a' });\n", 0, "Numeric"),
+        ("sub x { 1 }\nlocal *x = sub { 'a' };\n", 0, "Numeric|'a'"),
+        ("sub x { 1 }\nlocal (*w, *x) = (sub { [] }, sub { 'a' });\n", 0, "Numeric|'a'"),
+        ("sub x { 1 }\n(*w, local *x) = (sub { [] }, sub { 'a' });\n", 0, "Numeric|'a'"),
+        ("sub x { 1 }\nsub go { local *x = sub { 'a' }; x() }\n", 0, "Numeric|'a'"),
+    ] {
+        let fa = build_fa(src);
+        assert_eq!((answers_on(&fa, "main"), result(&fa).as_str()), (line, gives), "{src}");
+    }
+}
+
+/// A glob given a value the source does not read may hold another sub from
+/// then on: the declared one neither answers alone nor says how a call ends.
+#[test]
+fn a_glob_given_an_unread_value_leaves_its_sub_open() {
+    for install in [
+        "*x = $h->{x};",
+        "local *x = $h->{x};",
+        "*{'x'} = $h->{x};",
+        "*$_ = $h->{$_} for qw(w x);",
+        "(*w, *x) = @{$h}{qw(w x)};",
+        "local (*w, *x) = @{$h}{qw(w x)};",
+        "(*w, *x) = (made(), sub { 1 });",
+        "(my ($w), *x) = @$h;",
+        "*x = *STDOUT;",
+        "*x = *{$h->{x}};",
+    ] {
+        let fa = build_fa(&format!("sub x {{ die 'none given' }}\nsub go {{ my ($h) = @_; {install} x() }}\n"));
+        let x = fa.symbols().callables_in("x", Some("main")).next().map(|s| s.id);
+        assert_eq!(x.map(|x| fa.symbol_ends(x).completes()), Some(true), "{install}");
+        assert_eq!(result(&fa), "unknown", "{install}");
+    }
+}
+
+/// The value is read where the sub is asked for, so what calling it gives is
+/// one more answer.
+#[test]
+fn a_glob_given_a_value_answers_as_what_it_holds() {
+    for (value, gives) in [("made()", "Numeric|'a'"), ("shift || sub { 'a' }", "Numeric|…")] {
+        let fa = build_fa(&format!("sub x {{ 1 }}\nsub made {{ return sub {{ 'a' }} }}\nsub go {{ local *x = {value}; x() }}\n"));
+        assert_eq!(result(&fa), gives, "{value}");
+    }
+}
+
+/// Data in a glob leaves its sub alone.
+#[test]
+fn a_glob_given_data_keeps_its_sub() {
+    for install in ["*x = \\$h;", "*x = [1];", "(*w, *x) = (sub { 1 }, \\@_);", "local (*x, *w) = ({}, sub { 1 });"] {
+        let fa = build_fa(&format!("sub x {{ 'a' }}\nsub go {{ my ($h) = @_; {install} x() }}\n"));
+        assert_eq!(result(&fa), "'a'", "{install}");
+    }
+}

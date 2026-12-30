@@ -511,6 +511,34 @@ fn an_escape_reaches_what_the_value_holds() {
     assert_eq!(format_type_shape(&k), "Numeric|…");
 }
 
+/// Opening what `%args` holds types the value `find` was called on, and that
+/// asks for `%host`, which `$args{host}` leads back to: the value typed is one
+/// still being solved. The answer is the hash with the key the test proved.
+#[test]
+fn an_escape_past_a_value_still_being_solved_is_answered() {
+    use crate::model::file_analysis::format_type_shape;
+    let fa = build_fa(
+        r"my (%host, %guest);
+sub scan {
+    foreach my $h (keys %host) {
+        foreach my $n (keys %{ $host{$h}->{nodes} }) { $guest{$n}->{conn} = $host{$h}->{conn}; }
+    }
+}
+sub show {
+    my %args = @_;
+    if (not defined $args{view}) { $args{view} = $guest{ $args{node} }->{conn}->find(name => $args{node}); }
+    if (not $args{view}->{config}) { return; }
+    my $view = $args{view};
+    foreach (@{ $view->layout->file }) {
+        if ($_->type eq 'config') { $_->name =~ /(x)/; my $c = $host{ $args{host} }->{map}->{$1}; last; }
+    }
+}
+",
+    );
+    let args = fa.inferred_type_via_bag("%args", Point::new(12, 80)).expect("typed");
+    assert_eq!(format_type_shape(&args), "{ node?: unknown, view: HashRef, … }");
+}
+
 /// A list in a hash's slot opens where it is handed on, whether the hash
 /// names the slot or a computed key may have written it: the sub may push.
 #[test]

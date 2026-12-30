@@ -86,7 +86,9 @@ Nor does what the solver itself can't open. A part read off an object
 (`Core::is_object`: a class, the invocant or a parametric type held
 whole) is anything, however the object is spelled, and a call on a
 receiver no case names (`Guard::Uncased`: open, a string that may name a
-class, a bare reference that may be blessed) may answer anything. Bottom is a
+class, a bare reference that may be blessed) may answer anything. `bless`
+makes an object of the class a string names, so a string still being solved
+is a case of a `bless`, as it is of a call (`Met::of`). Bottom is a
 proof that no value arrives, and it spreads: a write of it, the object
 written into and every caller's result are bottom with it, so one unopened
 read makes a constructor in another file never come back.
@@ -172,7 +174,11 @@ what it answers now. Lean states the condition (`Solver/Afresh.lean`:
   its printed size fits;
 - a recursion's display name is the question's own. The lowering memo keeps
   the names each entry laid, and a read is served only to a question that
-  gives those cells those names;
+  gives those cells those names. A system solved by
+  its equations keeps the names of the recursions it is handed the same way:
+  both read their answers back through `LowerMemo::read_back`, which takes
+  every name the values brought, and the solve memo serves an answer that
+  holds a recursion only to a system whose recursions go by the same names;
 - a join folds its members exactly and is widened once, at its end
   (`Widening` in `union-types.md`), so the order cells were made in, which
   is what a used store changes, reaches no answer;

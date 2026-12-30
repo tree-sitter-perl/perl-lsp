@@ -155,6 +155,34 @@ fn a_redundant_paren_reads_as_its_value() {
     }
 }
 
+/// `f`'s return in `body` as it is shown, `-` for none.
+fn shape(body: &str) -> String {
+    let fa = build_fa(&format!("package A;\nsub new {{ bless {{}}, shift }}\nsub f {{ {body} }}\n1;\n"));
+    fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape)
+}
+
+/// A unary plus changes nothing: the value is the one it stands before, in
+/// every place a value is read.
+#[test]
+fn a_unary_plus_gives_the_value_it_stands_before() {
+    for (body, gives) in [
+        ("return +{ a => 1 };", "{ a: Numeric }"),
+        ("+{ a => 1 }", "{ a: Numeric }"),
+        ("my %d = (b => 'x'); return +{ %d, a => 1 };", "{ a: Numeric, b: 'x' }"),
+        ("my $h = +{ a => 1 }; $h->{a}", "Numeric"),
+        ("my $h = +(+{ a => 1 }); $h->{a}", "Numeric"),
+        ("my $n = +'x'; $n", "'x'"),
+        ("return +A->new;", "A"),
+        ("my ($h) = map +{ a => 'x' }, 1; $h->{a}", "'x'"),
+        ("my ($h) = map { +{ a => 'x' } } 1; $h->{a}", "'x'"),
+        ("my @l = +('x'); $l[0]", "'x'"),
+        ("my %h = +(a => 'x'); $h{a}", "'x'"),
+        ("return - 'x';", "unknown"),
+    ] {
+        assert_eq!(shape(body), gives, "{body}");
+    }
+}
+
 /// `(@_)` is `@_`: the same params, and each takes its own argument.
 #[test]
 fn a_paren_around_the_argument_array_binds_the_same_params() {

@@ -50,7 +50,7 @@ pointers back to it; read the ADR before acting on them.
 
 ## The slate
 
-Status as of the 2026-12-27 audit (see "Audit at every release" below).
+Status as of the 2026-12-30 audit (see "Audit at every release" below).
 
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
@@ -66,12 +66,13 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
 | 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
-| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | B done; A and D planned for 0.11.2, C for 0.12 |
+| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | B and A's completion half for Perl done; the rest of A, and D, come after 0.11.2; C planned for 0.12 |
 
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
-types, named arguments, one solver for every type and plugin API 2; 0.12 leads
-with inferred bounds, then callables. Between releases: 14 and 15 first,
+types, named arguments, one solver for every type and plugin API 2; 0.11.2 ships
+inferred bounds for direct calls, and 0.12 leads with the rest of them, then
+callables. Between releases: 14 and 15 first,
 because they are the two places the product is currently *unusable* rather than
 merely incomplete; then 3 and 4, which finish the standing type-intelligence commitments; then the rest
 pull-driven, Epic 7 ahead of the others.

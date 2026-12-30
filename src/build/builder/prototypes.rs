@@ -14,7 +14,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
-use crate::cst::{NodeExt, SigiledArg};
+use crate::cst::{GlobWrite, NodeExt, SigiledArg};
 use crate::model::builtins::{builtin_kind, runs_over_a_sub, BuiltinKind};
 use crate::model::conventions::{
     prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
@@ -274,10 +274,19 @@ impl<'t> PrototypeSurvey<'t> {
         }
     }
 
-    /// `*name = sub (&) { … }`, `*name = \&other`, `*name = *other`.
+    /// `*name = sub (&) { … }`, `*name = \&other`, `*name = *other`, alone or
+    /// in a list. One under `local` is gone before any later code compiles.
     fn visit_install(&mut self, assign: Node<'t>, package: &'t str, src: &'t [u8]) {
-        let Some(name) = assign.field(Field::Left).and_then(|glob| glob_name(glob, src)) else { return };
-        let Some(mut sub) = assign.field(Field::Right).and_then(|value| handed(value, package, src)) else { return };
+        for write in crate::cst::glob_writes(assign, &|n| crate::cst::entry_gives(n, &|_| None)) {
+            if !write.local {
+                self.install(&write, assign, package, src);
+            }
+        }
+    }
+
+    fn install(&mut self, write: &GlobWrite<'t>, assign: Node<'t>, package: &'t str, src: &'t [u8]) {
+        let Some(name) = glob_name(write.glob, src) else { return };
+        let Some(mut sub) = write.value.and_then(|value| handed(value, package, src)) else { return };
         // The glob takes what the other one holds here, so no chain is left
         // to follow.
         if let Handed::SameAs { package, name } = sub {
@@ -550,8 +559,8 @@ fn sigiled_forms(call: Node<'_>, src: &[u8]) -> CallForms {
 
 /// The block a block-first callee's parenless call starts its arguments
 /// with, and whether arguments follow it. The grammar, not knowing the
-/// prototype, reads it as an anonymous hash (`lives { … }`) or, with
-/// arguments after it, as an indirect object (`try_ok { … } 'name'`).
+/// prototype, reads it as an anonymous hash (`lives { … }`,
+/// `lives { … } +{ … }`) or, with other arguments after it, as an indirect object (`try_ok { … } 'name'`).
 fn block_argument<'t>(call: Node<'t>, src: &[u8]) -> Option<(Node<'t>, bool)> {
     if let Some(object) = call.elements().find(|c| c.is(Kind::IndirectObject)) {
         // The braces are the object's own when what they hold reads as
@@ -563,7 +572,18 @@ fn block_argument<'t>(call: Node<'t>, src: &[u8]) -> Option<(Node<'t>, bool)> {
         return Some((body, call.field(Field::Arguments).is_some()));
     }
     let args = call.field(Field::Arguments)?;
-    args.is(Kind::AnonymousHashExpression).then_some((args, false))
+    args.is(Kind::AnonymousHashExpression).then(|| (args, starts_a_term(&src[args.end_byte()..])))
+}
+
+/// Whether what follows a block argument is the next argument. The grammar
+/// reads `{ … } +{ … }` as a sum; perl looks for a term past the block, so a
+/// character that may start one does, and a doubled one (`&&`, `//`) is its
+/// operator.
+fn starts_a_term(rest: &[u8]) -> bool {
+    match rest.trim_ascii_start() {
+        [first @ (b'+' | b'-' | b'%' | b'&' | b'*' | b'<' | b'/'), second, ..] => second != first && !matches!(second, b'=' | b'>'),
+        _ => false,
+    }
 }
 
 /// A `try` a module provides (`use Try::Tiny`, `use Error ':try'`) is a call

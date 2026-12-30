@@ -129,8 +129,66 @@ impl<K: Kinds> KTerm<K> {
         self.count(of, &|t| printed_size(t) as u64)
     }
 
+    /// The recursions the term's closed parts hold, each by its defs, with the
+    /// names it goes by: what an answer may name its own recursions by, so
+    /// two systems equal but for these have answers under other labels.
+    pub fn recursion_names(&self, into: &mut std::collections::BTreeSet<(u64, u32, super::DefName<K>)>) {
+        let into = std::cell::RefCell::new(into);
+        self.count(&|_| 0, &|t| {
+            t.any_node(&mut |n| {
+                if let Value::Rec(r) = n {
+                    into.borrow_mut().extend(r.names().map(|(i, n)| (r.defs().digest(), i, n.clone())));
+                }
+                false
+            });
+            0
+        });
+    }
+
+    /// The recursions the term's closed parts hold, by their defs' digests.
+    pub(super) fn recursions(&self, into: &mut std::collections::BTreeSet<u64>) {
+        let into = std::cell::RefCell::new(into);
+        self.count(&|_| 0, &|t| {
+            t.any_node(&mut |n| {
+                if let Value::Rec(r) = n {
+                    into.borrow_mut().insert(r.defs().digest());
+                }
+                false
+            });
+            0
+        });
+    }
+
+    /// Each unknown whose value flows into this term's, and whether it lands
+    /// in a part of what the term builds. A guard's subject is only tested.
+    pub(super) fn flows(&self, inside: bool, into: &mut Vec<(u32, bool)>) {
+        with_stack_headroom(|| match self {
+            KTerm::Value(_) | KTerm::Const(_) => {}
+            KTerm::X(x) => into.push((*x, inside)),
+            KTerm::Read(b, _) | KTerm::When(_, _, b) => b.flows(inside, into),
+            KTerm::Join(ts) => ts.iter().for_each(|t| t.flows(inside, into)),
+            KTerm::Hash { keys, rest, .. } => {
+                keys.iter().for_each(|(_, t)| t.flows(true, into));
+                if let Some(r) = rest {
+                    r.0.flows(true, into);
+                    r.1.flows(true, into);
+                }
+            }
+            KTerm::Seq { slots, .. } => slots.iter().for_each(|t| t.flows(true, into)),
+            KTerm::Object(_, b) => b.flows(true, into),
+            KTerm::Extend(b, path, v) => {
+                b.flows(inside, into);
+                v.flows(inside || !path.is_empty(), into);
+            }
+            KTerm::Settled(b, _, v) => {
+                b.flows(inside, into);
+                v.flows(inside, into);
+            }
+        })
+    }
+
     fn count(&self, of: &dyn Fn(u32) -> u64, value: &dyn Fn(&Value<K>) -> u64) -> u64 {
-        match self {
+        with_stack_headroom(|| match self {
             KTerm::Value(t) => value(t),
             KTerm::Const(_) => 1,
             KTerm::X(x) => of(*x),
@@ -141,7 +199,7 @@ impl<K: Kinds> KTerm<K> {
             }
             KTerm::Seq { slots, .. } => 1 + slots.iter().map(|t| t.count(of, value)).fold(0, u64::saturating_add),
             KTerm::Extend(b, _, v) | KTerm::When(b, _, v) | KTerm::Settled(b, _, v) => 1 + b.count(of, value) + v.count(of, value),
-        }
+        })
     }
 }
 
@@ -175,6 +233,8 @@ pub struct Keyer<'a, K: Kinds> {
     /// The first unknown of each recursion holding a pass met so far: its
     /// shapes are equations, each reference back the shape's unknown.
     recs: HashMap<usize, u32>,
+    /// What each of those shapes is the value of (`Keyer::shape_names`).
+    named: Vec<(u32, super::DefName<K>)>,
     inside: Option<Inside>,
     kinds: std::marker::PhantomData<K>,
 }
@@ -195,13 +255,20 @@ impl<'a, K: Kinds> Keyer<'a, K> {
     /// Shared lists take unknowns from `first` on (past every pass and
     /// holder of the system).
     pub fn leaving_free(unknowns: &'a HashMap<u32, u32>, first: u32) -> Keyer<'a, K> {
-        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), inside: None, kinds: std::marker::PhantomData }
+        Keyer { unknowns, free: true, lists: HashMap::default(), next: first, shared: Vec::new(), recs: HashMap::default(), named: Vec::new(), inside: None, kinds: std::marker::PhantomData }
     }
 
     /// The equations of the shared lists the values lowered named, the
     /// first of them unknown `first` (`leaving_free`).
-    pub fn shared_eqs(self) -> Vec<KTerm<K>> {
-        self.shared
+    pub fn shared_eqs(&mut self) -> Vec<KTerm<K>> {
+        std::mem::take(&mut self.shared)
+    }
+
+    /// The unknowns the shapes of a named recursion became, each with the
+    /// name: the solve gives the recursion back as those unknowns' values,
+    /// and nothing else says what they are the values of.
+    pub fn shape_names(self) -> Vec<(u32, super::DefName<K>)> {
+        self.named
     }
 
     /// An unknown of the system's own, and the place its equation goes
@@ -354,6 +421,12 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                 first
             }
         };
+        for (i, name) in r.names() {
+            let named = (first + i, name.clone());
+            if !self.named.contains(&named) {
+                self.named.push(named);
+            }
+        }
         Ok(KTerm::X(first + r.root()))
     }
 
@@ -570,6 +643,21 @@ impl<K: Kinds> LowerMemo<K> {
 
     pub(super) fn names(&self) -> &CellNames<K> {
         &self.names
+    }
+
+    /// Whether a value lowered held a recursion with a name.
+    pub fn met_names(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    /// The values of `roots`, read back from the store the memo lowered
+    /// into: every reader of a solve or a write reads here, so none can
+    /// leave out a name. A recursion an answer holds is named by what built it
+    /// (`names`), by the unknown a shape of it was (`shapes`), or as the values
+    /// lowered named it.
+    pub fn read_back(&self, store: &mut Store, roots: &[N], names: &super::named::Names<K>, shapes: &[(N, super::DefName<K>)]) -> Vec<Option<Value<K>>> {
+        let held: Vec<(N, super::DefName<K>)> = shapes.iter().chain(self.names.iter()).cloned().collect();
+        store.read_back(roots, &held, names)
     }
 
     fn keep(&mut self, held: usize) {
@@ -1019,6 +1107,60 @@ pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
         I::HashWithKeys { .. } | I::Sequence(_) | I::RecVar(_) => {}
         t if unit_name(t).is_some() => {}
         t => f(Dispatched::Atom(t)),
+    }
+}
+
+/// One step from a container to a part of it, as far as it tells the parts
+/// apart.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PartAt {
+    Key(String),
+    At(u32),
+    /// Any of them, a map's keys among them.
+    Any,
+}
+
+/// What of `t` stands at `path`: `found` takes each value there, or each
+/// name `path` is still to be followed from, with what is left of it. A
+/// recursion is handed over as it stands, whatever is left: its parts are
+/// told apart by no step.
+///
+/// A step no arm can tell takes every part it may be: a key of a list, an
+/// index of a map (a map spilled into a list), a place in a list of unknown
+/// length. An arm that holds no parts (a class, an atom) has none here; what
+/// a class answers for its members is a read's case, never a part.
+pub fn held_at<'a, 'p, K: Kinds>(t: &'a Value<K>, path: &'p [PartAt], found: &mut dyn FnMut(&'a Value<K>, &'p [PartAt])) {
+    use Value as I;
+    let Some((step, below)) = path.split_first() else { return found(t, path) };
+    match t {
+        I::Pending { .. } | I::Rec(_) => found(t, path),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x) => held_at(x, path, found),
+        I::Object { inside, .. } => held_at(held_parts(inside).1, path, found),
+        I::Union(arms) => arms.iter().for_each(|a| held_at(a, path, found)),
+        I::HashWithKeys { keys, rest, .. } => {
+            let mut into = |h: &'a Held<K>| held_at(held_parts(h).1, below, found);
+            match step {
+                PartAt::Key(k) if keys.get(k).is_some() => keys.get(k).into_iter().filter_map(|(_, h)| h.as_ref()).for_each(&mut into),
+                PartAt::Key(_) => rest.iter().for_each(|r| into(&r.value)),
+                PartAt::At(_) | PartAt::Any => {
+                    keys.iter().filter_map(|(_, h)| h.as_ref()).for_each(&mut into);
+                    rest.iter().for_each(|r| {
+                        into(&r.key);
+                        into(&r.value);
+                    });
+                }
+            }
+        }
+        I::Sequence(s) => {
+            let at = match step {
+                PartAt::At(i) if s.is_exact() => Some(*i as usize),
+                _ => None,
+            };
+            for (_, h) in s.slots().iter().enumerate().filter(|(i, _)| at.is_none_or(|at| at == *i)) {
+                held_at(held_parts(h).1, below, found);
+            }
+        }
+        _ => {}
     }
 }
 

@@ -600,14 +600,21 @@ impl<'a, 't> SyntaxNode<'a, 't> {
             .filter(|(id, _)| kinds.iter().any(|k| k.id() == **id))
             .map(move |(_, local)| SyntaxNode { tree, local: local as u32 })
     }
-    /// The node this one is a value of: a redundant paren around it is no
-    /// more its parent than it is the value [`super::NodeExt::field`] hands
+    /// The node this one is a value of: a redundant paren around it, or a
+    /// unary plus before it, is no more its parent than it is the value [`super::NodeExt::field`] hands
     /// down, so a climb and a descent name the same pairs.
     pub(crate) fn up(&self) -> Option<SyntaxNode<'a, 't>> {
         let mut parent = self.parent_raw()?;
         loop {
             let above = parent.parent_raw();
-            if super::captured_value(above.map(|a| a.ts()), parent.ts()).id() == parent.ts().id() {
+            // A unary plus stands where its operand does, so what reads the
+            // two is above it.
+            let mut stands = parent;
+            let mut reader = above;
+            while let Some(plus) = reader.filter(|r| super::plus_operand(r.ts()).is_some()) {
+                (stands, reader) = (plus, plus.parent_raw());
+            }
+            if super::captured_value(reader.map(|a| a.ts()), stands.ts()).id() == parent.ts().id() {
                 return Some(parent);
             }
             parent = above?;

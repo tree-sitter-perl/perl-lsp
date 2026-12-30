@@ -68,6 +68,11 @@ impl<K: Kinds> v::Recursion<K> {
         self.names.get(i)
     }
 
+    /// The defs that have a name, each by its place.
+    pub(crate) fn names(&self) -> impl Iterator<Item = (u32, &v::DefName<K>)> {
+        (0..self.defs.len() as u32).filter_map(|i| Some((i, self.name_of(i)?)))
+    }
+
     /// The shape at the root, each slot that refers into the cycle holding
     /// the cycle read from there: one level, which is all a read needs.
     pub(super) fn open(&self) -> Value<K> {

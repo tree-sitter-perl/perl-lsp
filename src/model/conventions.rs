@@ -37,6 +37,11 @@ pub const PERL_CORE: &str = "CORE";
 /// The sub `use Module LIST` calls, found up `Module`'s MRO.
 pub const IMPORT_SUB: &str = "import";
 
+/// `Exporter`'s own ways to export into a package an `import` picks: the sub
+/// takes the module whose lists to read, the method reads its invocant's.
+pub const EXPORTER_EXPORT: &str = "Exporter::export";
+pub const EXPORT_TO_LEVEL: &str = "export_to_level";
+
 /// The key of the overload that runs for any operator a class has none for.
 pub const NOMETHOD: &str = "nomethod";
 
@@ -801,6 +806,9 @@ pub const ARGUMENT_ARRAY: &str = "@_";
 
 /// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
 pub const UNNAMED_PARAM: &str = "$";
+
+/// The rest of the arguments, taken but kept in no variable (`sub f ($x, @)`).
+pub const UNNAMED_REST_PARAM: &str = "@";
 
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.

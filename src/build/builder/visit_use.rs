@@ -605,7 +605,9 @@ impl<'a> Builder<'a> {
         // existing imported-function resolution path. Re-entered
         // (without distinction) when a plugin emits SyntheticUse;
         // `use_dedup` breaks any cycle.
-        if !self.plugins.is_empty() {
+        // An empty list runs no `import`, and what a plugin states is what one
+        // does.
+        if !self.plugins.is_empty() && !empty_import {
             let ctx = plugin::UseContext {
                 module_name,
                 args: std::sync::Arc::new(args),
@@ -1277,32 +1279,8 @@ impl<'a> Builder<'a> {
                 self.note_export_write(super::name_lists::ExportWrite::List(list, rhs));
             }
 
-            // Glob assignment inside sub import: *{"$caller::name"} = \&name
-            // Detect custom import() that exports via typeglob manipulation.
-            if left.is(Kind::Glob) {
-                if self.enclosing_sub_name().as_deref() == Some("import") {
-                    // One installed under a condition is there for a `use`
-                    // that asks (Exporter's own `import`), not for a bare one.
-                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
-                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
-                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
-                        nearest.is_some_and(|n| Some(n.start_position()) > import)
-                    });
-                    for name in self.extract_glob_export_names(left, node) {
-                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
-                        if !list.contains(&name) {
-                            list.push(name);
-                        }
-                    }
-                }
-                // Typeglob sub installation: `*name = sub {...}`, `*name = \&other`,
-                // `*{ 'literal' } = $coderef`, loop `*$m = sub {...}`. The builder
-                // would otherwise never register these as symbols, so every call site
-                // flags unresolved. Recognize by shape (rule #10): synthesize only
-                // when the RHS produces a sub/coderef AND the LHS name is statically
-                // derivable. Truly-dynamic names (`*{$runtime}`) stay out of scope.
-                self.synthesize_glob_assigned_sub(left, node);
-                self.record_computed_glob(left, node);
+            for write in crate::cst::glob_writes(node, &|n| self.entry_gives(n)) {
+                self.visit_glob_write(&write, node);
             }
 
             // Fold the write into the constant table. A plain write's fold is
@@ -1737,12 +1715,18 @@ impl<'a> Builder<'a> {
             && (crate::model::builtins::runs_over_a_sub(written) || self.import_bound_callee(call, written).is_some())
     }
 
+    /// Whether that call runs Perl's own function: nothing took its place, not
+    /// a `use` and not a sub of the package Perl has seen by then.
+    pub(super) fn runs_perls_own(&self, written: &str, call: Node<'a>) -> bool {
+        self.runs_builtin(written, call)
+            && (self.runs_over_own_sub(written, call) || !self.sub_declared_before(written, call.start_position()))
+    }
+
     /// The sub a named unary runs where its word gives way to one Perl has
     /// seen by then (`sub lock {…}` above `lock($f)`).
     pub(super) fn sub_in_place_of_unary(&self, node: Node<'a>) -> Option<&'a str> {
         let word = node.is(Kind::Func1opCallExpression).then(|| crate::cst::callee_word(node, self.source)).flatten()?;
-        let gives_way = crate::model::builtins::is_builtin(word) && !crate::model::builtins::runs_over_a_sub(word);
-        (gives_way && !self.runs_over_own_sub(word, node) && self.sub_declared_before(word, node.start_position())).then_some(word)
+        (crate::model::builtins::is_builtin(word) && !self.runs_perls_own(word, node)).then_some(word)
     }
 
     /// The subs of this file `name`, as written at `at`, may be.

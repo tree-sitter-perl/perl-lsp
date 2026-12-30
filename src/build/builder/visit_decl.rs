@@ -2,7 +2,7 @@
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
 use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
-use crate::model::conventions::UNNAMED_PARAM;
+use crate::model::conventions::{UNNAMED_PARAM, UNNAMED_REST_PARAM};
 use super::demand::Way;
 use super::*;
 
@@ -31,6 +31,21 @@ fn place_param(params: &mut Vec<ParamInfo>, place: usize, name: String, default:
     if params[place].name == UNNAMED_PARAM {
         params[place] = ParamInfo { name, default, pass, key: None, invocant: Invocant::No, binding_site };
     }
+}
+
+/// What the left side of a body's unpacking assigns.
+struct Unpacked {
+    /// It is a list, so the right side is read as one.
+    list: bool,
+    places: Vec<UnpackedTarget>,
+}
+
+/// One target of an unpack: a parameter, as a signature would write it.
+struct UnpackedTarget {
+    name: String,
+    pass: ParamPass,
+    /// The variable's own token; `None` where the argument goes to none.
+    binding_site: Option<Point>,
 }
 
 impl<'a> Builder<'a> {
@@ -326,6 +341,11 @@ impl<'a> Builder<'a> {
             // `FileAnalysis::semantic_tokens` (#63).
             Kind::QuotedRegexp | Kind::MatchRegexp => {
                 self.queue_children(node);
+            }
+            Kind::RegexpContent => {
+                for part in crate::cst::pattern_code(self.syntax, node, self.source).into_iter().rev() {
+                    self.queue_node(part);
+                }
             }
             // The grammar reads an `/e` replacement as an interpolated
             // string: its own children are the string view (`$h{k}` as a `$h`
@@ -1088,24 +1108,23 @@ impl<'a> Builder<'a> {
                     let args = crate::cst::ungrouped(right);
                     let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
-                    let left = assign.field(Field::Left);
-                    let vars = left.map(|l| self.unpacked_targets(l)).unwrap_or_default();
+                    let Some(left) = assign.field(Field::Left) else { continue };
+                    let targets = self.unpacked_targets(left);
+                    let one = !targets.list && matches!(targets.places.as_slice(), [t] if t.pass == ParamPass::Positional);
+                    // `my $n = @_` counts the arguments and takes none.
+                    if whole && one {
+                        continue;
+                    }
                     // A scalar takes a list's last element, never the rest.
-                    let collects = match (rest, vars.as_slice()) {
-                        (Some(crate::cst::ArgRest::Hash), [_]) => true,
-                        (Some(crate::cst::ArgRest::List), [Some((name, _))]) => {
-                            crate::model::conventions::unpacked_param_pass(name) != ParamPass::Positional
-                        }
+                    let collects = match (rest, targets.places.as_slice()) {
+                        (Some(crate::cst::ArgRest::Hash), [t]) => t.binding_site.is_some(),
+                        (Some(crate::cst::ArgRest::List), [t]) => t.binding_site.is_some() && t.pass != ParamPass::Positional,
                         _ => false,
                     };
                     if whole || collects {
-                        for (i, var) in vars.into_iter().enumerate() {
-                            let Some((name, span)) = var else { continue };
-                            let pass = match rest {
-                                Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
-                                _ => crate::model::conventions::unpacked_param_pass(&name),
-                            };
-                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
+                        for (i, t) in targets.places.into_iter().enumerate() {
+                            let pass = if matches!(rest, Some(crate::cst::ArgRest::Hash)) { ParamPass::RestNamed } else { t.pass };
+                            place_param(&mut params, pulled + i, t.name, None, pass, t.binding_site);
                         }
                         return params;
                     }
@@ -1120,18 +1139,16 @@ impl<'a> Builder<'a> {
                         .and_then(|r| self.list_element_nodes(r));
                     let all_shifts = rhs_elems
                         .is_some_and(|elems| !elems.is_empty() && elems.iter().all(|c| self.is_shift_call(*c)));
-                    if all_shifts && !vars.is_empty() {
-                        for (i, var) in vars.into_iter().enumerate() {
-                            let Some((name, span)) = var else { continue };
-                            let pass = crate::model::conventions::unpacked_param_pass(&name);
-                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
+                    if all_shifts && !targets.places.is_empty() {
+                        for (i, t) in targets.places.into_iter().enumerate() {
+                            place_param(&mut params, pulled + i, t.name, None, t.pass, t.binding_site);
                         }
                         return params;
                     }
 
                     // Pattern: my $var = shift; or my $var = shift || default; or my $var = shift // default;
                     // The declared variable's own token binds either form.
-                    let binding_site = vars.into_iter().next().flatten().map(|(_, span)| span.start);
+                    let binding_site = targets.places.into_iter().next().and_then(|t| t.binding_site);
                     if let Some((var_name, default)) = self.extract_shift_param(assign, right) {
                         place_param(&mut params, pulled, var_name, default, ParamPass::Positional, binding_site);
                         pulled += 1;
@@ -1157,14 +1174,35 @@ impl<'a> Builder<'a> {
         Vec::new()
     }
 
-    /// The variables a parameter unpack declares, by place: `None` where the
-    /// list drops its argument (`my (undef, $x) = @_`).
-    fn unpacked_targets(&self, left: Node<'a>) -> Vec<Option<(String, Span)>> {
-        let var = |n: Node<'a>| self.collect_vars_from_decl(n).into_iter().next();
-        match self.lhs_list_elements(left) {
-            Some(targets) => targets.into_iter().map(var).collect(),
-            None => var(left).into_iter().map(Some).collect(),
+    /// What a parameter unpack assigns, by place, up to the first target that
+    /// takes any number of arguments: past it no place is known.
+    fn unpacked_targets(&self, left: Node<'a>) -> Unpacked {
+        let left = crate::cst::localized_target(left);
+        let listed = self.lhs_list_elements(left);
+        let list = listed.is_some();
+        let mut places = Vec::new();
+        for target in listed.unwrap_or_else(|| vec![left]) {
+            let target = self.unpacked_target(target);
+            let last = target.pass.is_rest();
+            places.push(target);
+            if last {
+                break;
+            }
         }
+        Unpacked { list, places }
+    }
+
+    /// One target of an unpack. A part of a value (`$self->{a}`, `@$b`) keeps
+    /// its argument in no variable, so it is nameless, as `undef` is.
+    fn unpacked_target(&self, target: Node<'a>) -> UnpackedTarget {
+        if let Some((name, var)) = self.lhs_variable(target).and_then(|v| Some((self.build_var_name(v)?, v))) {
+            let pass = crate::model::conventions::unpacked_param_pass(&name);
+            return UnpackedTarget { name, pass, binding_site: Some(var.start_position()) };
+        }
+        let target = crate::cst::localized_target(target);
+        let one = target.is(Kind::UndefExpression) || self.entry_gives(target) == crate::model::file_analysis::EntryGives::One;
+        let (name, pass) = if one { (UNNAMED_PARAM, ParamPass::Positional) } else { (UNNAMED_REST_PARAM, ParamPass::RestPositional) };
+        UnpackedTarget { name: name.into(), pass, binding_site: None }
     }
 
     /// Extract a shift-based parameter: `my $var = shift` or `my $var = shift || default`.

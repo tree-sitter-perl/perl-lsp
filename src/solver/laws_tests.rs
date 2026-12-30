@@ -1176,6 +1176,26 @@ fn a_hash_joins_the_hash_of_anything_in_either_spelling() {
     }
 }
 
+/// Storing a value and reading it where it is there both leave out that it may
+/// be missing: over a value one of them answered, the other is that value,
+/// the same cell, so a loop of the two makes no cell each time round.
+#[test]
+fn a_value_stored_and_read_in_turn_is_one_cell() {
+    let mut s = Store::new(&super::graph::NoRules);
+    let (st, hope) = (s.atom("String"), s.hope);
+    let maybe = s.join(&[st, hope]);
+    let (stored, present) = (Step::P(PStep::Stored), Step::P(PStep::Present));
+
+    let kept = s.read(maybe, std::slice::from_ref(&stored));
+    let again = s.read(kept, &[present.clone(), stored.clone(), present.clone()]);
+    let there = s.read(maybe, std::slice::from_ref(&present));
+    let there_again = s.read(there, &[stored, present]);
+
+    assert_eq!((again, there_again), (kept, there));
+    assert_eq!(shown(&mut s, kept), r#"{"Optional":"String"}"#);
+    assert_eq!(shown(&mut s, there), r#""String""#);
+}
+
 /// An escape of a slot opens what the slot holds, in each arm that may be
 /// there, and nothing beside it; a second one of the same place adds nothing.
 /// A string has nothing in it to write to.

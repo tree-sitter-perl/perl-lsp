@@ -1811,6 +1811,26 @@ fn an_import_that_hides_an_inherited_method_is_flagged_at_its_word() {
     }
 }
 
+/// Rex::Exporter leaves out what `-no` lists and brings the rest.
+#[test]
+fn a_name_rex_is_told_to_leave_out_hides_no_method() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "Rex::Commands", "package Rex::Commands;\nour @ISA = ('Rex::Exporter');\nour @EXPORT = qw(auth task);\nsub auth { 1 }\nsub task { 1 }\n1;\n");
+    register_module(&idx, "Rex::Exporter", "package Rex::Exporter;\nsub import { }\n1;\n");
+    register_module(&idx, "Box", "package Box;\nsub new { bless {}, shift }\nsub auth { 2 }\nsub task { 2 }\n1;\n");
+    let said = |line: &str| {
+        let src = format!("package VBox;\nuse parent 'Box';\n{line}\ntask(1);\nother(1);\n1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .map(|d| (match &d.code { Some(NumberOrString::String(c)) => c.clone(), _ => String::new() }, d.message.split('\'').nth(1).unwrap_or_default().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let other = ("unresolved-function".to_string(), "other".to_string());
+    let hides = |name: &str| ("import-hides-method".to_string(), name.to_string());
+    assert_eq!(said("use Rex::Commands;"), [other.clone(), hides("auth"), hides("task")]);
+    assert_eq!(said("use Rex::Commands -no => [qw/auth/];"), [other]);
+}
+
 #[test]
 fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -1831,10 +1851,13 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
 #[test]
 fn an_operator_on_an_object_from_another_file_runs_its_overload() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    register_module(&idx, "Num", "package Num;\nuse overload '-' => sub { $_[0]->minus };\nsub new { bless {}, shift }\nsub minus { Diff->new }\nsub less { my ($self, $n) = @_; return $n - 1 }\n1;\n");
-    register_module(&idx, "Diff", "package Diff;\nsub new { bless {}, shift }\n1;\n");
-    register_module(&idx, "Kid", "package Kid;\nuse parent 'Num';\n1;\n");
-    register_module(&idx, "Orphan", "package Orphan;\nuse parent 'Not::Here';\nsub new { bless {}, shift }\n1;\n");
+    // Each in the file its name loads: one that only opens a package proves
+    // nothing of a call elsewhere (`stand_in_tests`).
+    let module = |name: &str, src: &str| idx.register_workspace_module(format!("/w/lib/{name}.pm").into(), std::sync::Arc::new(parse_analysis(src)));
+    module("Num", "package Num;\nuse overload '-' => sub { $_[0]->minus };\nsub new { bless {}, shift }\nsub minus { Diff->new }\nsub less { my ($self, $n) = @_; return $n - 1 }\n1;\n");
+    module("Diff", "package Diff;\nsub new { bless {}, shift }\n1;\n");
+    module("Kid", "package Kid;\nuse parent 'Num';\n1;\n");
+    module("Orphan", "package Orphan;\nuse parent 'Not::Here';\nsub new { bless {}, shift }\n1;\n");
     let shown = |value: &str| {
         let fa = parse_analysis(&format!("package main;\nmy $x = {value};\n$x;\n"));
         let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 });

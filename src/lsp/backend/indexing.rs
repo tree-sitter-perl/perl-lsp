@@ -72,6 +72,11 @@ impl Backend {
                 if module_index.dependency_map().is_some_and(|m| m.owns(&canon)) {
                     continue;
                 }
+                // One that now says it is another language's is gone from here.
+                let typ = match crate::build::language_driver::LanguageRegistry::admits(crate::build::language_driver::LanguageRegistry::served(), &canon) {
+                    Ok(()) => typ,
+                    Err(_) => FileChangeType::DELETED,
+                };
                 match typ {
                     FileChangeType::DELETED => {
                         // Consumers of the departed file's packages, BEFORE
@@ -142,7 +147,7 @@ impl Backend {
     }
 
     /// Index the served language's workspace, once, in the background.
-    /// Perl → the `.pm/.pl/.t` scan; a pack language (C++/Python/…) → its
+    /// Perl → the `.pm/.pl/.t/.cgi` scan; a pack language (C++/Python/…) → its
     /// pack scan.
     pub(super) fn ensure_workspace_indexed(&self) {
         use std::sync::atomic::Ordering;
