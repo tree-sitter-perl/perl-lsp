@@ -105,20 +105,47 @@ impl Trail {
         Within(self.open.clone())
     }
 
-    /// The callee of the call at `site` is looked up on an object of `class`.
-    pub(super) fn calls(&self, bag: super::super::BagId, site: Point, callee: &Callee, class: Option<&str>) -> Within {
+    /// The callee of the call at `site`, which is `counted`, is looked up.
+    pub(super) fn calls(&self, bag: super::super::BagId, site: Point, counted: &Counted) -> Within {
         // A call another file asks for stands nowhere in this one, and says
         // so with the start of the file.
         let row = (site != Point::new(0, 0)).then_some(site.row);
-        self.open.0.borrow_mut().asked.push(Asked { bag, what: What::Call(asks(callee, class)), row });
+        self.open.0.borrow_mut().asked.push(Asked { bag, what: What::Call(counted.0), row });
         Within(self.open.clone())
     }
 }
 
+/// One ask of a call, counted, by the call's number in the tally: what it
+/// takes to answer one ([`Answered`]). Only [`asks`] makes one, and an answer
+/// uses it up.
+#[must_use]
+pub(super) struct Counted(u64);
+
+/// The answer of a call that was counted. What answers calls returns this, so
+/// a way to answer one from memory does not compile until it counts it.
+#[must_use]
+pub(super) struct Answered<T>(Counted, T);
+
+impl Counted {
+    pub(super) fn gives<T>(self, answer: T) -> Answered<T> {
+        Answered(self, answer)
+    }
+}
+
+impl<T> Answered<T> {
+    pub(super) fn answer(self) -> T {
+        self.1
+    }
+
+    /// For one who answers the same ask with something made of this.
+    pub(super) fn reopened(self) -> (Counted, T) {
+        (self.0, self.1)
+    }
+}
+
 /// `callee` is asked on an object of `class`, whether or not an answer is at
-/// hand: asks answered from memory are what grows most in a slow run. Gives
-/// its number in the tally.
-pub(super) fn asks(callee: &Callee, class: Option<&str>) -> u64 {
+/// hand: asks answered from memory are what grows most in a slow run.
+pub(super) fn asks(callee: &Callee, class: Option<&str>) -> Counted {
     let class = match callee {
         Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver } => class,
         Callee::Method { lookup: Lookup::Named(class), .. } | Callee::Construct { lookup: Lookup::Named(class) } => Some(class.as_str()),
@@ -137,7 +164,7 @@ pub(super) fn asks(callee: &Callee, class: Option<&str>) -> u64 {
         Some(class) => format!("{name} ({class})"),
         None => name.to_string(),
     });
-    key
+    Counted(key)
 }
 
 impl Tells for Open {
