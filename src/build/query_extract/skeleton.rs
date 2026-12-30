@@ -265,6 +265,12 @@ pub struct SkeletonAnalysis {
     /// slot's value edge: a type that mentions its class's template
     /// parameters substitutes the receiver's arguments.
     pub field_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
+    /// The type parameters a class's documentation declares, in order.
+    #[cfg(any(test, feature = "php"))]
+    pub type_params: std::collections::HashMap<String, Vec<String>>,
+    /// What a data member documented over them holds, by the object it is
+    /// read on; keyed as `field_types`.
+    pub field_gives: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::witnesses::ReturnExpr)>,
     /// A data member's, enumerator's or free constant's declaration facts
     /// (its annotation, its initializer, its enum), each with the scope, token and name
     /// that declare it, until `into_file_analysis` lowers it to the place of
@@ -1166,6 +1172,7 @@ impl SkeletonAnalysis {
             // `Box<int>` is `int`).
             let field_types: std::collections::HashMap<(&str, crate::model::file_analysis::ScopeId), &StatedType> =
                 self.field_types.iter().map(|(n, sc, t)| ((n.as_str(), *sc), t)).collect();
+            let field_gives: std::collections::HashMap<_, _> = self.field_gives.iter().map(|(n, sc, re)| ((n.as_str(), *sc), re)).collect();
             // The place a member's facts bind to: the declaring symbol's,
             // or its twin's when one token declared both (python's class
             // body), the same choice a read of the name binds.
@@ -1202,7 +1209,8 @@ impl SkeletonAnalysis {
                 let deferred = field_types
                     .get(&(sym.name.as_str(), sym.scope))
                     .zip(template_params.get(class))
-                    .and_then(|(t, ps)| crate::model::witnesses::ReturnExpr::over_params(t, ps));
+                    .and_then(|(t, ps)| crate::model::witnesses::ReturnExpr::over_params(t, ps))
+                    .or_else(|| field_gives.get(&(sym.name.as_str(), sym.scope)).map(|re| (*re).clone()));
                 let pay = match deferred {
                     Some(re) => WP::ReturnExpr(re),
                     None => WP::Edge(place_of(sym)),

@@ -2495,7 +2495,7 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
     let projects = match re {
-        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::When { of, .. } => free(of),
+        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::When { of, .. } => free(of),
         ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Picked { .. } => re.parts().into_iter().any(free),
         _ => false,
     };
@@ -2526,6 +2526,8 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // Resolved by the registry under the call it reads; one left here was
         // read outside one.
         ReturnExpr::Called(_) => None,
+        // Resolved by the registry; one left here is of no such class.
+        ReturnExpr::As { .. } => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.handed_on().clone())),
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.

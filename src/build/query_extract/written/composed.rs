@@ -100,6 +100,14 @@ impl WrittenType {
         WrittenType::Composed(Composed::Choice(Box::new(choice)))
     }
 
+    /// The class it is of, where it gives that type arguments.
+    pub fn generic_class(&self) -> Option<&str> {
+        match self {
+            WrittenType::Composed(Composed::Generic(class, _)) => Some(class),
+            _ => None,
+        }
+    }
+
     /// The type parameter it is, bare.
     pub fn parameter_name(&self) -> Option<&str> {
         match self {
@@ -109,19 +117,20 @@ impl WrittenType {
     }
 
     /// What a value `from`, passed where this type is declared, says of the
-    /// type parameter `name`, once for each place that names it.
-    pub fn picks(&self, name: &str, from: ReturnExpr, out: &mut Vec<ReturnExpr>) {
+    /// type parameter `name`, once for each place that names it. `resolve`
+    /// reads a class's name where the type is written.
+    pub fn picks(&self, name: &str, from: ReturnExpr, resolve: &dyn Fn(&str) -> Option<String>, out: &mut Vec<ReturnExpr>) {
         let WrittenType::Composed(of) = self else { return };
         let read = |what| ReturnExpr::Read(what, Box::new(from.clone()));
         match of {
             Composed::Parameter(n, _) if n == name => out.push(from),
-            Composed::ClassName(Some(of)) => of.picks(name, read(ValueRead::Object), out),
-            Composed::List(of) => of.picks(name, read(ValueRead::Element), out),
+            Composed::ClassName(Some(of)) => of.picks(name, read(ValueRead::Object), resolve, out),
+            Composed::List(of) => of.picks(name, read(ValueRead::Element), resolve, out),
             Composed::Map(of) => {
-                of.0.picks(name, read(ValueRead::Key), out);
-                of.1.picks(name, read(ValueRead::Element), out);
+                of.0.picks(name, read(ValueRead::Key), resolve, out);
+                of.1.picks(name, read(ValueRead::Element), resolve, out);
             }
-            Composed::AllOf(parts) => parts.iter().for_each(|p| p.picks(name, from.clone(), out)),
+            Composed::AllOf(parts) => parts.iter().for_each(|p| p.picks(name, from.clone(), resolve, out)),
             Composed::AnyOf(arms) => {
                 let null = WrittenType::Says(StatedType::null());
                 let class_name = |a: &WrittenType| matches!(a, WrittenType::Composed(Composed::ClassName(Some(of))) if of.parameter_name() == Some(name));
@@ -129,11 +138,17 @@ impl WrittenType {
                 // is an object either way, as its class name reads.
                 let bare = arms.iter().all(|a| *a == null || a.parameter_name() == Some(name));
                 for arm in arms.iter().filter(|a| bare || class_name(a) || a.parameter_name() != Some(name)) {
-                    arm.picks(name, read(ValueRead::Set), out);
+                    arm.picks(name, read(ValueRead::Set), resolve, out);
                 }
             }
-            // TODO(doc-class-templates): a class's own type arguments.
-            Composed::Generic(..) | Composed::Parameter(..) | Composed::ClassName(None) => {}
+            Composed::Generic(class, args) => {
+                let Some(class) = resolve(class) else { return };
+                for (index, arg) in args.iter().enumerate() {
+                    let of = Box::new(ReturnExpr::As { class: class.clone(), of: Box::new(from.clone()) });
+                    arg.picks(name, ReturnExpr::Operator(ParametricOp::ParamOf { index: index as u32, of }), resolve, out);
+                }
+            }
+            Composed::Parameter(..) | Composed::ClassName(None) => {}
             Composed::Relative(_) | Composed::Tuple(_) | Composed::Shape { .. } | Composed::Choice(_) => {}
         }
     }

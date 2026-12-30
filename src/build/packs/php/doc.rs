@@ -30,6 +30,8 @@ pub(crate) enum TagRole {
     Alias,
     /// `Name from Class as Other`: another class's alias.
     Import,
+    /// `C<T>`: a class above the documented one, and its type arguments.
+    Above,
     /// `T`: a type that says nothing of the declaration's own.
     Names,
 }
@@ -68,6 +70,7 @@ impl Vocabulary {
                         "template" => TagRole::Template,
                         "alias" => TagRole::Alias,
                         "import" => TagRole::Import,
+                        "above" => TagRole::Above,
                         "names" => TagRole::Names,
                         _ => return Err(format!("`{line}`: no tag says `{role}`")),
                     };
@@ -118,7 +121,7 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
     let mut opens = Vec::new();
     for line in body.split_inclusive('\n') {
         let text = unframed(line);
-        match text.strip_prefix('@') {
+        match text.trim_start().strip_prefix('@') {
             Some(tag) => opens.push(tag.as_ptr() as usize - body.as_ptr() as usize),
             None if opens.is_empty() => described.push(text),
             None => {}
@@ -194,6 +197,10 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
             TagRole::Return => {
                 let (read, _) = documented(text, &doc.names, &mut classes);
                 doc.returns = doc.returns.or(read);
+            }
+            TagRole::Above => {
+                let (read, rest) = documented(text, &doc.names, &mut classes);
+                doc.above.extend(read.map(|ty| (from(text.trim_start())..from(rest), ty)));
             }
             TagRole::Names => {
                 documented(text, &doc.names, &mut classes);

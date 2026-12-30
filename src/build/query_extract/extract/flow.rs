@@ -229,6 +229,12 @@ fn claimed_write(st: &mut ExtractState, target: &Event, of: Span) -> Option<Span
 /// comment that says it holds a `says`.
 pub(super) fn declare_member(st: &mut ExtractState, name: &str, scope: ScopeId, token: Span, says: Written) {
     use crate::model::witnesses::{BoundType, Enforcement, Evidence, Extent};
+    #[cfg(any(test, feature = "php"))]
+    if let Some(class) = st.generic.get(&scope) {
+        let declared = Declared { says: Some(says.clone()), ..Declared::default() };
+        let gives = declared.on_the_object(&st.out, st.pack, class, token.start);
+        st.out.field_gives.extend(gives.map(|g| (name.to_string(), scope, g)));
+    }
     let Some(ty) = BoundType::declared(says.value(&st.out, st.pack, token.start)) else { return };
     let w = Witness {
         attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
@@ -994,6 +1000,10 @@ pub(super) fn finish(st: &mut ExtractState) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
             }
             let is_field = field_scope_span.contains_key(&(name.clone(), *scope));
+            #[cfg(any(test, feature = "php"))]
+            if let Some(gives) = st.generic.get(scope).filter(|_| is_field).and_then(|class| declared.on_the_object(out, st.pack, class, annot_span.start)) {
+                out.field_gives.push((name.clone(), *scope, gives));
+            }
             let unreadable = annot_type.is_none();
             let refines = says.is_some();
             let (says, under) = (crate::model::witnesses::BoundType::declared(says), crate::model::witnesses::BoundType::declared(annot_type));

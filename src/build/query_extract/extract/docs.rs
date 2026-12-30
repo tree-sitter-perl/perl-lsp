@@ -22,18 +22,68 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         refer(st, written, Span { start: token, end }, spelled);
     }
     claims(st, e, &doc);
+    #[cfg(any(test, feature = "php"))]
+    if !doc.above.is_empty() && !documents(st, e) {
+        // Over a line of a class's body (php's `use SomeTrait;`).
+        if let Some(class) = super::scopes::enclosing_class(st).map(str::to_string) {
+            state_above(st, &class, e, &doc);
+        }
+    }
     st.minted[ix].doc = Some(Rc::new(doc));
+}
+
+/// Whether `comment` documents a declaration.
+fn documents(st: &ExtractState, comment: &Event) -> bool {
+    st.adorned.on(comment).any(|c| st.adorned.in_match(c.match_id, Capture::DocOf).is_some())
+}
+
+/// Each class above `class` that `comment`, of it, states with type
+/// arguments: resolved once the rows its names read are in ([`finish`]).
+#[cfg(any(test, feature = "php"))]
+fn state_above(st: &mut ExtractState, class: &str, comment: &Event, doc: &Doc) {
+    let mut places = Places::of(comment);
+    for (at, ty) in &doc.above {
+        let at = Span { start: places.point(at.start), end: places.point(at.end) };
+        st.above.push(Above { class: class.to_string(), ty: ty.clone(), at });
+    }
+}
+
+/// `@extends C<User>` of `class`.
+#[cfg(any(test, feature = "php"))]
+pub(super) struct Above {
+    class: String,
+    ty: WrittenType,
+    at: Span,
+}
+
+/// An object of a class is one of each class above it, under the arguments
+/// it states.
+#[cfg(any(test, feature = "php"))]
+fn see_above(st: &mut ExtractState) {
+    use crate::model::witnesses::{Witness, WitnessAttachment, WitnessSource};
+    for Above { class, ty, at } in std::mem::take(&mut st.above) {
+        let site = TypeSite { out: &st.out, names: &st.pack.names, at: at.start, on: Some(&class), of: None };
+        let Some(of) = ty.generic_class().and_then(|c| Some(site.resolve(StatedType::class(c)).bare_class()?.to_string())) else { continue };
+        let Some(seen) = Written::of(ty, || Some(class.clone())).returned(&site, st.pack) else { continue };
+        let spaces = crate::model::conventions::member_spaces_for(st.pack.id);
+        st.out.witnesses.push(Witness {
+            attachment: WitnessAttachment::seen_as(class, &of, spaces),
+            source: WitnessSource::Builder("seen_as".into()),
+            payload: seen.value(),
+            span: at,
+        });
+    }
 }
 
 /// What a comment over a statement says variables hold. One the statement
 /// writes is typed as the write stores it (`flow::claimed`); any other is
 /// written, where the comment ends, what it held, read as the comment says.
 fn claims(st: &mut ExtractState, comment: &Event, doc: &Doc) {
-    let ad = st.adorned;
-    let in_matches = |cap: Capture| ad.on(comment).filter_map(move |c| ad.in_match(c.match_id, cap));
-    if in_matches(Capture::DocOf).next().is_some() {
+    if documents(st, comment) {
         return;
     }
+    let ad = st.adorned;
+    let in_matches = |cap: Capture| ad.on(comment).filter_map(move |c| ad.in_match(c.match_id, cap));
     let mut places = Places::of(comment);
     for claim in &doc.vars {
         let Some((name, token)) = &claim.name else { continue };
@@ -64,6 +114,14 @@ pub(super) struct Documented {
 pub(super) fn declare_members(st: &mut ExtractState, def: usize, body: ScopeId) {
     let Some((comment, doc)) = documentation(st, def) else { return };
     let Some(class) = st.minted[def].def_name.and_then(|n| st.minted[n].class.as_deref()).map(str::to_string) else { return };
+    #[cfg(any(test, feature = "php"))]
+    {
+        state_above(st, &class, comment, &doc);
+        if !doc.templates.is_empty() {
+            st.generic.insert(body, class.clone());
+            st.out.type_params.insert(class.clone(), doc.templates.clone());
+        }
+    }
     let mut members: Vec<&DocMember> = doc.members.iter().collect();
     members.sort_by_key(|m| m.at.start);
     let mut places = Places::of(comment);
@@ -79,6 +137,8 @@ pub(super) fn declare_members(st: &mut ExtractState, def: usize, body: ScopeId) 
 /// class writes itself is the one that runs.
 pub(super) fn finish(st: &mut ExtractState) {
     use crate::model::file_analysis::{ParamArity, ParamPass, SymKind, SymbolFlags};
+    #[cfg(any(test, feature = "php"))]
+    see_above(st);
     let documented = std::mem::take(&mut st.documented);
     if documented.is_empty() {
         return;

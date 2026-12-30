@@ -5145,7 +5145,7 @@ class Query {
     );
     let returned = |m: &str| fa.find_method_return_type("Query", m, None, None).map(|t| fa.render_type(&t));
     assert_eq!(returned("first").as_deref(), Some("Model"));
-    assert_eq!(returned("second"), None);
+    assert_eq!(returned("second").as_deref(), Some("unknown"));
     assert_eq!(returned("row").as_deref(), Some("array{id: int|float}"));
     assert_eq!(returned("theirs"), None);
     assert_eq!(returned("kind"), None);
@@ -8219,4 +8219,119 @@ fn a_class_test_is_read_however_it_is_written() {
     assert_eq!(read("return match (true) { $y => 1, $x instanceof A, $x instanceof B => $x->run(), default => 1 };"), "N\\A|N\\B");
     assert_eq!(read("return match (true) { !$x instanceof A => 1, default => $x->run() };"), "N\\A");
     assert_eq!(read("return match ($y) { $x instanceof A => $x->run(), default => 1 };"), "unknown");
+}
+
+/// A class's own type parameters are what the object asked is given for
+/// them: by the arguments its type writes, or by what a class between
+/// states (`@extends`, `@implements`, `@use`), in another file too.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_gives_its_parents_type_parameters() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            r#"<?php
+namespace Lib;
+class Animal {}
+class Dog extends Animal {}
+class Cat extends Animal {}
+/** @template T of Animal */
+class Box {
+    /** @var T */
+    public $kept;
+    /** @return T */
+    public function get() {}
+    /** @return T|null */
+    public function maybe() {}
+    /** @return list<T> */
+    public function all() {}
+    /** @return static */
+    public function same() {}
+    /** @return Bag<list<T>> */
+    public function boxed() {}
+}
+/**
+ * @template K
+ * @template V
+ * @extends Box<V>
+ */
+class Pair extends Box {
+    /** @return K */
+    public function key() {}
+}
+/** @template T */
+class Bag {
+    /** @return T */
+    public function get() {}
+}
+/** @template T */
+trait Makes {
+    /** @return T */
+    public function make() {}
+}
+/** @template T
+ *  @extends \IteratorAggregate<int, T> */
+interface Many extends \IteratorAggregate {}
+"#,
+        ),
+        (
+            "/w/App.php",
+            r#"<?php
+namespace App;
+use Lib\{Box, Cat, Dog, Makes, Many, Pair};
+/** @extends Box<Dog> */
+class Kennel extends Box {
+    public function mine() { return $this->get(); }
+}
+class Small extends Kennel {}
+/** @extends Pair<Cat, Dog> */
+class Both extends Pair {}
+class Plain extends Box {}
+class Maker {
+    /** @use Makes<Dog> */
+    use Makes;
+}
+/** @implements Many<Dog> */
+class Pack implements Many { public function getIterator(): \Traversable {} }
+class Take {
+    /** @template T
+     *  @param Box<T> $b
+     *  @return T */
+    public static function out($b) {}
+}
+/** @param Box<Cat> $box
+ *  @param Pair<Cat, Dog> $pair */
+function f($box, $pair, Kennel $kennel, Small $small, Both $both, Plain $plain, Maker $maker, Pack $pack) {
+$it = $box->get();
+$it = $box->kept;
+$it = $box->maybe();
+$it = $box->all()[0];
+$it = $box->same()->get();
+$it = $box->boxed()->get()[0];
+$it = $pair->get();
+$it = $pair->key();
+$it = $kennel->get();
+$it = $kennel->kept;
+$it = $kennel->mine();
+$it = $small->get();
+$it = $both->get();
+$it = $both->key();
+$it = $plain->get();
+$it = $maker->make();
+$it = Take::out($box);
+$it = Take::out($small);
+foreach ($pack as $dog) {
+$it = $dog;
+}
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        ws.held("/w/App.php"),
+        [
+            "Lib\\Cat", "Lib\\Cat", "Lib\\Cat|null", "Hopefully<Lib\\Cat>", "Lib\\Cat", "Hopefully<Lib\\Cat>", "Lib\\Dog", "Lib\\Cat", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog",
+            "Lib\\Dog", "Lib\\Dog", "Lib\\Cat", "Lib\\Animal", "Lib\\Dog", "Lib\\Cat", "Lib\\Dog", "Lib\\Dog",
+        ]
+    );
 }

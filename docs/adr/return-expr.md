@@ -74,6 +74,26 @@ open.
 What a site says where no call is (`StatedReturn::OfCall::at_site`, the type of
 `$x` in the body of a callable with `@param T $x`) is the bound.
 
+### A class's own type parameter is what the object asked is one of
+
+In a class documented `@template T`, `T` is the argument of the object the
+member is asked on: `ParamOf(i, As(C, Receiver))`, held to its bound like a
+callable's own. `As` sees a value as an object of a class: a `C<Dog>` is
+itself, and an object of a class below answers what that class states of `C`.
+
+`@extends C<Dog>`, `@implements` and `@use` state it. Each is a witness on a
+member of the class below that no source can name (`WitnessAttachment::seen_as`),
+so the class that states it is found as any inherited member's is: past
+classes that say nothing, and in other files. What it states may name the
+class's own parameters (`@template V`, `@extends C<V>`), which are read on the
+same object, so a chain of generic classes needs no rule of its own. Nothing
+stated leaves the bound.
+
+The registry resolves `As` before a reducer sees it, since it asks the index.
+A parameter written `C<T>` picks `T` the same way (`As(C, Given)`), and a loop
+over an object asks it for the classes its language iterates by their arguments
+(`IteratorAggregate<int, Dog>`) before it runs the protocol's methods.
+
 ### `Receiver` is a placeholder, evaluated at the consumer
 
 A call's `Invoke` threads its invocant as `q.receiver`.

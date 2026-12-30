@@ -495,6 +495,19 @@ impl WitnessAttachment {
     ) -> WitnessAttachment {
         WitnessAttachment::Member { owner: owner.into(), space, name: name.into(), aspect: MemberAspect::Holds }
     }
+
+    /// What an object of `owner` is as one of `class`, above it: that class
+    /// under the type arguments `owner` states (`@extends C<User>`). A
+    /// member no source can name, so it is inherited, and found in the file
+    /// that declares `owner`, as one is.
+    pub fn seen_as(owner: impl Into<String>, class: &str, spaces: &crate::model::file_analysis::MemberSpaces) -> Self {
+        WitnessAttachment::holds_of(owner, spaces.values, Self::seen_as_member(class))
+    }
+
+    /// The name of the [`seen_as`](WitnessAttachment::seen_as) member.
+    pub fn seen_as_member(class: &str) -> String {
+        format!("@{class}")
+    }
 }
 
 impl WitnessAttachment {
@@ -1028,7 +1041,7 @@ impl ReturnExpr {
                 ParametricOp::MapOf(of) => vec![&of.0, &of.1],
             },
             ReturnExpr::UnionOnArgs { branches } => branches.iter().map(|(_, r)| r).collect(),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) => vec![of],
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => vec![of],
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter().collect(),
             ReturnExpr::Refined { says, under } => vec![says, under],
             ReturnExpr::Given { default, .. } => default.as_deref().into_iter().collect(),
@@ -1063,7 +1076,7 @@ impl ReturnExpr {
                 branches.iter_mut().for_each(|(_, r)| r.for_each_attachment_mut(f))
             }
             ReturnExpr::Of(a) => f(a),
-            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) => {
+            ReturnExpr::New(of) | ReturnExpr::Called(of) | ReturnExpr::StoredDefault(of) | ReturnExpr::Constrained(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } => {
                 of.for_each_attachment_mut(f)
             }
             ReturnExpr::AnyOf(arms) | ReturnExpr::AllOf(arms) => arms.iter_mut().for_each(|a| a.for_each_attachment_mut(f)),
@@ -1092,7 +1105,7 @@ impl ReturnExpr {
     pub fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         match self {
             ReturnExpr::Concrete(t) | ReturnExpr::ReceiverOr(t) | ReturnExpr::When { is: ArgTest::Is(t) | ArgTest::Among(t), .. } => t.handed_on().for_each_class_name(f),
-            ReturnExpr::Operator(ParametricOp::InstanceOf { base, .. }) => f(base),
+            ReturnExpr::Operator(ParametricOp::InstanceOf { base, .. }) | ReturnExpr::As { class: base, .. } => f(base),
             ReturnExpr::Passed { known, .. } => known.iter().for_each(|t| t.handed_on().for_each_class_name(f)),
             _ => {}
         }
@@ -2860,6 +2873,11 @@ pub enum ReturnExpr {
     /// An object of every one of these (`MockObject&T`), one that names no
     /// class left out.
     AllOf(Vec<ReturnExpr>),
+    /// The value as an object of `class`, with the type arguments it is one
+    /// under: itself where that is its class, else what its class or one
+    /// above it states (`WitnessAttachment::seen_as`). The registry resolves
+    /// it before a reducer sees it.
+    As { class: String, of: Box<ReturnExpr> },
 }
 
 /// What [`ReturnExpr::Read`] reads off a value.
@@ -2917,49 +2935,79 @@ impl ReturnExpr {
                 Some(t) => ReturnExpr::Concrete(BagType::of(t)),
                 None => self.clone(),
             },
+            // The registry reads its inner expression under the call.
+            ReturnExpr::Called(_) => self.clone(),
+            _ => self.over_parts(&mut |p| p.map_of(f)),
+        }
+    }
+
+    /// Resolve every [`ReturnExpr::As`], the innermost first, through `f`,
+    /// handed the class and the expression of the value seen as one. `None`
+    /// leaves it unresolved, which a reducer reads as no answer.
+    pub fn map_seen(&self, f: &mut dyn FnMut(&str, &ReturnExpr) -> Option<InferredType>) -> ReturnExpr {
+        // Another call's: the registry comes back to it under that one.
+        if let ReturnExpr::Called(_) = self {
+            return self.clone();
+        }
+        let read = self.over_parts(&mut |p| p.map_seen(f));
+        match &read {
+            ReturnExpr::As { class, of } => f(class, of).map_or(read.clone(), |t| ReturnExpr::Concrete(BagType::of(t))),
+            _ => read,
+        }
+    }
+
+    /// Whether [`ReturnExpr::map_seen`] has anything to resolve.
+    pub fn sees_as(&self) -> bool {
+        matches!(self, ReturnExpr::As { .. }) || self.parts().into_iter().any(ReturnExpr::sees_as)
+    }
+
+    /// The expression with each of its [`parts`](ReturnExpr::parts) as `f`
+    /// gives it.
+    fn over_parts(&self, f: &mut dyn FnMut(&ReturnExpr) -> ReturnExpr) -> ReturnExpr {
+        match self {
             ReturnExpr::UnionOnArgs { branches } => ReturnExpr::UnionOnArgs {
-                branches: branches.iter().map(|(g, e)| (g.clone(), e.map_of(f))).collect(),
+                branches: branches.iter().map(|(g, e)| (g.clone(), f(e))).collect(),
             },
-            ReturnExpr::New(inner) => ReturnExpr::New(Box::new(inner.map_of(f))),
-            ReturnExpr::AnyOf(arms) => ReturnExpr::AnyOf(arms.iter().map(|a| a.map_of(f)).collect()),
+            ReturnExpr::New(inner) => ReturnExpr::New(Box::new(f(inner))),
+            ReturnExpr::AnyOf(arms) => ReturnExpr::AnyOf(arms.iter().map(|a| f(a)).collect()),
             ReturnExpr::Refined { says, under } => {
-                ReturnExpr::Refined { says: Box::new(says.map_of(f)), under: Box::new(under.map_of(f)) }
+                ReturnExpr::Refined { says: Box::new(f(says)), under: Box::new(f(under)) }
             }
-            ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(inner.map_of(f))),
-            ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(inner.map_of(f))),
+            ReturnExpr::StoredDefault(inner) => ReturnExpr::StoredDefault(Box::new(f(inner))),
+            ReturnExpr::Constrained(inner) => ReturnExpr::Constrained(Box::new(f(inner))),
             ReturnExpr::Operator(op) => ReturnExpr::Operator(match op {
                 ParametricOp::ParamOf { index, of } => {
-                    ParametricOp::ParamOf { index: *index, of: Box::new(of.map_of(f)) }
+                    ParametricOp::ParamOf { index: *index, of: Box::new(f(of)) }
                 }
                 ParametricOp::InstanceOf { base, args } => ParametricOp::InstanceOf {
                     base: base.clone(),
-                    args: args.iter().map(|a| a.map_of(f)).collect(),
+                    args: args.iter().map(|a| f(a)).collect(),
                 },
-                ParametricOp::ListOf(of) => ParametricOp::ListOf(Box::new(of.map_of(f))),
-                ParametricOp::MapOf(of) => ParametricOp::MapOf(Box::new((of.0.map_of(f), of.1.map_of(f)))),
+                ParametricOp::ListOf(of) => ParametricOp::ListOf(Box::new(f(of))),
+                ParametricOp::MapOf(of) => ParametricOp::MapOf(Box::new((f(&of.0), f(&of.1)))),
             }),
             ReturnExpr::Given { takes, default } => {
-                ReturnExpr::Given { takes: takes.clone(), default: default.as_ref().map(|d| Box::new(d.map_of(f))) }
+                ReturnExpr::Given { takes: takes.clone(), default: default.as_ref().map(|d| Box::new(f(d))) }
             }
-            ReturnExpr::AllOf(parts) => ReturnExpr::AllOf(parts.iter().map(|p| p.map_of(f)).collect()),
-            ReturnExpr::Read(what, of) => ReturnExpr::Read(*what, Box::new(of.map_of(f))),
+            ReturnExpr::AllOf(parts) => ReturnExpr::AllOf(parts.iter().map(|p| f(p)).collect()),
+            ReturnExpr::Read(what, of) => ReturnExpr::Read(*what, Box::new(f(of))),
             ReturnExpr::Picked { picks, otherwise } => {
-                ReturnExpr::Picked { picks: picks.iter().map(|p| p.map_of(f)).collect(), otherwise: Box::new(otherwise.map_of(f)) }
+                ReturnExpr::Picked { picks: picks.iter().map(|p| f(p)).collect(), otherwise: Box::new(f(otherwise)) }
             }
             ReturnExpr::When { of, is, then, otherwise } => ReturnExpr::When {
-                of: Box::new(of.map_of(f)),
+                of: Box::new(f(of)),
                 is: is.clone(),
-                then: Box::new(then.map_of(f)),
-                otherwise: Box::new(otherwise.map_of(f)),
+                then: Box::new(f(then)),
+                otherwise: Box::new(f(otherwise)),
             },
-            // `Called` reads its inner expression under the call; the
-            // registry resolves it there, not here.
             ReturnExpr::Concrete(_)
             | ReturnExpr::Receiver
             | ReturnExpr::Arg(_)
             | ReturnExpr::ReceiverOr(_)
-            | ReturnExpr::Passed { .. }
-            | ReturnExpr::Called(_) => self.clone(),
+            | ReturnExpr::Of(_)
+            | ReturnExpr::Passed { .. } => self.clone(),
+            ReturnExpr::Called(of) => ReturnExpr::Called(Box::new(f(of))),
+            ReturnExpr::As { class, of } => ReturnExpr::As { class: class.clone(), of: Box::new(f(of)) },
         }
     }
 
@@ -2979,7 +3027,7 @@ impl ReturnExpr {
     /// True when the expression reads another attachment the registry must
     /// resolve first.
     pub fn reads_attachments(&self) -> bool {
-        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_)) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
+        matches!(self, ReturnExpr::Of(_) | ReturnExpr::Called(_) | ReturnExpr::As { .. }) || self.parts().into_iter().any(ReturnExpr::reads_attachments)
     }
 }
 

@@ -392,6 +392,12 @@ struct ExtractState<'p, 't> {
     docs: HashMap<ScopeId, Rc<Doc>>,
     /// The members comments declare, until every written one is in.
     documented: Vec<docs::Documented>,
+    /// What comments say of the classes above the ones they document.
+    #[cfg(any(test, feature = "php"))]
+    above: Vec<docs::Above>,
+    /// The classes whose documentation declares type parameters, by body.
+    #[cfg(any(test, feature = "php"))]
+    generic: HashMap<ScopeId, String>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -506,6 +512,9 @@ struct TypeSite<'a> {
     out: &'a SkeletonAnalysis,
     names: &'a crate::model::file_analysis::NameSpellings,
     at: Point,
+    /// The class an object of which decides what its type parameters are.
+    #[cfg(any(test, feature = "php"))]
+    on: Option<&'a str>,
     /// The callable whose declaration writes it.
     #[cfg(any(test, feature = "php"))]
     of: Option<&'a Callable<'a>>,
@@ -536,10 +545,13 @@ impl WrittenAt for TypeSite<'_> {
     #[cfg(any(test, feature = "php"))]
     fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr> {
         let mut out = Vec::new();
-        let Some(of) = self.of.filter(|of| of.doc.templates.iter().any(|t| t == name)) else { return out };
+        let Some(of) = self.of.filter(|of| of.doc.templates.iter().any(|t| t == name)) else {
+            out.extend(self.of_the_object(name));
+            return out;
+        };
         for (param, ty) in &of.doc.params {
             if let Some(given) = self.given(param) {
-                ty.picks(name, given, &mut out);
+                ty.picks(name, given, &|c| Some(self.resolve(StatedType::class(c)).bare_class()?.to_string()), &mut out);
             }
         }
         out
@@ -549,6 +561,18 @@ impl WrittenAt for TypeSite<'_> {
     fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
         let of = self.of?;
         super::skeleton::given(of.params, &(of.shape_name)(name))
+    }
+}
+
+#[cfg(any(test, feature = "php"))]
+impl TypeSite<'_> {
+    /// What the object asked is given for its class's type parameter `name`.
+    fn of_the_object(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+        use crate::model::witnesses::{ParametricOp, ReturnExpr};
+        let class = self.on?;
+        let index = self.out.type_params.get(class)?.iter().position(|p| p == name)? as u32;
+        let of = Box::new(ReturnExpr::As { class: class.to_string(), of: Box::new(ReturnExpr::Receiver) });
+        Some(ReturnExpr::Operator(ParametricOp::ParamOf { index, of }))
     }
 }
 
@@ -587,10 +611,25 @@ impl Declared {
             names: &pack.names,
             at,
             #[cfg(any(test, feature = "php"))]
+            on: out.symbols[row].package.as_deref(),
+            #[cfg(any(test, feature = "php"))]
             of: of.as_ref(),
         };
         let read = |w: Option<Written>| w?.returned(&site, pack);
         StatedReturn::refined(read(self.says), read(self.under))
+    }
+}
+
+#[cfg(any(test, feature = "php"))]
+impl Declared {
+    /// What a member of `class` declaring it holds, where the object it is
+    /// read on decides that.
+    fn on_the_object(&self, out: &SkeletonAnalysis, pack: &LangPack, class: &str, at: Point) -> Option<crate::model::witnesses::ReturnExpr> {
+        let site = TypeSite { out, names: &pack.names, at, on: Some(class), of: None };
+        let read = |w: &Option<Written>| w.clone()?.returned(&site, pack);
+        let says = read(&self.says)?;
+        let gives = StatedReturn::refined(Some(says), read(&self.under))?.of_the_call();
+        gives.sees_as().then_some(gives)
     }
 }
 
@@ -616,6 +655,8 @@ impl Written {
             out,
             names: &pack.names,
             at,
+            #[cfg(any(test, feature = "php"))]
+            on: None,
             #[cfg(any(test, feature = "php"))]
             of: None,
         };
@@ -831,6 +872,10 @@ pub fn extract_in(
         returns: Vec::new(),
         docs: HashMap::new(),
         documented: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        above: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        generic: HashMap::new(),
         commands: Default::default(),
         file_module,
     };

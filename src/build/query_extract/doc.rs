@@ -21,6 +21,10 @@ pub struct Doc {
     /// The type parameters it declares.
     #[cfg(any(test, feature = "php"))]
     pub templates: Vec<String>,
+    /// Each class above the one it documents that it states with type
+    /// arguments (`@extends C<User>`), and where.
+    #[cfg(any(test, feature = "php"))]
+    pub above: Vec<(Range<usize>, WrittenType)>,
     /// What the callable returns.
     pub returns: Option<WrittenType>,
     /// Each parameter it types, by name.

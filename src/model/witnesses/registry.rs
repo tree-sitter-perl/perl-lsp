@@ -6612,6 +6612,29 @@ impl ReducerRegistry {
         }
     }
 
+    /// `re`, each value it reads as an object of a class seen as one
+    /// ([`ReturnExpr::As`]).
+    fn seen<'r>(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, re: &'r ReturnExpr) -> std::borrow::Cow<'r, ReturnExpr> {
+        if !re.sees_as() {
+            return std::borrow::Cow::Borrowed(re);
+        }
+        std::borrow::Cow::Owned(re.map_seen(&mut |class, of| self.as_class(bag, q, state, super::reducers::eval_return_expr(of, q)?, class)))
+    }
+
+    /// The object `t` as one of `class`, under the type arguments it is one
+    /// with. `None` where nothing states them, and of a value a reader
+    /// fills in.
+    fn as_class(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, t: InferredType, class: &str) -> Option<InferredType> {
+        if t.class_name() == Some(class) {
+            return Some(t);
+        }
+        if t.is_pending() {
+            return None;
+        }
+        let spaces = crate::model::file_analysis::SpaceAsk::only(super::reducers::member_spaces(q).values);
+        self.read_step(bag, q, state, t, &ProjectionStep::ValueHop { member: WitnessAttachment::seen_as_member(class), spaces })
+    }
+
     /// What a pass of a loop over the class value `t` binds, by the
     /// language's iteration protocol: a class the document names reads
     /// its type argument, any other the return of the first method chain
@@ -6629,8 +6652,7 @@ impl ReducerRegistry {
             return facts.iter().find_map(|f| self.iterated(bag, q, state, f, part));
         }
         let protocol = q.context?.iteration;
-        let class = t.class_name()?;
-        if let Some(named) = protocol.class(class) {
+        let as_named = |named: &crate::model::conventions::IteratedClass, t: &InferredType| {
             let args = match t {
                 InferredType::Parametric(crate::model::file_analysis::ParametricType::Instance { args, .. }) => args.as_slice(),
                 _ => &[],
@@ -6638,12 +6660,22 @@ impl ReducerRegistry {
             // A spelling that writes fewer arguments than the document
             // names (`iterable<Foo>`) writes the element alone, last.
             let short = args.len() <= named.element;
-            return match part {
+            match part {
                 IteratedPart::Element if short => args.last().cloned(),
                 IteratedPart::Element => args.get(named.element).cloned(),
                 IteratedPart::Key if short => None,
                 IteratedPart::Key => args.get(named.key?).cloned(),
-            };
+            }
+        };
+        if let Some(named) = protocol.class(t.class_name()?) {
+            return as_named(named, t);
+        }
+        // One below such a class is iterated by the arguments it states.
+        for named in &protocol.classes {
+            let stated = self.as_class(bag, q, state, t.clone(), &named.class).and_then(|t| as_named(named, &t));
+            if let Some(stated) = stated.filter(|t| t.is_known()) {
+                return Some(stated);
+            }
         }
         if part == IteratedPart::Key {
             return None;
@@ -9696,6 +9728,7 @@ impl ReducerRegistry {
                         LeafRead::OfTheObject => self.held_by_the_object(bag, q, state, att),
                         LeafRead::Whole => self.query_rec(bag, &q.derive(att), state).handed_on(),
                     });
+                    let resolved = self.seen(bag, q, state, &resolved).into_owned();
                     out.push(Witness {
                         attachment: w.attachment.clone(),
                         source: w.source.clone(),
@@ -10401,6 +10434,11 @@ impl ReducerRegistry {
             // (`resolve_constructor_in_ancestors`), never the value's.
             // A construction on the receiver's class (`new static`, `cls()`)
             // keeps that class's marks and none of the receiver value's.
+            // TODO(doc-class-templates): `new Box($dog)` is a bare `Box`.
+            // Rule: a templated class's constructor states what its
+            // arguments pick, as a member of the class, and a construction
+            // reads it. It asks every constructed class one more question,
+            // so it goes in with its cost measured.
             Callee::Construct { lookup } => {
                 let (class, on) = lookup_classes(lookup, &recv).into_iter().next()?;
                 // Exactly the class where the receiver is (`new Lib`), and
@@ -12826,7 +12864,8 @@ impl ReducerRegistry {
             // dispatched to, applied to what the reader
             // passes: what decoding the file would answer.
             eng::Question::Stated(re) => {
-                super::reducers::eval_return_expr(re, &ask.asked(q.derive(q.attachment)).with_receiver(recv))
+                let q = ask.asked(q.derive(q.attachment)).with_receiver(recv);
+                super::reducers::eval_return_expr(&self.seen(bag, &q, state, re), &q)
             }
             // Each name the method may be spelled by is that call; a callable
             // in its place is run as it stands.
