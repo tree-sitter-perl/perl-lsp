@@ -531,15 +531,26 @@ impl FileAnalysis {
         self.packages.every().map(|(pkg, f)| (pkg, f.parents.as_slice()))
     }
 
-    /// Every identity this file names across files, first-named first: what
-    /// it imports, the parents it declares, and the classes and packages its
-    /// references name (`referenced_identities`). What a file asks the
-    /// dependency tier for; every lane it reads survives a strip.
+    /// Whether the package `name` is there with no further `use`: this file
+    /// declares it, names it on a `use` / `require` line or as a parent, or a
+    /// plugin load brings it. Loading is the program's, so which package said
+    /// so doesn't matter.
+    pub fn has_package_loaded(&self, name: &str) -> bool {
+        self.namespace_ranges.iter().any(|r| r.namespace == name)
+            || self.imports.iter().any(|i| i.module_name == name)
+            || self.package_parent_edges().any(|(_, parents)| parents.iter().any(|p| p == name))
+            || self.plugin_load_modules().any(|m| m == name)
+    }
+
     /// The modules this file's plugin loads name.
     pub fn plugin_load_modules(&self) -> impl Iterator<Item = &str> {
         self.plugin.loads.iter().map(|l| l.module.as_str()).filter(|m| !m.is_empty())
     }
 
+    /// Every identity this file names across files, first-named first: what
+    /// it imports, the parents it declares, and the classes and packages its
+    /// references name (`referenced_identities`). What a file asks the
+    /// dependency tier for; every lane it reads survives a strip.
     pub fn used_identities(&self) -> Vec<String> {
         let mut seen: HashSet<&str> = HashSet::new();
         let imports = self.imports.iter().map(|i| i.module_name.as_str());

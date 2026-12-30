@@ -6805,6 +6805,25 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
 }
 
+/// A subscript whose key is a variable reads what any of the keys holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_subscript_by_a_variable_gives_what_its_keys_hold() {
+    let fa = php("<?php\nclass R {}\nclass W {}\nfunction f($k) { $o = ['r' => new R, 'w' => new W]; return $o[$k]; }\n");
+    let given = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
+    assert_eq!(given.as_deref(), Some("Hopefully<R|W>"));
+}
+
+/// `new $c` makes an object of whichever class `$c` names.
+#[cfg(feature = "php")]
+#[test]
+fn new_on_a_value_of_several_classes_makes_one_of_each() {
+    let fa = php("<?php\nclass R {}\nclass W {}\nclass K {\n  const MAP = ['r' => R::class, 'w' => W::class];\n  function f($k) { $c = self::MAP[$k]; return new $c(); }\n  function g($k) { if ($k) { $c = R::class; } else { $c = nope(); } return new $c(); }\n}\n");
+    let given = |name| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t));
+    assert_eq!(given("f").as_deref(), Some("R|W"));
+    assert_eq!(given("g").as_deref(), Some("R|…"));
+}
+
 /// A list that becomes a map inside a loop settles, whichever way it does:
 /// by a key written, by a key taken out, or on one path of a branch.
 #[cfg(feature = "php")]

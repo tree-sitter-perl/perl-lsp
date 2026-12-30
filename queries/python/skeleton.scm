@@ -451,7 +451,7 @@
 (subscript
   value: (_) @drill.base
   subscript: [(integer) @drill.index (unary_operator operator: "-" argument: (integer)) @drill.index]) @expr.drill
-; Any other key or index drills nothing on a read; written, it may be any
+; Any other key or index reads by its value; written, it may be any
 ; entry. A slice is no entry.
 ((subscript value: (_) @drill.base subscript: (_) @drill.computed) @expr.drill
  (#not-is-kind? @drill.computed string integer unary_operator slice))

@@ -155,7 +155,7 @@ fn detect_slot_perl_use_module_name_is_module_path() {
     let detected = detect_slot(&analysis, &tree, src, point, "perl", None, None, None);
     assert_eq!(detected.arm, DetectorArm::UseModule);
     match detected.slot {
-        Slot::ModulePath { prefix } => assert_eq!(prefix, "Sc"),
+        Slot::ModulePath { prefix, .. } => assert_eq!(prefix, "Sc"),
         other => panic!("expected ModulePath slot, got {:?}", other),
     }
 }
@@ -180,7 +180,7 @@ fn detect_slot_cpp_qualified_path_is_module_path() {
     let detected = detect_slot(&analysis, &tree, src, Point::new(2, 11), "cpp", None, None, None);
     assert_eq!(detected.arm, DetectorArm::QualifiedPath);
     match detected.slot {
-        Slot::ModulePath { prefix } => assert_eq!(prefix, "fmtx"),
+        Slot::ModulePath { prefix, .. } => assert_eq!(prefix, "fmtx"),
         other => panic!("expected ModulePath slot, got {:?}", other),
     }
 
@@ -191,7 +191,7 @@ fn detect_slot_cpp_qualified_path_is_module_path() {
     let detected = detect_slot(&analysis2, &tree2, src2, Point::new(2, 10), "cpp", None, None, None);
     assert_eq!(detected.arm, DetectorArm::QualifiedPath);
     match detected.slot {
-        Slot::ModulePath { prefix } => assert_eq!(prefix, "fmtx"),
+        Slot::ModulePath { prefix, .. } => assert_eq!(prefix, "fmtx"),
         other => panic!("expected ModulePath slot, got {:?}", other),
     }
 }
@@ -213,7 +213,7 @@ fn pack_slot(lang: &str, src: &str) -> crate::lsp::cursor_slot::DetectedSlot {
 fn module_prefix(lang: &str, src: &str) -> Option<String> {
     let detected = pack_slot(lang, src);
     match (detected.arm, detected.slot) {
-        (crate::lsp::cursor_slot::DetectorArm::UseModule, Slot::ModulePath { prefix }) => Some(prefix),
+        (crate::lsp::cursor_slot::DetectorArm::UseModule, Slot::ModulePath { prefix, .. }) => Some(prefix),
         _ => None,
     }
 }
