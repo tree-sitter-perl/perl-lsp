@@ -464,6 +464,7 @@ impl FileAnalysis {
             containers: &self.containers,
             plugin_code: self.witnesses.code(),
             stands_in: None,
+            row_of: None,
             equations: self.equations(),
             lattice: crate::model::conventions::lattice_for(&self.language),
 
