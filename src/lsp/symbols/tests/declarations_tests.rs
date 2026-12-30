@@ -33,6 +33,19 @@ fn uri() -> Url {
     Url::parse("file:///test/origin.pl").unwrap()
 }
 
+fn hover_at(docs: &crate::index::open_docs::OpenDocs, fa: &FileAnalysis, src: &str, pos: Position, idx: &ModuleIndex) -> String {
+    let cs = crate::index::resolve::resolve(
+        docs,
+        fa,
+        crate::index::open_docs::FileKey::Url(uri(), Default::default()),
+        position_to_point(pos),
+        Some(idx),
+        crate::index::resolve::OverrideScope::default(),
+    )
+    .with_source(src);
+    crate::lsp::symbols::perl_hover_markdown(&cs, idx, None).expect("hover")
+}
+
 #[test]
 fn outline_lists_a_declared_and_defined_sub_once() {
     let (_, fa) = parsed(SRC);
@@ -164,17 +177,29 @@ fn a_call_beside_a_declaration_answers_with_another_files_definition() {
         }
         let sig = signature_help(&fa, &tree, src, pos_of(src, call, 4), &idx, None, None).expect("signature help");
         assert_eq!(sig.signatures[0].label, format!("{}({param})", &call[..3]));
-        let docs = crate::index::open_docs::OpenDocs::new();
-        let cs = crate::index::resolve::resolve(
-            &docs,
-            &fa,
-            crate::index::open_docs::FileKey::Url(uri(), Default::default()),
-            position_to_point(pos_of(src, call, 0)),
-            Some(&idx),
-            crate::index::resolve::OverrideScope::default(),
-        )
-        .with_source(src);
-        let md = crate::lsp::symbols::perl_hover_markdown(&cs, &idx, None).expect("hover");
+        let md = hover_at(&crate::index::open_docs::OpenDocs::new(), &fa, src, pos_of(src, call, 0), &idx);
         assert!(md.contains(param), "hover on {call}: {md}");
+    }
+}
+
+/// Hover on a call of another file's sub writes the prototype it states:
+/// alone where the sub names no parameters, beside them where it does.
+#[test]
+fn hover_shows_another_files_prototype() {
+    let idx = ModuleIndex::new_for_test();
+    let lib = "package L;\nsub first(&@);\nsub top(\\@) { my ($list) = @_; 1 }\nsub none :prototype() { 1 }\nsub plain { my ($x) = @_; 1 }\n1;\n";
+    idx.register_workspace_module("/w/L.pm".into(), std::sync::Arc::new(parsed(lib).1));
+    let src = "use L;\nL::first(1);\nL::top(1);\nL::none();\nL::plain(1);\nL->first;\n";
+    let (_, fa) = parsed(src);
+    let docs = crate::index::open_docs::OpenDocs::new();
+    for (needle, offset, shown) in [
+        ("L::first", 4, "sub first(&@)"),
+        ("L::top", 4, "sub top :prototype(\\@) ($list)"),
+        ("L::none", 4, "sub none()"),
+        ("L::plain", 4, "sub plain($x)"),
+        ("L->first", 4, "sub first(&@)"),
+    ] {
+        let md = hover_at(&docs, &fa, src, pos_of(src, needle, offset), &idx);
+        assert!(md.contains(shown), "{needle}: {md}");
     }
 }

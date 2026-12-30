@@ -1385,14 +1385,16 @@ pub(super) fn source_line_at(source: &str, row: usize) -> &str {
     source.lines().nth(row).unwrap_or("")
 }
 
-/// Format a cross-file method signature from a SubInfo view.
-pub(super) fn format_cross_file_signature(method_name: &str, sub_info: &SubInfo<'_>) -> String {
+/// A sub another file declares, as hover writes it under the `name` the
+/// asker calls it by. A prototype stands in for parameters nothing states,
+/// and beside those it does.
+pub fn format_cross_file_signature(name: &str, sub_info: &SubInfo<'_>) -> String {
     let params = sub_info.params();
-    if params.is_empty() {
-        format!("sub {}()", method_name)
-    } else {
-        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-        format!("sub {}({})", method_name, names.join(", "))
+    let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+    match sub_info.prototype() {
+        Some(proto) if names.is_empty() => format!("sub {name}({proto})"),
+        Some(proto) => format!("sub {name} :prototype({proto}) ({})", names.join(", ")),
+        None => format!("sub {name}({})", names.join(", ")),
     }
 }
 

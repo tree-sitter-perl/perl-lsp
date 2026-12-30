@@ -233,6 +233,11 @@ impl<'a> SubInfo<'a> {
         self.analysis.params_of(self.primary)
     }
 
+    /// The prototype it states (`Symbol::prototype`).
+    pub fn prototype(&self) -> Option<&'a str> {
+        self.primary.prototype()
+    }
+
     /// The parameters signature help shows
     /// (`FileAnalysis::signature_params_of`).
     pub fn signature_params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
