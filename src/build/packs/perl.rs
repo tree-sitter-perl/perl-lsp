@@ -28,6 +28,7 @@ pub fn perl_pack() -> LangPack {
             DefCap::Anon => Some(crate::model::conventions::ANONYMOUS_SUB.to_string()),
             _ => None,
         },
+        literal_text: |_| None,
         annot_type: |_| None,
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
         doc: |_, _| Doc::default(),

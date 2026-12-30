@@ -560,8 +560,8 @@
    static_variable_declaration binary_expression unary_op_expression
    simple_parameter property_promotion_parameter conditional_expression
    match_conditional_expression match_default_expression))
-([(string) (encapsed_string)] @expr.lit.string
- (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
+([(string) (encapsed_string)] @expr.lit.text
+ (#has-parent? @expr.lit.text assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
    simple_parameter property_promotion_parameter conditional_expression
@@ -580,7 +580,7 @@
    match_conditional_expression match_default_expression))
 ; An array entry's value is read by the literal's shape; its key is text.
 (array_element_initializer [(integer) (float)] @expr.lit.number .)
-(array_element_initializer [(string) (encapsed_string)] @expr.lit.string .)
+(array_element_initializer [(string) (encapsed_string)] @expr.lit.text .)
 (array_element_initializer (boolean) @expr.lit.bool .)
 (array_element_initializer (null) @expr.lit.null .)
 

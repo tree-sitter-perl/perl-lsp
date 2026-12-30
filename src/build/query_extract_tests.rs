@@ -4328,7 +4328,7 @@ fn python_a_nested_body_reads_writes_after_its_making() {
 fn php_a_closure_holds_its_capture_as_made() {
     use crate::model::file_analysis::InferredType as T;
     let src = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use ($x) { return $x; };\n$x = 1;\n}\n";
-    assert_eq!(analyzed("/x/a.php", src).inferred_type_via_bag("x", tree_sitter::Point { row: 3, column: 34 }), Some(T::String));
+    assert_eq!(analyzed("/x/a.php", src).inferred_type_via_bag("x", tree_sitter::Point { row: 3, column: 34 }), Some(T::text("a")));
 }
 
 /// A php closure's `use (&$x)` is the variable itself: it reads every write
@@ -4344,7 +4344,7 @@ fn php_a_closure_shares_a_capture_by_reference() {
     let writes = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use (&$x) { $x = 1; };\n$g();\nreturn $x;\n}\n";
     assert!(matches!(at(writes, "x", 5, 8), Some(T::Union(_))), "{:?}", at(writes, "x", 5, 8));
     let copy = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use ($x) { $x = 1; return $x; };\n$g();\nreturn $x;\n}\n";
-    assert_eq!(at(copy, "x", 5, 8), Some(T::String));
+    assert_eq!(at(copy, "x", 5, 8), Some(T::text("a")));
     assert_eq!(at(copy, "x", 3, 43), Some(T::Numeric));
 }
 

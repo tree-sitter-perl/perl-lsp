@@ -66,6 +66,9 @@ pub struct LangPack {
     /// kind whose instances must stay distinct spells the position in;
     /// a structure-only default (`(anon)`, `(union)`) ignores it.
     pub default_name: fn(kind: DefCap, at: Point) -> Option<String>,
+    /// The text a literal captured `@expr.lit.text` holds, its quotes and
+    /// escapes read. `None`: only that it is a string is known.
+    pub literal_text: fn(literal: &str) -> Option<String>,
     /// Map a `@type.annot` token's text to a type — the pack predicate
     /// for languages whose ring 3 is partly in the tree (`x: int`).
     pub annot_type: fn(text: &str) -> Option<WrittenType>,
@@ -186,6 +189,7 @@ impl LangPack {
             paths_source: _,
             shape_name: _,
             default_name: _,
+            literal_text: _,
             annot_type: _,
             annot_enforcement: _,
             doc: _,

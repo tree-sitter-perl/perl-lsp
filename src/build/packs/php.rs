@@ -2,6 +2,7 @@
 
 mod doc;
 mod spelling;
+pub use spelling::php_string;
 
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{ClassCall, ClassSpelling, ConstructionKey, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId, SpaceSet};
@@ -57,6 +58,7 @@ pub fn php_pack() -> LangPack {
             DefCap::Anon => Some("{closure}".to_string()),
             _ => None,
         },
+        literal_text: spelling::php_string,
         annot_type: spelling::declared,
         annot_enforcement: crate::model::witnesses::Enforcement::Checked,
         doc: doc::docblock,

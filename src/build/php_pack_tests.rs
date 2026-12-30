@@ -4539,7 +4539,7 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::String))), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")))), "the initializer of an untyped property, or what another file writes");
     assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
 }
 
@@ -6126,10 +6126,10 @@ fn a_constant_and_a_variable_of_one_name_hold_their_own_values() {
     let idx = php_indexed(&[("/fake/php/App/v.php", src)]);
     let constant = php_hover(&idx, "/fake/php/App/v.php", src, "LIMIT = 3", 0);
     let variable = php_hover(&idx, "/fake/php/App/v.php", src, "$LIMIT = 'x'", 1);
-    assert!(constant.contains("int") && !constant.contains("string"), "{constant}");
-    assert!(variable.contains("string") && !variable.contains("int"), "{variable}");
+    assert!(constant.contains("int") && !constant.contains("'x'"), "{constant}");
+    assert!(variable.contains("'x'") && !variable.contains("int"), "{variable}");
     let read = php_hover(&idx, "/fake/php/App/v.php", src, "$LIMIT;\n$c", 1);
-    assert!(read.contains("string") && !read.contains("int"), "{read}");
+    assert!(read.contains("'x'") && !read.contains("int"), "{read}");
 
     // `define` binds its value the same way, from inside a function too.
     let src = "<?php\nnamespace App;\nfunction boot() { define('MAX', 'x'); }\n$MAX = 1;\n$m = MAX;\necho $m;\n";
@@ -6162,7 +6162,7 @@ fn a_constant_read_holds_the_value_another_file_declares() {
     assert_eq!(ty(qualified, "a"), numeric, "a qualified read");
     assert_eq!(ty(imported, "a"), numeric, "a read through `use const`");
     assert_eq!(ty(bare, "a"), numeric, "a bare read in the constant's namespace");
-    assert_eq!(ty(qualified, "m"), Some(InferredType::String), "the global fallback");
+    assert_eq!(ty(qualified, "m"), Some(InferredType::text("x")), "the global fallback");
     let hover = php_hover(&idx, qualified.0, qualified.1, "$a;", 1);
     assert!(hover.contains("int"), "hover reads the same value: {hover}");
     // the value is the declaring file's: this file alone states none
@@ -6391,7 +6391,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
         Some(T::Open(Box::new(file_logger()))),
         "a member reads its writes, opened, within its declaration"
     );
-    assert_eq!(at("n", 8, 39), Some(T::String), "a write retires an entry bound");
+    assert_eq!(at("n", 8, 39), Some(T::text("s")), "a write retires an entry bound");
     assert_ne!(at("q", 9, 43), Some(logger()), "even an untyped one");
     assert_eq!(at("q", 10, 32), Some(logger()), "unwritten, the parameter holds its declared type");
     assert_eq!(at("q", 11, 64), Some(T::ClassName("FileLogger".into())), "a guard narrows within the bound");
@@ -7107,7 +7107,7 @@ function e($c) { foreach (g($c) as $x) { return $x; } }
 function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
 ");
     let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "'s'", "int|float|'s'", "int|float"]);
 }
 
 /// A letter of a string is a string.
@@ -7190,11 +7190,11 @@ function f() {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 9, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     assert_eq!(shown("x"), "int|float");
-    assert_eq!(shown("y"), "string");
+    assert_eq!(shown("y"), "'x'");
     assert_eq!(shown("z"), "int|float");
-    assert_eq!(shown("w"), "string");
-    assert_eq!(shown("a"), "array{0: int|float, 1: int|float, k: string}");
-    assert_eq!(shown("l"), "array{int|float, string}");
+    assert_eq!(shown("w"), "'two'");
+    assert_eq!(shown("a"), "array{0: int|float, 1: int|float, k: 'x'}");
+    assert_eq!(shown("l"), "array{int|float, 'two'}");
     assert_eq!(shown("e"), "array{}");
 }
 
@@ -7228,7 +7228,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: Item|'db', port: int|float}", "array{int|float, 'a'}", "list<Item>", "array{a: int|float|'x', …}", "array{int|float, 'z'}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: 'x'}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -7247,7 +7247,7 @@ class A {
     // leaves room for writes this file does not see, as a read out of
     // any property does. A write on a value that may be anything makes
     // what it wrote there too, so even `a` may be missing.
-    assert_eq!(shown, "array{a?: int|float|…, b?: string|…, …}|…");
+    assert_eq!(shown, "array{a?: int|float|…, b?: 'x'|…, …}|…");
 }
 
 /// The test proves a value the declaration takes, so what it ruled out stays
@@ -7267,7 +7267,7 @@ function f(Foo|array|null $x) {
 ";
     let fa = php(src);
     let shown = fa.inferred_type_via_bag("y", tree_sitter::Point { row: 6, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!(shown, "Foo|array{name: string, …}");
+    assert_eq!(shown, "Foo|array{name: 'n', …}");
 }
 
 /// A declaration with more than one choice shows what was written to the one
@@ -7292,7 +7292,7 @@ class A {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host?: string|…, …}|…", "int|float|array{host?: string|…, …}|…", "string|…"]);
+    assert_eq!(got, ["array{host?: 'x'|…, …}|…", "int|float|array{host?: 'x'|…, …}|…", "'x'|…"]);
 }
 
 #[cfg(feature = "php")]
@@ -7314,7 +7314,7 @@ function f($xs) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+    assert_eq!(got, ["array{'a', int|float}", "Sequence<int|float, int|float|'x'…>", "array{int|float|'b', int|float|'b'}"]);
 }
 
 /// `array_splice` adds the values of the list it is given, and a value that is
@@ -7336,7 +7336,7 @@ function f() {
     let shown = |v: &str| {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 7, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|string…>"; 2]);
+    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|'x'…>"; 2]);
 }
 
 /// What stands before the offset stays; a computed one may be the front.
@@ -7359,7 +7359,7 @@ function f($n) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["Sequence<string, int|float…>", "Sequence<string, int|float…>", "list<int|float|string>"]);
+    assert_eq!(got, ["Sequence<'a', int|float…>", "Sequence<'a', int|float…>", "list<int|float|'a'>"]);
 }
 
 /// `unset` takes the element out, as php does (php 8, run offline:
@@ -7413,13 +7413,14 @@ class F {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 12, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     // No code writes a constant: what it declares is all it holds.
+    const AB: &str = "array{'a', 'b'}";
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
-    assert_eq!(closed, ["array{string, string}"; 4]);
+    assert_eq!(closed, ["array{'a'|'c', 'b'|'d'}", AB, AB, AB]);
     // The parts of a property's value are open, static or not, and an open
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k?: int|float|…, …}"]);
+    assert_eq!(open, ["array{'a'|…, 'b'|…, …}|…", "array{'a'|…, 'b'|…, …}", "array{k?: int|float|…, …}"]);
 }
 
 /// A property's default is one write among those other files may make, so a
@@ -7434,7 +7435,7 @@ fn a_property_default_is_one_write_among_others() {
     };
     let open = |t: T| Some(T::Open(Box::new(t)));
     assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
-    assert_eq!(ret("public $p = '';", "$this->p"), open(T::String));
+    assert_eq!(ret("public $p = '';", "$this->p"), open(T::text("")));
     assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
     assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
     assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
@@ -7518,7 +7519,7 @@ fn a_list_and_a_map_join_the_same_beside_another_function() {
         let fa = php(&src);
         fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|string>")] {
+    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|'s'>")] {
         assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
         assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
     }
@@ -7551,10 +7552,10 @@ function f($c, $i) {
     assert_eq!(
         got,
         [
-            "array{string, int|float, int|float}",
-            "array{0: int|float, 1: int|float, 2: int|float, k: string}",
-            "array{array{0: int|float, k: string}, array{int|float}}",
-            "array{a: int|float|string, …}",
+            "array{'s', int|float, int|float}",
+            "array{0: int|float, 1: int|float, 2: int|float, k: 's'}",
+            "array{array{0: int|float, k: 's'}, array{int|float}}",
+            "array{a: int|float|'s', …}",
             "array{a: int|float, …}",
         ]
     );
@@ -7637,7 +7638,7 @@ end();
         ("default", "A"),
         ("nothing", "B"),
         ("by_name_alone", "B"),
-        ("literal", "String"),
+        ("literal", "'n'"),
         ("passed", "B"),
         ("named", "B"),
         ("left_out", "A"),
@@ -7692,7 +7693,7 @@ second(b: new B(), a: 1)->go();
 fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     let fa = php("<?php\nfunction f($x, $c) {\n    if ($x !== null) {\n        $x = 1;\n    } elseif ($c) {\n        $x = 'a';\n        g($x);\n    } else {\n        g($x);\n    }\n}\n");
     let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
-    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
+    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::text("a")), "rebound in this arm");
     assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
 }
 
@@ -7736,7 +7737,7 @@ fn a_php_array_is_taken_apart_into_names() {
         ("['b' => $x, 'c' => $y] = ['c' => new C, 'b' => new B]; return $y;", "C"),
         ("['b' => ['c' => $x]] = ['b' => ['c' => new C]]; return $x;", "C"),
         ("[3 => $x] = [3 => new B]; return $x;", "B"),
-        ("$k = 'c'; [$k => $x] = ['c' => new C]; return $x;", "Hopefully<C>"),
+        ("$k = 'c'; [$k => $x] = ['c' => new C]; return $x;", "C"),
         ("$k = new C; [$k->id => $x] = [1]; [$k => $x] = [1]; return $k;", "C"),
         ("foreach ([[1, new B]] as [$x, $y]) { return $y; }", "B"),
         ("foreach ([['c' => new C]] as $i => ['c' => $x]) { return $x; }", "C"),
@@ -7929,8 +7930,8 @@ fn a_numbered_key_reads_its_place_in_a_long_list() {
         "<?php\nclass A {{}}\nfunction placed() {{ $k = [{row}]; $k[3] = new A(); $k[] = 'x'; return [$k[2], $k[3], $k['4'], $k[12]]; }}\nfunction mapped() {{ $k = [{row}]; $k[3] = new A(); $k['z'] = 'x'; return [$k[2], $k[3], $k['4'], $k['z']]; }}\n"
     ));
     let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
-    assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
-    assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
+    assert_eq!(returned("placed"), "array{int|float, A, int|float, 'x'}");
+    assert_eq!(returned("mapped"), "array{int|float, A, int|float, 'x'}");
 }
 
 /// `new Lib` is an object of exactly `Lib`, so a call on it asks `Lib`
@@ -7941,14 +7942,14 @@ fn a_numbered_key_reads_its_place_in_a_long_list() {
 #[test]
 fn a_call_asks_the_children_only_where_the_object_may_be_one() {
     for (body, reads) in [
-        ("$r = (new Lib())->mk();", "string"),
-        ("$o = new Lib(); $r = $o->mk();", "string"),
-        ("$o = new Lib(); $r = $o->go();", "string"),
+        ("$r = (new Lib())->mk();", "'x'"),
+        ("$o = new Lib(); $r = $o->mk();", "'x'"),
+        ("$o = new Lib(); $r = $o->go();", "'x'"),
         ("$o = new Kid(); $r = $o->go();", "bool"),
-        ("if ($c) { $o = new Kid(); } else { $o = new Lib(); } $r = $o->mk();", "bool|string"),
-        ("$r = $y->mk();", "bool|string"),
-        ("$r = $y->go();", "bool|string"),
-        ("if (!($c instanceof Lib)) { return; } $r = $c->mk();", "bool|string"),
+        ("if ($c) { $o = new Kid(); } else { $o = new Lib(); } $r = $o->mk();", "bool|'x'"),
+        ("$r = $y->mk();", "bool|'x'"),
+        ("$r = $y->go();", "bool|'x'"),
+        ("if (!($c instanceof Lib)) { return; } $r = $c->mk();", "bool|'x'"),
     ] {
         let src = format!(
             "<?php\nclass Lib {{ function mk() {{ return 'x'; }} function go() {{ return $this->mk(); }} }}\n\
@@ -8685,4 +8686,33 @@ $it = by_use();
 $it = by_arrow(new Dog);
 "#;
     assert_eq!(Workspace::new(&[("/w/Call.php", SRC)]).held("Call.php"), ["Dog", "Dog"]);
+}
+
+/// A string literal is the text it spells, so one that names a class is
+/// that class where a class is asked for; a string with a variable in it is
+/// some string.
+#[cfg(feature = "php")]
+#[test]
+fn a_string_literal_keeps_its_text() {
+    const SRC: &str = r#"<?php
+class Dog { static function make(): Cat { return new Cat; } }
+class Cat {}
+$c = 'Dog';
+$it = $c;
+$it = new $c;
+$it = $c::make();
+$it = "Dog";
+$it = "a $c";
+$it = "a {$c}";
+$it = 'a $c';
+$it = 'App\\Dog';
+$it = "it's \$5";
+$it = "line\n";
+$it = 'a' . 'b';
+$it = ['type' => 'post'];
+"#;
+    let want = [
+        "'Dog'", "Dog", "Cat", "'Dog'", "string", "string", "'a $c'", "'App\\Dog'", "'it's $5'", "string", "string", "array{type: 'post'}",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Text.php", SRC)]).held("Text.php"), want);
 }

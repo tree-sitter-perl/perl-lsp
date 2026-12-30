@@ -339,6 +339,9 @@ spelled! {
     /// chooses which nodes carry each kind.
     pub enum LitKind {
         String = "string",
+        /// A string whose own text the source fixes: a class, a function or
+        /// a key named by it is read from the value (`LangPack::literal_text`).
+        Text = "text",
         Number = "number",
         Bool = "bool",
         ArrayRef = "arrayref",
@@ -1610,9 +1613,11 @@ impl MarkCap {
 }
 
 impl LitKind {
-    pub fn value_type(self) -> StatedType {
+    /// The value `literal` is, its text read by the language's `literal_text`.
+    pub fn value_type(self, literal: &str, literal_text: fn(&str) -> Option<String>) -> StatedType {
         match self {
             LitKind::String => StatedType::string(),
+            LitKind::Text => literal_text(literal).map_or_else(StatedType::string, StatedType::text),
             LitKind::Number => StatedType::number(),
             LitKind::Bool => StatedType::boolean(),
             LitKind::ArrayRef => StatedType::any_list(),

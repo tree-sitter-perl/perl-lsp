@@ -430,3 +430,29 @@ fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
         _ => Head::Class(word),
     }
 }
+
+/// The text a string literal holds, its quotes and escapes read. `None` where
+/// the source does not fix it (a variable in it) or an escape is spelled
+/// that this doesn't read (`\x41`, `\u{e9}`).
+pub fn php_string(literal: &str) -> Option<String> {
+    let quote = literal.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let inner = literal[1..].strip_suffix(quote)?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        match (quote, c) {
+            (_, '\\') => match (quote, next) {
+                (_, Some(e)) if e == '\\' || e == quote || (quote == '"' && e == '$') => {
+                    out.push(e);
+                    chars.next();
+                }
+                ('"', Some(e)) if "ntrvefxu01234567".contains(e) => return None,
+                _ => out.push(c),
+            },
+            ('"', '$') if next.is_some_and(|n| n == '{' || n == '_' || n.is_alphabetic()) => return None,
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}

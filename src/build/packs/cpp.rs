@@ -55,6 +55,7 @@ pub fn cpp_pack() -> LangPack {
         // TODO(cpp-char-pointer-string): the text is the pointee, so a
         // `char *s` is bounded by `Numeric` and a string written to it reads
         // as a number (docs/adr/declared-bounds.md).
+        literal_text: |_| None,
         annot_type: |text| {
             let says = match text.trim() {
                 "int" | "long" | "short" | "unsigned" | "size_t" | "int32_t" | "int64_t"

@@ -21,6 +21,7 @@ pub fn cmake_pack() -> LangPack {
         carrier_display: crate::model::conventions::engine_carriers,
         shape_name: |raw| raw.to_string(),
         default_name: |_, _| None,
+        literal_text: |_| None,
         annot_type: |_| None,
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
         doc: |_, _| Doc::default(),

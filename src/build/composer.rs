@@ -335,7 +335,7 @@ fn read_classmap(
     for m in document_matches::<ClassmapCap>(php, document, source)? {
         let (mut class, mut path) = (None, None);
         for (cap, text) in m {
-            let quoted = || single_quoted(text);
+            let quoted = || crate::build::packs::php_string(text);
             match cap {
                 ClassmapCap::Class => class = quoted(),
                 ClassmapCap::Anchor => {}
@@ -349,28 +349,6 @@ fn read_classmap(
         }
     }
     Ok(rows)
-}
-
-/// A single-quoted PHP string's value: `\\` and `\'` are its only escapes.
-/// `None` for any other spelling, which the generated file never writes.
-fn single_quoted(text: &str) -> Option<String> {
-    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some(e @ ('\\' | '\'')) => out.push(e),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            },
-            c => out.push(c),
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]

@@ -279,7 +279,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             out.witnesses.push(skeleton_witness(
                 WitnessAttachment::Expr(span),
                 "skeleton",
-                lit.value_type().into(),
+                lit.value_type(&e.text, st.pack.literal_text).into(),
                 span,
             ));
         }

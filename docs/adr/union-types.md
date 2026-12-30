@@ -179,7 +179,7 @@ kind at the cap and merge to `String` past `OBJECT_CAP` of them, and they
 print as one `String`. A string that names a class is taken in by that class and by its
 ancestors.
 
-A string literal, a `qw` word or a quoted key is the text it spells
+A string literal (Perl's, PHP's), a `qw` word or a quoted key is the text it spells
 (`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
 is that class to a call or a `bless`. `String` takes in every text. Texts
 merge to `String` past the same count as `RefTagOf`: sixteen, what classes
