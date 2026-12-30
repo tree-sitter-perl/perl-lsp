@@ -1565,6 +1565,51 @@ sub setup {
 }
 
 #[test]
+fn an_import_exports_the_variables_it_installs_in_its_caller() {
+    let fa = build_fa(
+        r#"
+package M;
+sub import {
+    my $to = caller;
+    *{"$to\::Config"} = \%Config::Config;
+    *{caller() . '::LIST'} = \@LIST;
+    *{$to . '::NAME'} = \$name;
+    *{"${to}::ALL"} = *all;
+    *{"${to}::run"} = \&go;
+    *{'Other::X'} = \%X;
+    *{"${to}::ASKED"} = \%ASKED if @_;
+}
+"#,
+    );
+    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run"]);
+    assert_eq!(fa.export_ok, ["%ASKED"]);
+}
+
+#[test]
+fn an_import_that_exports_another_modules_lists_reexports_it() {
+    let edges = |body: &str| build_fa(&format!("package M;\nrequire Exporter;\n{body}\n1;\n")).reexport_modules;
+    assert_eq!(edges("sub import { my $to = caller; Exporter::export 'Socket', $to, @_; }"), ["Socket"]);
+    assert_eq!(edges("sub import { Net::Transport->export_to_level(1, @_); }"), ["Net::Transport"]);
+    // Its own lists, a class nothing here names, and a sub no `use` runs.
+    for own in [
+        "sub import { __PACKAGE__->export_to_level(1, @_); M->export_to_level(1, @_); }",
+        "sub import { my $class = shift; $class->export_to_level(1, $class, @_); Exporter::export($class, caller, @_); }",
+        "sub setup { Exporter::export 'Socket', caller, @_; }",
+    ] {
+        assert!(edges(own).is_empty(), "{own}");
+    }
+}
+
+/// The prototype has perl pass `\%EXPORT_TAGS`, declared in the call.
+#[test]
+fn a_tag_table_handed_to_a_by_reference_prototype_exports_its_members() {
+    let fa = build_fa(
+        "package M;\nsub filled(\\%;@) { }\nfilled our %EXPORT_TAGS => (sev => [q($HIGH), 'low']);\n1;\n",
+    );
+    assert_eq!(fa.export_tags["sev"], ["$HIGH", "low"]);
+}
+
+#[test]
 fn test_mojo_has_accessor_writer_hidden_from_outline() {
     // Mojo `has 'x'` synthesizes a getter + a same-named fluent writer (for
     // arity-1 return typing). Only ONE should show in the outline; the writer

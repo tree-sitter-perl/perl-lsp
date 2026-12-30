@@ -1280,7 +1280,7 @@ impl<'a> Builder<'a> {
             // Glob assignment inside sub import: *{"$caller::name"} = \&name
             // Detect custom import() that exports via typeglob manipulation.
             if left.is(Kind::Glob) {
-                if self.enclosing_sub_name().as_deref() == Some("import") {
+                if self.enclosing_sub_name().as_deref() == Some(crate::model::conventions::IMPORT_SUB) {
                     // One installed under a condition is there for a `use`
                     // that asks (Exporter's own `import`), not for a bare one.
                     let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);

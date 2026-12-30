@@ -957,6 +957,20 @@ pub(crate) fn refgen_operand(refgen: Node) -> Option<RefgenOperand> {
     })
 }
 
+/// The entry of an export list that names what a glob gets from `value`:
+/// `\%h` fills the hash alone, `*g` every slot, and what may be code is
+/// spelled bare.
+pub(crate) fn exported_as(value: Node, name: &str) -> String {
+    let sigil = match (value.kind_of(), refgen_operand(value)) {
+        (Kind::Glob, _) => "*",
+        (Kind::RefgenExpression, Some(RefgenOperand::Hash)) => "%",
+        (Kind::RefgenExpression, Some(RefgenOperand::Array)) => "@",
+        (Kind::RefgenExpression, Some(RefgenOperand::Other)) => "$",
+        _ => "",
+    };
+    format!("{sigil}{name}")
+}
+
 /// The container deref around `elem`: `@{$h->{k}}` / `%{$h->{k}}` (a
 /// container whose varname is a block holding `elem`) and `$h->{k}->@*` /
 /// `$h->{k}->%*`. `None` when `elem` is not the whole deref operand.
@@ -1684,6 +1698,17 @@ pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
         Kind::AmperDerefExpression | Kind::Glob => Some(SigiledArg::SubOrGlob),
         _ => is_bare_sigil(named, src).then_some(SigiledArg::SubOrGlob),
     }
+}
+
+/// The variable a call's argument declares (`wrap my %h => …`). A `\` before
+/// it, written or put there for a by-reference prototype, hands over the same
+/// variable.
+pub(crate) fn declared_argument(arg: Node<'_>) -> Option<Node<'_>> {
+    let declared = match arg.kind_of() {
+        Kind::RefgenExpression => arg.elements().next()?,
+        _ => arg,
+    };
+    declared.is(Kind::VariableDeclaration).then_some(declared)
 }
 
 /// The sigil of the array or hash an assignment to `left` stores whole
