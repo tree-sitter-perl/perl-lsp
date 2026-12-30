@@ -55,7 +55,7 @@ answers only for a name nothing defines) lives on the lookups:
   file defines the name.
 - **Listings** read `listed_symbols()` (outline, both completion lanes, the
   heatmap, workspace/symbol's resident sweep), and workspace/symbol runs
-  `prefer_definitions` over the gathered hits.
+  `index::symbol_search` over its hits.
 - **Goto-def from the declaration itself** goes through the CandidateSet's
   decl→def step (`preferred_definitions`), whose Perl arm lands on the
   definition a call lands on, the declaration kept second.

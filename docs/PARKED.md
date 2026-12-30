@@ -97,7 +97,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   seam distinction is now a parameter, not a copy]
 - **CLI workspace-symbol dedup inlines the identity tuple**
   (`lsp/cli/query.rs` `workspace-symbol` vs
-  `symbols::dedup_workspace_symbols`):
+  `index::symbol_search`):
   type-forced duplicate, leave-alone (mirrors the two-rankers precedent).
   The LSP handler dedups a `Vec<SymbolInformation>` as a post-pass
   (`retain`); the CLI gates inline while building `serde_json` rows from
