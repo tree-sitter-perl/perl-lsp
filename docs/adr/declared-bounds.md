@@ -32,7 +32,9 @@ bounds (a variable's `Variable` / `Place`, a member's declared `Place`).
   stores one, else a write of what the variable held. It reads by the same
   rule without the undef (`sharper`): a comment that says no more than the
   code does, or contradicts it, changes nothing, and one over a `?Dog`
-  that says `Dog` is what takes the null away.
+  that says `Dog` is what takes the null away. Over an empty list or a null
+  the comment is read though it says less (`claimed`): `$dogs = []` is where
+  the variable starts, and `Dog[]` what it is for.
 - `evidence: Evidence` is why the bound holds. Today it has one variant,
   `Declared(Enforcement)`, and `Enforcement` is `Advisory` (Python: nothing
   at run time), `Checked` (PHP's declared types, a C++ pointer or

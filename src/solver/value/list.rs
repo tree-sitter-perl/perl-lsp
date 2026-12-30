@@ -506,6 +506,15 @@ impl<K: Kinds> Value<K> {
 
 
 
+    /// Whether it is a list or map with nothing in it.
+    pub fn holds_no_entry(&self) -> bool {
+        match self.without_hope().bare() {
+            Value::Sequence(s) => s.slots().is_empty() && s.rest().is_empty(),
+            Value::HashWithKeys { keys, rest: None, .. } => keys.is_empty(),
+            _ => false,
+        }
+    }
+
     /// What a pass of a loop binds where a map iterates its keys: a map's
     /// key, any other container's element.
     pub fn any_entry(&self, order: &dyn TypeOrder) -> Option<Value<K>> {

@@ -91,6 +91,18 @@ pub fn sharper<'v, K: Kinds>(says: &'v Value<K>, held: &'v Value<K>, order: &dyn
     }
 }
 
+/// What a variable a comment `says` the type of holds, where the code reads
+/// it as `held`. An empty list or null is what it starts from, and the
+/// comment what it is for.
+pub fn claimed<K: Kinds>(says: &Value<K>, held: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    let starts = held.is_undef() || held.holds_no_entry() && fit(held, says, order) != Fit::No;
+    match starts {
+        true if held.is_undef() => says.clone().or_undef(),
+        true => says.clone(),
+        false => sharper(says, held, order).clone(),
+    }
+}
+
 /// Whether `value` names a class (`Dog::class`), as a comment's
 /// `class-string` asks. A string nothing says the text of may.
 pub fn names_class<K: Kinds>(value: &Value<K>) -> Fit {

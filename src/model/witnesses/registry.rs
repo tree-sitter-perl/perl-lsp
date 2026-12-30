@@ -9498,7 +9498,7 @@ impl ReducerRegistry {
                             let held = given(part(of)).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
                             match (says, held) {
-                                (Some(says), Some(held)) => Some(crate::model::file_analysis::sharper(&says, &held, class_order(q)).clone()),
+                                (Some(says), Some(held)) => Some(crate::model::file_analysis::claimed(&says, &held, class_order(q))),
                                 (says, held) => says.or(held),
                             }
                         }

@@ -1654,8 +1654,8 @@ pub enum Composite {
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Lookup { of: WitnessAttachment, key: WitnessAttachment, by: crate::solver::graph::LookupBy },
     /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
-    /// read as the sharper of the two
-    /// ([`sharper`](crate::model::file_analysis::sharper)). Kept at the END
+    /// read as the sharper of the two, an empty start as what it is for
+    /// ([`claimed`](crate::model::file_analysis::claimed)). Kept at the END
     /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Claimed { says: BoundType, of: WitnessAttachment },
 }

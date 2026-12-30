@@ -5039,6 +5039,12 @@ function f($m, $rows, Dog $known) {
      * @var Dog    $row
      */
     foreach ($rows as $key => $row) { $body = [$key, $row]; }
+    /** @var Dog[] $empty */
+    $empty = [];
+    /** @var Dog $null */
+    $null = null;
+    /** @var Dog $list */
+    $list = [];
     global $theGlobal;
     if ($rows) {
         /** @var Dog $merged */
@@ -5046,7 +5052,7 @@ function f($m, $rows, Dog $known) {
     } else {
         $merged = new Rock();
     }
-    $after = [$named, $unnamed, $sharper, $broader, $wrong, $before, $m, $known, $first, $second, $theGlobal, $merged];
+    $after = [$named, $unnamed, $sharper, $broader, $wrong, $before, $m, $known, $first, $second, $theGlobal, $merged, $empty[$key], $null, $list];
 }
 "#;
     let fa = php(src);
@@ -5060,6 +5066,9 @@ function f($m, $rows, Dog $known) {
         ("$named", "Dog"),
         ("$unnamed", "Dog"),
         ("$sharper", "Dog"),
+        ("$empty[$key]", "Hopefully<Dog>"),
+        ("$null", "Dog|null"),
+        ("$list", "array{}"),
         ("$broader", "Dog"),
         ("$wrong", "Dog"),
         ("$before", "Rock"),
