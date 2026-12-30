@@ -160,6 +160,15 @@
 (declaration_list
   (const_declaration
     (const_element (name) @def.field.name @space.constant @flow.target . (_) @flow.source) @def.field))
+(enum_declaration_list
+  (const_declaration
+    (const_element (name) @def.field.name @space.constant @flow.target . (_) @flow.source) @def.field))
+
+; An enum case is a constant of its enum: named and reached as one, and
+; holding the one instance of the enum it declares.
+(enum_declaration_list
+  (enum_case
+    name: (name) @def.field.name @space.constant @flow.target) @def.field @flow.source @receiver.enclosing)
 
 ; ---- free constants ----
 ; A constant declared outside a class is a free name of its namespace, in
@@ -168,7 +177,7 @@
 ; is the one it is declared with.
 ((const_declaration
    (const_element (name) @def.var.name @mark.constant @flow.target . (_) @flow.source) @def.var) @_free
- (#not-has-parent? @_free declaration_list))
+ (#not-has-parent? @_free declaration_list enum_declaration_list))
 ; `define('LIMIT', 3)` declares the global `\LIMIT`, whatever namespace it
 ; is called in, and holds the value it is passed. Only a plain name is read
 ; as one; a namespaced string (`define('App\LIMIT', …)`) is not.
@@ -212,31 +221,37 @@
 ([(program (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (compound_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (colon_block (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (declare_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (case_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (default_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
@@ -244,7 +259,8 @@
      (const_declaration (const_element (name) @doc.of))])
   (enum_declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
      (property_declaration (property_element name: (variable_name (name) @doc.of)))
-     (const_declaration (const_element (name) @doc.of))])]
+     (const_declaration (const_element (name) @doc.of))
+     (enum_case name: (name) @doc.of)])]
  (#match? @doc "^/\\*\\*"))
 
 ; ---- what a declaration is, stated on its name ----
@@ -368,6 +384,10 @@
   name: (name) @mark.dynamic_members
   body: (declaration_list (method_declaration name: (name) @_catch_all)))
  (#any-of? @_catch_all "__call" "__callStatic" "__get"))
+((enum_declaration
+  name: (name) @mark.dynamic_members
+  body: (enum_declaration_list (method_declaration name: (name) @_catch_all)))
+ (#any-of? @_catch_all "__call" "__callStatic"))
 ((trait_declaration
   name: (name) @mark.dynamic_members
   body: (declaration_list (method_declaration name: (name) @_catch_all)))
@@ -398,6 +418,17 @@
   (base_clause
     [(name) @parent @ref.type
      (qualified_name (name) @ref.type) @parent @ref.spelled]))
+(enum_declaration
+  name: (name) @def.class.name
+  (class_interface_clause
+    [(name) @parent @ref.type
+     (qualified_name (name) @ref.type) @parent @ref.spelled]))
+(enum_declaration
+  name: (name) @def.class.name
+  body: (enum_declaration_list
+    (use_declaration
+      [(name) @parent @ref.type
+       (qualified_name (name) @ref.type) @parent @ref.spelled])))
 (class_declaration
   name: (name) @def.class.name
   body: (declaration_list

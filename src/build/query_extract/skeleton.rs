@@ -392,8 +392,9 @@ pub struct SkeletonAnalysis {
     /// Per branch, the end of the statements it runs among: how far past
     /// it a test's join can hold.
     pub control_bounds: std::collections::HashMap<crate::model::file_analysis::Span, tree_sitter::Point>,
-    /// The scope each class declared in this file opened as its own, by
-    /// the class's identity: where a slot of it is filed.
+    /// Every scope a class declared in this file opened as its own, by the
+    /// class's identity, in the order opened: a slot of the class is filed
+    /// in its first, and code written directly in one is the class's.
     pub class_scopes: Vec<(String, crate::model::file_analysis::ScopeId)>,
 }
 
@@ -908,7 +909,10 @@ impl SkeletonAnalysis {
                 };
             }
         }
-        // The class whose method each scope is the body of, or sits inside:
+        // The class each scope's code is written in. A class body's own
+        // scope names it (a constant's value and a property's default are
+        // written there); past one, it is the class whose method the scope
+        // is the body of, or sits inside:
         // the nearest callable that declares one names it, in-class and
         // out-of-line alike (a `void Buf<T>::reserve(…)` body is lexically at
         // file scope, and only the method symbol carries `Buf`), so a closure
@@ -919,16 +923,20 @@ impl SkeletonAnalysis {
         // class rather than the method around it. Scopes are pushed in id
         // order, so a parent's answer is in hand before its children's.
         let mut symbols = SymbolTable::from(symbols);
-        let method_class: Vec<Option<String>> = {
+        let class_around: Vec<Option<String>> = {
+            let body_of: std::collections::HashMap<crate::model::file_analysis::ScopeId, &str> =
+                class_scopes.iter().map(|(class, id)| (*id, class.as_str())).collect();
             let mut out: Vec<Option<String>> = Vec::with_capacity(self.scopes.len());
             for sc in &self.scopes {
                 // A closure is transparent too: it runs on the object of
                 // the method it is written in.
                 let named_owner = sc.owner.filter(|sid| self.symbols.get(sid.0 as usize).is_some_and(|k| k.kind != DefCap::Anon));
-                let class = match named_owner.and_then(|sid| symbols.get(sid.0 as usize)) {
-                    Some(owner) => owner.package.clone().filter(|_| matches!(owner.kind, SymKind::Method)),
-                    None if sc.implicit_receiver => None,
-                    None => sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten()),
+                let owner = named_owner.and_then(|sid| symbols.get(sid.0 as usize));
+                let class = match (body_of.get(&sc.id), owner) {
+                    (Some(class), _) => Some(class.to_string()),
+                    (None, Some(owner)) => owner.package.clone().filter(|_| matches!(owner.kind, SymKind::Method)),
+                    (None, None) if sc.implicit_receiver => None,
+                    (None, None) => sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten()),
                 };
                 out.push(class);
             }
@@ -947,7 +955,7 @@ impl SkeletonAnalysis {
                 symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
                 let sym = &symbols[id.0 as usize];
                 let span = sym.selection_span;
-                let Some(class) = method_class.get(sym.scope.0 as usize).cloned().flatten() else { continue };
+                let Some(class) = class_around.get(sym.scope.0 as usize).cloned().flatten() else { continue };
                 receiver_witnesses.push(Witness {
                     attachment: WA::Variable { name: sym.name.clone(), scope: sym.scope },
                     source: WitnessSource::Builder("receiver".into()),
@@ -962,7 +970,7 @@ impl SkeletonAnalysis {
             let mut out: Vec<Option<String>> = Vec::with_capacity(self.scopes.len());
             for (i, sc) in self.scopes.iter().enumerate() {
                 let class = if sc.implicit_receiver {
-                    method_class[i].clone()
+                    class_around[i].clone()
                 } else {
                     sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten())
                 };
@@ -988,7 +996,7 @@ impl SkeletonAnalysis {
         // ref, value and place; a bare instance member). A class-level
         // method runs on none, and nor does a closure inside one; the sites
         // that name its class (`self::`, `static::`, a static member) read
-        // `method_class`.
+        // `class_around`.
         //
         // TODO(cpp-out-of-line-static): `static` is on the in-class
         // declaration only, and nothing pairs a declaration with its
@@ -1285,12 +1293,12 @@ impl SkeletonAnalysis {
                 }
                 let class = match r.names {
                     super::vocab::ReceiverCap::Enclosing | super::vocab::ReceiverCap::Called => {
-                        method_class.get(r.scope.0 as usize).cloned().flatten()
+                        class_around.get(r.scope.0 as usize).cloned().flatten()
                     }
                     super::vocab::ReceiverCap::Class => {
                         Some(class_identity_at(&r.text, r.span.start).unwrap_or_else(|| r.text.clone()))
                     }
-                    super::vocab::ReceiverCap::Super => method_class
+                    super::vocab::ReceiverCap::Super => class_around
                         .get(r.scope.0 as usize)
                         .cloned()
                         .flatten()

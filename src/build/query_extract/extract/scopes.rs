@@ -73,15 +73,12 @@ pub(super) fn enclosing_class<'s>(st: &'s ExtractState) -> Option<&'s str> {
     st.scope_stack.iter().rev().find_map(|&(_, id)| st.scopes.class_of(id))
 }
 
-/// The scope each class declared in this file opened as its own (its
-/// first, where a class reopens), by the class's identity.
+/// Every scope a class declared in this file opened as its own (a class
+/// that reopens has several), by the class's identity, in the order they
+/// were opened.
 pub(super) fn class_scope_rows(st: &ExtractState) -> Vec<(String, ScopeId)> {
-    let mut first: HashMap<&str, ScopeId> = HashMap::new();
-    for (&id, class) in &st.scopes.class_scopes {
-        let at = first.entry(class.as_str()).or_insert(id);
-        *at = (*at).min(id);
-    }
-    let mut rows: Vec<(String, ScopeId)> = first.into_iter().map(|(c, id)| (c.to_string(), id)).collect();
+    let mut rows: Vec<(String, ScopeId)> =
+        st.scopes.class_scopes.iter().map(|(&id, class)| (class.clone(), id)).collect();
     rows.sort_by_key(|&(_, id)| id);
     rows
 }

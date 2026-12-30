@@ -6072,6 +6072,105 @@ class P {
     );
 }
 
+/// `self::` and `parent::` name the class the code is written in wherever
+/// in its body that is: a constant's value and a property's default as much
+/// as a method, and an anonymous class's own body rather than the method
+/// around it.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_body_names_its_class_outside_its_methods() {
+    let src = "<?php
+namespace N;
+class Base { const LOW = 1; }
+class Box extends Base {
+    const A = 2;
+    const B = self::A;
+    const C = parent::LOW;
+    public $p = self::A . 'p';
+    function f() {
+        return new class { const A = 3; const D = self::A . 'd'; };
+    }
+}
+";
+    let ws = Workspace::new(&[("body.php", src)]);
+    assert_eq!(ws.defs("body.php", "self::A;", 6), [site("body.php", 4, 10)]);
+    assert_eq!(ws.defs("body.php", "parent::LOW", 8), [site("body.php", 2, 19)]);
+    assert_eq!(ws.defs("body.php", "self::A . 'p'", 6), [site("body.php", 4, 10)]);
+    assert_eq!(ws.defs("body.php", "self::A . 'd'", 6), [site("body.php", 9, 33)]);
+}
+
+const ENUMS: &str = "<?php
+namespace Shop;
+interface HasLabel { public function label(): string; }
+trait Shouts { public function shout(): string { return 'x'; } }
+/** Where an order stands. */
+enum Status: string implements HasLabel {
+    use Shouts;
+    const START = self::Open;
+    /** Not paid yet. */
+    case Open = 'open';
+    case Paid = 'paid';
+    public function label(): string { return $this->shout(); }
+}
+class Order { public $status = Status::Paid; }
+Status::Open;
+Status::START;
+$s = Status::Paid;
+$s->label();
+$t = Status::START;
+$t->label();
+$t->shout();
+$o = new Order();
+$o->status->label();
+";
+
+/// A case is a constant of its enum: `Status::Open` and `self::Open` reach
+/// it, a rename rewrites each of them, and an enum's own `const` is one
+/// beside it.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_case_is_a_constant_of_its_enum() {
+    let ws = Workspace::new(&[("enums.php", ENUMS)]);
+    let open = site("enums.php", 9, 9);
+    assert_eq!(ws.defs("enums.php", "Status::Open;", 8), [open.clone()]);
+    assert_eq!(ws.defs("enums.php", "self::Open;", 6), [open.clone()]);
+    assert_eq!(ws.defs("enums.php", "Status::START;", 8), [site("enums.php", 7, 10)]);
+    assert_eq!(ws.renames("enums.php", "Open = 'open'", 0), [site("enums.php", 7, 24), open, site("enums.php", 14, 8)]);
+}
+
+/// A case holds an instance of its enum, so a call on it reaches the
+/// enum's methods and those of the traits it uses, however the case got
+/// there: written out, through a constant, or out of a property.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_case_is_an_instance_of_its_enum() {
+    let ws = Workspace::new(&[("enums.php", ENUMS)]);
+    let label = [site("enums.php", 11, 20)];
+    assert_eq!(ws.defs("enums.php", "$s->label", 4), label);
+    assert_eq!(ws.defs("enums.php", "$t->label", 4), label);
+    assert_eq!(ws.defs("enums.php", "$o->status->label", 12), label);
+    assert_eq!(ws.defs("enums.php", "$t->shout", 4), [site("enums.php", 3, 31)]);
+    let fa = php(ENUMS);
+    let status = Some(InferredType::ClassName(ObjectOf::exactly("Shop\\Status")));
+    assert_eq!(fa.inferred_type_via_bag("s", tree_sitter::Point { row: 17, column: 0 }), status);
+    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\HasLabel", "Shop\\Shouts"]);
+}
+
+/// `Status::` lists the cases beside the enum's constants, and a case's
+/// docblock documents it.
+#[cfg(feature = "php")]
+#[test]
+fn an_enums_cases_are_completed_and_documented() {
+    let listed = labels("<?php
+enum Status { const START = self::Open; case Open; case Paid; }
+Status::|");
+    assert_eq!(listed, ["Open", "Paid", "START", "class"]);
+    let fa = php(ENUMS);
+    let doc = |n: &str| fa.symbols().iter().find(|s| s.name == n).and_then(|s| s.doc().map(str::to_string));
+    assert_eq!(doc("Open").as_deref(), Some("Not paid yet."));
+    assert_eq!(doc("Shop\\Status").as_deref(), Some("Where an order stands."));
+}
+
 /// An enum is a class, so its static method's labels are its parameters;
 /// an attribute constructs its class, so its labels are the constructor's.
 #[cfg(feature = "php")]
