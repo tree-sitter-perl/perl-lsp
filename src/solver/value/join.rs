@@ -1709,17 +1709,21 @@ impl<K: Kinds> Value<K> {
     /// An answer solved for the Self of `receiver`'s class, that Self the
     /// receiver again. An invocant of another class stands: it is some other
     /// call's. So does every one under a receiver that says more than its
-    /// class, which is no Self (`registry::self_receiver`), and every one of
-    /// an answer to a call whose `args` name an invocant of the same class:
-    /// it may be that object, which may be of a child.
+    /// class, which is no Self (`registry::self_receiver`). Where the call's
+    /// `args` name an invocant of the same class, it may be that object,
+    /// which may be of a child.
     ///
     /// The Self comes back as `object`: the receiver, or a wider one it was
     /// asked for.
     pub fn settle_self(self, order: &dyn TypeOrder, receiver: &Value<K>, object: &Value<K>, args: &[Value<K>]) -> Value<K> {
         let Value::ClassName(ObjectOf { class: own, .. }) = receiver.bare() else { return self };
-        if !self.names_invocant() || args.iter().any(|a| a.names_invocant_of(own)) {
+        if !self.names_invocant() {
             return self;
         }
+        let object = match args.iter().any(|a| a.names_invocant_of(own)) {
+            true => join(object, &Value::ClassName(ObjectOf::or_below(own)), order),
+            false => object.clone(),
+        };
         self.settle_invocant(order, &mut |package| match package == own {
             true => object.clone(),
             false => Value::FirstParam { package: package.to_string() },

@@ -293,7 +293,7 @@ fn note_shapes_in(t: &T, store: &mut Store, seen: &mut HashSet<usize>) {
             note_shapes(b, store, seen);
             note_shapes(v, store, seen);
         }
-        Term::When(a, _, b) => {
+        Term::When(a, _, b) | Term::Settled(a, _, b) => {
             note_shapes(a, store, seen);
             note_shapes(b, store, seen);
         }

@@ -84,7 +84,7 @@ impl AuxOp {
             AuxOp::Send(call) => Some(&call.cases),
             AuxOp::Member(read) => Some(&read.cases),
             AuxOp::Blessed(made) => Some(&made.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => None,
         }
     }
 
@@ -93,7 +93,7 @@ impl AuxOp {
             AuxOp::Send(call) => Some(&mut call.cases),
             AuxOp::Member(read) => Some(&mut read.cases),
             AuxOp::Blessed(made) => Some(&mut made.cases),
-            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => None,
+            AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => None,
         }
     }
 
@@ -105,7 +105,7 @@ impl AuxOp {
         match self {
             AuxOp::Extend { hops, value: None, replaces: false } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
             AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_) | crate::model::witnesses::ProjectionStep::Compared(_)),
-            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } => false,
+            AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => false,
         }
     }
 }
@@ -146,9 +146,25 @@ pub enum AuxOp {
     /// of a class, or an arm a test of a list's length guards
     /// (`WitnessPayload::Tested`).
     When { holds: crate::model::witnesses::Holds, value: InferredType },
+    /// The base, the answer of a method called on an object of a class, with
+    /// that object in the place of the invocant it ran under
+    /// (`registry::settle_self`).
+    Settled(Box<SettledOn>),
     /// An object of the base's class, with what its constructor put in it:
     /// what each class the base may be makes of that (`BlessedAs::cases`).
     Blessed(Box<BlessedAs>),
+}
+
+/// What puts the caller's object back into a method's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SettledOn {
+    /// The class whose invocant the method ran under.
+    pub own: String,
+    /// The object it was called on.
+    pub object: InferredType,
+    /// What it was passed, where that may name the caller's own invocant of
+    /// the class: the answer may be that one, which may be of a child.
+    pub args: Vec<InferredType>,
 }
 
 /// The ways a value's parts may have been changed by whoever holds it: the
@@ -1636,6 +1652,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Blessed(of) => ts.extend(std::iter::once(&of.made.inside).chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
         AuxOp::Relay { writes } => ts.extend(writes.iter().filter_map(|(_, v)| v.as_ref())),
+        AuxOp::Settled(on) => ts.extend(std::iter::once(&on.object).chain(&on.args)),
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
@@ -1663,6 +1680,10 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
             ts.extend(std::iter::once(&mut made.inside).chain(cases.iter_mut().filter_map(|(_, t)| t.as_mut())));
         }
         AuxOp::Relay { writes } => ts.extend(writes.iter_mut().filter_map(|(_, v)| v.as_mut())),
+        AuxOp::Settled(on) => {
+            let SettledOn { object, args, .. } = &mut **on;
+            ts.extend(std::iter::once(object).chain(args));
+        }
         AuxOp::Extend { value: None, .. } | AuxOp::Opened { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } => {}
     }
     ts
@@ -1949,6 +1970,7 @@ pub fn mint_aux(base: InferredType, op: AuxOp) -> InferredType {
         AuxOp::Relay { .. } => "solver.aux.relay",
         AuxOp::Opened { .. } => "solver.aux.opened",
         AuxOp::When { .. } => "solver.aux.when",
+        AuxOp::Settled(_) => "solver.aux.settled",
         AuxOp::Blessed(_) => "solver.aux.blessed",
     });
     AUX.with(|a| a.borrow_mut().insert(name, Aux { base, op }));
@@ -2057,6 +2079,10 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
             ask.otherwise.iter_mut().for_each(&mut read);
         }
         AuxOp::Member(m) => m.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read),
+        AuxOp::Settled(on) => {
+            read(&mut on.object);
+            on.args.iter_mut().for_each(&mut read);
+        }
         AuxOp::Blessed(of) => {
             read(&mut of.made.inside);
             of.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
@@ -2450,6 +2476,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: Reac
         AuxOp::Member(read) => std::iter::once((&a.base, Reach::Parts)).chain(alike(filled(&read.cases))).collect(),
         AuxOp::Ask(ask) => alike(ask.answer.iter().collect()),
         AuxOp::When { value, .. } => alike(vec![value]),
+        AuxOp::Settled(on) => alike(vec![&a.base, &on.object]),
         AuxOp::Blessed(of) => alike(std::iter::once(&a.base).chain(filled(&of.cases)).collect()),
     }
 }
@@ -3445,6 +3472,16 @@ impl SysKey {
                             KTerm::Join(arms)
                         }
                         AuxOp::When { holds, value } => KTerm::When(Box::new(base), holds.guard(), Box::new(k.term(value)?)),
+                        AuxOp::Settled(on) => {
+                            let mut to = vec![k.term(&on.object)?];
+                            if !on.args.is_empty() {
+                                let slots = on.args.iter().map(|a| k.term(a)).collect::<Result<_, _>>()?;
+                                let passed = KTerm::Seq { form: 1, slots, rest: 0 };
+                                let any = KTerm::Value(InferredType::ClassName(crate::model::file_analysis::ObjectOf::or_below(&on.own)));
+                                to.push(KTerm::When(Box::new(passed), Guard::Holds(on.own.clone()), Box::new(any)));
+                            }
+                            KTerm::Settled(Box::new(base), on.own.clone(), Box::new(KTerm::Join(to)))
+                        }
                         AuxOp::Blessed(of) => {
                             let mut arms = Vec::new();
                             for (on, object) in &of.cases {
