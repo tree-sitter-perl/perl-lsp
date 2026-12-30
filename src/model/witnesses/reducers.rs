@@ -1348,6 +1348,13 @@ pub enum ReducedValue {
 }
 
 impl ReducedValue {
+    /// The type it is, for a reader with nothing to say of any other answer.
+    pub(super) fn as_type(&self) -> Option<&InferredType> {
+        match self {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::None | ReducedValue::Effects(_) => None,
+        }
+    }
 }
 
 pub trait WitnessReducer: Send + Sync {
