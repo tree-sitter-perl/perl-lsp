@@ -117,6 +117,32 @@ impl FileAnalysis {
     }
 }
 
+impl FileAnalysis {
+    /// The declarations the free-name reference `r` may reach beside the one
+    /// it resolves to, in a language whose files share one table of functions
+    /// and constants (PHP's `require $driver . '.php'`): those of the files
+    /// that run with this one, or, when none that does declares the name, of
+    /// the others.
+    pub fn other_free_declarations(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Vec<Declared> {
+        let identities = crate::model::conventions::conventions_of(&self.language).free_names.files_identities();
+        let (Some(index), Some(table)) = (index, r.free_name_table().filter(|_| identities)) else { return Vec::new() };
+        let here = self.free_name_symbol(r);
+        let named = here.map_or_else(|| self.free_name_identities(r), |sym| vec![self.linkage_identity(sym).into_owned()]);
+        let (found, widened) = callee_declarations(index, table, &named, self.names());
+        if widened {
+            return Vec::new();
+        }
+        let resolved = here.map_or_else(|| found.first().map(|d| d.at.module.path.to_path_buf()), |_| self.origin().map(std::path::Path::to_path_buf));
+        let files = found.iter().map(|d| Arc::clone(&d.at.module)).collect();
+        let group = index.by_program(files).into_iter().find(|g| !g.is_empty()).unwrap_or_default();
+        found
+            .into_iter()
+            .map(|d| d.at)
+            .filter(|at| Some(at.module.path.as_path()) != resolved.as_deref() && group.iter().any(|f| f.path == at.module.path))
+            .collect()
+    }
+}
+
 /// Whether a call `asker` makes of `package`'s own `name` is sure to run one
 /// of the declarations the index holds: a copy of the module, or files one of
 /// which runs in every program the asker does. What an unsure one says holds

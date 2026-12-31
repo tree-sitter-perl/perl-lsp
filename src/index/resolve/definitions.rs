@@ -543,10 +543,10 @@ impl<'a> CandidateSet<'a> {
     /// each class a method's receiver may be.
     pub fn others_run(&self) -> Vec<Declared> {
         let (origin, Some(idx)) = (self.origin, self.idx()) else { return Vec::new() };
-        if !origin.names().packages_are_open() {
-            return Vec::new();
-        }
         let Some(r) = origin.ref_at(self.point) else { return Vec::new() };
+        if !origin.names().packages_are_open() {
+            return origin.other_free_declarations(r, Some(idx));
+        }
         match origin.resolved_kind(r, Some(idx)) {
             RefKind::FunctionCall | RefKind::ImportedName => {
                 if let Some(here) = origin.called_here(r, Some(idx)) {
@@ -581,9 +581,12 @@ impl<'a> CandidateSet<'a> {
         let mut found = self.resolved_definitions();
         for at in self.others_run() {
             let key = FileKey::Path(at.module.path.clone());
-            let row = at.decl_span.start.row;
+            let row = if self.pack { at.span.start.row } else { at.decl_span.start.row };
             if Url::from_file_path(&at.module.path).is_ok() && !found.iter().any(|l| file_key_eq(&l.key, &key) && l.span.start.row == row) {
-                found.push(line_location(at.module.path.clone(), row));
+                found.push(match self.pack {
+                    true => RefLocation::at(key, at.span, AccessKind::Declaration),
+                    false => line_location(at.module.path.clone(), row),
+                });
             }
         }
         found

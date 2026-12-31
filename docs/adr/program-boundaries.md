@@ -66,8 +66,14 @@ says what runs together.
   one that most of the asker's programs run comes first
   (`ScopedLookup::nearest_first`). WordPress has a file of empty stand-ins
   for `__()` and forty others, run by two scripts that also reach the real
-  library; the library runs under every page. Nothing is left out, because
-  an autoloader loads files no `require` names.
+  library; the library runs under every page.
+- **The others stand beside it.** Which of the files a run loads is not known
+  (`object-cache.php` where the site has one, else `cache.php`), so go to
+  definition, hover and signature help show each that runs with the asker, and
+  the others only when none of these declares the name: an autoloader loads
+  files no `require` names (`FileAnalysis::other_free_declarations`). A call is
+  typed by the same files. Where they disagree the answer is what each says
+  with `…` beside it, so nothing is proved by it.
 - **Module loads are Perl's.** Only where a name spells a path
   (`FileIdentity::Packages`) does an import load a file in the graph.
 - **A dependency's own loads land with it.** `react/promise` hands Composer
