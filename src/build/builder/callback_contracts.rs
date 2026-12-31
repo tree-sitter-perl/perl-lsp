@@ -39,15 +39,15 @@ impl<'a> Builder<'a> {
         let Some(contracts) = self.callback_contracts.get(&name) else { return false };
         let Some(args) = call.field(Field::Arguments) else { return false };
         let elements = crate::cst::list_elements_or_self(args);
-        let places = super::extract::arg_places(self.syntax, &elements);
+        let places = crate::cst::arg_places(self.syntax, &elements);
         let mut sites: Vec<(Node<'a>, String, PassedIn)> = Vec::new();
         let mut now: Vec<RunsNow<'a>> = Vec::new();
         for (plugin_id, contract) in contracts {
             let receiver = match (&contract.slot.target, &callee) {
                 (OverrideTarget::Method { class, .. }, ContractCallee::Member(receiver)) => {
-                    Some((WitnessAttachment::Expr(node_to_span(*receiver)), class.clone()))
+                    Some((WitnessAttachment::Expr(node_to_span(*receiver)), class.to_string()))
                 }
-                (OverrideTarget::Sub { package, .. }, ContractCallee::Free(called)) if package == called => None,
+                (OverrideTarget::Sub { package, .. }, ContractCallee::Free(called)) if package.as_deref() == called.as_deref() => None,
                 _ => continue,
             };
             if let Some(when) = &contract.when {
@@ -154,7 +154,7 @@ impl<'a> Builder<'a> {
         let scope = self.import_scope_at(call.start_position());
         let used: Vec<String> = self.imports.in_scope(scope).filter(|i| i.needs_surface()).map(|i| i.module_name.clone()).collect();
         let package = self.callback_contracts.get(leaf)?.iter().find_map(|(_, c)| match &c.slot.target {
-            OverrideTarget::Sub { package: Some(p), .. } if used.contains(p) => Some(p.clone()),
+            OverrideTarget::Sub { package: Some(p), .. } if used.iter().any(|u| u == p) => Some(p.to_string()),
             _ => None,
         })?;
         Some((leaf.to_string(), ContractCallee::Free(Some(package))))

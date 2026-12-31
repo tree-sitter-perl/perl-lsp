@@ -460,14 +460,6 @@ impl<'a> Builder<'a> {
                         self.visit_has_call(node, mode);
                     }
                 }
-                // Moose/Moo `extends 'Parent'` — register parent classes
-                if name == "extends" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.visit_extends_call(node, &pkg);
-                        }
-                    }
-                }
                 // Moo/Moose role `requires NAMES` — declared method
                 // contracts the composer must fulfill. Gated on the
                 // role sugar actually being in scope (a plain class
@@ -477,14 +469,6 @@ impl<'a> Builder<'a> {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
                             self.visit_requires_call(node, &pkg);
-                        }
-                    }
-                }
-                // Moose/Moo `with 'Role'` — register roles as parents for method resolution
-                if name == "with" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.visit_with_call(node, &pkg);
                         }
                     }
                 }
