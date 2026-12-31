@@ -32,6 +32,14 @@ fn triggers() {
     [ #{ UsesModule: "Type::Library" }, #{ UsesModule: "Type::Utils" } ]
 }
 
+// Type::Utils' `extends 'Types::Standard'` copies the types of the libraries
+// it names into this one. The package does not inherit from them: a sub of
+// theirs is no method of it.
+fn class_names() {
+    [#{ at: #{ "call": #{ target: #{ Sub: #{ "package": "Type::Utils", name: "extends" } }, place: #{ any: true } } },
+        inherits: false }]
+}
+
 // A type library's declarations, so a consumer's `is_X($v)` reads the X the
 // library declares. Type::Library's `add_type(name => X, parent => P, …)` (on
 // any receiver: `$meta`, `__PACKAGE__`, `__PACKAGE__->meta` — the
