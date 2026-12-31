@@ -87,8 +87,10 @@ pub use pipeline::*;
 mod arity;
 mod demand;
 mod value_tests;
+mod separator;
 use arity::*;
 mod infra;
+use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
 mod plugin_code;
@@ -288,6 +290,25 @@ enum GlobSource<'a> {
     Written(SymbolId),
 }
 
+/// `*a = *b`: each glob by its package and name.
+struct GlobCopy<'a> {
+    from: (String, String),
+    to: Vec<(String, String)>,
+    glob: Node<'a>,
+    assign: Node<'a>,
+    /// Under `local`.
+    local: bool,
+}
+
+/// `*f = $h->{f}`: a glob, by its package and name, given a value only a read
+/// can call a sub.
+struct UnreadInstall<'a> {
+    name: (String, String),
+    /// `None` where the source does not say which expression it is.
+    value: Option<Node<'a>>,
+    assign: Node<'a>,
+}
+
 struct Builder<'a> {
     source: &'a [u8],
     /// Every parse this build reads (the main tree and each `s///e`
@@ -414,6 +435,11 @@ struct Builder<'a> {
     /// The subs a glob installs, each with the one it hands on, joined
     /// post-walk because a sub it names may be declared later in the file.
     glob_aliases: Vec<(SymbolId, GlobSource<'a>)>,
+    /// The globs copied from another (`*a = *b`), bound once the walk ends.
+    glob_copies: Vec<GlobCopy<'a>>,
+    /// The globs given a value that may be a sub or not (`*f = $h->{f}`). A
+    /// sub declared by that name may be it no longer (`join_alternates`).
+    unread_installs: Vec<UnreadInstall<'a>>,
     /// Every sub a glob installs (`join_alternates`).
     glob_installs: std::collections::HashSet<SymbolId>,
     /// The subs a glob installs or the file declares again, by package and
@@ -423,6 +449,9 @@ struct Builder<'a> {
     taken_subs: std::collections::HashMap<usize, (String, String)>,
     /// Whether `settle_declarations` ran: which sub a name runs is known.
     declarations_settled: bool,
+    /// The bodiless declarations (`sub NAME;`) the walk passed, for
+    /// `mint_forward_declarations`.
+    forward_declarations: Vec<ForwardDeclaration>,
     /// What each `has` accessor pair says of its class's member, by the
     /// getter: published once its declaration is known to hold the name.
     accessor_unions: Vec<(SymbolId, Vec<(crate::model::witnesses::ArgGuard, crate::model::witnesses::ReturnExpr)>)>,
@@ -639,6 +668,9 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// Each write of the record separator, read on first use
+    /// (`Builder::reads_whole`).
+    separator_writes: std::cell::OnceCell<Vec<separator::SeparatorWrite>>,
     /// The ways a condition comes out so (`Builder::ways`), by its node.
     cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
     /// The one string a condition coming out so tests, and the texts it
@@ -795,6 +827,9 @@ struct Builder<'a> {
     /// Packages that called `extends`: their declared parent replaces the
     /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
+    /// The roles each package has composed (`with`), which a later `extends`
+    /// leaves in place.
+    composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked

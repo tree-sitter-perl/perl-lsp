@@ -1507,6 +1507,16 @@ impl FileAnalysis {
         }
     }
 
+    /// The parameters signature help shows for `sym`: those its own file
+    /// reads (`params_of`), else its prototype's slots.
+    pub fn signature_params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        let params = self.params_of(sym);
+        match sym.prototype() {
+            Some(proto) if params.is_empty() => std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto)),
+            _ => params,
+        }
+    }
+
     /// `sym`'s declared arity, a guessed head read as the invocant.
     pub fn param_arity(&self, sym: &Symbol) -> Option<ParamArity> {
         let params = matches!(sym.detail, SymbolDetail::Sub { .. }).then(|| self.params_of(sym));

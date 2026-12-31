@@ -23,9 +23,13 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `perl-kind-tests`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
+### Inferred bounds
+
+`method-params`
+
 ### Callables
 
-`callable-classes`, `callable-values`
+`callable-classes`, `callable-values`, `wrapped-ends`, `wrapper-order`
 
 ### PHP's next round
 
@@ -34,23 +38,30 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Solver follow-ups
 
-`begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`assumed-across-files`, `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
-`escape-own-read`, `held-list-splice`, `list-any-positions`,
-`list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
+`escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
+`list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `write-spelling`
+`shared-print`, `slot-guard-value`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `waited-concat`,
+`waited-marks`, `write-spelling`
 
 ### C/C++ macros
 
 `macro-control-spans`
 
+### Type gaps from the Jedi comparison
+
+`changed-attributes`
+
 ### False warnings
 
-`element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
-`own-question-guards`, `tied-variables`
+`element-receiver-lints`, `enabled-features`,
+`glob-prototype-computed-name`, `indirect-list-unnamed-class`,
+`kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
+`tied-variables`
 
 ### Epic 13 (pack languages)
 
@@ -82,8 +93,7 @@ commitment.
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
 `evaluation-order-later-writes`, `falsy-part`, `kept-key-after-death`,
-`nested-modifier-skips`, `prototypes`, `ref-of-an-exact-class`,
-`solver-cycle-none`
+`nested-modifier-skips`, `ref-of-an-exact-class`, `solver-cycle-none`
 
 ### Would fit: Whole program
 

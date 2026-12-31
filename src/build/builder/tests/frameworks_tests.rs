@@ -444,17 +444,10 @@ has max_redirects   => sub { $ENV{MOJO_MAX_REDIRECTS} // 5 };
 has ioloop          => sub { My::IOLoop->new };
 ",
     );
-    // `$ENV{X} || 10` → the literal floor beside a left nothing types.
-    assert_eq!(
-        fa.sub_return_type_at_arity("connect_timeout", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric))),
-        "|| fallback getter types to the literal floor"
-    );
-    assert_eq!(
-        fa.sub_return_type_at_arity("max_redirects", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric))),
-        "// fallback getter types to the literal floor"
-    );
+    // `$ENV{X} || 10` → the text the environment holds, or the literal floor.
+    let shown = |name: &str| fa.sub_return_type_at_arity(name, Some(0)).map(|t| crate::model::file_analysis::format_type_shape(&t));
+    assert_eq!(shown("connect_timeout").as_deref(), Some("Numeric|String|…"), "|| fallback");
+    assert_eq!(shown("max_redirects").as_deref(), Some("Numeric|String|…"), "// fallback");
     // A non-`||` default (a class constructor) still types to the class —
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
@@ -1565,6 +1558,54 @@ sub setup {
 }
 
 #[test]
+fn an_import_exports_the_variables_it_installs_in_its_caller() {
+    let fa = build_fa(
+        r#"
+package M;
+sub import {
+    my $to = caller;
+    *{"$to\::Config"} = \%Config::Config;
+    *{caller() . '::LIST'} = \@LIST;
+    *{$to . '::NAME'} = \$name;
+    *{"${to}::ALL"} = *all;
+    *{"${to}::run"} = \&go;
+    *{'Other::X'} = \%X;
+    *{"${to}::ASKED"} = \%ASKED if @_;
+    (*{"${to}::one"}, *{"${to}::Two"}) = (\&one, \%two);
+    (*{"${to}::three"}) = @subs{three};
+    local *{"${to}::gone"} = \&gone;
+}
+"#,
+    );
+    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run", "one", "%Two", "three"]);
+    assert_eq!(fa.export_ok, ["%ASKED"]);
+}
+
+#[test]
+fn an_import_that_exports_another_modules_lists_reexports_it() {
+    let edges = |body: &str| build_fa(&format!("package M;\nrequire Exporter;\n{body}\n1;\n")).reexport_modules;
+    assert_eq!(edges("sub import { my $to = caller; Exporter::export 'Socket', $to, @_; }"), ["Socket"]);
+    assert_eq!(edges("sub import { Net::Transport->export_to_level(1, @_); }"), ["Net::Transport"]);
+    // Its own lists, a class nothing here names, and a sub no `use` runs.
+    for own in [
+        "sub import { __PACKAGE__->export_to_level(1, @_); M->export_to_level(1, @_); }",
+        "sub import { my $class = shift; $class->export_to_level(1, $class, @_); Exporter::export($class, caller, @_); }",
+        "sub setup { Exporter::export 'Socket', caller, @_; }",
+    ] {
+        assert!(edges(own).is_empty(), "{own}");
+    }
+}
+
+/// The prototype has perl pass `\%EXPORT_TAGS`, declared in the call.
+#[test]
+fn a_tag_table_handed_to_a_by_reference_prototype_exports_its_members() {
+    let fa = build_fa(
+        "package M;\nsub filled(\\%;@) { }\nfilled our %EXPORT_TAGS => (sev => [q($HIGH), 'low']);\n1;\n",
+    );
+    assert_eq!(fa.export_tags["sev"], ["$HIGH", "low"]);
+}
+
+#[test]
 fn test_mojo_has_accessor_writer_hidden_from_outline() {
     // Mojo `has 'x'` synthesizes a getter + a same-named fluent writer (for
     // arity-1 return typing). Only ONE should show in the outline; the writer
@@ -1775,6 +1816,25 @@ fn moose_and_mouse_classes_inherit_their_object_base() {
 fn moo_extends_replaces_the_base() {
     let fa = build_fa("package Foo;\nuse Moo;\nextends 'Bar';\n1;\n");
     assert_eq!(fa.declared_parents("Foo"), ["Bar".to_string()].as_slice());
+}
+
+/// Test::Warn copies its globs above the subs they hold.
+#[test]
+fn a_glob_copied_above_the_sub_it_holds_is_that_sub() {
+    let fa = build_fa("package Warn;\n*is = *are;\nsub are { return 'text' }\nsub f { is() }\n");
+    let is = fa.symbols().named("is").next().expect("a sub under the copied name");
+    assert_eq!((is.kind, is.package.as_deref()), (SymKind::Sub, Some("Warn")));
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Text("text".into())));
+}
+
+#[test]
+fn extends_replaces_the_parents_the_package_had() {
+    let fa = build_fa("package Row;\nuse parent 'Core';\nuse Moose;\nwith 'My::Role';\nextends 'Jobs';\n1;\n");
+    assert_eq!(
+        fa.declared_parents("Row"),
+        ["Jobs".to_string(), "My::Role".to_string()].as_slice(),
+        "`extends` assigns @ISA; a role is composed, so it stays",
+    );
 }
 
 #[test]

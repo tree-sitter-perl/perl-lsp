@@ -114,7 +114,9 @@ A block-first callee (`&`, `&;@`) gets `sub ` before its block and a comma
 past it. A `try` a module provides (Try::Tiny's, off its source; Error's, in
 `frameworks/try-blocks.rhai`) is such a callee, though the grammar reads it as Perl's own `try`
 statement: `::` before the word makes it a name, so `try { … } catch { … };`
-reads as `::try sub { … }, catch sub { … };`. Each block then has its own
+reads as `::try sub { … }, catch sub { … };`. What follows the block is its
+next argument wherever a term can start: `DlogS_trace { … } +{ a => 1 }` is two
+arguments, not a sum. Each block then has its own
 `@_`, and a `return` in it leaves the block. `try { … } catch ($e) { … }` is
 the language's, module or not.
 
@@ -184,8 +186,9 @@ Mouse, MooseX::Types).
 
 A sub's prototype is its package's: a file of two packages that both declare
 `on` keeps two. A typeglob assignment gives a name one too: `*on = sub (&) {
-… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, and a ternary whose
-arms are any of these, where either one's prototype counts. perl reads a call
+… }`, `*on = \&other`, `*on = *other`, `*{"Pkg::on"} = …`, one of a list of
+globs, and a ternary whose arms are any of these, where either one's prototype
+counts. One under `local` does not: it is gone before later code compiles. perl reads a call
 by the prototype in force when it compiles the call, so the file's own calls
 are read with it only where a `BEGIN` block above them did the assigning.
 Other files are told of every one, because the file has run by the time they

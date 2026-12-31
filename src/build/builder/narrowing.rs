@@ -192,6 +192,10 @@ pub(super) enum NarrowOp {
     /// `ref $x` held: the subject is a reference, of its value at `read`
     /// only those arms stand.
     Refers { read: Span },
+    /// `looks_like_number $x` held: of its value at `read`, each arm stands
+    /// as the number it may read as. `plain` where a failed `ref $x` stands
+    /// beside it, so no object is among them.
+    Number { read: Span, plain: bool },
     /// The test failed on the subject: its value at `read` keeps every arm
     /// but the ones that always pass.
     Refuses { read: Span, test: crate::model::witnesses::RefTest },
@@ -214,12 +218,12 @@ impl NarrowOp {
     /// wins). See `docs/adr/flow-narrowing.md` negative-polarity rows.
     fn negated(&self) -> Option<NarrowOp> {
         match self {
-            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Exists => None,
+            NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Number { .. } | NarrowOp::Exists => None,
             NarrowOp::ImpliesDefined { read, test, .. } => (*test != crate::model::witnesses::RefTest::NONE).then_some(NarrowOp::Refuses { read: *read, test: *test }),
             NarrowOp::Defined { .. } => Some(NarrowOp::To(StatedType::null())),
             NarrowOp::Compared { read, texts } => Some(NarrowOp::Compared { read: *read, texts: texts.clone().refused() }),
             NarrowOp::Admits { read, needs } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::kind(needs.rep) }),
-            NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::ANY }),
+            NarrowOp::Refers { read } => Some(NarrowOp::Refuses { read: *read, test: crate::model::witnesses::RefTest::EVERY }),
         }
     }
 
@@ -236,6 +240,7 @@ impl NarrowOp {
             | NarrowOp::Constrained { .. }
             | NarrowOp::Admits { .. }
             | NarrowOp::Refers { .. }
+            | NarrowOp::Number { .. }
             | NarrowOp::Exists
             | NarrowOp::Every { .. } => false,
         }
@@ -255,6 +260,7 @@ impl NarrowOp {
             | NarrowOp::ImpliesDefined { read, .. }
             | NarrowOp::Admits { read, .. }
             | NarrowOp::Refers { read }
+            | NarrowOp::Number { read, .. }
             | NarrowOp::Refuses { read, .. }
             | NarrowOp::Compared { read, .. }
             | NarrowOp::Every { read, .. } => Some(read),
@@ -268,6 +274,19 @@ impl NarrowOp {
             *unstripped = to;
         }
         self
+    }
+
+    /// The op as a test of the subject says it after `before` spoke for the
+    /// same one. A failed `ref` and a number test each leave out what the
+    /// other says, so together they are one: a plain number.
+    fn after(self, before: &NarrowOp) -> NarrowOp {
+        use crate::model::witnesses::RefTest;
+        match (self.over(Unstripped::Typed), before) {
+            (NarrowOp::Number { read, .. }, NarrowOp::Refuses { test: RefTest { every: true, .. }, .. })
+            | (NarrowOp::Number { read, .. } | NarrowOp::Refuses { read, .. }, NarrowOp::Number { plain: true, .. })
+            | (NarrowOp::Refuses { read, test: RefTest { every: true, .. } }, NarrowOp::Number { .. }) => NarrowOp::Number { read, plain: true },
+            (op, _) => op,
+        }
     }
 
     /// The region's value as a witness payload, for an op that states one
@@ -291,6 +310,10 @@ impl NarrowOp {
             NarrowOp::Refers { read } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
                 step: ProjectionStep::Admits(crate::model::witnesses::Use::Reference),
+            }),
+            NarrowOp::Number { read, plain } => Some(WitnessPayload::Projected {
+                base: WitnessAttachment::Expr(read),
+                step: ProjectionStep::Admits(crate::model::witnesses::Use::Number { plain }),
             }),
             NarrowOp::Refuses { read, test } => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Expr(read),
@@ -473,7 +496,7 @@ impl<'a> LetThrough<'a> {
             };
             let place = place.clone();
             if let Some((before, since)) = self.standing.remove(&place) {
-                f.op = f.op.over(Unstripped::Typed);
+                f.op = f.op.after(&before.op);
                 self.said.push((before, Span { start: since, end: from }));
             }
             self.standing.insert(place, (f, from));
@@ -760,6 +783,13 @@ fn value_proof<'a>(builder: &Builder<'a>, facts: Vec<Proven<'a>>) -> Option<Valu
             NarrowOp::To(ty) | NarrowOp::Exactly(ty) => return Some(ValueProof::Is(ty)),
             NarrowOp::Defined { .. } | NarrowOp::ImpliesDefined { .. } => passed.defined = true,
             NarrowOp::Refers { .. } => passed.refers = true,
+            // Where nothing else says so, an object may be among them.
+            NarrowOp::Number { plain, .. } => {
+                passed.number = true;
+                if plain {
+                    passed.refuses = Some(crate::model::witnesses::RefTest::EVERY);
+                }
+            }
             NarrowOp::Admits { needs, .. } => passed.admits = Some(needs),
             NarrowOp::Refuses { test, .. } => passed.refuses = Some(passed.refuses.map_or(test, |t| t.or(test))),
             NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Every { .. } | NarrowOp::Compared { .. } | NarrowOp::Exists => any = false,
@@ -823,7 +853,7 @@ fn last_speaks(facts: Vec<Proven<'_>>) -> Vec<Proven<'_>> {
             kept.push(f);
         } else {
             for &i in later.iter() {
-                kept[i].op = kept[i].op.clone().over(Unstripped::Typed);
+                kept[i].op = kept[i].op.clone().after(&f.op);
             }
         }
     }
@@ -851,8 +881,8 @@ fn refusals<'a>(builder: &Builder<'a>, cond: Node<'a>, holds: bool) -> Vec<Refus
                 let test = match f.op {
                     NarrowOp::Admits { needs, .. } => RefTest::kind(needs.rep),
                     NarrowOp::ImpliesDefined { test, .. } => test,
-                    NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::ANY,
-                    NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Compared { .. } | NarrowOp::Exists => return None,
+                    NarrowOp::Defined { .. } | NarrowOp::Refers { .. } => RefTest::EVERY,
+                    NarrowOp::Number { .. } | NarrowOp::To(_) | NarrowOp::Exactly(_) | NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Compared { .. } | NarrowOp::Exists => return None,
                 };
                 Some((f.subject, test, f.read))
             })
@@ -936,6 +966,7 @@ fn recognize_atom<'a>(builder: &Builder<'a>, cond: Node<'a>) -> Option<GuardFact
             recognize_sub_guard(builder, cond)
                 .or_else(|| recognize_defined_guard(builder, cond, source))
                 .or_else(|| recognize_ref_guard(builder, cond))
+                .or_else(|| recognize_number_test(builder, cond))
                 .or_else(|| recognize_isa_guard(builder, cond))
                 .or_else(|| recognize_type_check(builder, cond).map(|(f, _)| f))
         }
@@ -990,6 +1021,20 @@ pub(super) fn recognize_type_check<'a>(builder: &Builder<'a>, call: Node<'a>) ->
         },
         check.asserts,
     ))
+}
+
+/// `looks_like_number $x`: the operand reads as a number.
+fn recognize_number_test<'a>(builder: &Builder<'a>, call: Node<'a>) -> Option<GuardFact<'a>> {
+    if !builder.is_number_test(crate::cst::callee_word(call, builder.source)?, call.start_position()) {
+        return None;
+    }
+    let arg = call_subject(call)?;
+    Some(GuardFact {
+        subject: builder.narrow_subject_of(arg)?,
+        op: NarrowOp::Number { read: node_to_span(arg), plain: false },
+        asserts_when_true: true,
+        read: arg,
+    })
 }
 
 /// `defined &f` / `exists &P::f`: the sub exists.
@@ -1167,8 +1212,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `call` only asks about a value, so it writes nothing: a type check or
-    /// a ref-tag function, whose contract a library declares, and what every
+    /// `call` only asks about a value, so it writes nothing: a type check,
+    /// a number test or a ref-tag function, whose contract a library declares, and what every
     /// class answers of itself (`$x->isa('A')`, `UNIVERSAL::can($x, 'm')`).
     /// The one answer to "may this call write?" for a callee that is not a
     /// builtin.
@@ -1181,7 +1226,7 @@ impl<'a> Builder<'a> {
                 package.is_some_and(is_universal_class) && is_class_question_name(name)
             }),
         };
-        of_a_class || recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some()
+        of_a_class || recognize_type_check(self, call).is_some() || self.ref_tag_call(call).is_some() || recognize_number_test(self, call).is_some()
     }
 
     /// What `test` asks about and the class it names, where it asks whether a
@@ -1577,7 +1622,7 @@ impl<'a> Builder<'a> {
                 NarrowOp::TagEq { .. } | NarrowOp::Constrained { .. } | NarrowOp::Exists => continue,
                 // A truth or `blessed` test is no definedness test: `if
                 // ($n)` on a number always defined still decides something.
-                NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Compared { .. } => continue,
+                NarrowOp::ImpliesDefined { .. } | NarrowOp::Refers { .. } | NarrowOp::Number { .. } | NarrowOp::Refuses { .. } | NarrowOp::Every { .. } | NarrowOp::Compared { .. } => continue,
                 // A container token's guard: the reftype it tests.
                 NarrowOp::Admits { needs, .. } => {
                     let container = match needs.rep {
@@ -1661,10 +1706,32 @@ impl<'a> Builder<'a> {
             },
             _ => condition,
         };
-        let enter = stmt.child(0).is_none_or(|k| k.kind() != "until");
-        let mut subjects = self.narrow_arm(condition, body, enter);
+        let enter = !crate::cst::runs_until(stmt);
+        // A test that assigns the topic asks whether what it read is defined.
+        let topic = self.topic_test(stmt).map(|(test, read)| GuardFact {
+            subject: NarrowSubject::Place {
+                place: Place::variable(self.binding_key_here(crate::model::conventions::TOPIC_VARIABLE, read.start)),
+                spelling: crate::model::conventions::TOPIC_VARIABLE.to_string(),
+                key_vars: Vec::new(),
+            },
+            op: NarrowOp::Defined { read, unstripped: Unstripped::Itself },
+            asserts_when_true: true,
+            read: test,
+        });
+        let proves = |b: &Self, holds| {
+            let mut facts = facts_for_region(b, condition, holds);
+            facts.extend(topic.as_ref().and_then(|f| {
+                f.op_for_region(holds).map(|op| Proven { subject: f.subject.clone(), op, read: f.read, since: Vec::new(), held: None })
+            }));
+            facts
+        };
+        let mut subjects = Vec::new();
+        for proven in proves(self, enter) {
+            subjects.push(proven.subject.clone());
+            self.narrow_by(proven, node_to_span(body));
+        }
         let of = node_to_span(stmt);
-        for proven in facts_for_region(self, condition, !enter) {
+        for proven in proves(self, !enter) {
             subjects.push(proven.subject.clone());
             self.prove_untaken(proven, of);
         }
@@ -1764,11 +1831,15 @@ impl<'a> Builder<'a> {
     fn narrow_region(&mut self, condition: Node<'a>, region: Span, holds: bool) -> Vec<NarrowSubject> {
         let mut subjects = Vec::new();
         for proven in facts_for_region(self, condition, holds) {
-            self.note_narrowed_arm(&proven.subject, &proven.op, region);
             subjects.push(proven.subject.clone());
-            self.emit_narrowing_fact(proven, region);
+            self.narrow_by(proven, region);
         }
         subjects
+    }
+
+    fn narrow_by(&mut self, proven: Proven<'a>, region: Span) {
+        self.note_narrowed_arm(&proven.subject, &proven.op, region);
+        self.emit_narrowing_fact(proven, region);
     }
 
     /// The arm at `region` carries what its test proves of `subject`, for
@@ -2512,6 +2583,35 @@ impl<'a> Builder<'a> {
                     );
                 }
             }
+        }
+    }
+
+    /// The test of `stmt` that assigns the topic for each pass
+    /// ([`crate::cst::test_into_the_topic`]), and the `Expr` of what it
+    /// assigned: the point past the test.
+    fn topic_test(&self, stmt: Node<'a>) -> Option<(Node<'a>, Span)> {
+        let test = crate::cst::test_into_the_topic(stmt, self.source)?;
+        let own = crate::cst::callee_word(test, self.source).is_none_or(|name| self.runs_perls_own(name, test));
+        let read = test.end_position();
+        own.then_some((test, Span { start: read, end: read }))
+    }
+
+    /// `while (<$fh>)` is `while (defined($_ = <$fh>))`: the test writes the
+    /// topic. What it proves of it is `narrow_loop`'s.
+    pub(super) fn mint_topic_reads(&mut self) {
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        for stmt in self.syntax.file_nodes_of_kind(crate::cst::TESTED_LOOPS) {
+            let Some((test, read)) = self.topic_test(stmt.ts()) else { continue };
+            self.emit_expr_witness(test);
+            let payload = WitnessPayload::ScalarOf { of: WitnessAttachment::Expr(node_to_span(test)), reads: self.scalar_reads(test) };
+            self.push_witness(Witness {
+                attachment: WitnessAttachment::Expr(read),
+                source: WitnessSource::Builder("topic_read".into()),
+                payload,
+                span: read,
+            });
+            let topic = crate::model::conventions::TOPIC_VARIABLE.to_string();
+            self.push_flow_edge(topic, test, test, read.start, read, crate::model::file_analysis::Extraction::Whole, true);
         }
     }
 

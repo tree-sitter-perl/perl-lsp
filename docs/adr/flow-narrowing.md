@@ -377,8 +377,12 @@ meet that drops the arms the test always passes (`Use::Failed(RefTest)`,
 the array references, `ref $x` and a false `$x` every unblessed reference. So
 `$o = f() if $o; return $o` gives back what `f` returns, or a value that was
 false, never the reference `$o` held.
-It names nothing: what is untyped stays untyped, and undef and absence stay,
-since no reference test passes them. It never drops a class: the type `Foo`
+Undef and absence stay, since no reference test passes them. What is untyped
+stays untyped, except past a failed test that every reference passes
+(`ref $x`, `reftype $x`, `defined $x`: `RefTest::EVERY`). What is left there is
+a plain scalar, so an unknown value is `Maybe<Numeric|String>` and no longer
+open. A false `$x` says less (`RefTest::ANY`): an object can overload its truth.
+It never drops a class: the type `Foo`
 holds an object of `Foo` and the name `'Foo'` alike (`my $class = ref($self) ||
 $self`), so a failed `ref` or `blessed` may have seen the name. `ne`
 is `eq` at the other polarity. Of tests that ran one after another, in one
@@ -603,6 +607,27 @@ the tag (`$ref eq 'HASH'`) is an observation, which the tag — a value —
 outranks. Two tags that disagree join to
 plain `String`. Under unions the same rule holds arm-wise: a guard reads
 a subject only when every arm of `$ref`'s value names the same one.
+
+## A number test
+
+`looks_like_number($x)` holding is `Projected { base: Expr(read), step:
+Admits(Use::Number { plain }) }`: each arm of the value as the number it may
+read as. A string becomes `Numeric`, undef and a plain reference go, and an
+unknown value is `Numeric|…`. An object stays as it is, since it passes where
+it overloads its number. `plain` is a failed `ref $x` beside the test
+(`NarrowOp::after`): no object is left, so
+
+```perl
+croak "not a number" if ref $n || !looks_like_number($n);
+```
+
+leaves `$n` a `Numeric` with nothing open, in either order. As two statements
+that holds with `ref` first. With the number test first, the second statement
+reads `Numeric|…`, which doesn't say its open part is an object, so `ref`
+leaves `Maybe<Numeric|String>`: true, but wider than it could be. A failed
+number test says nothing. The function names are a plugin's (`number_tests()`),
+gated on the import as the ref-tag functions are. Like them, such a call only
+asks, so it writes nothing to its argument (`only_asks`).
 
 ## `defined`/`blessed` strip as an edge to the guard's read
 

@@ -1165,6 +1165,18 @@ impl WitnessBag {
         writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
     }
 
+    /// Where the variable `sid` first takes a value or has a part written:
+    /// not where it is only declared, nor where two ways it was written meet,
+    /// nor where it is handed to what may write to it (`[$x]`), which says no
+    /// value.
+    pub(super) fn first_filled(&self, sid: crate::model::file_analysis::SymbolId) -> Option<Span> {
+        let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(sid)));
+        let writes = WitnessAttachment::PlaceWrites(place.clone());
+        let given = |w: &&Witness| matches!(&w.payload, WitnessPayload::Edge(from) if !matches!(from, WitnessAttachment::Join { .. }));
+        let part = |w: &&Witness| matches!(&w.payload, WitnessPayload::Extend(x) if x.value.is_some());
+        self.iter_attachment(&WitnessAttachment::Place(place)).filter(given).chain(self.iter_attachment(&writes).filter(part)).map(|w| w.span).min_by_key(|s| s.start)
+    }
+
     /// The names every callable of comes back from, by what this file states
     /// and the names `index` knows to stay away. `symbols` are the bag's file's.
     pub(super) fn names_that_come_back(&self, symbols: &crate::model::file_analysis::SymbolTable, index: &IndexReads<'_>) -> std::sync::Arc<comes_back::Names> {

@@ -53,35 +53,53 @@ fn a_constructor_that_hands_itself_the_object_keeps_what_was_passed() {
     assert_eq!(row_of(new, "Rest->new(row => Cart->new)->{row}", false), "Cart|…");
 }
 
-/// A slot stands as it was brought only where every write that can reach it
-/// is told by name and value (Lean `MadeOf.lean`): any other write leaves it
-/// open, made by the constructor or by a method.
-#[test]
-fn a_write_that_does_not_say_what_it_leaves_opens_the_slot() {
-    let writes = [
-        "for my $k (keys %$s) { $s->{$k} = Hat->new }",
-        "$s->{lc 'ROW'} = Hat->new;",
-        "delete $s->{row};",
-        "undef $s->{row};",
-        "%$s = ();",
-        "%$s = (row => Hat->new);",
-        "@$s{qw(row)} = (Hat->new);",
-        "my $u = Hat->new; ($s->{row}) = ($u);",
-        "$_ = Hat->new for values %$s;",
-        "my $p = \\$s->{row}; $$p = Hat->new;",
-        "swap($s->{row});",
-    ];
-    for write in writes {
+/// Writes that can reach the slot `row` of `$s` without saying, by name and
+/// value, what they leave there.
+const UNTOLD_WRITES: [&str; 11] = [
+    "for my $k (keys %$s) { $s->{$k} = Hat->new }",
+    "$s->{lc 'ROW'} = Hat->new;",
+    "delete $s->{row};",
+    "undef $s->{row};",
+    "%$s = ();",
+    "%$s = (row => Hat->new);",
+    "@$s{qw(row)} = (Hat->new);",
+    "my $u = Hat->new; ($s->{row}) = ($u);",
+    "$_ = Hat->new for values %$s;",
+    "my $p = \\$s->{row}; $$p = Hat->new;",
+    "swap($s->{row});",
+];
+
+/// Each of `UNTOLD_WRITES` in `rest`, with `made_of` in the braces: a file
+/// for each, since a write to a slot's name counts for its whole file. How an
+/// object is made does not say which writes reach it, so one made of an
+/// argument by name is asked of one write that names the slot and one that
+/// does not.
+fn assert_each_opens_the_slot(rest: impl Fn(&str, &str) -> String) {
+    let whole = UNTOLD_WRITES.map(|write| ("@_", "Rest->new(row => Cart->new)->{row}", write));
+    let by_name = [UNTOLD_WRITES[0], UNTOLD_WRITES[2]].map(|write| ("row => $_[0]", "Rest->new(Cart->new)->{row}", write));
+    for (made_of, call, write) in whole.into_iter().chain(by_name) {
         for apart in [false, true] {
-            for (made_of, call) in [("@_", "Rest->new(row => Cart->new)->{row}"), ("row => $_[0]", "Rest->new(Cart->new)->{row}")] {
-                let swap = "sub swap { $_[0] = Hat->new; return }";
-                let own = format!("my $c = shift; my $s = bless {{ {made_of} }}, $c; {write} return $s }} {swap} sub nop {{");
-                assert_eq!(row_of(&own, call, apart), "Cart|…", "{made_of}, apart {apart}: {write}");
-                let method = format!("my $c = shift; return bless {{ {made_of} }}, $c }} {swap} sub fill {{ my ($s) = @_; {write} return");
-                assert_eq!(row_of(&method, call, apart), "Cart|…", "{made_of}, apart {apart}, in a method: {write}");
-            }
+            assert_eq!(row_of(&rest(made_of, write), call, apart), "Cart|…", "{made_of}, apart {apart}: {write}");
         }
     }
+}
+
+/// A slot stands as it was brought only where every write that can reach it
+/// is told by name and value (Lean `MadeOf.lean`): any other write leaves it
+/// open.
+#[test]
+fn a_constructor_that_does_not_say_what_it_leaves_opens_the_slot() {
+    assert_each_opens_the_slot(|made_of, write| {
+        format!("my $c = shift; my $s = bless {{ {made_of} }}, $c; {write} return $s }} sub swap {{ $_[0] = Hat->new; return")
+    });
+}
+
+/// The same for a write a method makes.
+#[test]
+fn a_method_that_does_not_say_what_it_leaves_opens_the_slot() {
+    assert_each_opens_the_slot(|made_of, write| {
+        format!("my $c = shift; return bless {{ {made_of} }}, $c }} sub swap {{ $_[0] = Hat->new; return }} sub fill {{ my ($s) = @_; {write} return")
+    });
 }
 
 /// What the object holds is not opened by code that only reads it, or that

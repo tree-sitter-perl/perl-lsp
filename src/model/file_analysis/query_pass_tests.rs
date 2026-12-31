@@ -264,7 +264,7 @@ fn a_foreach_list_runs_before_the_loop_whichever_question_comes_first() {
 /// A join's value after a statement reads the point its question is asked
 /// at, which the key of a question about a join does not hold: an answer
 /// read at one point is never served to another (HTTP::Tiny's header loop,
-/// `$val or die(...)`, answered `Never` for every point once one had).
+/// `$val or die(...)`).
 #[test]
 fn an_answer_read_at_a_point_is_not_served_at_another() {
     let src = "package T;\nsub headers { my ($self, $headers) = @_; my $val;\n\
@@ -279,7 +279,7 @@ fn an_answer_read_at_a_point_is_not_served_at_another() {
     let fa = crate::build::builder::build(&tree, src.as_bytes());
     use crate::model::witnesses::{FoldMemoScope, JoinRole, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
     let _scope = FoldMemoScope::enter();
-    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Never), "asked past `$val or die(...)`");
+    assert_eq!(fa.inferred_type_via_bag("$val", tree_sitter::Point::new(6, 0)), Some(InferredType::Unknown), "asked past `$val or die(...)`");
     let past = |a: &&WitnessAttachment| matches!(a, WitnessAttachment::Join { role: JoinRole::After, of, .. } if of.start.row == 4);
     let past = fa.witnesses.attachments().find(past).expect("the value past `$val or die(...)`");
     let ctx = fa.bag_context(None);
@@ -475,11 +475,8 @@ fn an_inner_loop_waiting_for_the_outer_one_is_asked_once() {
 }
 
 /// `[$self->f(..)]` is written into the hash `g` returns and typed only when
-/// someone reads it. The recursion through `f` settles before anyone has, and
-/// a call of `g` asked afterwards still says what the list holds.
-#[test]
-fn a_call_settled_by_another_read_keeps_its_type() {
-    let src = r#"sub f {
+/// someone reads it, and `f` calls itself through both.
+const SETTLED_ELSEWHERE: &str = r#"sub f {
     my ($self, $h, $c) = @_;
     $h = { k => 1 } unless $h;
     return $self->f($c, 0) if $c == 0;
@@ -495,7 +492,12 @@ sub g {
     return $h;
 }
 "#;
-    let fa = analyze(src);
+
+/// The recursion through `f` settles before anyone has read the list, and a
+/// call of `g` asked afterwards still says what the list holds.
+#[test]
+fn a_call_settled_by_another_read_keeps_its_type() {
+    let fa = analyze(SETTLED_ELSEWHERE);
     let _session = crate::model::witnesses::FoldMemoScope::enter();
     let call = Span { start: Point::new(4, 11), end: Point::new(4, 28) };
     for w in fa.witnesses.all() {
@@ -507,6 +509,20 @@ sub g {
     }
     assert_eq!(
         fa.expr_type_at_span(call, None).map(|t| fa.render_type(&t)).as_deref(),
-        Some("{ k: Numeric|ArrayRef[μT1. Numeric|{ a3?: T1, k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
+        Some("{ k: Numeric|ArrayRef[Numeric|{ a3?: f(), k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
     );
+}
+
+/// The list is typed while the recursion it is part of is still being solved,
+/// and what the solve then puts in its answer has right sides nobody typed.
+/// The next question that reads the list types them.
+#[test]
+fn a_list_typed_inside_a_recursion_reads_whole_afterwards() {
+    let fa = analyze(SETTLED_ELSEWHERE);
+    let list = Span { start: Point::new(12, 14), end: Point::new(12, 33) };
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(list));
+    let answers = fa.registry_answers(true);
+    let read = answers.iter().find(|a| a[0] == asked).expect("the list is asked");
+    let typed: InferredType = serde_json::from_value(read[1]["type"].clone()).expect("the list has a type");
+    assert_eq!(fa.render_type(&typed), "ArrayRef[Numeric|{ a3?: f(), k?: Numeric|ArrayRef[f()]|…, … }|Sequence<unknown, unknown…>|…]");
 }

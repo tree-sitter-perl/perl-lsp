@@ -294,7 +294,8 @@ error, so a field that changes shape breaks nothing loudly on its own.
   `args` projection hands a call's: `imports`, `raw_args` and `import_words`
   are gone, and `words(ctx.args)` gives the texts they gave. A word of a `qw`
   is an entry with its own span, and a sub or a hash in the list is the entry
-  a call would have. `SyntheticUse` takes `args` alone.
+  a call would have. `SyntheticUse` takes `args` alone. `use Foo ();` runs no
+  `import`, so `on_use` is not called for it.
 - `prototypes()` is gone: `stubs()` says what a module's source leaves out in
   Perl, ``[`package List::Util; sub first(&@);`]``. A stub holds
   `package NAME;` and `sub NAME(PROTOTYPE);`; anything else refuses the

@@ -25,6 +25,7 @@ pub mod cpp_toolchain;
 // where a new import goes
 pub mod import_site;
 // sentinel re-parse for member-access cursor context
+pub mod cursor_positions;
 pub mod cursor_sentinel;
 // the dependency tier's map: lanes as data, read per language
 pub mod dependency_map;

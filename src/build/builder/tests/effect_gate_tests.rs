@@ -19,6 +19,7 @@ fn ends_of(fa: &FileAnalysis, name: &str) -> Ends {
 fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &fa.scopes,
         symbols: fa.symbols(),
         pack: &Default::default(),
@@ -32,6 +33,7 @@ fn raw_effects(fa: &FileAnalysis, att: &WitnessAttachment) -> ReducedValue {
         equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
         member_spaces: crate::model::conventions::member_spaces_for(&fa.language),
+        variable_holds: crate::model::conventions::conventions_of(&fa.language).variable_holds,
         iteration: &crate::model::conventions::conventions_of(&fa.language).iteration,
     };
     let q = ReducerQuery::new(att, Some(&ctx));

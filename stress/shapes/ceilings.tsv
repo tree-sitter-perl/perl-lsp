@@ -16,6 +16,9 @@
 merge-2	--check	3100	solver.system_equations
 merge-4	--check	3300	solver.system_equations
 merge-8	--check	3700	solver.system_equations
+# What a circle hands on is cut at a depth, through a hash's keys as well: not
+# cut there, it doubled every round (243,000, and 91,000 cut).
+key-circle-1	--check	150000	work.steps
 HeldCaller	--check	0	stored.refused
 WideLiteral	--check	4	value_store.reset
 # Names looked at again because their directory became a place to load from:

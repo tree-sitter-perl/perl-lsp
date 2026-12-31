@@ -43,7 +43,7 @@ impl ReducerRegistry {
                         Callee::Function { local: here, name: text, member_of: None, constructs: None, fallback: None, beside: false }
                     }
                 };
-                self.dispatch_invoke(bag, q, state, site, &callee, None, args, arity, demand)
+                self.dispatch_invoke(bag, q, state, site, &callee, None, args, arity, demand).answer()
             }
             Names::MethodOf { on, method } => self.dispatch_spelled(bag, q, state, &method, Some(on), None, args, arity, demand),
         }

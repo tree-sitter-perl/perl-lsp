@@ -21,7 +21,7 @@ serve every language once the language states its own spellings.
 
 | Feature | Perl | PHP, Python | PHPantom | One build | Phase |
 |---|---|---|---|---|---|
-| Completing a class name adds its import | no | no | yes | yes | A |
+| Completing a class name adds its import | yes | no | yes | yes | A |
 | Fix: import this class | no | no | yes | yes | A |
 | Import on completing a function | yes | no | yes | yes | A |
 | Signature help for methods, constructors, functions | yes | yes | yes | yes | B |
@@ -69,7 +69,7 @@ Kept elsewhere, so not repeated here:
   warning (import a function, guard an undef, `.` to `->`), plus the ignore
   comments. `fn code_action` in `src/lsp/backend/server.rs` passes the
   warnings on and not the selected range, which Phase E needs.
-- `find_use_insertion_position`: where a new `use` line goes. Perl only.
+- `use_insertion_position`: where a new `use` line goes. Perl only.
 - `IndexCore::available_names`: every module name the dependency map can
   place, for every language with a map.
 - `struct DriverCaps` in `src/build/language_driver.rs`: `selection_range` is
@@ -85,14 +85,15 @@ Kept elsewhere, so not repeated here:
 
 ### Phase A — a name brings its import
 
-```perl
-my $cart = Shop::Legacy->new;     # accepting "Shop::Legacy" adds nothing today
+```php
+$cart = new Cart();     // accepting "Cart" adds no `use App\Models\Cart;` today
 ```
 
 1. Accepting a class name whose module the file does not load adds the line
-   that loads it. The line and its place are the language's to state:
-   `use Shop::Legacy;`, `use App\Models\Cart;`, `from shop.cart import Cart`.
-   `find_use_insertion_position` moves behind that and keeps one copy.
+   that loads it. **Landed for Perl** (`ImportFact::Load`,
+   `loader_of` in `src/index/resolve/completion.rs`, the one placement `use_insertion_position`;
+   PR #1319). PHP and Python are left: the line and its place are the
+   language's to state (`use App\Models\Cart;`, `from shop.cart import Cart`).
 2. The last part of a name finds the class: `Lega` offers `Shop::Legacy`. In
    Perl the full name is inserted; in PHP and Python the short one.
 3. "Import this class" for a class already typed. It must stay silent where
@@ -140,7 +141,7 @@ $cart->_secret;           # another class's private method: silent today
 ```
 
 Built on checks that declare what they read, so that a new one is priced and
-shares its inputs; that design comes first in 0.11.2. In order:
+shares its inputs (landed, `docs/adr/checks-declare-inputs.md`). In order:
 
 1. **Syntax errors.** The tree already marks them. Our parser is not perl, so
    the check waits for a corpus count of files perl accepts and we mark; it
@@ -186,11 +187,12 @@ program prints the same before and after.
 
 ## Order and releases
 
-As planned on 2026-12-29:
+As of 0.11.2:
 
 | Release | Phases |
 |---|---|
-| 0.11.2 | A, B, and D |
+| shipped in 0.11.2 | B, A's first step for Perl, and the inputs D's checks read |
+| after 0.11.2 | the rest of A, and D |
 | 0.12 | C |
 | no release yet | E, F |
 

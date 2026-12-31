@@ -250,7 +250,8 @@ pub struct UseContext {
     pub module_name: String,
     /// The list `import` is called with, as a call's `args` are given: one
     /// entry for each value, and one for each word of a `qw` list. A version
-    /// is no part of it. Empty for `use Foo;` and `use Foo ();` alike.
+    /// is no part of it. Empty for `use Foo;`; `use Foo ();` runs no
+    /// `import`, so no `on_use` sees it.
     pub args: std::sync::Arc<Vec<ArgInfo>>,
     /// `no Module LIST` rather than `use Module LIST`.
     pub negated: bool,
@@ -1316,6 +1317,16 @@ pub struct RefTagFunction {
     pub tag: crate::model::file_analysis::RefTagFn,
 }
 
+/// A library function that is true where its argument reads as a number
+/// (Scalar::Util's `looks_like_number`): a passed test leaves the argument a
+/// number, or an object that overloads one. Fires only where the file
+/// imported the name or called it fully qualified, like [`RefTagFunction`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NumberTest {
+    pub module: String,
+    pub name: String,
+}
+
 /// What a module's own source leaves unsaid, written as its source would say
 /// it: `package Types::Standard; sub ArrayRef(;$);` for a sub built at
 /// import, or one written in C. A file that `use`s the module parses a
@@ -1870,6 +1881,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// Library functions that ask whether a value reads as a number — see
+    /// [`NumberTest`]. Default empty.
+    fn number_tests(&self) -> &[NumberTest] {
+        &[]
+    }
+
     /// What modules' own sources leave unsaid — see [`Stub`]. Default empty.
     fn stubs(&self) -> &[Stub] {
         &[]
@@ -2412,6 +2429,11 @@ impl PluginRegistry {
     /// Union of ref-tag functions across the registry.
     pub fn ref_tag_functions<'a>(&'a self) -> impl Iterator<Item = &'a RefTagFunction> + 'a {
         self.plugins.iter().flat_map(|p| p.ref_tag_functions().iter())
+    }
+
+    /// Union of number tests across the registry.
+    pub fn number_tests(&self) -> impl Iterator<Item = &NumberTest> {
+        self.plugins.iter().flat_map(|p| p.number_tests())
     }
 
     /// The type-check method named `name`, if any plugin declares one.

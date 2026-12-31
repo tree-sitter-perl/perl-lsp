@@ -855,7 +855,7 @@ fn a_call_counted_as_one_is_read_at_what_it_gives() {
     let at = |c| Span { start: tree_sitter::Point::new(0, c), end: tree_sitter::Point::new(0, c + 1) };
     // `m(get(), caller => 1)`, names from value 1: `caller` is a key with
     // `get()` one value, a value with it two, unknown with it a list.
-    let caller = ArgPlace { from_start: Some(1), from_end: Some(1), as_one: Box::new([CountedCall { span: at(0), before: true }]) };
+    let caller = ArgPlace { from_start: Some(1), from_end: Some(1), as_one: Box::new([CountedCall { span: at(0), before: true, after_arrow: false }]) };
     assert!(caller.is_key(1));
     assert!(caller.as_read(|_| ListValues::Exactly(1)).is_key(1));
     assert!(!caller.as_read(|_| ListValues::Exactly(2)).is_key(1));

@@ -421,8 +421,20 @@ impl ModuleIndex {
         self.core.records.role_of(path) == Some(crate::model::file_analysis::FileRole::Workspace)
     }
 
+    fn load_graph(&self) -> Arc<load_graph::LoadGraph> {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots())
+    }
+
     pub(super) fn load_roots(&self) -> load_graph::LoadRoots {
         load_graph::LoadRoots { workspace: self.workspace_root_path(), search: self.search_roots() }
+    }
+}
+
+impl ModuleIndex {
+    /// The held files at `paths`, in that order.
+    fn files_at(&self, paths: Vec<std::path::PathBuf>) -> Vec<Arc<CachedModule>> {
+        let held = |path| self.core.all_files.get(&crate::util::canonical_path::CanonicalPath::from_stored(path)).map(|f| f.clone());
+        paths.into_iter().filter_map(held).collect()
     }
 }
 
@@ -457,6 +469,14 @@ impl CrossFileLookup for ModuleIndex {
 
     fn callable_declared(&self, name: &str) -> bool {
         self.core.edges.declared(name)
+    }
+
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.load_graph().always_runs_one_of(asker, files)
+    }
+
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.load_graph().programs_of(asker)
     }
 
     fn member_ends(&self, class: &str, name: &str) -> crate::model::file_analysis::MemberEnds {
@@ -761,14 +781,15 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
-        let mut out = Vec::new();
-        for path in self.core.edges.declaring(package, name) {
-            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
-            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
-                out.push(file);
-            }
-        }
-        out
+        self.files_at(self.core.edges.declaring(package, name))
+    }
+
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.files_at(self.core.edges.declaring_bodiless(package, name))
+    }
+
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.core.looked_for_in_vain(module)
     }
 
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {

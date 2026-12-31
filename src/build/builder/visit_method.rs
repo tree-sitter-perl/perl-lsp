@@ -336,6 +336,12 @@ impl<'a> Builder<'a> {
                     }
                 }
 
+                if name == crate::model::conventions::EXPORT_TO_LEVEL {
+                    let module = invocant_node.filter(|n| matches!(n.kind_of(), Kind::Bareword | Kind::Package)).and_then(|n| n.text(self.source));
+                    let module = module.map(str::to_string);
+                    self.note_exports_of_another(module);
+                }
+
                 if name == crate::model::conventions::IMPORT_SUB {
                     if let Some(class) = invocant_node {
                         self.record_import_call(node, class, args_node);
@@ -513,6 +519,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
         }

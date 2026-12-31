@@ -1441,23 +1441,24 @@ sub run {
     );
 }
 
+/// The names the editor's symbol search offers for a project of one file.
+fn workspace_symbol_names(src: &str) -> Vec<String> {
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module("/w/t.pm".into(), std::sync::Arc::new(parse_analysis(src)));
+    let found = crate::index::symbol_search::search("", &crate::index::open_docs::OpenDocs::new(), &idx, workspace_search_visible);
+    workspace_symbols(found).into_iter().map(|i| i.name).collect()
+}
+
 /// Anonymous subs are resolvable, not browsable: the synthesized
-/// `(anon)` symbol carries hide_in_outline, and the workspace-symbol
-/// converter honors it (an empty/broad query must not surface them).
+/// `(anon)` symbol carries hide_in_outline, and the workspace
+/// symbol search honors it (an empty/broad query must not surface them).
 #[test]
 fn test_anon_subs_hidden_from_workspace_symbols() {
     let src = "\
 my $cb = sub { return 42 };
 sub real_sub { 1 }
 ";
-    let analysis = parse_analysis(src);
-    let uri = tower_lsp::lsp_types::Url::parse("file:///t.pl").unwrap();
-    let names: Vec<String> = analysis
-        .symbols()
-        .iter()
-        .filter_map(|s| symbol_to_workspace_info(s, uri.clone()))
-        .map(|i| i.name)
-        .collect();
+    let names = workspace_symbol_names(src);
     assert!(
         names.iter().any(|n| n == "real_sub"),
         "real subs surface: {:?}",
@@ -1497,38 +1498,6 @@ sub real_method { 1 }
     );
 }
 
-#[test]
-fn test_dedup_workspace_symbols_collapses_twins() {
-    use tower_lsp::lsp_types::{Location, Position, Range, SymbolInformation, SymbolKind, Url};
-    #[allow(deprecated)]
-    let make = |name: &str, line: u32, col: u32| SymbolInformation {
-        name: name.to_string(),
-        kind: SymbolKind::METHOD,
-        tags: None,
-        deprecated: None,
-        location: Location {
-            uri: Url::parse("file:///t.pm").unwrap(),
-            range: Range {
-                start: Position { line, character: col },
-                end: Position { line, character: col + 4 },
-            },
-        },
-        container_name: None,
-    };
-    // Two byte-identical twins (accessor getter + fluent-writer at one span)
-    // plus a same-named symbol at a different line (a real distinct decl).
-    let mut results = vec![
-        make("connect_timeout", 10, 4),
-        make("connect_timeout", 10, 4),
-        make("connect_timeout", 42, 4),
-    ];
-    dedup_workspace_symbols(&mut results);
-    assert_eq!(results.len(), 2, "twins collapse, distinct span survives: {:?}",
-        results.iter().map(|s| (s.name.clone(), s.location.range.start.line)).collect::<Vec<_>>());
-    assert!(results.iter().any(|s| s.location.range.start.line == 10));
-    assert!(results.iter().any(|s| s.location.range.start.line == 42));
-}
-
 /// `my sub helper { … }` — document symbols keep it (real in-file
 /// structure); workspace-symbol search drops it (not addressable
 /// outside its block). Plain subs surface in both.
@@ -1539,13 +1508,7 @@ my sub helper_fn { 42 }
 sub public_fn { helper_fn() }
 ";
     let analysis = parse_analysis(src);
-    let uri = tower_lsp::lsp_types::Url::parse("file:///t.pl").unwrap();
-    let ws: Vec<String> = analysis
-        .symbols()
-        .iter()
-        .filter_map(|s| symbol_to_workspace_info(s, uri.clone()))
-        .map(|i| i.name)
-        .collect();
+    let ws = workspace_symbol_names(src);
     assert!(ws.iter().any(|n| n == "public_fn"), "{:?}", ws);
     assert!(!ws.iter().any(|n| n == "helper_fn"), "lexical stays out of workspace: {:?}", ws);
     let outline = analysis.document_symbols();
@@ -1811,6 +1774,26 @@ fn an_import_that_hides_an_inherited_method_is_flagged_at_its_word() {
     }
 }
 
+/// Rex::Exporter leaves out what `-no` lists and brings the rest.
+#[test]
+fn a_name_rex_is_told_to_leave_out_hides_no_method() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "Rex::Commands", "package Rex::Commands;\nour @ISA = ('Rex::Exporter');\nour @EXPORT = qw(auth task);\nsub auth { 1 }\nsub task { 1 }\n1;\n");
+    register_module(&idx, "Rex::Exporter", "package Rex::Exporter;\nsub import { }\n1;\n");
+    register_module(&idx, "Box", "package Box;\nsub new { bless {}, shift }\nsub auth { 2 }\nsub task { 2 }\n1;\n");
+    let said = |line: &str| {
+        let src = format!("package VBox;\nuse parent 'Box';\n{line}\ntask(1);\nother(1);\n1;\n");
+        collect_diagnostics(&parse_analysis(&src), &idx, Default::default())
+            .into_iter()
+            .map(|d| (match &d.code { Some(NumberOrString::String(c)) => c.clone(), _ => String::new() }, d.message.split('\'').nth(1).unwrap_or_default().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let other = ("unresolved-function".to_string(), "other".to_string());
+    let hides = |name: &str| ("import-hides-method".to_string(), name.to_string());
+    assert_eq!(said("use Rex::Commands;"), [other.clone(), hides("auth"), hides("task")]);
+    assert_eq!(said("use Rex::Commands -no => [qw/auth/];"), [other]);
+}
+
 #[test]
 fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
     let idx = crate::index::module_index::ModuleIndex::new_for_test();
@@ -1824,4 +1807,44 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
         crate::model::file_analysis::format_inferred_type(&fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 }), Some(&idx)).unwrap())
     };
     assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of?: 'txt'|…, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
+}
+
+/// `use overload 'int' => …` lists an operator, so `int($p)` is still Perl's.
+/// `use Over 'length'` brings a sub, which runs instead.
+#[test]
+fn a_listed_word_replaces_perls_function_only_where_the_module_has_the_sub() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "overload", "package overload;\nsub import { OVERLOAD(caller) }\nsub OVERLOAD { }\n1;\n");
+    register_module(&idx, "Over", "package Over;\nuse Exporter 'import';\nour @EXPORT_OK = qw(length keys);\nsub length { return 'long' }\nsub keys { return 'text' }\n1;\n");
+    let gives = |line: &str, call: &str| {
+        let fa = parse_analysis(&format!("{line}\nsub f {{ my ($p, %h) = @_; my $n = {call}; return $n }}\n"));
+        fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, Some(&idx))
+    };
+    let text = |t: &str| Some(InferredType::Text(t.into()));
+    assert_eq!(gives("use overload 'int' => sub { 1 }, 'abs' => sub { 1 };", "int($p)"), Some(InferredType::Numeric));
+    assert_eq!(gives("use overload 'int' => sub { 1 }, 'abs' => sub { 1 };", "abs $p"), Some(InferredType::Numeric));
+    assert_eq!(gives("use overload 'keys' => sub { 1 };", "keys %h"), Some(InferredType::Numeric));
+    assert_eq!(gives("use Over 'hex';", "hex($p)"), Some(InferredType::Numeric));
+    assert_eq!(gives("use Over 'length';", "length($p)"), text("long"));
+    assert_eq!(gives("use Over 'keys';", "keys %h"), text("text"));
+    assert_eq!(gives("use NotInstalled 'length';", "length($p)"), None);
+}
+
+/// A field named `shift` leaves `shift` alone.
+#[test]
+fn a_field_named_shift_leaves_the_receiver_its_class() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "fields", "package fields;\nsub import { }\n1;\n");
+    let fa = parse_analysis("package Day;\nuse fields qw(shift);\nsub me { my $self = shift; return $self }\nsub f { return Day->me }\n");
+    let given = fa.sub_return_type_at_arity_ctx("f", crate::model::witnesses::ArgCount::NoCall, Some(&idx));
+    assert_eq!(given.as_ref().and_then(|t| t.class_name()), Some("Day"));
+}
+
+/// Perl owns `int` there, so nothing renames it.
+#[test]
+fn an_operator_overload_names_makes_no_call_renameable() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    register_module(&idx, "overload", "package overload;\nsub import { }\n1;\n");
+    let fa = parse_analysis("use overload 'int' => sub { 1 };\nmy $n = int(1.5);\n");
+    assert!(fa.rename_kind_at(Point::new(1, 9), Some(&idx)).is_none());
 }

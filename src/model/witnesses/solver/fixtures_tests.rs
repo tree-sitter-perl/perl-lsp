@@ -257,7 +257,7 @@ fn a_value_reads_back_from_its_cells_as_itself() {
         let t: InferredType = serde_json::from_str(j).unwrap();
         let mut s = graph::Store::new(&SOLVER_RULES);
         let n = s.from_ty(&ty::Ty::parse(&serde_json::from_str(j).unwrap()).unwrap());
-        assert_eq!(s.read_back::<EngineKinds>(&[n], &[None], &[], None), [Some(t)], "{j}");
+        assert_eq!(s.read_back::<EngineKinds>(&[n], &[], &crate::solver::value::named::Names::brought()), [Some(t)], "{j}");
     }
 }
 #[test]

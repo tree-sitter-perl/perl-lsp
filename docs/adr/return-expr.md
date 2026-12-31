@@ -188,8 +188,18 @@ shapes. What a plugin says of a method in terms of its receiver is Perl
 `*f = sub {…}` and `*f = \&g` install a sub over whatever the name held, and
 which one a call reaches depends on when it runs (`sub mtime { *mtime = sub
 {…}; goto &mtime }` answers through both). So each later install of a name is
-one more return arm of the first (`join_glob_installs`), and may end any way.
+one more return arm of the first (`join_alternates`), and may end any way.
 A sub told apart by its argument count still reads only its own arms.
+
+`cst::glob_writes` reads every form of the assignment: `*f = V`, a list
+(`(*f, *g) = (V, W)`), and either under `local`. What `local` gives is there on
+some paths only, so it never takes the name over. A value that may be a sub or
+not (`*f = $h->{f}`, `(*f, *g) = @{$h}{qw(f g)}`) makes no symbol, but a sub
+the file declares by that name gets one more arm for it: a call of whatever the
+value holds when read, unknown where the source does not say which value of the
+list it is. Without that arm a stub (`sub f { die 'not set' }`) some code fills
+in later reads as never coming back. Another package's sub filled in from this
+file is not reached: only the declaring file's own assignments count.
 
 ### Class-scoped union via `publish_class_accessor_union`
 
@@ -409,10 +419,11 @@ states, exactly as before.
   keeps each argument a free unknown (`docs/adr/stored-equations.md`), so
   an argument-dependent answer is solved per reader, never stored as a value.
 - **A recursion on other arguments.** A call that comes back round to its own
-  callee reads the call it is in only where that one was walked for
-  arguments that take in its own, place by place (`takes_in`). `$n + 1`
-  under a number does; `$self->wrap([$x])` under a string does not, and
-  reading the outer call there answers `String` for a sub that returns the
+  callee reads the call it is in only where that one was walked for the very
+  arguments it passes. A call the solver dispatches, which has left the path,
+  reads one whose arguments take in its own, place by place (`takes_in`):
+  `$n + 1` under a number does; `$self->wrap([$x])` under a string does not,
+  and reading the outer call there answers `String` for a sub that returns the
   array. Such a call reads the callee's **round call** (`registry.rs`,
   `RoundCall`): one more walk of the callee, whose arguments are unknowns,
   each equal to the join of what every call that comes back round passes
@@ -445,19 +456,58 @@ states, exactly as before.
   - One rule, asked in two places: a call met on the path
     (`ReducerRegistry::answer_round`), and a call the solver dispatches once
     its receiver is known (`QueryState::dispatch_round`), which has left the
-    path and finds the call it is in by the names set aside under it. One
-    that passes an unknown is asked for what it comes to instead
-    (`stored-equations.md` §Calls asked by value).
+    path and finds the call it is in by the names set aside under it. A call
+    that passes an unknown and comes back to none is asked for what the
+    unknown comes to (`stored-equations.md` §Calls asked by value).
   - A recursion that counts its places in more than one way (`f()`, `f(1)`)
     asks one round call for a call that passes anything, and every call the
     others don't take in reads that one: `f(@_, 1)` has no last count, so there
-    is no round call for each. Such calls read the top before, but only those
+    is no round call for each. It passes no fewer than the calls before it
+    did, and a call that passes fewer asks one more: with none passed, the 1
+    could come first. It is walked for that count, not for the count of the
+    call that happened to ask, which would decide `@_ > 5`. A place that holds
+    anything is `Unknown` and no name: what is passed on from it is then known,
+    and no call waits for it. Such calls read the top before, but only those
     asked after a call of another count, so the answer went by what was asked
     first (Math::BigFloat's `bpow`; and 663 of Math::BigInt's 673 answers that
     differed, 2026-12-29).
-  - One call reads the top whole: one inside a round call whose arguments a
-    question of the body has already closed. It can turn on the order
-    questions come in; no file of the core corpus shows it.
+  - A question asked for no call (what a slot holds, what a body states)
+    stands on its own: a call met beneath it is asked afresh, and comes back
+    round to nothing open above that question (`QueryState::asked_afresh`,
+    `MetUnder::Afresh`). Read from above, its answer went by who had asked
+    for the slot. What is asked afresh may be the question a frame above
+    already is, with other arguments; it opens a frame beside that one
+    (`QueryState::path_key`). Not so a call that passes something still being
+    solved, which reads what is open above whoever asks: a body of N lines
+    that each call it with what the lines before gave would be walked N times
+    over, and one that passes a wider hash at each depth has no end.
+  - What a call reads of a frame asked with other arguments is not kept past
+    that frame (`QueryState::assume_cut_at`): it is that call's answer, not
+    this one's. What it reads of a round call is kept where the round call
+    gives what each of its calls gets by itself (`stands_for_one`), known only
+    once their arguments are solved: they all pass the same, or one passes
+    anything, which each of them meets again in the body. Dropping it always
+    has every member of a ring of N methods walk the ring for itself.
+    It still does where each member passes something of its own, such as the
+    slot it writes (`$self->{s0} = $self->b1($h, $self->{s1})`): asking all
+    of the ring is quadratic in N, 0.7 s to 5.6 s at 48 methods (2026-12-31).
+    An answer read from another file is kept all the same
+    (`TODO(assumed-across-files)`), so between files it may still hold what
+    other calls gave. Held to the same rule, each question works out the
+    slots of the other file's classes again: a warm check of Type::Tiny took
+    20 to 65 million solver steps, not 3.4 (2026-12-31).
+  - A round call that has answered was walked for what its recursion passes,
+    so the calls of that recursion read it (`RoundMet::of`), and `find(\@b)`
+    after `find(\@a)` is none of them. One that passes something unsolved reads
+    it for as long as the circle the recursion is part of goes on
+    (`QueryState::goes_on`). Any other call reads it only where it was walked
+    for that call's own arguments, or for anything (`rounds_met_for`).
+  - A frame types the right sides its solve left at the top of the answer, and
+    one of those may come back round to the frame. It is still on the path, so
+    it is named and solved again, for as long as that happens.
+  - A call that meets a round call whose arguments a question of the body has
+    already closed asks another, wider one. `Rounds::widened` counts the open
+    ones too, so there is an end of them.
   - Proved in Lean (formalisms, `Solver/OtherArgs.lean`): one solution for
     the join of all the arguments is an answer for each of them
     (`joined_sound`), reading the outer call is sound where its arguments

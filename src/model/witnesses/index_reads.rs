@@ -364,6 +364,12 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    }
+    fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
+        self.inner().and_then(|i| i.programs_of(asker))
+    }
     fn visible_def_candidates_widening(&self, name: &str, acquire: Acquire) -> (Vec<Arc<CachedModule>>, CandidateVerdict) {
         self.asked("visible_def_candidates_widening", &[name]);
         self.inner().map_or_else(|| (Vec::new(), CandidateVerdict::Exact), |i| i.visible_def_candidates_widening(name, acquire))
@@ -371,6 +377,14 @@ impl CrossFileLookup for IndexReads<'_> {
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
         self.asked("declaring_files", &[package, name]);
         self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
+    }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("bodiless_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.asked("looked_for_in_vain", &[module]);
+        self.inner().is_some_and(|i| i.looked_for_in_vain(module))
     }
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);

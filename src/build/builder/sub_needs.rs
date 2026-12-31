@@ -112,7 +112,8 @@ impl<'a> Builder<'a> {
         let Some(ReturnsFrom::Callable(sub)) = self.returns_from(site) else { return None };
         // TODO(method-params): a `method`'s receiver is no parameter it
         // writes, and `ParamInfo` marks its first written one as if it
-        // were. Mint these once the places are right.
+        // were. Rule: `ParamInfo` counts a `method`'s parameters from the first
+        // one it writes, and its needs are minted as any sub's are.
         if sub.is(Kind::MethodDeclarationStatement) {
             return None;
         }

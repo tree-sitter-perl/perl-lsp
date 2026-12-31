@@ -225,7 +225,8 @@ struct Declaration {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum InstalledAt {
-    /// Only where nothing else is: a role's `requires`, an AutoLoader stub.
+    /// Only where nothing else is: a role's `requires`, an AutoLoader stub,
+    /// a `sub NAME;` with no body.
     Never,
     CompileTime,
     RunTime,
@@ -239,7 +240,7 @@ impl Declaration {
         if !named {
             return None;
         }
-        let rank = if s.flags.intersects(SymbolFlags::CONTRACT | SymbolFlags::FALLBACK) {
+        let rank = if s.flags.intersects(SymbolFlags::CONTRACT | SymbolFlags::FALLBACK | SymbolFlags::BODILESS) {
             InstalledAt::Never
         } else if s.flags.contains(SymbolFlags::INSTALLED_AT_RUN_TIME) {
             InstalledAt::RunTime
@@ -1138,6 +1139,9 @@ impl SymbolTable {
                 }
                 if exported(&s.name) {
                     flags |= SymRowSeed::FLAG_EXPORTED;
+                }
+                if s.flags.contains(SymbolFlags::BODILESS) {
+                    flags |= SymRowSeed::FLAG_BODILESS;
                 }
                 SymRowSeed {
                     name: s.name.clone(),

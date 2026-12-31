@@ -82,6 +82,13 @@ Perl states every call that runs a sub this way, wherever it is written
 the calls whose answer something reads. A builtin's call runs no sub and is
 left out.
 
+A `use` line that lists a builtin's name (`use File::stat 'stat'`, `use
+overload 'int' => …`) may have put a sub in its place, and only the module
+says. Such a call states the module's sub with the builtin's name beside it
+(`Callee::Package { over }`). A read asks the index (`module_has_callable`):
+the sub answers where the module has one, Perl's own function where the module
+is held and has none, and nothing where no file of it is held.
+
 ## Current state
 
 - Pack free calls (`@ref.call` beside `@expr.call`) mint `Function`. A

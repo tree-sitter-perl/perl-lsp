@@ -4466,6 +4466,7 @@ impl super::FileAnalysis {
         use super::{Binding, SymbolFlags};
         use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
         let spaces = self.member_spaces();
+        let holds = crate::model::conventions::conventions_of(&self.language).variable_holds;
         let mut stored: HashMap<WA, Span> = HashMap::new();
         for w in self.witnesses.all() {
             let WA::Member { aspect: MemberAspect::Holds, .. } = &w.attachment else { continue };
@@ -4481,7 +4482,7 @@ impl super::FileAnalysis {
                 },
                 _ => true,
             };
-            if written && w.attachment.is_stored_place(&spaces) {
+            if written && w.attachment.is_stored_place(&spaces, holds) {
                 stored.entry(w.attachment.clone()).or_insert(w.span);
             }
         }

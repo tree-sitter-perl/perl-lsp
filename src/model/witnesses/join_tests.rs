@@ -63,6 +63,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
     let packages: crate::model::file_analysis::PackageTable = Default::default();
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
@@ -77,6 +78,7 @@ fn read(bag: &WitnessBag, point: Point) -> ReducedValue {
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         iteration: &crate::model::conventions::IterationProtocol::NONE,
+        variable_holds: |_| None,
     };
     let att = WitnessAttachment::Place(Box::new(place()));
     let q = ReducerQuery::new(&att, Some(&ctx))

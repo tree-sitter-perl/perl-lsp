@@ -1,0 +1,6 @@
+[env]
+# jemalloc's configure links small programs to see what the compiler can do. On
+# ARM, GCC's atomics need a function that musl's shared library hides and its
+# static one has, so a dynamic link finds no atomics and the build fails. We
+# link statically anyway. Only jemalloc's build script reads this name.
+AARCH64_UNKNOWN_LINUX_MUSL_LDFLAGS = "-static"

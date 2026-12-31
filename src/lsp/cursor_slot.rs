@@ -86,7 +86,9 @@ pub enum Slot {
     /// language has no sigil. The variable candidates' labels carry the
     /// sigil, so the list narrows by `sigil` + `prefix`. `declaring` when
     /// it is a new lexical's name (`my $|`), which no runtime variable is.
-    Variable { sigil: char, prefix: String, declaring: bool },
+    /// `replaces` is a caret name's span (`${^MA|}`), which only the runtime's
+    /// own caret variables fill.
+    Variable { sigil: char, prefix: String, declaring: bool, replaces: Option<crate::model::file_analysis::Span> },
     /// `f(ti|` / `f(a: 1, |` — a bare word written as a call's argument,
     /// which may be a value OR the label of a named argument: the
     /// identifier universe plus the callee's named inputs. `prefix` is as
@@ -96,6 +98,13 @@ pub enum Slot {
     Label { prefix: String, labels: Vec<crate::model::file_analysis::CompletionCandidate> },
     /// `use Foo qw(|` — the named module's import surface.
     Import { module: Option<String> },
+    /// `use feature '|'` — a word of the runtime's own closed vocabulary,
+    /// which the language's conventions list.
+    RuntimeWord(cursor_context::RuntimeWordAt),
+    /// `use parent '|'` — a class, in a slot the language declares to take one.
+    Class(cursor_context::ClassAt),
+    /// `next |` — the labels the jump reaches, the nearest first.
+    Jump { labels: Vec<String> },
     /// `use |` (typing the module name) or `Foo::|` (a qualified-path
     /// drill; pack languages' `ns::|` detects here too) — loadable modules
     /// and/or the qualifier's members/sub-packages. The two behaviors this
@@ -142,6 +151,9 @@ pub enum DetectorArm {
     Member,
     HashKey,
     ImportList,
+    RuntimeWord,
+    Class,
+    Jump,
     /// `use Foo::|` / pack `use Vendor\Pa|` — typing a loadable module name.
     UseModule,
     /// `Foo::|` / pack `ns::|` — a qualified-path drill into an owner.
@@ -256,7 +268,7 @@ pub fn detect_slot(
         return bare_identifier();
     };
     if driver.caps().cursor_context {
-        return detect_slot_tree_native(analysis, tree, source, point, module_index);
+        return detect_slot_tree_native(analysis, driver, tree, source, point, module_index);
     }
     let Some(lang_pack) = driver.lang_pack() else {
         return bare_identifier();
@@ -340,24 +352,33 @@ pub fn detect_slot(
 /// name.
 fn detect_slot_tree_native(
     analysis: &FileAnalysis,
+    driver: &dyn crate::build::language_driver::LanguageDriver,
     tree: &Tree,
     source: &str,
     point: Point,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> DetectedSlot {
-    let ctx = cursor_context::detect_cursor_context_tree_with_index(
-        tree, source.as_bytes(), point, analysis, module_index,
-    )
-    .or_else(|| cursor_context::use_context_at(tree, source.as_bytes(), point))
-    .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
+    let bytes = source.as_bytes();
+    let position = driver.cursor_positions().and_then(|doc| {
+        crate::build::cursor_positions::cursor_position(doc, &mut driver.make_parser(), source, tree, point)
+    });
+    let conventions = crate::model::conventions::conventions_of(&analysis.language);
+    let exports_nothing =
+        |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
+    let ctx = position
+        .map(|position| cursor_context::context_of_position(position, conventions))
+        // The list of a module nobody has a name for completes as any code.
+        .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
+        .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
+        .unwrap_or_else(|| cursor_context::detect_cursor_context(source, point, Some(analysis), module_index));
     let typed = identifier_prefix(source, crate::build::cursor_sentinel::point_to_byte(source, point));
     slot_from_cursor_context(ctx, typed)
 }
 
 fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
     let (slot, arm) = match ctx {
-        CursorContext::Variable { sigil, prefix, declaring } => {
-            (Slot::Variable { sigil, prefix, declaring }, DetectorArm::Variable)
+        CursorContext::Variable { sigil, prefix, declaring, replaces } => {
+            (Slot::Variable { sigil, prefix, declaring, replaces }, DetectorArm::Variable)
         }
         CursorContext::Method { invocant_type, receiver } => (
             Slot::Member {
@@ -385,6 +406,9 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
                 (Slot::ModulePath { prefix: module_prefix, typed: String::new() }, DetectorArm::UseModule)
             }
         }
+        CursorContext::RuntimeWord(at) => (Slot::RuntimeWord(at), DetectorArm::RuntimeWord),
+        CursorContext::Class(at) => (Slot::Class(at), DetectorArm::Class),
+        CursorContext::Jump { labels } => (Slot::Jump { labels }, DetectorArm::Jump),
         CursorContext::QualifiedPath { package } => {
             (Slot::ModulePath { prefix: package, typed: typed.to_string() }, DetectorArm::QualifiedPath)
         }

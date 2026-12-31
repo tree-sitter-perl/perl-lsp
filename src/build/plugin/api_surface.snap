@@ -17,6 +17,7 @@ rails
 role_makers
 framework_mode_makers
 ref_tag_functions
+number_tests
 stubs
 type_check_functions
 type_check_methods
@@ -430,6 +431,11 @@ pub struct RefTagFunction {
 pub module: String,
 pub name: String,
 pub tag: crate::model::file_analysis::RefTagFn,
+}
+
+pub struct NumberTest {
+pub module: String,
+pub name: String,
 }
 
 #[serde(try_from = "String", into = "String")]
@@ -928,6 +934,8 @@ lexical: bool,
 returns_own_keys: bool,
 #[serde(default)]
 installs: Option<Installs>,
+#[serde(default)]
+prototype: Option<Box<str>>,
 },
 Class {
 parent: Option<String>,

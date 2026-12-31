@@ -254,6 +254,10 @@ pub enum ScopeKind {
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
     ForLoop { vars: Vec<String> },
+    /// The expression a statement or a call runs once per element
+    /// (`EXPR for LIST`, `map EXPR, LIST`): the topic is bound in it, and
+    /// nothing is declared in it. A `my` there is the scope's around it.
+    Pass,
 }
 
 impl ScopeKind {
@@ -870,6 +874,11 @@ bitflags::bitflags! {
         /// (`is_linkage_visible`) and nothing lists it. Set beside
         /// `ANONYMOUS`, never spelled as an attribute.
         const UNSPELLED = 1 << 38;
+        /// A callable declared without a body (Perl's `sub f;`, an XS sub's
+        /// declaration): a definition of the same name, in any file, is
+        /// where it lands; the declaration answers only when none exists.
+        /// Minted by the walker, never spelled as an attribute.
+        const BODILESS = 1 << 39;
     }
 }
 
@@ -1573,6 +1582,14 @@ impl Symbol {
         }
     }
 
+    /// The prototype a sub's declaration states, without its parentheses.
+    pub fn prototype(&self) -> Option<&str> {
+        match &self.detail {
+            SymbolDetail::Sub { prototype, .. } => prototype.as_deref(),
+            _ => None,
+        }
+    }
+
     /// The name listing views (outline, hover) show the symbol by.
     pub fn listed_name(&self) -> &str {
         self.presentation.label().unwrap_or(&self.name)
@@ -2117,6 +2134,10 @@ pub enum SymbolDetail {
         /// declaration only gives it another name.
         #[serde(default)]
         installs: Option<Installs>,
+        /// The prototype the declaration states (`&@` for `sub first(&@)`,
+        /// `$$` for `:prototype($$)`), without its parentheses.
+        #[serde(default)]
+        prototype: Option<Box<str>>,
     },
     Class {
         parent: Option<String>,
@@ -2443,6 +2464,8 @@ pub struct CountedCall {
     pub span: Span,
     /// Before the argument (its `from_start` counted it), else after it.
     pub before: bool,
+    /// Written as a key's value (`k => f()`), so a pair whoever is called.
+    pub after_arrow: bool,
 }
 
 impl ArgPlace {
@@ -2467,6 +2490,20 @@ impl ArgPlace {
             };
         }
         ArgPlace { from_start, from_end, as_one: Box::default() }
+    }
+
+    /// Whether the calls counted as one move this argument by an even number
+    /// of values, so a key stays one: a hash's pairs give no fixed count, but
+    /// two of them never part a key from its value.
+    pub fn keeps_pairs(&self, mut values: impl FnMut(Span) -> crate::model::file_analysis::ListValues) -> bool {
+        use crate::model::file_analysis::ListValues;
+        let from_start = self.from_start.is_some();
+        let moved = self.as_one.iter().filter(|c| c.before == from_start).try_fold(0, |moved, c| match values(c.span) {
+            ListValues::Exactly(n) => Some(moved + n + 1),
+            ListValues::Even => Some(moved + 1),
+            ListValues::Any => None,
+        });
+        moved.is_some_and(|moved| moved % 2 == 0)
     }
 
     pub fn is_key(&self, names_at: u32) -> bool {
@@ -3025,12 +3062,14 @@ pub struct SymRowSeed {
     pub container: Option<String>,
     /// bit 0: linkage-visible (the `is_linkage_visible` scope-kind gate,
     /// baked at shred time so the registration feed never needs scopes).
-    /// bit 1: hidden-in-outline; bit 2: lexical sub — the two
-    /// `symbol_to_workspace_info` suppressions, baked so the rows-backed
-    /// workspace/symbol filters identically to the resident sweep.
+    /// bit 1: hidden-in-outline; bit 2: lexical sub — what
+    /// a symbol search leaves out, baked so its rows filter as a resident
+    /// copy does.
     /// bit 3: exported — the name is in this file's `@EXPORT` / `@EXPORT_OK`
     /// surface (`exports_name`), baked so the unused-exports query selects the
     /// export set straight from the rows, no blob rehydrate.
+    /// bit 4: bodiless — `SymbolFlags::BODILESS`, so the rows-backed
+    /// workspace/symbol prefers a definition as the resident sweep does.
     pub flags: u8,
 }
 
@@ -3039,6 +3078,7 @@ impl SymRowSeed {
     pub const FLAG_HIDDEN_IN_OUTLINE: u8 = 1 << 1;
     pub const FLAG_LEXICAL_SUB: u8 = 1 << 2;
     pub const FLAG_EXPORTED: u8 = 1 << 3;
+    pub const FLAG_BODILESS: u8 = 1 << 4;
 }
 
 /// Inverse of `sym_kind_code` — rehydrating a row's kind for consumers

@@ -225,6 +225,28 @@ impl Callee {
     }
 }
 
+/// Whether `module` has a callable `name` to bring, its own or one it hands
+/// on. `None` where nothing read says: no file of the module is held, or it
+/// lists names the source does not fix.
+pub(crate) fn module_has_callable(index: &dyn CrossFileLookup, module: &str, name: &str) -> Option<bool> {
+    if declared_in_package(index, module, name).is_some() || declaring_package(index, module, name).is_some() {
+        return Some(true);
+    }
+    let exports = index.exports_of(module)?;
+    match exports.exports(name) {
+        true => Some(true),
+        false => (!exports.has_unread()).then_some(false),
+    }
+}
+
+/// Whether `import` lists the name of one of Perl's own functions as a word
+/// for its `import` to read (`use overload 'int' => …`), so a call of it is
+/// still Perl's.
+pub(super) fn lists_no_sub(import: &ScopedImport<'_>, name: &str, index: &dyn CrossFileLookup) -> bool {
+    crate::model::builtins::is_builtin(name)
+        && import.explicit(name).is_some_and(|s| !s.keyword && module_has_callable(index, &import.module_name, s.remote()) == Some(false))
+}
+
 impl FileAnalysis {
     /// The callable `call` runs, and the owner of the keys it passes by
     /// name. A call of a name that constructs a class runs its
@@ -293,7 +315,7 @@ impl FileAnalysis {
         if let (true, Some(package)) = (qualified, call.resolved_package()) {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some(sym) = self.bare_callables(name, call.span.start).next().filter(|_| !call.runs_builtin()) {
+        if let Some(sym) = self.run_here(self.bare_callables(name, call.span.start).filter(|_| !call.runs_builtin()), index) {
             return Some(self.callee_here(sym));
         }
         Some(
@@ -408,11 +430,14 @@ impl FileAnalysis {
     /// The value at which `call`'s callee takes names; `None` for a callee
     /// that takes none.
     fn names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<u32> {
-        match self.callee_of(call, index).and_then(|c| c.names_start(self, index)) {
-            Some(None) => None,
-            Some(Some(k)) => Some(k as u32),
-            None => Some(0),
-        }
+        self.stated_names_at(call, index).unwrap_or(Some(0))
+    }
+
+    /// `names_at` where the callee is known and says; `None` where its
+    /// names may begin anywhere.
+    fn stated_names_at(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Option<u32>> {
+        let start = self.callee_of(call, index)?.names_start(self, index)?;
+        Some(start.map(|k| k as u32))
     }
 
     /// How many values the expression at `span` gives in an argument list;
@@ -430,6 +455,11 @@ impl FileAnalysis {
     /// argument call giving one value is no key, or no longer decidable,
     /// with each giving what it returns (`get_two(), caller => 1`). One
     /// entry per call, at the first key it moves.
+    ///
+    /// Where nothing says at which value the callee's names begin, a call
+    /// beside the pairs may as well be a pair or more of its own
+    /// (`$es->search(where(), size => 5)`), so only one written as a key's
+    /// value (`size => count()`) moves them.
     pub fn misread_pairs(&self, index: Option<&dyn CrossFileLookup>) -> Vec<MisreadPairs> {
         let mut out: Vec<MisreadPairs> = Vec::new();
         for key in self.refs.every() {
@@ -439,7 +469,8 @@ impl FileAnalysis {
             }
             let Some(crate::model::witnesses::RefIdx(i)) = key.arg_key_call() else { continue };
             let Some(call) = self.refs.get(i as usize) else { continue };
-            let Some(names_at) = self.names_at(call, index) else { continue };
+            let stated = self.stated_names_at(call, index);
+            let Some(names_at) = stated.unwrap_or(Some(0)) else { continue };
             if !arg.is_key(names_at) {
                 continue;
             }
@@ -449,10 +480,13 @@ impl FileAnalysis {
                 values.push((span, v));
                 v
             });
-            if read.is_key(names_at) {
+            if read.is_key(names_at) || arg.keeps_pairs(|span| self.list_values_at(span, index)) {
                 continue;
             }
-            let Some(&(span, values)) = values.iter().find(|(_, v)| *v != crate::model::file_analysis::ListValues::Exactly(1)) else {
+            let moves = |span: Span| stated.is_some() || arg.as_one.iter().any(|c| c.span == span && c.after_arrow);
+            let Some(&(span, values)) =
+                values.iter().find(|(span, v)| *v != crate::model::file_analysis::ListValues::Exactly(1) && moves(*span))
+            else {
                 continue;
             };
             if out.iter().any(|m| m.span == span) {
@@ -500,7 +534,7 @@ impl FileAnalysis {
 
     /// `package`'s `name`: declared here, else where the index says it is.
     pub(super) fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
-        if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
+        if let Some(sym) = self.run_here(self.symbols.callables_in(name, Some(package)), index) {
             return self.callee_here(sym);
         }
         let there = index.and_then(|idx| {
@@ -552,7 +586,7 @@ impl FileAnalysis {
     /// keyword the `use` installed is declared nowhere, so it answers none.
     pub(crate) fn imported_callable(&self, name: &str, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<(String, String)> {
         self.imports.in_scope(scope).rev().find_map(|import| {
-            if import.explicit(name).is_some_and(|s| s.keyword) {
+            if import.explicit(name).is_some_and(|s| s.keyword) || lists_no_sub(&import, name, index) {
                 return None;
             }
             import.binds_through(name, index).map(|remote| (import.module_name.clone(), remote))
@@ -583,6 +617,9 @@ impl FileAnalysis {
     pub fn import_of(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(ScopedImport<'_>, String, ImportResolution)> {
         let mut listed = None;
         for import in self.imports.in_scope(self.import_scope_at(at)).rev() {
+            if lists_no_sub(&import, name, index) {
+                continue;
+            }
             let exports = index.exports_of(&import.module_name);
             match import.resolve(name, exports.as_deref()) {
                 Some((ImportResolution::Brought, remote)) => return Some((import, remote.to_string(), ImportResolution::Brought)),

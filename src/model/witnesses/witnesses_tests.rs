@@ -156,8 +156,9 @@ fn a_use_met_twice_is_met_once() {
     let mut uses = vec![Use::Reference];
     uses.extend([ScalarUse::String, ScalarUse::Numeric, ScalarUse::Regexp].map(Use::Scalar));
     for bits in 1..8 {
-        uses.push(Use::Failed(RefTest { hash: bits & 1 != 0, array: bits & 2 != 0, code: bits & 4 != 0 }));
+        uses.push(Use::Failed(RefTest { hash: bits & 1 != 0, array: bits & 2 != 0, code: bits & 4 != 0, every: false }));
     }
+    uses.extend([Use::Failed(RefTest::EVERY), Use::Number { plain: true }, Use::Number { plain: false }]);
     for rep in [RefRep::Hash, RefRep::Array, RefRep::Code] {
         for undef in [UndefAtUse::Vivifies, UndefAtUse::Fails, UndefAtUse::Stays] {
             for (strings, objects) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -743,6 +744,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
     let scopes = Default::default();
     let ctx = BagContext {
         file: None,
+        asked_in: None,
         scopes: &scopes,
         symbols: crate::model::file_analysis::SymbolTable::empty(),
         pack: &Default::default(),
@@ -759,6 +761,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
 
         iteration: &crate::model::conventions::IterationProtocol::NONE,
+        variable_holds: |_| None,
     };
 
     let reg = ReducerRegistry::with_defaults();

@@ -162,6 +162,38 @@ sub run { my ($self) = @_; $self->opts(two(), caller => 1) }
     assert_eq!(misread[0].key, "caller");
 }
 
+/// Nothing says where the names of a callee nobody knows begin, so a list
+/// beside the pairs may be pairs of its own; one written as a key's value
+/// is not.
+#[test]
+fn an_unknown_callees_pairs_are_moved_by_a_keys_value_alone() {
+    let keys = |call: &str| {
+        let fa = build_fa(&format!(
+            "sub two {{ my @p = (1, 2); return @p }}\nsub f {{ my ($o) = @_; $o->search({call}) }}\n"
+        ));
+        fa.misread_pairs(None).into_iter().map(|m| (m.key, m.values)).collect::<Vec<_>>()
+    };
+    assert_eq!(keys("two(), scroll => 'size', size => 5"), []);
+    assert_eq!(keys("'index', two(), scroll => 'size', size => 5"), []);
+    let moved = [("size".to_string(), ListValues::Exactly(2))];
+    assert_eq!(keys("scroll => two(), size => 5"), moved);
+    assert_eq!(keys("scroll => (two()), size => 5"), moved);
+}
+
+/// One hash's pairs after a single place put a key where a value was
+/// written; two hashes' pairs leave every key a key.
+#[test]
+fn an_even_number_of_hashes_keeps_the_pairs() {
+    let moved = |args: &str| {
+        let fa = build_fa(&format!(
+            "sub all {{ my %h = @_; return %h }}\nsub opts {{ my ($self, $what, %o) = @_; return $o{{caller}} }}\nsub run {{ my ($self) = @_; $self->opts({args}, caller => 1, @_) }}\n"
+        ));
+        fa.misread_pairs(None).len()
+    };
+    assert_eq!(moved("all(@_)"), 1);
+    assert_eq!(moved("'x', all(@_), all(@_)"), 0);
+}
+
 #[test]
 fn a_key_a_shape_does_not_name_reads_its_rest_hoped_for() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, SharedKeys};
@@ -715,9 +747,11 @@ return }
 fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
     let fa = build_fa(UNTYPED_ENTRIES);
     let row = 16;
-    for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$sp2", "$lt2", "$g2"] {
+    for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$lt2", "$g2"] {
         assert_eq!(at(&fa, var, row), "User|…", "{var}");
     }
+    // What `split` gives is any number of strings.
+    assert_eq!(at(&fa, "$sp2", row), "Hopefully<String|User>");
     assert_eq!(at(&fa, "@m", row), "Sequence<unknown, (User|…)…>");
     assert_eq!(at(&fa, "$r", row), "ArrayRef");
     assert_eq!(at(&fa, "$r3", row), "unknown");

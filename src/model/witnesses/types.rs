@@ -524,12 +524,16 @@ impl WitnessAttachment {
     /// A place code outside the reader's sight may write: an object's
     /// slot, a package variable. What a read takes out of it is open
     /// (`read_from_store`). A member of a namespace its language fixes
-    /// (`MemberSpaces::fixed`) is written by its declaration alone.
-    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces) -> bool {
+    /// (`MemberSpaces::fixed`) is written by its declaration alone, and a
+    /// variable of the language's own that holds one kind of value
+    /// (`BagContext::variable_holds`) is taken to hold it whoever writes it.
+    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces, holds: fn(&str) -> Option<crate::model::builtins::Holds>) -> bool {
         use crate::model::file_analysis::Binding;
         match self {
             WitnessAttachment::Member { aspect: MemberAspect::Holds, space, .. } => !spaces.fixed.contains(*space),
-            WitnessAttachment::Place(place) => matches!(place.root, Binding::Package(..)),
+            WitnessAttachment::Place(place) => {
+                matches!(place.root, Binding::Package(..)) && place.root.runtime_name().and_then(holds).is_none()
+            }
             _ => false,
         }
     }
@@ -612,26 +616,30 @@ impl WitnessAttachment {
     /// what a callable returns — with the declaration's site in `file`,
     /// where the attachment names one declaration. `symbols` are those of
     /// the attachment's own bag (`file`'s); a symbol not among them names
-    /// nothing.
+    /// nothing. `bag` says where a variable is first filled.
     pub fn recursion_name(
         &self,
+        bag: Option<&WitnessBag>,
         symbols: &crate::model::file_analysis::SymbolTable,
         file: Option<&std::path::Path>,
     ) -> Option<crate::model::file_analysis::DefName> {
         use crate::model::file_analysis::{Binding, DeclSite, DefName, RecName, SymKind, Symbol};
         let symbol = |sid: &SymbolId| symbols.get(sid.0 as usize).filter(|s| s.id == *sid);
         let at = |s: &Symbol| file.map(|f| DeclSite { file: f.to_path_buf(), span: s.selection_span });
-        let declared = |s: &Symbol, name: RecName| DefName::new(name, at(s));
+        let declared = |s: &Symbol, name: RecName| {
+            let filled = bag.filter(|_| s.kind == SymKind::Variable).and_then(|b| b.first_filled(s.id));
+            DefName { filled: Some(filled.unwrap_or(s.selection_span)), ..DefName::new(name, at(s)) }
+        };
         match self {
             WitnessAttachment::Variable { name, scope } => {
                 // The one variable of this name the scope declares; a
                 // redeclaration leaves the name without a site.
                 let mut decls = symbols.variables_named_in(name, *scope).filter(|s| s.kind == SymKind::Variable);
-                let site = match (decls.next(), decls.next()) {
-                    (Some(s), None) => at(s),
-                    _ => None,
-                };
-                Some(DefName::new(RecName::Variable(name.clone()), site))
+                let named = RecName::Variable(name.clone());
+                Some(match (decls.next(), decls.next()) {
+                    (Some(s), None) => declared(s, named),
+                    _ => DefName::new(named, None),
+                })
             }
             WitnessAttachment::Place(place) | WitnessAttachment::Join { place, .. } if place.path.is_empty() => {
                 match &place.root {
@@ -2135,8 +2143,10 @@ pub enum Callee {
     /// arrow, `mk->go`, by the package it is written in): what that package
     /// has under `name`, its own or imported, called with the arguments as
     /// written and no receiver. No other package's sub of the name answers.
+    /// `over`: the name is also that of Perl's own function, which is what
+    /// runs where a module a `use` line names turns out to have no such sub.
     /// Kept at the END for bincode variant-index stability.
-    Package { package: String, name: String },
+    Package { package: String, name: String, over: Option<Box<str>> },
     /// A bare call (`foo(…)`) this file declares no sub for, written in
     /// `package`: what that package's `name` is, by its `use` lines or by
     /// another file that fills it. Kept at the END for bincode variant-index
@@ -2160,6 +2170,14 @@ pub enum Callee {
 }
 
 impl Callee {
+    /// The name the call goes by, where it is written with one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Callee::Method { name, .. } | Callee::Function { name, .. } | Callee::Package { name, .. } | Callee::Bare { name, .. } => Some(name),
+            Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } => None,
+        }
+    }
+
     /// The method a call token spells (`m`, `SUPER::m`, `Foo::m`), called
     /// from `writer`. The one rule for a token written at the call and for
     /// one a variable holds. `None`: `SUPER::m` where no package is known.
@@ -2199,7 +2217,7 @@ impl Callee {
                     beside: true,
                 }
             }
-            Callee::Package { package, name } => Callee::Package { package: package.clone(), name: named(name) },
+            Callee::Package { package, name, over } => Callee::Package { package: package.clone(), name: named(name), over: over.clone() },
             Callee::Bare { package, name } => Callee::Bare { package: package.clone(), name: named(name) },
             Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
         })
@@ -2565,6 +2583,8 @@ pub struct Passed {
     pub admits: Option<UseNeeds>,
     /// It failed this test.
     pub refuses: Option<RefTest>,
+    /// It reads as a number.
+    pub number: bool,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -2584,6 +2604,10 @@ pub enum Use {
     /// that may have come out so stand. Kept at the END for bincode
     /// variant-index stability.
     Kind(crate::solver::graph::KindTest),
+    /// `looks_like_number $x` held: a number, or text that reads as one. An
+    /// object that overloads its number passes too, unless the value is
+    /// `plain`, a failed `ref $x` beside it.
+    Number { plain: bool },
 }
 
 /// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,
@@ -2637,34 +2661,39 @@ pub enum RefRep {
     Code,
 }
 
-/// The kinds of unblessed reference a test always passes; tests that failed
+/// The kinds of reference a test always passes; tests that failed
 /// one after another join (`Self::or`), since the value is none of them. A
-/// class is never among them: the value of a class type may be the class's
+/// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,
     pub code: bool,
+    /// Every reference there is, a blessed one too: what nothing types is a
+    /// plain scalar where the test failed.
+    pub every: bool,
 }
 
 impl RefTest {
-    /// `ref $x`, and `$x` itself: a reference is true.
-    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true };
+    /// `$x` itself: a reference is true, unless it overloads that.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true, every: false };
+    /// `ref $x`.
+    pub const EVERY: RefTest = RefTest { every: true, ..RefTest::ANY };
     /// Passes none for certain (`blessed $x`).
-    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false };
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false, every: false };
 
     /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
     pub fn kind(rep: RefRep) -> RefTest {
-        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code }
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code, every: false }
     }
 
     pub fn and(self, other: RefTest) -> RefTest {
-        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code }
+        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code, every: self.every && other.every }
     }
 
     pub fn or(self, other: RefTest) -> RefTest {
-        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code }
+        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code, every: self.every || other.every }
     }
 }
 

@@ -431,6 +431,13 @@ impl IndexCore {
         self.asked.get(ask).is_some_and(|e| e.0 == now)
     }
 
+    /// Whether the ask for `name` was answered at the current generation:
+    /// the map places it nowhere.
+    pub(crate) fn looked_for_in_vain(&self, name: &str) -> bool {
+        let answer = self.asked.get(&crate::build::dependency_map::Ask::Name(name.to_string())).map(|e| *e);
+        answer == Some((self.map_generation(), Outcome::Miss))
+    }
+
     /// THE ask: queue each of `asks` not answered at the current generation
     /// for the resolver thread. Non-blocking; one-shot callers `wait_idle`.
     pub(crate) fn ask(&self, asks: impl IntoIterator<Item = crate::build::dependency_map::Ask>) {

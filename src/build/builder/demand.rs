@@ -251,13 +251,16 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`'s value as the slot holding it reads it: through the scalar
-    /// operator where that slot asks for one value, else as it is.
+    /// operator where that slot asks for one value, as the caller asks where
+    /// it is handed back (`return $a || @b`), else as it is.
     pub(super) fn slot_value(&self, expr: Node<'a>) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
         let of = WitnessAttachment::Expr(node_to_span(expr));
-        match self.one_value_reads(expr) {
-            Some(reads) => WitnessPayload::ScalarOf { of, reads },
-            None => WitnessPayload::Edge(of),
+        match (self.scalar_reads(expr), self.call_demand(expr)) {
+            (ScalarReads::Value, _) => WitnessPayload::Edge(of),
+            (reads, Some(SiteDemand::Is(CallDemand::Scalar))) => WitnessPayload::ScalarOf { of, reads },
+            (reads, Some(SiteDemand::Caller)) => super::ArmRuns { reads, ..super::ArmRuns::always() }.guard(WitnessPayload::Edge(of)),
+            _ => WitnessPayload::Edge(of),
         }
     }
 
@@ -552,13 +555,21 @@ impl<'a> Builder<'a> {
             }
             Kind::MapGrepExpression | Kind::SortExpression | Kind::Func1opCallExpression => self
                 .builtin_call_name(expr)
+                .filter(|n| self.runs_perls_own(n, expr))
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
                 .unwrap_or(ScalarReads::Value),
             Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func0opCallExpression => self
                 .scalar_callee_name(expr)
+                .filter(|n| self.runs_perls_own(n, expr))
                 .and_then(|n| crate::model::builtins::builtin_scalar_reads(&n))
                 .unwrap_or(ScalarReads::Value),
-            _ => ScalarReads::Value,
+            // A match read as one value is whether it matched.
+            _ if matches!(crate::cst::pattern_op(expr, self.source), Some(crate::cst::PatternOp::Match { .. })) => {
+                ScalarReads::Gives(crate::model::witnesses::OneValueKind::Bool)
+            }
+            _ => crate::cst::builtin_written_as_operator(expr)
+                .and_then(crate::model::builtins::builtin_scalar_reads)
+                .unwrap_or(ScalarReads::Value),
         }
     }
 

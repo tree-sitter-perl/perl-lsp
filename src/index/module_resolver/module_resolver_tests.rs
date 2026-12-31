@@ -145,6 +145,28 @@ fn entrypoint_scan_finds_shebang_scripts_in_conventional_dirs() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Any language writes `.cgi` files, and the `#!` line says which one did.
+#[test]
+fn a_cgi_file_is_indexed_unless_it_says_another_language_runs_it() {
+    let dir = std::env::temp_dir().join(format!("perl-cgi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = std::fs::canonicalize(&dir).unwrap();
+    for (name, text) in [
+        ("save.cgi", "#!/usr/local/bin/perl\nsub from_perl { 1 }\n"),
+        ("list.cgi", "sub from_plain { 1 }\n"),
+        ("form.cgi", "#!/usr/bin/python3\nsub from_python { 1 }\n"),
+        ("fast.cgi", "\u{7f}ELF\0sub from_binary { 1 }\n"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let index = crate::index::module_index::ModuleIndex::new_for_test();
+    index_workspace_with_index(&dir, &index, None, None);
+    use crate::model::file_analysis::CrossFileLookup;
+    let held = |name: &str| index.file_role(&crate::util::canonical_path::CanonicalPath::resolve(dir.join(name))).is_some();
+    assert_eq!(["save.cgi", "list.cgi", "form.cgi", "fast.cgi"].map(held), [true, true, false, false]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn workspace_index_progress_is_throttled_monotone_and_completes() {
     use std::sync::atomic::{AtomicU8, Ordering};

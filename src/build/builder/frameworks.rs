@@ -34,6 +34,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
             self.symbols.edit(sid, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::CONTRACT);
@@ -44,11 +45,29 @@ impl<'a> Builder<'a> {
             .extend(names.into_iter().map(|(n, _)| n.into()));
     }
 
+    /// `extends LIST` assigns `@ISA`: the parents a `use parent` or an earlier
+    /// `extends` gave are gone. A role is composed, not inherited, so the ones
+    /// `with` named stay.
     pub(super) fn visit_extends_call(&mut self, node: Node<'a>, pkg: &str) {
-        let args = match node.field(Field::Arguments) {
-            Some(a) => a,
-            None => return,
-        };
+        self.extended_packages.insert(pkg.to_string());
+        let mut parents = self.named_classes(node, pkg);
+        if !parents.is_empty() {
+            parents.extend(self.composed_roles.get(pkg).into_iter().flatten().cloned());
+            self.package_parents.replace(pkg.to_string(), parents);
+        }
+    }
+
+    pub(super) fn visit_with_call(&mut self, node: Node<'a>, pkg: &str) {
+        let roles = self.named_classes(node, pkg);
+        if !roles.is_empty() {
+            self.composed_roles.entry(pkg.to_string()).or_default().extend(roles.iter().cloned());
+            self.package_parents.extend(pkg.to_string(), roles);
+        }
+    }
+
+    /// The classes an `extends` or `with` call names, each with its ref.
+    fn named_classes(&mut self, node: Node<'a>, pkg: &str) -> Vec<String> {
+        let Some(args) = node.field(Field::Arguments) else { return Vec::new() };
         let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
         // A parent we couldn't fold (`with ReportProxy(type => ...)` —
         // a runtime-generated role) makes this package's ancestry
@@ -61,8 +80,8 @@ impl<'a> Builder<'a> {
         if !parents.is_empty() {
             let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
             self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
-            self.package_parents.extend(pkg.to_string(), parents);
         }
+        parents
     }
 
     /// Wire each framework base (`Moo::Object`, …) as its package's last
@@ -530,6 +549,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
@@ -603,6 +623,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                             },
                         );
                         // Same name+span as the getter — hide so the outline
@@ -645,6 +666,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                             },
                         );
                         let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
@@ -710,6 +732,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     accessor_ids.push((name.to_string(), getter_id));
@@ -749,6 +772,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                     // Same name+span as the getter — hide so the outline

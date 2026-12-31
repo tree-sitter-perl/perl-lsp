@@ -2,7 +2,7 @@
 //! packages/classes/subs, parameter extraction, variable decls and loops.
 
 use crate::model::file_analysis::{Invocant, SymbolFlags, Verdict};
-use crate::model::conventions::UNNAMED_PARAM;
+use crate::model::conventions::{UNNAMED_PARAM, UNNAMED_REST_PARAM};
 use super::demand::Way;
 use super::*;
 
@@ -31,6 +31,21 @@ fn place_param(params: &mut Vec<ParamInfo>, place: usize, name: String, default:
     if params[place].name == UNNAMED_PARAM {
         params[place] = ParamInfo { name, default, pass, key: None, invocant: Invocant::No, binding_site };
     }
+}
+
+/// What the left side of a body's unpacking assigns.
+struct Unpacked {
+    /// It is a list, so the right side is read as one.
+    list: bool,
+    places: Vec<UnpackedTarget>,
+}
+
+/// One target of an unpack: a parameter, as a signature would write it.
+struct UnpackedTarget {
+    name: String,
+    pass: ParamPass,
+    /// The variable's own token; `None` where the argument goes to none.
+    binding_site: Option<Point>,
 }
 
 impl<'a> Builder<'a> {
@@ -152,13 +167,21 @@ impl<'a> Builder<'a> {
                     Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
                     _ => &crate::model::conventions::SORT_OPERANDS,
                 };
-                if let Some(pass) = node.field(Field::Callback) {
-                    self.topic_rebinds.push((node, pass.start_position(), names));
-                    if let (Kind::MapGrepExpression, Some(list)) = (node.kind_of(), node.field(Field::List)) {
-                        self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
-                    }
+                let Some(pass) = node.field(Field::Callback) else { return self.queue_children(node) };
+                self.topic_rebinds.push((node, pass.start_position(), names));
+                let list = node.field(Field::List).filter(|_| node.is(Kind::MapGrepExpression));
+                if let Some(list) = list {
+                    self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
                 }
-                self.queue_children(node);
+                match list.filter(|_| !pass.is(Kind::Block)) {
+                    Some(list) => self.queue_pass(node, pass, move |b| {
+                        b.bind_element(crate::model::conventions::TOPIC_VARIABLE, list, pass.start_position());
+                        if let Some(value) = crate::cst::map_pass_value(node) {
+                            b.emit_expr_witness(value);
+                        }
+                    }),
+                    None => self.queue_children(node),
+                }
             }
             Kind::EvalExpression => {
                 match crate::cst::do_file_path(node) {
@@ -326,6 +349,11 @@ impl<'a> Builder<'a> {
             // `FileAnalysis::semantic_tokens` (#63).
             Kind::QuotedRegexp | Kind::MatchRegexp => {
                 self.queue_children(node);
+            }
+            Kind::RegexpContent => {
+                for part in crate::cst::pattern_code(self.syntax, node, self.source).into_iter().rev() {
+                    self.queue_node(part);
+                }
             }
             // The grammar reads an `/e` replacement as an interpolated
             // string: its own children are the string view (`$h{k}` as a `$h`
@@ -499,6 +527,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
         }
@@ -738,14 +767,22 @@ impl<'a> Builder<'a> {
         };
         let name = leaf.to_string();
         let selection = crate::cst::fq_tail_span(name_node, spelled);
+        let prototype = super::prototypes::stated_prototype(node, self.source).map(Box::from);
 
-        // A bodyless `sub NAME;` / `method NAME;` is a forward declaration, not
-        // a definition (ts-parser-perl 1.1.1 parses these as real decl
-        // statements). Emitting a symbol would duplicate the real definition in
-        // the outline and shadow it in goto-def with a body-less target. Skip
-        // it — the navigable symbol is the actual definition (in this file,
-        // cross-file, or installed via AUTOLOAD/XS).
+        // Nothing of a bodiless declaration runs, so it opens no scope.
         if node.field(Field::Body).is_none() {
+            let params = self.extract_params(node);
+            let doc = self.extract_preceding_doc(node, &name);
+            let lexical = node.field(Field::Lexical).is_some();
+            self.forward_declarations.push(ForwardDeclaration {
+                scope: self.current_scope(),
+                name,
+                kind: if is_method { SymKind::Method } else { SymKind::Sub },
+                span: node_to_span(node),
+                selection,
+                detail: SymbolDetail::Sub { params, is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
+                package,
+            });
             return;
         }
 
@@ -779,7 +816,7 @@ impl<'a> Builder<'a> {
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
             Namespace::Language,
             package.clone(),
         );
@@ -1022,6 +1059,7 @@ impl<'a> Builder<'a> {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1088,24 +1126,23 @@ impl<'a> Builder<'a> {
                     let args = crate::cst::ungrouped(right);
                     let whole = args.is(Kind::Array) && crate::cst::names_arg_array(args, self.source);
                     let rest = crate::cst::collects_arg_rest(right, self.source);
-                    let left = assign.field(Field::Left);
-                    let vars = left.map(|l| self.unpacked_targets(l)).unwrap_or_default();
+                    let Some(left) = assign.field(Field::Left) else { continue };
+                    let targets = self.unpacked_targets(left);
+                    let one = !targets.list && matches!(targets.places.as_slice(), [t] if t.pass == ParamPass::Positional);
+                    // `my $n = @_` counts the arguments and takes none.
+                    if whole && one {
+                        continue;
+                    }
                     // A scalar takes a list's last element, never the rest.
-                    let collects = match (rest, vars.as_slice()) {
-                        (Some(crate::cst::ArgRest::Hash), [_]) => true,
-                        (Some(crate::cst::ArgRest::List), [Some((name, _))]) => {
-                            crate::model::conventions::unpacked_param_pass(name) != ParamPass::Positional
-                        }
+                    let collects = match (rest, targets.places.as_slice()) {
+                        (Some(crate::cst::ArgRest::Hash), [t]) => t.binding_site.is_some(),
+                        (Some(crate::cst::ArgRest::List), [t]) => t.binding_site.is_some() && t.pass != ParamPass::Positional,
                         _ => false,
                     };
                     if whole || collects {
-                        for (i, var) in vars.into_iter().enumerate() {
-                            let Some((name, span)) = var else { continue };
-                            let pass = match rest {
-                                Some(crate::cst::ArgRest::Hash) => ParamPass::RestNamed,
-                                _ => crate::model::conventions::unpacked_param_pass(&name),
-                            };
-                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
+                        for (i, t) in targets.places.into_iter().enumerate() {
+                            let pass = if matches!(rest, Some(crate::cst::ArgRest::Hash)) { ParamPass::RestNamed } else { t.pass };
+                            place_param(&mut params, pulled + i, t.name, None, pass, t.binding_site);
                         }
                         return params;
                     }
@@ -1120,18 +1157,16 @@ impl<'a> Builder<'a> {
                         .and_then(|r| self.list_element_nodes(r));
                     let all_shifts = rhs_elems
                         .is_some_and(|elems| !elems.is_empty() && elems.iter().all(|c| self.is_shift_call(*c)));
-                    if all_shifts && !vars.is_empty() {
-                        for (i, var) in vars.into_iter().enumerate() {
-                            let Some((name, span)) = var else { continue };
-                            let pass = crate::model::conventions::unpacked_param_pass(&name);
-                            place_param(&mut params, pulled + i, name, None, pass, Some(span.start));
+                    if all_shifts && !targets.places.is_empty() {
+                        for (i, t) in targets.places.into_iter().enumerate() {
+                            place_param(&mut params, pulled + i, t.name, None, t.pass, t.binding_site);
                         }
                         return params;
                     }
 
                     // Pattern: my $var = shift; or my $var = shift || default; or my $var = shift // default;
                     // The declared variable's own token binds either form.
-                    let binding_site = vars.into_iter().next().flatten().map(|(_, span)| span.start);
+                    let binding_site = targets.places.into_iter().next().and_then(|t| t.binding_site);
                     if let Some((var_name, default)) = self.extract_shift_param(assign, right) {
                         place_param(&mut params, pulled, var_name, default, ParamPass::Positional, binding_site);
                         pulled += 1;
@@ -1157,14 +1192,35 @@ impl<'a> Builder<'a> {
         Vec::new()
     }
 
-    /// The variables a parameter unpack declares, by place: `None` where the
-    /// list drops its argument (`my (undef, $x) = @_`).
-    fn unpacked_targets(&self, left: Node<'a>) -> Vec<Option<(String, Span)>> {
-        let var = |n: Node<'a>| self.collect_vars_from_decl(n).into_iter().next();
-        match self.lhs_list_elements(left) {
-            Some(targets) => targets.into_iter().map(var).collect(),
-            None => var(left).into_iter().map(Some).collect(),
+    /// What a parameter unpack assigns, by place, up to the first target that
+    /// takes any number of arguments: past it no place is known.
+    fn unpacked_targets(&self, left: Node<'a>) -> Unpacked {
+        let left = crate::cst::localized_target(left);
+        let listed = self.lhs_list_elements(left);
+        let list = listed.is_some();
+        let mut places = Vec::new();
+        for target in listed.unwrap_or_else(|| vec![left]) {
+            let target = self.unpacked_target(target);
+            let last = target.pass.is_rest();
+            places.push(target);
+            if last {
+                break;
+            }
         }
+        Unpacked { list, places }
+    }
+
+    /// One target of an unpack. A part of a value (`$self->{a}`, `@$b`) keeps
+    /// its argument in no variable, so it is nameless, as `undef` is.
+    fn unpacked_target(&self, target: Node<'a>) -> UnpackedTarget {
+        if let Some((name, var)) = self.lhs_variable(target).and_then(|v| Some((self.build_var_name(v)?, v))) {
+            let pass = crate::model::conventions::unpacked_param_pass(&name);
+            return UnpackedTarget { name, pass, binding_site: Some(var.start_position()) };
+        }
+        let target = crate::cst::localized_target(target);
+        let one = target.is(Kind::UndefExpression) || self.entry_gives(target) == crate::model::file_analysis::EntryGives::One;
+        let (name, pass) = if one { (UNNAMED_PARAM, ParamPass::Positional) } else { (UNNAMED_REST_PARAM, ParamPass::RestPositional) };
+        UnpackedTarget { name: name.into(), pass, binding_site: None }
     }
 
     /// Extract a shift-based parameter: `my $var = shift` or `my $var = shift || default`.
@@ -1877,7 +1933,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         reader_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None, prototype: None },
                     );
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Symbol(reader),
@@ -1907,6 +1963,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                 }
@@ -1992,6 +2049,28 @@ impl<'a> Builder<'a> {
             }
         }
         steps.push(Box::new(|b| { b.pop_scope(); }));
+        self.queue_sequence(steps);
+    }
+
+    /// Walk `node`, which runs the expression `pass` once per element of a
+    /// list. `opened` binds the topic in the pass's scope, before its walk.
+    fn queue_pass(&mut self, node: Node<'a>, pass: Node<'a>, opened: impl FnOnce(&mut Builder<'a>) + 'a) {
+        let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
+            Box::new(move |b| {
+                let scope = b.push_scope(ScopeKind::Pass, pass, None);
+                let end = crate::cst::pass_end(b.syntax, pass).end;
+                b.scopes.edit(scope.0 as usize, |s| s.span.end = end);
+                opened(b);
+            }),
+            Box::new(move |b| b.queue_node(pass)),
+            Box::new(move |b| {
+                b.keep_passed_element(pass);
+                b.pop_scope();
+            }),
+        ];
+        for child in (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| *c != pass) {
+            steps.push(Box::new(move |b| b.queue_node(child)));
+        }
         self.queue_sequence(steps);
     }
 
@@ -2105,8 +2184,8 @@ impl<'a> Builder<'a> {
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
-    /// an element of the list the call is given. (`map EXPR, LIST` opens no
-    /// scope to bind them in.)
+    /// an element of the list the call is given. (`map EXPR, LIST` binds its
+    /// own, `queue_pass`.)
     fn bind_callback_topics(&mut self, block: Node<'a>) {
         let Some(call) = self.syntax.parent(block) else { return };
         if call.field(Field::Callback) != Some(block) {
@@ -2254,6 +2333,7 @@ impl<'a> Builder<'a> {
         self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
         if let (Some(region), Some(list)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
             self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region });
+            return self.queue_pass(node, region, move |b| b.bind_looped(&[crate::model::conventions::TOPIC_VARIABLE], list, region.start_position()));
         }
         self.queue_children(node);
     }

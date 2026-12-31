@@ -70,6 +70,7 @@ pub mod questions;
 pub mod join;
 pub mod list;
 pub mod lower;
+pub mod named;
 pub mod nested;
 pub mod readback;
 pub mod recursion;
@@ -706,10 +707,12 @@ pub struct Recursion<K: Kinds> {
 }
 
 impl<K: Kinds> Recursion<K> {
-    /// A recursion as its wire form spells it: built as it stands, as its
-    /// serde form is.
-    fn from_wire_parts(defs: Vec<Value<K>>, root: u32, names: Vec<Option<DefName<K>>>) -> Self {
-        Recursion { defs: Shared::new(defs), root, names: DefNames::of(names) }
+    /// The recursion of `defs`, read from the first, by the names `names`
+    /// gives them for the digest they have.
+    fn named(defs: Vec<Value<K>>, names: impl FnOnce(u64) -> Vec<Option<DefName<K>>>) -> Self {
+        let defs = Shared::new(defs);
+        let names = DefNames::of(names(defs.digest()));
+        Recursion { defs, root: 0, names }
     }
 }
 
@@ -741,33 +744,38 @@ pub struct DeclSite<K: Kinds> {
 }
 
 /// A [`RecName`] with the site of its declaration, where the pass that
-/// minted it knew one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+/// minted it knew one. Of several a shape may go by it takes the least
+/// (`named`), so the order is one the source fixes: a sub before a variable,
+/// then by where each is first filled, and one that is nowhere by its text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DefName<K: Kinds> {
     pub name: RecName,
     pub site: Option<DeclSite<K>>,
+    /// Where it is first given something: the declaration, unless that only
+    /// declares it, as `my ($was, $node)` says nothing of which comes first.
+    #[serde(default)]
+    pub filled: Option<K::Site>,
 }
 
 impl<K: Kinds> DefName<K> {
     pub fn new(name: RecName, site: Option<DeclSite<K>>) -> Self {
-        DefName { name, site }
+        DefName { name, site, filled: None }
     }
+}
 
-    /// The one name of a value all of `names` name, whichever is met first:
-    /// one text keeps a site only while they all give it, and two texts
-    /// name nothing.
-    pub fn agreed(names: impl IntoIterator<Item = DefName<K>>) -> Option<Self> {
-        let mut names = names.into_iter();
-        let mut kept = names.next()?;
-        for n in names {
-            if n.name != kept.name {
-                return None;
-            }
-            if n.site != kept.site {
-                kept.site = None;
-            }
+impl<K: Kinds> Ord for DefName<K> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        fn place<K: Kinds>(n: &DefName<K>) -> impl Ord + '_ {
+            let file = n.site.as_ref().map(|s| &s.file);
+            (matches!(n.name, RecName::Variable(_)), file.is_none(), file, n.filled.is_none(), n.filled, &n.name, &n.site)
         }
-        Some(kept)
+        place(self).cmp(&place(other))
+    }
+}
+
+impl<K: Kinds> PartialOrd for DefName<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 

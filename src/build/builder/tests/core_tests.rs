@@ -465,6 +465,26 @@ fn signature_params_carry_how_a_call_passes_them() {
     assert_eq!((arity.total, arity.required, arity.variadic), (1, 1, true));
 }
 
+/// An argument kept in no variable still has its place, as in a signature
+/// that names none (`sub f ($, @)`).
+#[test]
+fn an_unpacked_argument_no_variable_keeps_has_a_nameless_place() {
+    let fa = build_fa(
+        "sub new { my $this = shift; my $self = {}; ($self->{a}, $self->{b}) = @_; $self }\n\
+         sub rest { my $o = {}; (my $x, @$o{qw(a b)}, my $y) = @_; $o }\n\
+         sub locals { our ($n, $h); local ($n, $h) = @_; 1 }\n\
+         sub count { my $n = @_; $n }\n",
+    );
+    let shown = |name: &str| match &fa.symbols().iter().find(|s| s.name == name).unwrap().detail {
+        SymbolDetail::Sub { params, .. } => params.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "),
+        other => panic!("expected Sub detail, got {other:?}"),
+    };
+    assert_eq!(shown("new"), "$this, $, $");
+    assert_eq!(shown("rest"), "$x, @");
+    assert_eq!(shown("locals"), "$n, $h");
+    assert_eq!(shown("count"), "");
+}
+
 #[test]
 fn test_legacy_sub_params() {
     let fa = build_fa("sub new {\n    my ($class, %args) = @_;\n}");

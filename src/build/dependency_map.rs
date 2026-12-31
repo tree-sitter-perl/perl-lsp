@@ -439,6 +439,7 @@ impl DependencyMap {
             }
             let walk = crate::build::source_files::Walk {
                 extensions,
+                takes: &|_| true,
                 cap: u64::MAX,
                 skip: &[],
                 ignores: false,

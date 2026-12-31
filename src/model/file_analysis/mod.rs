@@ -50,7 +50,7 @@ pub use crate::solver::value::lower::{opaque_text, printed_size, Const as Solver
 pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
-pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, Naming, RecName, Recursion};
+pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, GoesBy, Naming, RecName, Recursion};
 pub use top::Top;
 pub use types::*;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
@@ -1036,6 +1036,9 @@ mod join_law_tests;
 #[cfg(test)]
 mod dispatch_tests;
 
+#[cfg(test)]
+#[path = "big_numbers_tests.rs"]
+mod big_numbers_tests;
 #[cfg(test)]
 #[path = "dbic_tests.rs"]
 mod dbic_tests;

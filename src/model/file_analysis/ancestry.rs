@@ -714,6 +714,8 @@ impl FileAnalysis {
             let widened = verdict.widened();
             let declared = verdict.identity(cls);
             let leaf = name_match_key(cls, self.names());
+            // `sub NAME;` with no body answers only where no file defines it.
+            let mut bodiless: Option<MethodResolution> = None;
             for cached in cands {
                 // Rows-backed pre-filter (`docs/prompt-relational-iteration.md`):
                 // skip the rehydrate when the row store PROVES this candidate
@@ -773,7 +775,11 @@ impl FileAnalysis {
                     "mroc.candidate_wasted"
                 });
                 if let Some(sym) = found {
-                    return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), at: Some(Declared::new(&cached, &whole, sym)), widened, flags: sym.flags });
+                    let here = MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), at: Some(Declared::new(&cached, &whole, sym)), widened, flags: sym.flags };
+                    if !sym.flags.contains(SymbolFlags::BODILESS) {
+                        return Some(here);
+                    }
+                    bodiless.get_or_insert(here);
                 }
                 // A cross-file DBIC result class's column/relationship accessors
                 // are deferred plugin emissions (`GatedEmission`); the index's
@@ -787,10 +793,15 @@ impl FileAnalysis {
             // $sub} = …` inside `package DateTime::PP`).
             // The remaining lanes are keyed by name.
             let (true, Some(method_name)) = (reaches_callables, member.name()) else {
-                return None;
+                return bodiless;
             };
             if let Some(at) = declared_in_package(idx, cls, method_name) {
-                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags: SymbolFlags::empty() });
+                let declared_only = at.is_bodiless();
+                let here = MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags: SymbolFlags::empty() };
+                if !declared_only {
+                    return Some(here);
+                }
+                bodiless.get_or_insert(here);
             }
             // Plugin-bridged method (a Mojo helper synthesized in another file,
             // bridged to `cls`).
@@ -809,6 +820,7 @@ impl FileAnalysis {
             if let Some((at, flags)) = bridged {
                 return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags });
             }
+            return bodiless;
         }
         None
     }
