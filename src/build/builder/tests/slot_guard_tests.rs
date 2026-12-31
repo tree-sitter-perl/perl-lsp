@@ -102,3 +102,19 @@ my $used = $h->{seen};",
         &[("$first", "Foo|…"), ("$used", "ArrayRef")],
     );
 }
+
+/// A test that only rules values out leaves the slot what its container goes
+/// on learning of it, past an early return as in the branch it opens.
+#[test]
+fn a_test_keeps_what_is_learned_after_it() {
+    holds(
+        "ref $h->{conf} eq 'HASH' or return;
+my @names = keys %{ $h->{conf}{names} };
+my $past = $h->{conf};
+if (ref $h->{opts} eq 'HASH') {
+my @set = keys %{ $h->{opts}{set} };
+my $in = $h->{opts};
+}",
+        &[("$past", "?"), ("$in", "?")],
+    );
+}

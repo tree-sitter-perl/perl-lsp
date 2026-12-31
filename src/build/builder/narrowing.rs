@@ -2186,12 +2186,7 @@ impl<'a> Builder<'a> {
                             // bound on the subject reads (declared-bounds.md).
                             let proof = refined.proof();
                             for payload in [refined, proof] {
-                                facts.push(Witness {
-                                    attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                                    source: WitnessSource::Builder("narrowing".into()),
-                                    payload,
-                                    span: region,
-                                });
+                                facts.push(Witness::tested(&subject, payload, region, WitnessSource::Builder("narrowing".into())));
                             }
                         }
                     }

@@ -65,6 +65,16 @@ impl<'p, 'v> Laid<'p, 'v> {
         if over.is_empty() && !join.role.names_ways() {
             return;
         }
+        // One way here, which a test took: the region is that outcome's, told
+        // as the test's own regions are.
+        if let [JoinArm { untaken: Some(untaken), gates, mute: false, jumps: None, .. }] = &join.arms[..] {
+            let uses = self.proofs.of(&untaken.of, place).filter(|p| gates.is_empty() && !join.role.names_ways() && p.is_use_of(place));
+            if let Some(payload) = uses {
+                let source = || WitnessSource::Builder(JOIN_SOURCE.into());
+                self.facts.extend(over.into_iter().map(|region| Witness::tested(place, payload.clone(), region, source())));
+                return;
+            }
+        }
         // It states a type where every path that ran no arm is one whose test did.
         let mut untaken = join.arms.iter().filter_map(|a| self.proofs.of(&a.untaken?.of, place)).peekable();
         let states = untaken.peek().is_some() && untaken.all(|p| p.proof() == WitnessPayload::Proof(Proves::States));

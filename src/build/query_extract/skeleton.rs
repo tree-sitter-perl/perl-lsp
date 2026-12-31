@@ -1977,15 +1977,9 @@ impl SkeletonAnalysis {
                 // A plain assignment to the root is one of `place_writes`; a
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
-                let attachment = WA::Place(Box::new(place.clone()));
                 for held in crate::model::file_analysis::proved_region(place.is_variable(), n.region, &[n.since], &paths, disturbed) {
                     for payload in [n.refined.clone(), n.refined.proof()] {
-                        bag.push(Witness {
-                            attachment: attachment.clone(),
-                            source: WitnessSource::Builder("skeleton-narrow".into()),
-                            payload,
-                            span: held,
-                        });
+                        bag.push(Witness::tested(&place, payload, held, WitnessSource::Builder("skeleton-narrow".into())));
                     }
                 }
             }

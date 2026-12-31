@@ -820,9 +820,31 @@ impl WitnessPayload {
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
+
+    /// Whether this, what a test proves of `place`, only rules values out of
+    /// a part of a variable. That is a use of it: what the part holds is its
+    /// container's to say, and the container goes on learning of it past the
+    /// test (`$h->{x}{k}`), which the value the test read does not show.
+    pub fn is_use_of(&self, place: &crate::model::file_analysis::Place) -> bool {
+        let narrows = matches!(self, WitnessPayload::Projected { base: WitnessAttachment::Expr(_), step: ProjectionStep::Admits(_) });
+        narrows && !place.is_variable()
+    }
 }
 
 impl Witness {
+    /// What a test leaves of `place` over `region`, as the fact that says it.
+    pub fn tested(place: &crate::model::file_analysis::Place, payload: WitnessPayload, region: crate::model::file_analysis::Span, source: WitnessSource) -> Witness {
+        let of = WitnessAttachment::Place(Box::new(place.clone()));
+        let is_use = payload.is_use_of(place);
+        match payload {
+            WitnessPayload::Projected { step: ProjectionStep::Admits(needs), .. } if is_use => {
+                let operand = crate::model::file_analysis::Span { start: region.start, end: region.start };
+                Witness { attachment: WitnessAttachment::Uses(Box::new(of)), source, payload: WitnessPayload::Used { needs, operand }, span: region }
+            }
+            payload => Witness { attachment: of, source, payload, span: region },
+        }
+    }
+
     /// Where the guard this is the fact of read its subject, when that guard
     /// narrows what it read (`Proves::Narrows`) and this answers
     /// all that read knew: a fact holding there from before this one says
