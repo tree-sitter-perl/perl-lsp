@@ -137,13 +137,39 @@ fn passed_at(caller: &Caller, site: &CallSite, wanted: &BTreeSet<usize>, index: 
 /// those calls were found to pass so far.
 pub type ReadCallers<'a> = dyn FnMut(&(dyn CrossFileLookup + Sync), Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>, &KeptCalls) + 'a;
 
-/// What the values written at the calls of one name were typed as, by the file
-/// and the place. The index keeps it for the name last asked about, until
-/// anything in it moves (`ModuleIndex::kept_calls`).
+/// What the values written at the calls of one name were typed as. The index
+/// keeps it for the name last asked about, until anything in it moves
+/// (`ModuleIndex::kept_calls`).
 #[derive(Default)]
 pub struct KeptCalls {
-    values: dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<InferredType>>,
-    kinds: dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<Top>>,
+    /// In the files the index holds.
+    held: Typed<crate::util::canonical_path::CanonicalPath>,
+    /// In the asker's file as it was last asked in: an edit makes another bag.
+    own: std::sync::Mutex<(crate::model::witnesses::BagId, std::sync::Arc<Typed<()>>)>,
+}
+
+impl KeptCalls {
+    fn own(&self, asker: &FileAnalysis) -> std::sync::Arc<Typed<()>> {
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        let now = asker.witnesses.id();
+        // Two bags nobody named can't be told apart.
+        if now == crate::model::witnesses::BagId::Unnamed || own.0 != now {
+            *own = (now, Default::default());
+        }
+        own.1.clone()
+    }
+}
+
+/// Values by the file `F` and the place they are written at.
+struct Typed<F> {
+    values: dashmap::DashMap<(F, Span), Option<InferredType>>,
+    kinds: dashmap::DashMap<(F, Span), Option<Top>>,
+}
+
+impl<F: Eq + std::hash::Hash> Default for Typed<F> {
+    fn default() -> Self {
+        Typed { values: Default::default(), kinds: Default::default() }
+    }
 }
 
 /// How many calls one question of what callers pass reads. Only a name most
@@ -161,31 +187,30 @@ const CALLS_PER_RUN: usize = 32;
 /// holds, whose stored equations answer for it.
 #[derive(Clone)]
 enum Caller<'a> {
-    Asker(&'a FileAnalysis),
-    Held(std::sync::Arc<CachedModule>, &'a KeptCalls),
+    Asker(&'a FileAnalysis, std::sync::Arc<Typed<()>>),
+    Held(std::sync::Arc<CachedModule>, &'a Typed<crate::util::canonical_path::CanonicalPath>),
 }
 
 impl Caller<'_> {
     fn file(&self) -> &FileAnalysis {
         match self {
-            Caller::Asker(f) => f,
+            Caller::Asker(f, _) => f,
             Caller::Held(m, _) => &m.analysis,
         }
     }
 
     fn value(&self, at: Span, index: &dyn CrossFileLookup) -> Option<InferredType> {
-        let typed = || crate::util::ghost_stats::count("callers.arguments_typed");
+        let typed = |ask: &dyn Fn() -> Option<InferredType>| {
+            crate::util::ghost_stats::count("callers.arguments_typed");
+            ask()
+        };
         match self {
-            Caller::Asker(f) => {
-                typed();
-                f.expr_type_whole(at, Some(index))
-            }
-            Caller::Held(m, kept) => kept_or(&kept.values, m, at, || {
-                typed();
-                match ReducerRegistry::with_defaults().written_in(m, at, &m.analysis.bag_context(Some(index)), Reads::Whole) {
+            Caller::Asker(f, kept) => kept_or(&kept.values, ((), at), || typed(&|| f.expr_type_whole(at, Some(index)))),
+            Caller::Held(m, kept) => kept_or(&kept.values, (m.path.clone(), at), || {
+                typed(&|| match ReducerRegistry::with_defaults().written_in(m, at, &m.analysis.bag_context(Some(index)), Reads::Whole) {
                     ReducedValue::Type(t) => Some(t),
                     ReducedValue::Effects(_) | ReducedValue::None => None,
-                }
+                })
             }),
         }
     }
@@ -193,21 +218,20 @@ impl Caller<'_> {
     /// The value written at `at`, as far as its classes go.
     fn kind(&self, at: Span, index: &dyn CrossFileLookup) -> Option<Top> {
         match self {
-            Caller::Asker(f) => f.expr_kind(at, Some(index)),
-            Caller::Held(m, kept) => kept_or(&kept.kinds, m, at, || Top::kind_written_in(m, at, index)),
+            Caller::Asker(f, kept) => kept_or(&kept.kinds, ((), at), || f.expr_kind(at, Some(index))),
+            Caller::Held(m, kept) => kept_or(&kept.kinds, (m.path.clone(), at), || Top::kind_written_in(m, at, index)),
         }
     }
 }
 
-/// What `kept` holds of the value written at `at` in `file`, asked now where it
-/// holds nothing. Nothing is locked while it is asked.
-fn kept_or<T: Clone>(kept: &dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<T>>, file: &CachedModule, at: Span, ask: impl FnOnce() -> Option<T>) -> Option<T> {
-    let key = (file.path.clone(), at);
-    if let Some(held) = kept.get(&key) {
+/// What `kept` holds of the value written at `at`, asked now where it holds
+/// nothing. Nothing is locked while it is asked.
+fn kept_or<K: Eq + std::hash::Hash, T: Clone>(kept: &dashmap::DashMap<K, Option<T>>, at: K, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+    if let Some(held) = kept.get(&at) {
         return held.clone();
     }
     let answer = ask();
-    kept.insert(key, answer.clone());
+    kept.insert(at, answer.clone());
     answer
 }
 
@@ -242,7 +266,7 @@ impl FileAnalysis {
     /// What the project's calls of `target` pass it at the places `wanted`
     /// names, told how many the longest of them fills.
     fn passed_to(&self, target: &Target, index: &dyn CrossFileLookup, wanted: &dyn Fn(usize) -> BTreeSet<usize>) -> PassedIn {
-        let own = self.call_sites().remove(&target.sub.name).map(|sites| (Caller::Asker(self), sites));
+        let own = self.call_sites().remove(&target.sub.name);
         // `main` is one package per program.
         let program = (Some(target.package) == self.names().root_package.as_deref()).then(|| target.path.as_ref().and_then(|own| index.program_of(self, own)));
         let runs_with = |caller: &CachedModule| {
@@ -257,7 +281,7 @@ impl FileAnalysis {
             let naming: std::collections::HashSet<_> = index.ref_candidate_paths(&[key]).into_iter().collect();
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
-            let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c, kept), sites))).collect();
+            let callers: Vec<_> = own.iter().map(|sites| (Caller::Asker(self, kept.own(self)), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c, &kept.held), sites))).collect();
             let longest = callers.iter().flat_map(|(_, sites)| sites).map(CallSite::places).max().unwrap_or(0);
             let wanted = wanted(longest);
             if wanted.is_empty() {
@@ -318,7 +342,7 @@ impl FileAnalysis {
             })
         };
         match runs {
-            CallRuns::Here { package, name } => matches!(caller, Caller::Asker(_)) && **package == *target.package && **name == *target.sub.name,
+            CallRuns::Here { package, name } => matches!(caller, Caller::Asker(..)) && **package == *target.package && **name == *target.sub.name,
             CallRuns::Written { package, name } => file.packaged_callee(package, name, idx).at.is_some_and(|at| is_target(&at)),
             CallRuns::Bare { package, name } => file.elsewhere_callee(name, ImportScope::in_package(package), None, idx).and_then(|c| c.at).is_some_and(|at| is_target(&at)),
             CallRuns::From { class, .. } => on(class, true),

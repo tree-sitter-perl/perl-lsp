@@ -688,7 +688,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/class_queries.rs", 8, "(a) receivers and dispatch; misplaced writes and field domains are (b) key owners, narrowing and the lints they decide"),
         ("model/file_analysis/completion.rs", 7, "(d) completion by expected type: signature param types and what a parameter takes (+1 the keys of a value in hand)"),
         ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
-        ("model/file_analysis/callers.rs", 11, "(d) what the calls pass a sub, for a person: joined, and handed to the body's own reads (+2 `KeptCalls`: kept for the next question)"),
+        ("model/file_analysis/callers.rs", 12, "(d) what the calls pass a sub, for a person: joined, and handed to the body's own reads (+3 `KeptCalls`: kept for the next question)"),
         ("model/file_analysis/dispatch.rs", 3, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),
         ("model/file_analysis/enrichment.rs", 4, "(b) key owners, narrowing and the lints they decide: guard redundancy, deref verdicts; loader config params are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/hover.rs", 1, "hover applies the use to the read (`used`): (b) key owners, narrowing and the lints they decide"),
