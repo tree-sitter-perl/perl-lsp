@@ -244,8 +244,15 @@ jobs:
           cpm install -g Carton::Snapshot   # --resolver snapshot needs this to read cpanfile.snapshot
           cpm install -L local --resolver snapshot
 
-      - name: Build release binary
-        run: cargo build --release --features cpp,php,python   # see rust-tests' Build step
+      # The crate as crates.io holds it, so with crates.io's tree-sitter and not
+      # the copy `[patch.crates-io]` gives every other build here (vendor/README.md):
+      # this is the build `cargo install perl-lsp` makes.
+      - name: Build the published crate
+        run: |
+          cargo package --no-verify
+          tar -xzf target/package/perl-lsp-*.crate -C "$RUNNER_TEMP"
+          cargo build --release --features cpp,php,python \
+            --manifest-path "$(echo "$RUNNER_TEMP"/perl-lsp-*/Cargo.toml)" --target-dir target   # see rust-tests' Build step
 
       - name: Run gold-corpus harness
         run: perl gold-corpus/run.pl
