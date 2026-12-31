@@ -137,6 +137,21 @@
       },
       "status": "xfail",
       "note": "TODO(scalar-references)"
+    },
+    {
+      "id": "limit-perl-overloaded-argument",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'told' dies on it"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(overloaded-operators)"
     }
   ]
 }
