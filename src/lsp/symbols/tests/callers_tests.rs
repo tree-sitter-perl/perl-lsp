@@ -102,6 +102,22 @@ fn a_question_reads_500_calls() {
     assert_eq!(after(500).as_deref(), Some("Regexp|…"));
 }
 
+/// Of what each call passes, only what the value asked about turns on is
+/// typed: `$name` waits for the second argument through a call of its own, and
+/// `$self` is the object the method is found on, whoever calls it.
+#[test]
+fn a_question_types_only_the_arguments_its_value_turns_on() {
+    let view = |cursor: &str| {
+        let body = "my ($self, $bug, $n) = @_;\nmy $name = $bug->title;\nmy $item = $self->{item};\nreturn 1";
+        format!("package View;\nsub new {{ return bless {{}}, shift }}\nsub show {{ {} }}\n1;\n", body.replacen(cursor, &format!("^{cursor}"), 1))
+    };
+    let files = [("Bug.pm", BUG), ("a.pl", "use View; use Bug;\nmy $v = View->new; $v->show(Bug->new(1), 3); $v->show(Bug->new(2), 4);\n")];
+    let asked = |cursor: &str| crate::util::ghost_stats::counted("callers.arguments_typed", || shown("View.pm", &view(cursor), &files));
+    assert_eq!(asked("$n)"), (Some("Numeric|…".into()), 2));
+    assert_eq!(asked("$name"), (Some("'crash'|…".into()), 2));
+    assert_eq!(asked("$item"), (None, 0));
+}
+
 #[test]
 fn a_call_in_the_same_file_counts() {
     let src = "package View;\nsub show { my (^$n) = @_; return 1 }\nsub run { show('top') }\n1;\n";

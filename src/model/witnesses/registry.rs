@@ -5250,11 +5250,17 @@ fn passed_window(
 }
 
 /// What a sub's body states of the arguments its scope holds, first to last:
-/// the object a method is found on.
+/// the object a method is found on, declared or named as one (`$self`). Which
+/// class an unnamed first parameter is of is a guess, and a caller knows better.
 pub(crate) fn stated_arguments(bag: &WitnessBag, scope: crate::model::file_analysis::ScopeId) -> Vec<InferredType> {
     let window = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope))));
+    let named = |question: &crate::model::file_analysis::Question| matches!(question, crate::model::file_analysis::Question::ReadsAsMethod(crate::model::file_analysis::InvocantSaid::Name));
     let known = bag.for_attachment(&window).into_iter().find_map(|w| match &w.payload {
-        WitnessPayload::ReturnExpr(ReturnExpr::Passed { known }) => Some(known.iter().map(|t| t.handed_on().clone()).collect()),
+        WitnessPayload::ReturnExpr(ReturnExpr::Passed { known }) if !known.is_empty() => Some(known.iter().map(|t| t.handed_on().clone()).collect()),
+        WitnessPayload::Where { question, then, .. } if named(question) => match &**then {
+            WitnessPayload::Bound { ty: BoundType::Type(ty), .. } => ty.handed_on().slot(0, &crate::model::file_analysis::Unordered).map(|object| vec![object]),
+            _ => None,
+        },
         _ => None,
     });
     known.unwrap_or_default()
@@ -13451,7 +13457,7 @@ impl ReducerRegistry {
             super::BodyRead::Place { place, .. } => WitnessAttachment::Place(Box::new(place.clone())),
             super::BodyRead::Expr(at) => WitnessAttachment::Expr(at),
         };
-        let ctx = of.reading(super::IndexReads::residual(att.clone()));
+        let ctx = of.reading(super::IndexReads::outside_held());
         let mut state = QueryState::new(None);
         // What it leaves open is read below and closed by nobody.
         let before = state.solver_scope.with_exits(eng::Exits::default());

@@ -123,6 +123,12 @@ impl<'a> IndexReads<'a> {
         Self { reach: Reach::Residual(Some(of)), home: None }
     }
 
+    /// [`IndexReads::residual`] with no key to stop at: the file answers all it
+    /// can, and only what it asks other files is held.
+    pub fn outside_held() -> Self {
+        Self { reach: Reach::Residual(None), home: None }
+    }
+
     /// [`IndexReads::residual`] for a reader that takes every key of the file
     /// together.
     /// `reads` takes what the run left to them and to other files.

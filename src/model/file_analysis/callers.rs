@@ -96,8 +96,12 @@ impl PassedIn {
         let last = wanted.last().map_or(0, |last| last + 1);
         for (nth, arg) in site.args.iter().enumerate().take(last.saturating_sub(receiver)) {
             let place = nth + receiver;
-            if arg.gives.is_one() && !wanted.contains(&place) {
-                continue;
+            if !wanted.contains(&place) {
+                // Of one nobody asks for, how many places it fills.
+                match arg.gives.is_one() || caller.kind(arg.at, index).is_some_and(|t| t.fills_one_place(arg.gives)) {
+                    true => continue,
+                    false => break,
+                }
             }
             let value = caller.value(arg.at, index);
             // Past what may give several values, or none, no place is known.
@@ -147,6 +151,7 @@ impl Caller<'_> {
     }
 
     fn value(&self, at: Span, index: &dyn CrossFileLookup) -> Option<InferredType> {
+        crate::util::ghost_stats::count("callers.arguments_typed");
         match self {
             Caller::Asker(f) => f.expr_type_whole(at, Some(index)),
             Caller::Held(m) => match ReducerRegistry::with_defaults().written_in(m, at, &m.analysis.bag_context(Some(index)), Reads::Whole) {
@@ -156,8 +161,8 @@ impl Caller<'_> {
         }
     }
 
-    /// The object written at `at`, as far as its classes go.
-    fn object(&self, at: Span, index: &dyn CrossFileLookup) -> Option<Top> {
+    /// The value written at `at`, as far as its classes go.
+    fn kind(&self, at: Span, index: &dyn CrossFileLookup) -> Option<Top> {
         match self {
             Caller::Asker(f) => f.expr_kind(at, Some(index)),
             Caller::Held(m) => Top::kind_written_in(m, at, index),
@@ -270,7 +275,7 @@ impl FileAnalysis {
             CallRuns::From { class, .. } => on(class, true),
             CallRuns::Above { class, .. } => parents_of(class, &file.packages, idx, &file.plugin.rails).iter().any(|parent| on(parent, true)),
             CallRuns::On { on: at, .. } => {
-                let Some(top) = caller.object(*at, index) else { return false };
+                let Some(top) = caller.kind(*at, index) else { return false };
                 let exact = top.exact_class().is_some();
                 top.classes(&file.bag_context(idx)).anywhere().any(|class| on(class, exact))
             }
