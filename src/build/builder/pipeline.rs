@@ -900,20 +900,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // (2026-10-30). A method receiver's place is read for the same value
     // (a class to dispatch on), so one nothing narrows goes back to its name.
     {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b
-            .bag
-            .all()
-            .iter()
-            .filter(|w| {
-                w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
-            })
-            .filter_map(|w| match &w.attachment {
-                WitnessAttachment::Place(p) => Some(&**p),
-                _ => None,
-            })
-            .collect();
+        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b.bag.all().iter().filter_map(|w| w.place_told()).collect();
         // A variable's value reaches it through edges as well, so only a
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));

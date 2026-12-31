@@ -856,6 +856,21 @@ impl Witness {
         }
     }
 
+    /// The place a fact says something of: the one it stands on, or the one a
+    /// test proves a use of (`tested`). What a use of its own leaves (a deref
+    /// says it derefs) is no word on what the place holds.
+    pub fn place_told(&self) -> Option<&crate::model::file_analysis::Place> {
+        let on = match (&self.attachment, &self.payload) {
+            (WitnessAttachment::Uses(of), WitnessPayload::Used { operand, .. }) if operand.start == operand.end => of,
+            (on, payload) if payload.is_stated() || matches!(payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. })) => on,
+            _ => return None,
+        };
+        match on {
+            WitnessAttachment::Place(place) => Some(place),
+            _ => None,
+        }
+    }
+
     /// Where the guard this is the fact of read its subject, when that guard
     /// narrows what it read (`Proves::Narrows`) and this answers
     /// all that read knew: a fact holding there from before this one says

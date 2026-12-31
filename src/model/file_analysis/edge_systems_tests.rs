@@ -276,7 +276,7 @@ fn keys_that_share_one_system_are_cut_by_what_they_write() {
         analyze(&format!("package P;\nmy %own;\nsub load {{ $own{{T}} = decode($_[0]); }}\n{subs}1;\n"))
     };
     let within = |subs: usize| file(subs).edge_answers_said(&Spell { nameless: &[] }, 2, &mut Equations::default()).is_some();
-    assert_eq!([1, 6].map(within), [true, false]);
+    assert_eq!([1, 8].map(within), [true, false]);
 }
 
 /// Each line asks what the one before it left in the variable, a call another

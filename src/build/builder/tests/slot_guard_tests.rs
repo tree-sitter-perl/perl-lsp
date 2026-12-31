@@ -147,3 +147,25 @@ my $refused = $h->{e};",
         &[("$falsy", filled), ("$undefined", filled), ("$before", "unknown"), ("$pushed", "Sequence<(Numeric|…)…>"), ("$early", filled), ("$refused", filled)],
     );
 }
+
+/// The object a method runs on is a guess, for `$_[0]` as for the variable it
+/// is unpacked into: a test it passes leaves it, and one it fails tested a
+/// value nothing typed.
+#[test]
+fn a_test_of_the_first_argument_leaves_the_object_it_may_be() {
+    for (test, want) in [
+        ("return unless $_[0];", "T"),
+        ("return unless defined $_[0];", "T"),
+        ("return unless ref $_[0];", "T"),
+        ("return if ref $_[0] eq 'HASH';", "T"),
+        ("return unless ref $_[0] eq 'ARRAY';", "ArrayRef"),
+    ] {
+        let of = |read: &str| {
+            let unpacked = if read == "$s" { "my ($s) = @_; " } else { "" };
+            let src = format!("package T;\nsub new {{ my ($c) = @_; return bless {{}}, $c }}\nsub f {{ {unpacked}{}\nmy $z = {read};\n0 }}\n1;\n", test.replace("$_[0]", read));
+            let fa = build_fa(&src);
+            format_type_shape(&fa.variable_type_whole("$z", ReadPoint::position(tree_sitter::Point::new(4, 0)), None).unwrap())
+        };
+        assert_eq!([of("$_[0]"), of("$s")], [want, want], "{test}");
+    }
+}
