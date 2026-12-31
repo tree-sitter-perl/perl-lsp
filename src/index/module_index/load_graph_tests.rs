@@ -66,6 +66,18 @@ fn a_relative_path_loads_the_nearest_file_above_the_loader() {
 }
 
 #[test]
+fn a_name_that_starts_unknown_is_looked_for_beside_the_loader_first() {
+    let g = graph(&[
+        ("/p/net/net-lib.pl", "do \"$os-conf.pl\"; do \"$os-more.pl\";"),
+        ("/p/net/linux-conf.pl", "1;"),
+        ("/p/net/bsd-conf.pl", "1;"),
+        ("/p/disk/linux-conf.pl", "1;"),
+        ("/p/disk/linux-more.pl", "1;"),
+    ]);
+    assert_eq!(loads(&g, "/p/net/net-lib.pl"), ["/p/disk/linux-more.pl", "/p/net/bsd-conf.pl", "/p/net/linux-conf.pl"]);
+}
+
+#[test]
 fn a_computed_path_loads_every_file_it_may_spell() {
     let g = graph(&[
         ("/p/fhem.pl", "my ($m) = @_; my $f = \"$attr{modpath}/FHEM/$m.pm\"; do $f; do \"$d/00_$n.pl\";"),
