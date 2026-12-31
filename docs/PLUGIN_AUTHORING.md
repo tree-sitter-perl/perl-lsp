@@ -337,6 +337,11 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there for what it holds in the slot `holds`. It is shown with it
   (`ResultSet<Artist>`), and the keys its `column_keyed_verbs()` take are the
   held object's.
+- New manifest `path_functions()`
+  (`[#{ "module": "File::Spec", name: "catfile", gives: "Joined" }]`): a
+  function or class method that makes a path of its arguments (`"Joined"`), or
+  gives its first one from the root (`"Absolute"`), so a file it names is
+  found. Added in 0.11.3: 0.11.2 loads the plugin and ignores the entry.
 - A pattern may carry `triggers` of its own, which replace the plugin's for
   it, and a match says where its package is named, `m.package_span`.
 

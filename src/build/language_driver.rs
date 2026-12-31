@@ -44,10 +44,6 @@ pub struct DriverCaps {
     /// analysis-native renderer: POD docs, sigil semantics). Off = hover is
     /// the CandidateSet's language-agnostic projection (`pack_hover`).
     pub hover_info: bool,
-    /// The signatureHelp verb is served: for a pack, where its document says
-    /// which argument is passed by name (`@arity.label`), since one read by
-    /// place alone lights the wrong parameter.
-    pub signature_help: bool,
     /// The selectionRange verb is served (the tree-shape handler).
     pub selection_range: bool,
     /// A didChange rebuild is cheap enough to run synchronously on the
@@ -77,7 +73,6 @@ impl Default for DriverCaps {
             hub_enrichment: false,
             cursor_context: false,
             hover_info: false,
-            signature_help: false,
             selection_range: false,
             synchronous_rebuild: false,
             context_gather: false,
@@ -126,6 +121,14 @@ pub trait LanguageDriver: Send + Sync {
     /// Default: none (every serving site's generic arm).
     fn caps(&self) -> DriverCaps {
         DriverCaps::default()
+    }
+    /// The signatureHelp verb is served: for a pack, where its document says
+    /// which argument is passed by name (`@arity.label`), since one read by
+    /// place alone lights the wrong parameter. Not a `DriverCaps` field:
+    /// asking compiles the document, and caps are read where nothing else
+    /// does (the message loop, a run served from the store).
+    fn serves_signature_help(&self) -> bool {
+        false
     }
     /// Source + the file's path → `FileAnalysis`. The path lets a driver
     /// resolve cross-file context (C++ gathers `#define`s from `#include`d
@@ -301,12 +304,14 @@ impl LanguageDriver for PerlDriver {
             hub_enrichment: true,
             cursor_context: true,
             hover_info: true,
-            signature_help: true,
             selection_range: true,
             synchronous_rebuild: true,
             file_cap: 1_000_000,
             ..Default::default()
         }
+    }
+    fn serves_signature_help(&self) -> bool {
+        true
     }
     fn comments_document(&self) -> &'static str {
         crate::build::builder::COMMENTS_SCM
@@ -519,13 +524,15 @@ impl LanguageDriver for PackDriver {
             // a cached-only open is already full quality, nothing to heal.
             context_gather: self.gather_macros.is_some() || self.include_closure.is_some(),
             pack_invalidation: true,
-            signature_help: LanguageRegistry::states_labels(self.id()),
             entrypoint_symbols: pack.entrypoint_symbols,
             ..Default::default()
         }
     }
     fn trigger_chars(&self) -> &[&'static str] {
         (self.pack)().trigger_chars
+    }
+    fn serves_signature_help(&self) -> bool {
+        LanguageRegistry::states_labels(self.id())
     }
     fn comments_document(&self) -> &'static str {
         (self.pack)().comments_source
@@ -1246,6 +1253,7 @@ fn remap_spans(
         symbols,
         refs,
         imports: _,
+        reexport_modules: _,
         file_loads,
         import_sites,
         use_rows,
@@ -1456,6 +1464,7 @@ fn remap_spans(
     for row in use_rows.iter_mut() {
         row.span = rspan(row.span);
         row.reach = rspan(row.reach);
+        row.arm = row.arm.map(&rspan);
     }
     namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {

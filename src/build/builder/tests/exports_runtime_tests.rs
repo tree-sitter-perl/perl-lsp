@@ -1333,6 +1333,31 @@ fn indirect_object_filehandle_not_a_function_ref() {
     }
 }
 
+/// perl 5.38: `print CA ($x)` writes to `CA` where no sub of the name is
+/// known yet, and `print CA($x)` calls it.
+#[test]
+fn a_word_before_a_print_list_is_a_handle_unless_a_sub_of_the_name_is_known() {
+    let calls = |src: &str| {
+        let fa = build_fa(src);
+        let word = fa.refs().iter().find(|r| r.target_name == "CA").expect("the word has a ref");
+        fa.is_function_call(word, None)
+    };
+    for (src, call) in [
+        ("print CA ($x || '.'), 'n';\n", false),
+        ("print CA 'a';\n", false),
+        ("printf(CA ('%s', $x));\n", false),
+        ("exec CA ($x);\n", false),
+        ("print CA($x);\n", true),
+        ("print 1, CA ($x);\n", true),
+        ("push CA ($x);\n", true),
+        ("sub CA { 1 }\nprint CA ($x);\n", true),
+        ("sub CA { 1 }\nprint CA $x;\n", true),
+        ("print CA ($x);\nsub CA { 1 }\n", false),
+    ] {
+        assert_eq!(calls(src), call, "{src}");
+    }
+}
+
 #[test]
 fn print_with_paren_call_still_emits_function_ref() {
     // `print foo("x")` is a real call — foo must keep its FunctionCall ref.
