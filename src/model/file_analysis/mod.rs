@@ -90,7 +90,7 @@ pub use laid::Laid;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
 mod callers;
-pub use callers::{callers_may_say_more, ReadCallers};
+pub use callers::{callers_may_say_more, KeptCalls, ReadCallers};
 mod call_sites;
 pub use call_sites::*;
 mod sub_needs;

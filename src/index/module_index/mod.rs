@@ -356,6 +356,9 @@ pub struct ModuleIndex {
     exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
     /// What subs need, solved: whole under one `enrichment_epoch`, a new one
     /// taking its place when the epoch moves.
+    /// What the calls of the name last asked about pass (`kept_calls`): one
+    /// name's worth, at most a question's calls, gone when the epoch moves.
+    kept_calls: std::sync::Mutex<(u64, String, Arc<crate::model::file_analysis::KeptCalls>)>,
     needs_memo: Arc<std::sync::RwLock<(u64, Arc<crate::index::sub_needs::NeedsMemo>)>>,
     /// Each name's share of those keys (`ModuleIndex::key_share`), under the
     /// same epoch. One entry per name some walk reached, overwritten in

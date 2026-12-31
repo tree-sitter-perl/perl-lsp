@@ -132,9 +132,19 @@ fn passed_at(caller: &Caller, site: &CallSite, wanted: &BTreeSet<usize>, index: 
     passed
 }
 
-/// What `CrossFileLookup::with_callers` hands the files that call a name to,
-/// with the index every core may ask at once.
-pub type ReadCallers<'a> = dyn FnMut(&(dyn CrossFileLookup + Sync), Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>) + 'a;
+/// What `CrossFileLookup::with_callers` hands the files that call a name to:
+/// the index every core may ask at once, the files with their calls, and what
+/// those calls were found to pass so far.
+pub type ReadCallers<'a> = dyn FnMut(&(dyn CrossFileLookup + Sync), Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>, &KeptCalls) + 'a;
+
+/// What the values written at the calls of one name were typed as, by the file
+/// and the place. The index keeps it for the name last asked about, until
+/// anything in it moves (`ModuleIndex::kept_calls`).
+#[derive(Default)]
+pub struct KeptCalls {
+    values: dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<InferredType>>,
+    kinds: dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<Top>>,
+}
 
 /// How many calls one question of what callers pass reads. Only a name most
 /// classes have (`new`) is called more often, and each call on an object is
@@ -142,34 +152,41 @@ pub type ReadCallers<'a> = dyn FnMut(&(dyn CrossFileLookup + Sync), Vec<(std::sy
 /// they take: what the server remembers changes the work and not the count.
 const CALLS_PER_QUESTION: usize = 500;
 
-/// How many calls are read one after the other, sharing what they work out;
-/// each such run is a piece of work for one core.
-const CALLS_PER_RUN: usize = 8;
+/// How many calls of one file are read one after the other, sharing what they
+/// work out: a file's calls share receivers and what came before them. Each
+/// such run is a piece of work for one core.
+const CALLS_PER_RUN: usize = 32;
 
 /// The file a call is written in: the asker's as it stands, or one the index
 /// holds, whose stored equations answer for it.
 #[derive(Clone)]
 enum Caller<'a> {
     Asker(&'a FileAnalysis),
-    Held(std::sync::Arc<CachedModule>),
+    Held(std::sync::Arc<CachedModule>, &'a KeptCalls),
 }
 
 impl Caller<'_> {
     fn file(&self) -> &FileAnalysis {
         match self {
             Caller::Asker(f) => f,
-            Caller::Held(m) => &m.analysis,
+            Caller::Held(m, _) => &m.analysis,
         }
     }
 
     fn value(&self, at: Span, index: &dyn CrossFileLookup) -> Option<InferredType> {
-        crate::util::ghost_stats::count("callers.arguments_typed");
+        let typed = || crate::util::ghost_stats::count("callers.arguments_typed");
         match self {
-            Caller::Asker(f) => f.expr_type_whole(at, Some(index)),
-            Caller::Held(m) => match ReducerRegistry::with_defaults().written_in(m, at, &m.analysis.bag_context(Some(index)), Reads::Whole) {
-                ReducedValue::Type(t) => Some(t),
-                ReducedValue::Effects(_) | ReducedValue::None => None,
-            },
+            Caller::Asker(f) => {
+                typed();
+                f.expr_type_whole(at, Some(index))
+            }
+            Caller::Held(m, kept) => kept_or(&kept.values, m, at, || {
+                typed();
+                match ReducerRegistry::with_defaults().written_in(m, at, &m.analysis.bag_context(Some(index)), Reads::Whole) {
+                    ReducedValue::Type(t) => Some(t),
+                    ReducedValue::Effects(_) | ReducedValue::None => None,
+                }
+            }),
         }
     }
 
@@ -177,9 +194,21 @@ impl Caller<'_> {
     fn kind(&self, at: Span, index: &dyn CrossFileLookup) -> Option<Top> {
         match self {
             Caller::Asker(f) => f.expr_kind(at, Some(index)),
-            Caller::Held(m) => Top::kind_written_in(m, at, index),
+            Caller::Held(m, kept) => kept_or(&kept.kinds, m, at, || Top::kind_written_in(m, at, index)),
         }
     }
+}
+
+/// What `kept` holds of the value written at `at` in `file`, asked now where it
+/// holds nothing. Nothing is locked while it is asked.
+fn kept_or<T: Clone>(kept: &dashmap::DashMap<(crate::util::canonical_path::CanonicalPath, Span), Option<T>>, file: &CachedModule, at: Span, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+    let key = (file.path.clone(), at);
+    if let Some(held) = kept.get(&key) {
+        return held.clone();
+    }
+    let answer = ask();
+    kept.insert(key, answer.clone());
+    answer
 }
 
 /// Whether the callers of a sub may say more of a value its own body reads
@@ -221,14 +250,14 @@ impl FileAnalysis {
             target.path.as_ref() != Some(&caller.path) && !apart
         };
         let mut passed = PassedIn::default();
-        index.with_callers(&target.sub.name, &mut |index, held| {
+        index.with_callers(&target.sub.name, &mut |index, held, kept| {
             // The likeliest first: the sub's own file, then the files that
             // name its package.
             let key = crate::model::conventions::name_match_key(target.package, self.names());
             let naming: std::collections::HashSet<_> = index.ref_candidate_paths(&[key]).into_iter().collect();
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
-            let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c), sites))).collect();
+            let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c, kept), sites))).collect();
             let longest = callers.iter().flat_map(|(_, sites)| sites).map(CallSite::places).max().unwrap_or(0);
             let wanted = wanted(longest);
             if wanted.is_empty() {
@@ -250,9 +279,11 @@ impl FileAnalysis {
             every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object && site.places() > first)
         };
         let asked: Vec<_> = calls(false).chain(calls(true)).take(CALLS_PER_QUESTION).collect();
-        // Calls near each other share receivers, so a run of them is read with
-        // one memo. The memo keeps whole answers alone, where a session's turn
-        // on what it was asked before, so each call has a session of its own.
+        let same_file = |(a, _): &(&Caller, &CallSite), (b, _): &(&Caller, &CallSite)| std::ptr::eq(*a, *b);
+        let runs: Vec<_> = asked.chunk_by(same_file).flat_map(|calls| calls.chunks(CALLS_PER_RUN)).collect();
+        // One memo for a run. It keeps whole answers alone, where a session's
+        // turn on what it was asked before, so each call has a session of its
+        // own.
         let run = |run: &[(&Caller, &CallSite)]| -> Vec<PassedAt> {
             let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
             let mut runs = HashMap::new();
@@ -264,7 +295,7 @@ impl FileAnalysis {
             };
             run.iter().map(read).collect()
         };
-        for (place, t) in asked.par_chunks(CALLS_PER_RUN).flat_map_iter(run).flatten_iter().collect::<Vec<_>>() {
+        for (place, t) in runs.into_par_iter().flat_map_iter(run).flatten_iter().collect::<Vec<_>>() {
             passed.at(place, t);
         }
         passed
@@ -277,7 +308,7 @@ impl FileAnalysis {
         // The file a call is written in declares the target only where it is
         // the asker's.
         let is_target = |at: &CalleeAt| match (caller, at) {
-            (Caller::Held(_), CalleeAt::Here(_)) => false,
+            (Caller::Held(..), CalleeAt::Here(_)) => false,
             _ => self.names_target(at, target),
         };
         let mut on = |class: &str, exact: bool| {

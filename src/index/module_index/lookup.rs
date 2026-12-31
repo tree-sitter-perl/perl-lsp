@@ -687,7 +687,7 @@ impl CrossFileLookup for ModuleIndex {
             }
         });
         out.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
-        read(self, out);
+        read(self, out, &self.kept_calls(name));
     }
 
     fn file_role(&self, path: &crate::util::canonical_path::CanonicalPath) -> Option<crate::model::file_analysis::FileRole> {

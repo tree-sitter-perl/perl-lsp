@@ -17,6 +17,7 @@ impl ModuleIndex {
             ),
             enrichment_key_memo: Arc::new(DashMap::new()),
             exports_memo: Arc::new(DashMap::new()),
+            kept_calls: Default::default(),
             needs_memo: Default::default(),
             key_shares: Arc::new(DashMap::new()),
             ref_rows_opener: std::sync::RwLock::new(None),

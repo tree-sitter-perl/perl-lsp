@@ -118,6 +118,25 @@ fn a_question_types_only_the_arguments_its_value_turns_on() {
     assert_eq!(asked("$item"), (None, 0));
 }
 
+/// What a call passes is worked out once, for every later question about the
+/// sub, until a file of the project changes.
+#[test]
+fn what_calls_pass_is_kept_until_a_file_changes() {
+    let (view, at) = cursor("package View;\nsub show { my (^$bug) = @_; return 1 }\n1;\n");
+    let point = tree_sitter::Point::new(at.line as usize, at.character as usize + 1);
+    let files = [("Bug.pm", BUG), ("View.pm", &view), ("a.pl", "use View; use Bug;\nView::show(Bug->new(1));\n")];
+    let (idx, _) = crate::util::ghost_stats::counted("callers.arguments_typed", || project(&files));
+    let asked = || {
+        let hover = || parsed("View.pm", &view).hover_info(point, &view, Some(&idx)).unwrap();
+        let (hover, typed) = crate::util::ghost_stats::counted("callers.arguments_typed", hover);
+        (hover.lines().last().unwrap().to_string(), typed)
+    };
+    assert_eq!(asked(), ("*type: Bug|…*".into(), 1));
+    assert_eq!(asked(), ("*type: Bug|…*".into(), 0));
+    idx.register_workspace_resident(path("a.pl"), std::sync::Arc::new(parsed("a.pl", "use View;\nView::show(3);\n")));
+    assert_eq!(asked(), ("*type: Numeric|…*".into(), 1));
+}
+
 #[test]
 fn a_call_in_the_same_file_counts() {
     let src = "package View;\nsub show { my (^$n) = @_; return 1 }\nsub run { show('top') }\n1;\n";
