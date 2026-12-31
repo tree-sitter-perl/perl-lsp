@@ -57,6 +57,9 @@ pub struct OwnerCtx {
     /// Whose keys the hash carries, when it is the value another key holds:
     /// then the whole answer.
     pub held: Option<crate::model::file_analysis::KeyOwners>,
+    /// The hash as the source writes it: what the callers of the sub it is
+    /// in are asked for.
+    pub written: Option<crate::model::file_analysis::WrittenReceiver>,
 }
 
 /// What kind of hole the cursor sits in (`docs/adr/cursor-slots.md`). Each
@@ -365,8 +368,11 @@ fn detect_slot_tree_native(
     let conventions = crate::model::conventions::conventions_of(&analysis.language);
     let exports_nothing =
         |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
+    let classes = crate::build::plugin::plugin_registry(driver.id());
+    let classes = classes.class_table();
+    let takes_a_class = |called: &_, place: &_| analysis.takes_a_class(classes, called, place, point, module_index);
     let ctx = position
-        .map(|position| cursor_context::context_of_position(position, conventions))
+        .and_then(|position| cursor_context::context_of_position(position, conventions, classes, takes_a_class))
         // The list of a module nobody has a name for completes as any code.
         .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
         .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))
@@ -395,8 +401,8 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             },
             DetectorArm::Member,
         ),
-        CursorContext::HashKey { owner_type, var_text, source_sub, held } => (
-            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub, held } },
+        CursorContext::HashKey { owner_type, var_text, source_sub, held, written } => (
+            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub, held, written } },
             DetectorArm::HashKey,
         ),
         CursorContext::UseStatement { module_prefix, in_import_list, module_name } => {

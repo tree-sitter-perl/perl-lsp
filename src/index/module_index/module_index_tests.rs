@@ -915,10 +915,13 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
 fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
+        fn with_callers(&self, _: &str, _: &mut crate::model::file_analysis::ReadCallers) {
+        }
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
         bodiless_files,
         files_computing_subs,
+        unplaced_installs,
         looked_for_in_vain,
         project_file_at,
         exports_of,
@@ -2093,6 +2096,26 @@ fn a_session_memo_drops_when_the_index_moves() {
         2,
         "an index mutation must invalidate the remembered answer"
     );
+}
+
+/// A question asked in a session apart is worked out there, whatever the open
+/// session remembers, and leaves that one as it was.
+#[test]
+fn a_session_apart_hears_nothing_asked_outside_it() {
+    use crate::model::witnesses::ResolutionSession;
+    let provider = parse_source_to_cached("package Prov;\nsub make { return bless {}, 'Res' }\n1;\n", "Prov");
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached("package Caller;\nuse Prov;\n1;\n", "Caller");
+    let ask = || caller.analysis.find_method_return_type("Prov", "make", Some(&idx), None).is_some();
+    let worked_out = || ResolutionSession::stats().unwrap().consults;
+
+    let _s = ResolutionSession::enter(Some(&idx));
+    assert!(ask());
+    assert_eq!(worked_out(), 1);
+    assert_eq!(ResolutionSession::apart(&idx, || (ask(), worked_out())), (true, 1));
+    assert!(ask());
+    assert_eq!(worked_out(), 1, "remembered by the open session still");
 }
 
 /// An answer read partly before an index mutation and partly after belongs to
@@ -3579,7 +3602,7 @@ fn a_declaration_reads_back_only_the_file_declaring_it() {
     })));
     for (p, src) in sources {
         let canon = CanonicalPath::resolve(PathBuf::from(p));
-        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds()).unwrap();
+        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds().unwrap()).unwrap();
         register_stripped(&idx, PathBuf::from(p), build_fa(src));
     }
     let rows = db.clone();
@@ -5185,4 +5208,36 @@ fn a_chain_in_another_file_keeps_what_its_objects_hold() {
         let held = classes_of_vars(&files, caller, ["$twice", "$deep", "$on", "$one", "$back"], rows);
         assert_eq!(held.each_ref().map(Option::as_deref), [Some("Art"), Some("CD"), Some("Art"), Some("CD"), Some("Art")], "rows {rows}");
     }
+}
+
+/// A stored row of a script speaks of the script's own `main`: the helper it
+/// declares, one a file it runs with declares, and one a `use` brings it.
+#[test]
+fn a_scripts_row_reads_its_own_main() {
+    use crate::model::file_analysis::{Span, Top};
+    use crate::util::canonical_path::CanonicalPath;
+    let idx = ModuleIndex::new_for_test();
+    let hold = |name: &str, src: &str| {
+        let path = CanonicalPath::fixture(std::path::PathBuf::from(format!("/p/{name}")));
+        let mut fa = (*parse_source_to_cached(src, name).analysis).clone();
+        fa.set_origin(Some(path.as_path()));
+        idx.register_workspace_resident(path.to_path_buf(), std::sync::Arc::new(fa));
+        path
+    };
+    hold("Bug.pm", "package Bug;\nsub new { return bless {}, shift }\n1;\n");
+    hold("Task.pm", "package Task;\nsub new { return bless {}, shift }\n1;\n");
+    hold("Make.pm", "package Make;\nuse parent 'Exporter';\nour @EXPORT = ('make');\nsub make { return Task->new }\n1;\n");
+    hold("Kit.pm", "package Kit;\nsub new { return bless {}, shift }\n1;\n");
+    hold("lib.pl", "sub make { return Kit->new }\n1;\n");
+    // Each asks for the value of its last line's `make()`.
+    let class = |name: &str, src: &str| {
+        let path = hold(name, src);
+        let row = src.lines().count() - 1;
+        let at = Span { start: tree_sitter::Point::new(row, 0), end: tree_sitter::Point::new(row, "make()".len()) };
+        let held = idx.cached_by_path(&path).unwrap();
+        Top::written_in(&held, at, &idx).and_then(|t| t.exact_class().map(str::to_string))
+    };
+    assert_eq!(class("a.pl", "sub make { return Bug->new }\nmake();\n").as_deref(), Some("Bug"));
+    assert_eq!(class("c.pl", "do './lib.pl';\nmake();\n").as_deref(), Some("Kit"));
+    assert_eq!(class("d.pl", "use Make;\nmake();\n").as_deref(), Some("Task"));
 }

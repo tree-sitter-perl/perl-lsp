@@ -46,7 +46,7 @@ fn a_declaration_gives_way_to_a_definition_in_memory_or_stored() {
     idx.register_workspace_module("/w/Decls.pm".into(), Arc::new(build(decls)));
     idx.register_workspace_module("/w/Hot.pm".into(), Arc::new(build("package P;\n\nsub hot { 1 }\n1;\n")));
     let stored = build("package P;\n\n\nsub cold { 1 }\nsub kept;\n1;\n");
-    crate::index::module_cache::shred_derived_rows(&conn, "/w/Cold.pm", "workspace", &stored.row_seeds()).unwrap();
+    crate::index::module_cache::shred_derived_rows(&conn, "/w/Cold.pm", "workspace", &stored.row_seeds().unwrap()).unwrap();
     let surface = crate::model::surface::Surface::project(&stored);
     idx.register_workspace_stripping("/w/Cold.pm".into(), stored, Residency::Skeleton, surface);
     let rows = db.clone();

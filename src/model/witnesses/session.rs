@@ -353,6 +353,22 @@ impl ResolutionSession {
     }
 
 
+    /// Run `f` in a session of its own, the thread's open one set aside and
+    /// put back after. A session keeps answers a cycle cut short
+    /// (`remember_candidate_answer`), so what it answers turns on what was
+    /// asked in it before; `f` hears of nothing asked outside it.
+    pub fn apart<R>(idx: &dyn CrossFileLookup, f: impl FnOnce() -> R) -> R {
+        struct Before(Option<SessionState>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                SESSION.with(|s| *s.borrow_mut() = self.0.take());
+            }
+        }
+        let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
+        let _own = Self::enter(Some(idx));
+        f()
+    }
+
     /// Declare that this walk answered with less than it could have. Any
     /// degradation a consumer cannot otherwise see routes here — the
     /// budget, and the enrichment depth cap, whose declines silently serve

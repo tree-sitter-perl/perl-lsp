@@ -155,10 +155,10 @@ impl FileAnalysis {
 /// which runs in every program the asker does. What an unsure one says holds
 /// for a reader to look at, and proves nothing of the call. A language whose
 /// packages are closed has the whole declaration in the file that was found.
-pub fn surely_declared(index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
+pub fn surely_declared(index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>, package: &str, name: &str, unseen: Unseen) -> bool {
     let Some(asker) = asker.filter(|_| names.packages_are_open()) else { return true };
     let files = index.declaring_files(package, name);
-    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files, Unseen::MayRun)
+    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files, unseen)
 }
 
 /// The declarations one call may run.
@@ -177,7 +177,7 @@ impl Declared {
         let package = self.package.clone().or_else(|| names.root_package.as_deref().map(str::to_string)).unwrap_or_default();
         let alone = !names.packages_are_open() || self.module.loads_as(&package);
         let mut all = if alone { Vec::new() } else { other_declarations(index, &package, &self.name, Some(self.module.path.as_path())) };
-        let sure = alone || surely_declared(index, names, asker, &package, &self.name);
+        let sure = alone || surely_declared(index, names, asker, &package, &self.name, Unseen::MayRun);
         // One no program runs with the asker says nothing of its calls.
         if sure || index.by_program(vec![Arc::clone(&self.module)]).first().is_some_and(|near| !near.is_empty()) {
             all.insert(0, self);

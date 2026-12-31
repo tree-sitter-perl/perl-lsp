@@ -145,3 +145,10 @@ tree-sitter-php = "0.24"
 # times slower, and nextest runs each test in a process of its own.
 [profile.dev.package."*"]
 opt-level = 2
+
+# tree-sitter 0.25.10 with one change to `lib/src/query.c`, which compiles each
+# query about 3x faster (vendor/README.md). Every build from this repo uses it;
+# `cargo install` builds the published crate, which drops this section and gets
+# crates.io's tree-sitter, so the gold job builds that way too.
+[patch.crates-io]
+tree-sitter = { path = "vendor/tree-sitter" }
