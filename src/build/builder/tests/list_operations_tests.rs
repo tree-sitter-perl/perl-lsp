@@ -453,6 +453,22 @@ fn a_failed_ref_test_leaves_any_plain_value() {
     }
 }
 
+/// An object known by what it holds, or a regexp, is always a reference. A
+/// value typed by its class alone may be the class's name, which `ref` gives
+/// nothing for.
+#[test]
+fn a_failed_ref_test_leaves_no_object() {
+    let subs = "\
+package P; sub make { my ($k, $v) = @_; my $s = bless { v => $v }, ref($k) || $k; return $s }
+package main; sub plain { my ($x) = @_; die if ref $x; return $x }";
+    for (value, left) in [("P->make(3)", "'x'"), ("qr/a/", "'x'"), ("P->new", "P|'x'")] {
+        let src = format!("{subs}\nsub f {{ my $x = $_[0] ? {value} : 'x'; return plain($x) }}");
+        assert_eq!(returns(&src, "f"), left, "{value}");
+        let src = format!("{subs}\nsub f {{ my ($n) = @_; my $x = $n ? f($n - 1) : $_[1] ? {value} : 'x'; die if ref $x; return $x }}");
+        assert_eq!(returns(&src, "f"), left, "round a circle: {value}");
+    }
+}
+
 #[test]
 fn a_grep_that_counts_none_proves_every_value() {
     let src = "\

@@ -6255,7 +6255,8 @@ impl Core {
             Arm::Seq { form: 0, .. } => Some(test.array),
             Arm::Hash { .. } | Arm::Seq { .. } => None,
             Arm::Loc { hash, .. } => Some(if *hash { test.hash } else { test.array }),
-            Arm::Class(_) | Arm::Object { .. } => None,
+            Arm::Object { .. } => test.every.then_some(true),
+            Arm::Class(_) => None,
             Arm::Atom(x) => match self.opaque.get(&**x) {
                 Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
                     WholeKind::Code => Some(test.code),
@@ -6266,6 +6267,7 @@ impl Core {
                     "HashRef" => Some(test.hash),
                     "ArrayRef" => Some(test.array),
                     "String" | "Numeric" | "Bool" => Some(false),
+                    "Regexp" => test.every.then_some(true),
                     _ => None,
                 },
             },

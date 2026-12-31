@@ -2493,9 +2493,9 @@ pub enum RefRep {
     Code,
 }
 
-/// The kinds of unblessed reference a test always passes; tests that failed
+/// The kinds of reference a test always passes; tests that failed
 /// one after another join (`Self::or`), since the value is none of them. A
-/// class is never among them: the value of a class type may be the class's
+/// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RefTest {
