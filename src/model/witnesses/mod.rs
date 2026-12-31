@@ -63,6 +63,8 @@ mod slot_writes_tests;
 mod object_insides_tests;
 #[cfg(test)]
 mod constructed_tests;
+#[cfg(test)]
+mod supplied_receiver_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 

@@ -2307,6 +2307,17 @@ pub enum Invocant {
 }
 
 impl ParamInfo {
+    /// The receiver a callable holds in `name` with no parameter written for
+    /// it (Perl's `method` has its `$self`).
+    pub fn supplied_receiver(name: &str) -> Self {
+        ParamInfo { name: name.into(), default: None, pass: ParamPass::Positional, key: None, invocant: Invocant::Stated, binding_site: None }
+    }
+
+    /// Whether this is the receiver of a callable that does not write it.
+    pub fn is_supplied(&self) -> bool {
+        self.is_invocant() && self.binding_site.is_none()
+    }
+
     /// Whether the name as written already says it holds a `container`.
     pub fn name_states(&self, container: super::BareContainer) -> bool {
         crate::model::conventions::name_states(&self.name, container)

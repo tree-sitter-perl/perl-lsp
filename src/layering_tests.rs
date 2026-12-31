@@ -2509,17 +2509,16 @@ fn positional_reads_skip_grammar_extras() {
 fn callables_are_read_through_passed_callable() {
     let files = layer_files(&[Layer::Build]);
     let seen = count_lines(&files, &|l| {
-        l.contains("Kind::AnonymousSubroutineExpression") || l.contains("RefgenOperand::Code")
+        l.contains("Kind::AnonymousSubroutineExpression") || l.contains("is_anonymous_callable(") || l.contains("RefgenOperand::Code")
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/emit.rs", 2, "a written callable's own Expr witness (mints its symbol)"),
-        ("build/builder/extract.rs", 1, "a sub body's block: a node-kind list"),
         ("build/builder/frameworks.rs", 1, "Sub::Exporter generator values to skip: a value-shape list"),
         ("build/builder/infra.rs", 1, "`coderef_return_edge_for`, reached with the passed callable"),
         ("build/builder/plugin_emit.rs", 1, "params of the callable `passed_callable` returned"),
         ("build/builder/prototypes.rs", 2, "a sub a glob is given, and whose body code is in: read off the tree before there is a builder to ask"),
         ("build/builder/visit_calls.rs", 2, "Exporter::Declare pair-form signal: any reference value, not a callable read; the written sub a glob takes, out of what `passed_callable` returned"),
-        ("build/builder/visit_decl.rs", 2, "walk dispatch and the scope-creator list"),
+        ("build/builder/visit_decl.rs", 1, "walk dispatch"),
     ];
     let drift = allowlist_drift("callable kind checks (Builder::passed_callable)", &seen, allow);
     assert!(drift.is_empty(), "{}", drift.join("\n"));

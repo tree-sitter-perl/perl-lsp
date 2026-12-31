@@ -146,7 +146,6 @@ for the other.
 
 ## Not covered
 
-- A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.

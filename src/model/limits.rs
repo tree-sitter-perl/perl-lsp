@@ -31,7 +31,6 @@ pub enum Owner {
 #[derive(Debug, Clone, Copy)]
 pub enum Work {
     WholeProgram,
-    InferredBounds,
     Callables,
     Php,
     Solver,
@@ -163,7 +162,6 @@ limits! {
     MemberWriteDeclaredElsewhere = "member-write-declared-elsewhere", Fits(WholeProgram), ShippedUnread;
     MemberWriteValues = "member-write-values", Taken(PackLanguages), Loses { example: Gold("limit-php-member-write"), loses: "`if (!$this->dog) { $this->dog = new Dog; }` leaves `Maybe<Dog>` below", veesh: NotAsked };
     MemoSpelling = "memo-spelling", Taken(Solver), ShippedUnread;
-    MethodParams = "method-params", Taken(InferredBounds), ShippedUnread;
     MethodTokenModifiers = "method-token-modifiers", Fits(Small), ShippedUnread;
     ModuleValues = "module-values", Fits(PackLanguages), Loses { example: Gold("limit-python-module-value"), loses: "a variable imported from another module has no type", veesh: NotAsked };
     NamedArgBinding = "named-arg-binding", Taken(WholeProgram), ShippedUnread;

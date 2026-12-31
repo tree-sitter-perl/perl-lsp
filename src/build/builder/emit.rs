@@ -380,7 +380,7 @@ impl<'a> Builder<'a> {
                 }
                 _ => None,
             },
-            Kind::AnonymousSubroutineExpression => {
+            _ if crate::cst::is_anonymous_callable(node) => {
                 // Pre-create the (anon) Symbol so
                 // `coderef_return_edge_for`'s anon-sub arm resolves
                 // to `Symbol(sym_id)` instead of falling back to
