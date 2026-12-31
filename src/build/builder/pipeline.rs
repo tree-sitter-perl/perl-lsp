@@ -532,7 +532,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
-        export_tag_lists: Vec::new(),
+        export_tag_takes: Vec::new(),
         export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),

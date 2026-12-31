@@ -352,9 +352,9 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
     }
-    fn module_member_target(&self, member: &str) -> Option<String> {
-        self.asked("module_member_target", &[member]);
-        self.inner().and_then(|i| i.module_member_target(member))
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &crate::model::file_analysis::NameSpellings) -> crate::model::file_analysis::MemberNames {
+        self.asked("module_member_targets", &[module, leaf]);
+        self.inner().map_or_else(Default::default, |i| i.module_member_targets(module, leaf, names))
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
         self.asked("visible_def_candidates", &[name]);

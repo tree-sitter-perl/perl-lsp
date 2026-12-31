@@ -1250,10 +1250,12 @@ impl LanguageServer for Backend {
             None => return self.not_ready_or_null(uri),
         };
         // The verb is declared per language.
-        if !crate::build::language_driver::LanguageRegistry::caps(language).signature_help {
-            return Ok(None);
-        }
         self.run_query(Question::about("signatureHelp", uri), WaitPolicy::Interactive, move |cx| {
+            // Asked in here because it may compile the language's document.
+            let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id(language)?;
+            if !driver.serves_signature_help() {
+                return None;
+            }
             let scoped = crate::index::resolve::origin_scope(cx.lookup(), &analysis, Some(&path));
             symbols::signature_help(&analysis, &tree, &text, pos, &scoped, Some(&path), Some(&cursor))
         })

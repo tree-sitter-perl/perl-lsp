@@ -200,6 +200,9 @@ pub struct FileAnalysis {
     /// query time (cross-file, seen-set bounded) — the closure is NOT baked here
     /// (depth stays a query-time edge property, mirroring the inheritance
     /// edge-walk). Runtime `import`-delegation is deliberately unmodeled.
+    ///
+    /// A pack's are the modules it binds every name of (python's `from m
+    /// import *`), in source order: `FileAnalysis::member_named` reads them.
     #[serde(default)]
     pub reexport_modules: Vec<String>,
 

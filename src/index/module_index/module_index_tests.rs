@@ -936,7 +936,7 @@ fn enriched_present_default_is_the_raw_bag() {
             get_cached_scoped,
             def_candidates,
             def_candidates_split, leaf_def_candidates,
-            module_member_target,
+            module_member_targets,
             visible_def_candidates,
             visible_declarers,
             by_program,

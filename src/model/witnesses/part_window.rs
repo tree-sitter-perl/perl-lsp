@@ -647,8 +647,14 @@ impl WitnessBag {
     fn part_by(&self, att: &WitnessAttachment, part: &Part, laid: bool) -> Part {
         let Part::Under(keys) = part else { return part.clone() };
         let Some((place, mut down)) = self.part_of_place(att) else { return Part::Whole };
-        let Some(writes) = self.part_order(place) else { return Part::Whole };
         let above = down.len();
+        let Some(writes) = self.part_order(place) else {
+            // Each value a call passes is its own, whoever writes the list.
+            return match (above, keys.first()) {
+                (0, Some(first)) if self.is_the_passed(place) => Part::Under([first.clone()].into()),
+                _ => Part::Whole,
+            };
+        };
         down.extend(keys.iter().cloned());
         let (named, all) = writes.parts.named(&down, laid);
         match named.len() > above {
@@ -700,6 +706,49 @@ impl WitnessBag {
         }
         keys.reverse();
         Some((at.clone(), keys, reads?))
+    }
+
+    /// Whether `place` holds what the call passed, as far as the body has not
+    /// shifted it off, and nothing else: the argument array of a callable that
+    /// writes none of it, and takes it off the front on its one way through.
+    pub(super) fn is_the_passed(&self, place: &WitnessAttachment) -> bool {
+        use crate::model::file_analysis::Binding;
+        let WitnessAttachment::Place(p) = place else { return false };
+        let window = |w: &Witness| matches!(&w.payload, WitnessPayload::ReturnExpr(super::ReturnExpr::Passed { .. }));
+        // What is said of it past its entry is a join, or a store.
+        let as_entered = || self.iter_attachment(place).find(|w| window(w)).is_some_and(|entry| self.iter_attachment(place).all(|w| w.span.start <= entry.span.start));
+        matches!(p.root, Binding::Arguments(_))
+            && p.path.is_empty()
+            && as_entered()
+            && self.may_be(place).next().is_none()
+            && self.iter_attachment(&WitnessAttachment::PlaceWrites(p.clone())).all(is_shift)
+    }
+
+    /// Which of the values the call passed `part` of `place` is, for a read of
+    /// it at `read`: those shifted off by then stand before it. `None` where
+    /// the place may hold any other value (`is_the_passed`).
+    pub(super) fn passed_at(&self, place: &WitnessAttachment, part: &Part, read: Option<ReadPoint>) -> Option<usize> {
+        let (WitnessAttachment::Place(p), Some(WriteKey::Index(at))) = (place, part.keys().first()) else { return None };
+        let at = usize::try_from(*at).ok().filter(|_| self.is_the_passed(place))?;
+        Some(at + self.shifted_off(p, read)?)
+    }
+
+    /// `part` of `place`, read at `read`, as a read at `before` names it: a
+    /// value the call passed stands further back while fewer are shifted off.
+    pub(super) fn part_before(&self, place: &WitnessAttachment, part: &Part, read: Option<ReadPoint>, before: Option<ReadPoint>) -> Part {
+        let (WitnessAttachment::Place(p), Some(passed)) = (place, self.passed_at(place, part, read)) else { return part.clone() };
+        let then = self.shifted_off(p, before).and_then(|off| i32::try_from(passed.checked_sub(off)?).ok());
+        then.map_or(Part::Whole, |at| Part::Under([WriteKey::Index(at)].into()))
+    }
+
+    /// How many values are shifted off the argument array `place` where
+    /// `read` reads it. `None` where that is no one point.
+    fn shifted_off(&self, place: &crate::model::file_analysis::Place, read: Option<ReadPoint>) -> Option<usize> {
+        let writes = WitnessAttachment::PlaceWrites(Box::new(place.clone()));
+        match read {
+            Some(read) => Some(self.iter_attachment(&writes).filter(|w| read.reaches(w.span.start)).count()),
+            None => self.iter_attachment(&writes).next().is_none().then_some(0),
+        }
     }
 
     pub(super) fn part_order(&self, place: &WitnessAttachment) -> Option<&SpanOrder> {
@@ -957,4 +1006,9 @@ impl Landed {
         let hi = self.marks.partition_point(|&i| ws[i].span.start <= at);
         self.ends.greatest(lo, hi).map_or(at, |end| end.max(at))
     }
+}
+
+/// Whether `w` takes the first value off a list and does nothing else.
+fn is_shift(w: &Witness) -> bool {
+    matches!(&w.payload, WitnessPayload::Extend(x) if x.value.is_none() && x.hops[..] == [WriteKey::Shift])
 }

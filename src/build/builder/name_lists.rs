@@ -7,6 +7,7 @@
 //! `map { @$_ } values %tags`).
 
 use super::*;
+use crate::model::conventions::ImportEntry;
 use crate::model::file_analysis::ListOp;
 
 /// How many hash entries a list that is not an export list may read, so a
@@ -103,6 +104,25 @@ pub(super) enum ExportList {
     Optional,
 }
 
+/// What a tag of `%EXPORT_TAGS` takes whole, read once the file has run.
+pub(super) enum TagTakes {
+    /// One of the package's own lists: `all => \@EXPORT_OK`.
+    List(ExportList),
+    /// Another tag: `':standard' => [':html', ':form']`.
+    Tag(String),
+}
+
+impl TagTakes {
+    /// What an entry in a tag's own list takes, where it is no name.
+    fn of_entry(entry: &str) -> Option<Self> {
+        match crate::model::conventions::import_entry(entry) {
+            ImportEntry::Tag(tag) if tag.eq_ignore_ascii_case("DEFAULT") => Some(Self::List(ExportList::Default)),
+            ImportEntry::Tag(tag) => Some(Self::Tag(tag.to_string())),
+            _ => None,
+        }
+    }
+}
+
 /// A write to one of the variables `Exporter` reads.
 pub(super) enum ExportWrite<'a> {
     List(ExportList, Node<'a>),
@@ -123,9 +143,19 @@ impl ExportList {
 /// The names an export list gives, as `Exporter` reads them: `&foo` is `foo`,
 /// a variable keeps its sigil, and a selector (`:tag`, `!name`) or a list
 /// standing for its names is no name.
-fn as_exported(names: impl IntoIterator<Item = KnownText>) -> Vec<String> {
+pub(super) fn as_exported(names: impl IntoIterator<Item = KnownText>) -> Vec<String> {
     let names = names.into_iter().filter(|name| ExportList::named(name).is_none());
     names.filter_map(|name| crate::model::conventions::exported_name(&name).map(str::to_string)).collect()
+}
+
+/// A tag's own name: a leading `:` or `-` is how an importer asks for it.
+fn tag_name(tag: &str) -> &str {
+    tag.trim_start_matches([':', '-'])
+}
+
+fn add_missing(members: &mut Vec<String>, names: &[String]) {
+    let mut have: std::collections::HashSet<String> = members.iter().cloned().collect();
+    members.extend(names.iter().filter(|name| have.insert(name.to_string())).cloned());
 }
 
 impl<'a> Builder<'a> {
@@ -202,7 +232,7 @@ impl<'a> Builder<'a> {
                 let Ok(text) = item.utf8_text(self.source) else { return vec![] };
                 let values = self.resolve_constant_strings(text, item).unwrap_or_default();
                 // An export list is taken as it stands once its file has
-                // run (`close_export_tag_lists`), or is another module's.
+                // run (`close_export_tags`), or is another module's.
                 if values.is_empty() && reads.exporting && ExportList::named(text).is_some() {
                     return KnownText::array_name(item, self.source).map(|name| (name, span)).into_iter().collect();
                 }
@@ -365,24 +395,32 @@ impl<'a> Builder<'a> {
             TableWrite::Keys(_) => {}
         }
         for entry in entries {
-            let names = as_exported(self.names_of_entry(entry.value, reads));
+            let members = self.names_of_entry(entry.value, reads);
             let lists = self.own_export_lists(entry.value);
             if let EntryValue::Is(node) | EntryValue::Gains(node) = entry.value {
                 self.record_export_member_sites(node);
             }
             reads.note_unread(entry.keys.is_empty());
             for tag in entry.keys {
-                // A leading `:` or `-` is how an importer asks for it.
-                let tag = tag.trim_start_matches([':', '-']);
-                if tag.is_empty() {
-                    continue;
-                }
-                self.export_tag_lists.extend(lists.iter().map(|list| (tag.to_string(), *list)));
-                self.export_tags.entry(tag.to_string()).or_default().extend(names.iter().cloned());
+                self.add_tag(&tag, &members);
+                let tag = tag_name(&tag);
+                self.export_tag_takes.extend(lists.iter().map(|list| (tag.to_string(), TagTakes::List(*list))));
             }
+            let names = as_exported(members);
             self.mark_exported(&names);
             self.record_runtime_exports(names);
         }
+    }
+
+    /// `tag` brings `members`: names, and other tags.
+    pub(super) fn add_tag(&mut self, tag: &str, members: &[KnownText]) {
+        let tag = tag_name(tag);
+        if tag.is_empty() {
+            return;
+        }
+        self.export_tags.entry(tag.to_string()).or_default().extend(as_exported(members.iter().cloned()));
+        let takes = members.iter().filter_map(|member| TagTakes::of_entry(member));
+        self.export_tag_takes.extend(takes.map(|takes| (tag.to_string(), takes)));
     }
 
     /// The package exports the subs of these names.
@@ -429,7 +467,7 @@ impl<'a> Builder<'a> {
             }
         }
         self.current_package = last;
-        self.close_export_tag_lists();
+        self.close_export_tags();
     }
 
     /// `LIST` joins an export list: `@EXPORT = LIST`, `push @EXPORT_OK, LIST`.
@@ -437,19 +475,38 @@ impl<'a> Builder<'a> {
         self.export_writes.push((self.current_package.clone(), write));
     }
 
-    /// Give each tag the final value of the lists it takes.
-    fn close_export_tag_lists(&mut self) {
-        for (tag, list) in std::mem::take(&mut self.export_tag_lists) {
-            let names = match list {
-                ExportList::Default => &self.export,
-                ExportList::Optional => &self.export_ok,
-            };
-            let members = self.export_tags.entry(tag).or_default();
-            for name in names {
-                if !members.contains(name) {
-                    members.push(name.clone());
+    /// Give each tag the final value of the lists and the tags it takes.
+    fn close_export_tags(&mut self) {
+        let mut tags: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for (tag, takes) in std::mem::take(&mut self.export_tag_takes) {
+            let names = match takes {
+                TagTakes::Tag(taken) => {
+                    tags.entry(tag).or_default().push(taken);
+                    continue;
                 }
-            }
+                TagTakes::List(ExportList::Default) => &self.export,
+                TagTakes::List(ExportList::Optional) => &self.export_ok,
+            };
+            add_missing(self.export_tags.entry(tag).or_default(), names);
+        }
+        // Each reads what the others list themselves, so a circle of tags ends.
+        let taken: Vec<(String, Vec<String>)> = tags
+            .keys()
+            .map(|tag| {
+                let mut seen: std::collections::HashSet<&String> = [tag].into();
+                let mut open: Vec<&String> = vec![tag];
+                let mut names = Vec::new();
+                while let Some(at) = open.pop() {
+                    for further in tags.get(at).into_iter().flatten().filter(|t| seen.insert(t)) {
+                        names.extend(self.export_tags.get(further).into_iter().flatten().cloned());
+                        open.push(further);
+                    }
+                }
+                (tag.clone(), names)
+            })
+            .collect();
+        for (tag, names) in taken {
+            add_missing(self.export_tags.entry(tag).or_default(), &names);
         }
     }
 
