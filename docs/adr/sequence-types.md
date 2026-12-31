@@ -234,8 +234,10 @@ iterate a dict's keys. A pack states it on the collection
 its `for`) holds through its scope. Perl's loop with no variable binds `$_`
 in a scope of its own, a `map`/`grep` block binds `$_` and a `sort` block
 `$a` and `$b` (`conventions::TOPIC_VARIABLE`, `SORT_OPERANDS`); iterating a
-dereference (`@$xs`, `@{ $h->{items} }`) iterates the reference. `map EXPR,
-LIST` opens no scope, so its `$_` stays unbound.
+dereference (`@$xs`, `@{ $h->{items} }`) iterates the reference. The
+expression of `map EXPR, LIST`, `grep EXPR, LIST` and `EXPR for LIST` binds
+`$_` in a scope too (`ScopeKind::Pass`), which declares nothing: a `my` in it
+is the enclosing scope's.
 
 ### A class value iterates by its language's protocol
 
