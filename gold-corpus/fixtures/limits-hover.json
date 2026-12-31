@@ -75,7 +75,7 @@
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/perl",
       "file": "callers.pl",
-      "line": 28,
+      "line": 34,
       "col": 17,
       "expect": {
         "all": [
@@ -85,6 +85,23 @@
       },
       "status": "xfail",
       "note": "TODO(passed-on-callers)"
+    },
+    {
+      "id": "limit-perl-callers-kept",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 24,
+      "col": 26,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(kept-sub-callers)"
     }
   ]
 }

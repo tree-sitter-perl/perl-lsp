@@ -690,6 +690,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/file_analysis/completion.rs", 7, "(d) completion by expected type: signature param types and what a parameter takes (+1 the keys of a value in hand)"),
         ("model/file_analysis/cross_file.rs", 4, "(a) receivers and dispatch: a cross-file sub's return; loader shapes are (c) packs and the plugin API's declarations"),
         ("model/file_analysis/callers.rs", 14, "(d) what the calls pass a sub, for a person: joined, and handed to the body's own reads (+3 `KeptCalls`: kept for the next question; +2 `Typing`: who types what a call writes)"),
+        ("model/file_analysis/callers/reach.rs", 4, "(d) likewise, for the calls that run it through a value: whether what a fact states is the sub"),
         ("model/file_analysis/callers/by_value.rs", 5, "(d) likewise, for the calls that run it through a value: whether a value is the sub, and what those calls pass"),
         ("model/file_analysis/call_sites.rs", 1, "(d) the sub a value written here is, by its name"),
         ("model/file_analysis/dispatch.rs", 3, "(b) key owners, narrowing and the lints they decide: deref verdicts and guard predicates; receiver owners are (a) receivers and dispatch"),

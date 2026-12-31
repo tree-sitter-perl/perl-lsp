@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use rayon::prelude::*;
 
 mod by_value;
+mod reach;
 
 use super::*;
 use crate::model::witnesses::{stated_arguments, BodyRead, EnteredBy, ReadPoint, Reads, ReducedValue, ReducerRegistry};
@@ -207,11 +208,14 @@ impl KeptCalls {
 struct Typed<F> {
     values: dashmap::DashMap<(F, Span), Option<InferredType>>,
     kinds: dashmap::DashMap<(F, Span), Option<Top>>,
+    /// What the calls nobody spells out pass a sub of the asker's file, by the
+    /// places asked for (`by_value`).
+    handed: dashmap::DashMap<(SymbolId, BTreeSet<usize>), PassedAt>,
 }
 
 impl<F: Eq + std::hash::Hash> Default for Typed<F> {
     fn default() -> Self {
-        Typed { values: Default::default(), kinds: Default::default() }
+        Typed { values: Default::default(), kinds: Default::default(), handed: Default::default() }
     }
 }
 
@@ -341,7 +345,21 @@ impl FileAnalysis {
             let by_name = self.passed_by(&callers, target, &wanted, index);
             let mut through = through.to_vec();
             through.push(target);
-            let by_value = by_value::Handed { home: self, target, index, wanted: &wanted, through: &through }.passed(&callers);
+            let handed = || by_value::Handed { home: self, target, index, wanted: &wanted, through: &through }.passed(&callers);
+            // What a question that came through other subs is told stops at
+            // those, so it is no answer to the next one.
+            let by_value = match &through[..] {
+                [_] => {
+                    let (own, asked) = (kept.own(self), (target.sub.id, wanted.clone()));
+                    let known = own.handed.get(&asked).map(|known| known.clone());
+                    known.unwrap_or_else(|| {
+                        let passed = handed();
+                        own.handed.insert(asked, passed.clone());
+                        passed
+                    })
+                }
+                _ => handed(),
+            };
             for (place, t) in by_name.into_iter().chain(by_value) {
                 passed.at(place, t);
             }

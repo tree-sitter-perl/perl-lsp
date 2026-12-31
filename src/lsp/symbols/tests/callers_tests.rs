@@ -244,6 +244,21 @@ fn a_call_through_a_value_counts() {
     assert_eq!(runs("^$it", "sub other { return 2 }\nmy $f = \\&other; $f->(Bug->new(1));"), None, "another sub's call");
 }
 
+/// What holds the sub may be put in an object or handed back by a sub, and
+/// read where another variable names it.
+#[test]
+fn a_sub_kept_in_an_object_or_returned_is_heard() {
+    let bug = [("Bug.pm", BUG)];
+    let runs = |rest: &str| shown("View.pm", &view_with("$x, ^$it", rest), &bug);
+    let kept = "sub new { my $self = bless {}, shift; $self->{cb} = \\&show; return $self }\nsub go { my $self = shift; $self->{cb}->(1, Bug->new(1)) }";
+    assert_eq!(runs(kept).as_deref(), Some("Bug|…"));
+    assert_eq!(runs("sub pick { return \\&show }\nmy $f = pick(); $f->(1, Bug->new(1));").as_deref(), Some("Bug|…"));
+    let table = "sub table { return { show => \\&show, hide => sub { 1 } } }\nsub go { my ($self, $name) = @_; my $all = table(); $all->{$name}->(1, Bug->new(1)) }";
+    assert_eq!(runs(table).as_deref(), Some("Bug|…"));
+    assert_eq!(runs("my @each = (\\&show); $_->(1, Bug->new(1)) for @each;").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("my @each = (\\&show); for my $f (@each) { my $g = $f || next; $g->(1, Bug->new(1)) }").as_deref(), Some("Bug|…"));
+}
+
 #[test]
 fn a_sub_with_no_name_hears_the_calls_of_what_holds_it() {
     let src = "use Bug;\nmy $f = sub { my (^$it) = @_; return 1 };\n$f->(Bug->new(1));\n";

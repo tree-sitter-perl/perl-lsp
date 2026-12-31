@@ -20,6 +20,12 @@ package Jobs {
     sub setup { my $m = Minion->new; $m->add_task(mail => sub { my ($job, $bug) = @_; return $bug }); return }
 }
 
+package Bus {
+    sub new { my $self = bless {}, shift; $self->{note} = \&note; return $self }
+    sub note { my ($bus, $heard) = @_; return $heard }
+    sub send { my ($self, $name) = @_; return $self->{$name}->($self, Bug->new) }
+}
+
 package main;
 
 Desk->new(top => Bug->new);
