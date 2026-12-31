@@ -62,8 +62,7 @@ sub deref { my $r = [1, 2]; my @m = map { 'x' } @$r; return @m }";
     assert_eq!(returns(src, "ids"), "Sequence<Q, Q>");
     assert_eq!(returns(src, "pairs"), "Sequence<'a', Numeric>");
     assert_eq!(returns(src, "block"), "Sequence<Numeric, Numeric>");
-    // Its `$_` reads untyped (TODO(expression-pass-topic)), so may be an object.
-    assert_eq!(returns(src, "expr"), "Sequence<Numeric|…, Numeric|…>");
+    assert_eq!(returns(src, "expr"), "Sequence<Numeric, Numeric>");
     assert_eq!(returns(src, "seen"), "Hopefully<Numeric>");
     assert_eq!(returns(src, "deref"), "Sequence<'x', 'x'>");
 }

@@ -639,6 +639,10 @@ impl<'a> Builder<'a> {
     fn operator_payload(&mut self, node: Node<'a>, plain: StatedType) -> crate::model::witnesses::WitnessPayload {
         use crate::model::conventions;
         use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        // `=~` and `!~` run their pattern; no class overloads them.
+        if crate::cst::pattern_op(node, self.source).is_some() {
+            return plain.into();
+        }
         let op = self.get_operator_text(node);
         let (op, sides) = match node.kind_of() {
             Kind::PostincExpression | Kind::PreincExpression => (op, [node.field(Field::Operand), None]),
