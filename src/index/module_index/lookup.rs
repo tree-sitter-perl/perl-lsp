@@ -672,6 +672,24 @@ impl CrossFileLookup for ModuleIndex {
         .unwrap_or_default()
     }
 
+    fn with_callers(&self, name: &str, read: &mut crate::model::file_analysis::ReadCallers) {
+        let rows = self.with_rows_conn(|conn| crate::index::module_cache::calls_named(conn, name)).unwrap_or_default();
+        let mut out: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(path, sites)| Some((self.cached_by_path(&crate::util::canonical_path::CanonicalPath::from_stored(path.into()))?, sites)))
+            .collect();
+        // A copy held whole says it itself: the store may hold an older one,
+        // or nothing.
+        self.for_each_workspace_file(&mut |cached| {
+            if cached.analysis.is_fully_resident() {
+                out.retain(|(held, _)| held.path != cached.path);
+                out.extend(cached.analysis.call_sites().remove(name).map(|sites| (Arc::clone(cached), sites)));
+            }
+        });
+        out.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+        read(self, out, &self.kept_calls(name));
+    }
+
     fn file_role(&self, path: &crate::util::canonical_path::CanonicalPath) -> Option<crate::model::file_analysis::FileRole> {
         self.core.records.role_of(path)
     }

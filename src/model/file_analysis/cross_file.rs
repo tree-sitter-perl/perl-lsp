@@ -509,6 +509,24 @@ pub struct Declarers {
 }
 
 impl Declarers {
+    /// The files that fill `package`, the `main` of `file`'s program: the
+    /// file itself, then those that run with it and declare `callable` there.
+    pub fn in_program_of(idx: &dyn CrossFileLookup, file: &std::sync::Arc<CachedModule>, package: &str, callable: Option<&str>) -> Declarers {
+        let mut others = callable.map(|name| idx.declaring_files(package, name)).unwrap_or_default();
+        others.retain(|f| f.path != file.path);
+        if !others.is_empty() {
+            let program = idx.program_of(&file.analysis, &file.path);
+            others.retain(|f| program.as_ref().is_some_and(|p| p.runs(&f.path)));
+        }
+        Declarers { copies: vec![file.clone()], openers: vec![others] }
+    }
+
+    /// Whether a file of `file`'s program declares the sub `name` in
+    /// `package`, its `main`.
+    pub fn program_declares(idx: &dyn CrossFileLookup, file: &std::sync::Arc<CachedModule>, package: &str, name: &str) -> bool {
+        Self::in_program_of(idx, file, package, Some(name)).each().any(|(_, f)| idx.symbols_present(f).has_sub_in_package(name, package))
+    }
+
     /// Every file, in the order to ask.
     pub fn into_files(self) -> Vec<std::sync::Arc<CachedModule>> {
         self.copies.into_iter().chain(self.openers.into_iter().flatten()).collect()
@@ -861,6 +879,11 @@ pub trait CrossFileLookup {
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
+    /// Hand `read` the project's files that call `name`, in the order of their
+    /// paths, each with its calls of it, and the project's own index: what a
+    /// caller passes is read as its file sees the project, not as the asker's
+    /// does. No file is opened to find them.
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
@@ -1306,6 +1329,10 @@ macro_rules! lookup_defaults {
     (@one ref_indexed_paths) => {
         fn ref_indexed_paths(&self) -> std::collections::HashSet<$crate::util::canonical_path::CanonicalPath> {
             std::collections::HashSet::new()
+        }
+    };
+    (@one with_callers) => {
+        fn with_callers(&self, _name: &str, _read: &mut $crate::model::file_analysis::ReadCallers) {
         }
     };
     (@one cached_by_path) => {
@@ -2383,6 +2410,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath> {
         self.inner.ref_indexed_paths()
+    }
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers) {
+        self.inner.with_callers(name, read)
     }
     fn cached_by_path(
         &self,

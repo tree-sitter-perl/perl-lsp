@@ -489,17 +489,22 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
     let mut seen = HashSet::new();
     let mut names_run = NamesRun::default();
     for w in fa.witnesses.all() {
-        let WitnessPayload::Invoke { args: Some(args), callee, receiver, .. } = &w.payload else { continue };
+        let Some((counted, args)) = fa.counted(w) else { continue };
         if args.is_empty() {
             continue;
         }
+        let named = match &counted {
+            Counted::ByName(name, _) => Some(*name),
+            Counted::Constructs(_) | Counted::Uncounted(Uncounted::UnwrittenReceiver | Uncounted::NoPackage) => None,
+            // TODO(needs-through-values): what the value holds may be one sub
+            // of several, each with needs of its own.
+            Counted::ByValue(..) => continue,
+            Counted::Uncounted(Uncounted::PluginsCode | Uncounted::Stands) => continue,
+        };
+        let WitnessPayload::Invoke { callee, receiver, .. } = &w.payload else { continue };
         let asker = File::Asker(fa);
         let (call, runs) = if let (WitnessAttachment::Expr(span), Called::Method { lookup, .. } | Called::Construct { lookup }) = (&w.attachment, callee) {
             // The call itself says what it is made on and which member it runs.
-            let named = match callee {
-                Called::Method { name, .. } => Some(name.as_str()),
-                _ => None,
-            };
             if !own_names.has_member(named) && !pass.memo.names(idx).has_member(named) || !seen.insert(*span) {
                 continue;
             }

@@ -756,6 +756,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        row_of: None,
         equations: None,
         lattice: &crate::model::conventions::PERL_CONVENTIONS.lattice,
 

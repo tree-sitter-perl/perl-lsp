@@ -1078,6 +1078,31 @@ impl ModuleIndex {
         held.1.clone()
     }
 
+    /// What the calls of `name` were found to pass, under the epoch in force.
+    /// Kept for the names last asked about: a person reads one body at a time,
+    /// asking of one parameter and then the next, and one question goes
+    /// through no more subs than that.
+    pub(crate) fn kept_calls(&self, name: &str) -> Arc<crate::model::file_analysis::KeptCalls> {
+        const NAMES_KEPT: usize = 8;
+        let epoch = self.enrichment_epoch();
+        let mut held = self.kept_calls.lock().unwrap_or_else(|e| e.into_inner());
+        if held.0 != epoch {
+            *held = (epoch, Default::default());
+        }
+        let names = &mut held.1;
+        let kept = match names.iter().position(|(n, _)| n == name) {
+            Some(at) => names.remove(at),
+            None => None,
+        };
+        let kept = match kept {
+            Some(kept) => kept,
+            None => (name.to_string(), Default::default()),
+        };
+        names.push_front(kept.clone());
+        names.truncate(NAMES_KEPT);
+        kept.1
+    }
+
     /// What `module` exports, behind the same epoch memo and the same
     /// read-before, check-after order as `enrichment_key_memoized`.
     pub(super) fn exports_memoized(&self, module: &str) -> Option<Arc<crate::model::file_analysis::ModuleExports>> {

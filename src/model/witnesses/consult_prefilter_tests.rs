@@ -62,7 +62,7 @@ impl CrossFileLookup for RowsSay {
         candidate_may_declare,
         refs_present,
         ref_candidate_paths,
-        ref_indexed_paths,
+        ref_indexed_paths, with_callers,
         cached_by_path, file_of_source,
         above_cached,
         module_has_symbol,

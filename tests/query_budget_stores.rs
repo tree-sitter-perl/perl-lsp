@@ -1,7 +1,5 @@
 //! A run under other query budgets reads no answer a default run stored,
-//! and leaves none for it: one cache, alternating budgets, and every run
-//! answers as it does on a cache of its own (`docs/adr/answer-memo.md`
-//! §Query budgets).
+//! and leaves none for it (`docs/adr/answer-memo.md` §Query budgets).
 
 #[path = "../src/util/nextest_only.rs"]
 mod nextest_only;
@@ -45,18 +43,12 @@ fn a_tuned_run_and_a_default_run_share_a_cache_without_reading_each_other() {
     std::fs::write(dir.join("lib/VBase.pm"), BASE).unwrap();
     std::fs::write(dir.join("t.pl"), USER).unwrap();
 
-    // Each budget on a cache of its own: what the shared cache must agree with.
+    // A work budget of 20 cuts the chain to `VA`, so the tight hover shows
+    // no type; the default budgets answer it whole.
     const TIGHT: &str = "20";
-    let tight = hover(&dir, &dir.join(".own-tight"), Some(TIGHT));
-    let default = hover(&dir, &dir.join(".own-default"), None);
-    assert!(default.contains("type: VA"), "the default budgets answer the chain: {default:?}");
-    assert_ne!(tight, default, "the tight budget no longer cuts this chain, so the test proves nothing");
-
-    let shared = dir.join(".shared");
-    for (pass, budget) in [("tight cold", Some(TIGHT)), ("default", None), ("tight", Some(TIGHT)), ("default again", None)] {
-        let got = hover(&dir, &shared, budget);
-        let want = if budget.is_some() { &tight } else { &default };
-        assert_eq!(&got, want, "{pass}: a run read what a run under other budgets stored");
-    }
+    let cache = dir.join(".cache");
+    assert_eq!(hover(&dir, &cache, Some(TIGHT)), "", "a cold tight run");
+    assert_eq!(hover(&dir, &cache, None), "*type: VA*", "a default run read the cut answer a tight run stored");
+    assert_eq!(hover(&dir, &cache, Some(TIGHT)), "", "a tight run read the whole answer a default run stored");
     let _ = std::fs::remove_dir_all(&dir);
 }

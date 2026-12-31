@@ -152,6 +152,21 @@
       },
       "status": "gold",
       "note": "`+` may be overloaded, so what it gives is a guess and proves nothing"
+    },
+    {
+      "id": "limit-perl-needs-through-values",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'first_of' dies on it"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(needs-through-values)"
     }
   ]
 }

@@ -41,6 +41,15 @@ file. An `Ask` the index answers nothing for is no answer, and so is every
 step on it. The fill loop runs solve → fill until nothing new
 (formalisms `Solver/Demand.lean`: `demand_exact`, `demand_open_wrong`).
 
+### Whose `main`
+
+A row names packages, and one name says too little: every script's code is in
+`main`. A question about `main` is about the program of the file the row was
+solved from (`BagContext::row_of`): that file first, then those that run with
+it (`Program::runs`). The index alone, asked for no file in particular, has no
+answer to it. The row's own `use` lines go with it for the same reason: they
+say what a bare name in it is.
+
 ### The key
 
 `StoredKey` = `(ConclusionKey, receiver passed?, nargs, gives, arity

@@ -175,6 +175,7 @@ registry! {
     SHAPE_REFS => NoScratch, "SELECT name_id, file_id FROM refs LIMIT 1";
     SHAPE_SYMS => NoScratch, "SELECT flags, key_id FROM syms LIMIT 1";
     SHAPE_HELD => NoScratch, "SELECT name_id, file_id FROM held LIMIT 1";
+    SHAPE_CALLS => NoScratch, "SELECT name_id, file_id, sites FROM calls LIMIT 1";
     SHAPE_REFS_DROPPED_COLUMN => Unplanned("shape probe that must FAIL to prepare on the current schema"),
         "SELECT qual_kind FROM refs LIMIT 1";
     SHAPE_STORED_ROWS => NoScratch,
@@ -182,6 +183,7 @@ registry! {
     ROWS_REBUILD => Unplanned("DDL batch, once per row-format change"),
         "DROP TABLE IF EXISTS refs;
          DROP TABLE IF EXISTS held;
+         DROP TABLE IF EXISTS calls;
          DROP TABLE IF EXISTS syms;
          DROP TABLE IF EXISTS files;
          DROP TABLE IF EXISTS strings;
@@ -206,6 +208,13 @@ registry! {
             PRIMARY KEY (name_id, file_id)
          ) WITHOUT ROWID;
          CREATE INDEX idx_held_file ON held(file_id);
+         CREATE TABLE calls (
+            name_id INTEGER NOT NULL,
+            file_id INTEGER NOT NULL,
+            sites   BLOB NOT NULL,
+            PRIMARY KEY (name_id, file_id)
+         ) WITHOUT ROWID;
+         CREATE INDEX idx_calls_file ON calls(file_id);
          CREATE TABLE syms (
             file_id      INTEGER NOT NULL,
             name_id      INTEGER NOT NULL,
@@ -255,7 +264,7 @@ registry! {
         CREATE INDEX IF NOT EXISTS idx_modules_path ON modules(path);
         CREATE INDEX IF NOT EXISTS idx_modules_name ON modules(module_name);";
     DERIVED_ROWS_CLEAR => Unplanned("multi-statement hard clear, once per generation wipe"),
-        "DELETE FROM refs; DELETE FROM syms; DELETE FROM held; DELETE FROM files; DELETE FROM strings; \
+        "DELETE FROM refs; DELETE FROM syms; DELETE FROM held; DELETE FROM calls; DELETE FROM files; DELETE FROM strings; \
          DELETE FROM stubs; DELETE FROM surfaces;";
     MODULES_CLEAR => NoScratch, "DELETE FROM modules";
     BUILTINS_CLEAR => NoScratch, "DELETE FROM builtins";
@@ -351,6 +360,7 @@ registry! {
     REFS_DELETE_FILE_ID => NoScratch, "DELETE FROM refs WHERE file_id = ?1";
     SYMS_DELETE_FILE_ID => NoScratch, "DELETE FROM syms WHERE file_id = ?1";
     HELD_DELETE_FILE_ID => NoScratch, "DELETE FROM held WHERE file_id = ?1";
+    CALLS_DELETE_FILE_ID => NoScratch, "DELETE FROM calls WHERE file_id = ?1";
     FILES_DELETE_PATH => NoScratch, "DELETE FROM files WHERE path = ?1";
     FILES_DELETE_PATH_TIER => NoScratch,
         "DELETE FROM files WHERE path = ?1 AND source = ?2";
@@ -360,6 +370,13 @@ registry! {
     /// transaction and take other files' rows with it.
     REFS_INSERT => NoScratch, "INSERT OR IGNORE INTO refs (name_id, file_id) VALUES (?1, ?2)";
     HELD_INSERT => NoScratch, "INSERT OR IGNORE INTO held (name_id, file_id) VALUES (?1, ?2)";
+    CALLS_INSERT => NoScratch, "INSERT OR REPLACE INTO calls (name_id, file_id, sites) VALUES (?1, ?2, ?3)";
+    /// Who calls a name, and how: the project's own files alone.
+    CALLS_NAMED => NoScratch,
+        "SELECT f.path, c.sites FROM calls c
+           JOIN files f ON f.file_id = c.file_id
+          WHERE c.name_id = (SELECT str_id FROM strings WHERE s = ?1)
+            AND f.source = 'workspace'";
     SYMS_INSERT => NoScratch,
         "INSERT INTO syms (file_id, name_id, key_id, kind, start_row, start_col, end_row,
                            end_col, container_id, flags)
@@ -373,6 +390,7 @@ registry! {
              UNION SELECT key_id FROM syms
              UNION SELECT container_id FROM syms WHERE container_id IS NOT NULL
              UNION SELECT name_id FROM held
+             UNION SELECT name_id FROM calls
          )";
     // The candidate halves are separate statements rather than one UNION,
     // which would dedup through a temp b-tree on every `refs_to` key; the
@@ -486,7 +504,8 @@ registry! {
         "SELECT COUNT(*) FROM strings s WHERE NOT EXISTS(SELECT 1 FROM refs r WHERE r.name_id=s.str_id) \
              AND NOT EXISTS(SELECT 1 FROM syms y WHERE y.name_id=s.str_id OR y.key_id=s.str_id \
                             OR y.container_id=s.str_id) \
-             AND NOT EXISTS(SELECT 1 FROM held h WHERE h.name_id=s.str_id)";
+             AND NOT EXISTS(SELECT 1 FROM held h WHERE h.name_id=s.str_id) \
+             AND NOT EXISTS(SELECT 1 FROM calls c WHERE c.name_id=s.str_id)";
     GC_COUNT_WORKSPACE_FILES => NoScratch,
         "SELECT COUNT(*) FROM files f WHERE f.source='workspace'";
 }
