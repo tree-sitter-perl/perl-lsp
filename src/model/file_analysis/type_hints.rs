@@ -164,16 +164,10 @@ impl FileAnalysis {
     }
 
     /// The receiver the callable declares: its invocant parameter, by the
-    /// name written there (`my $self = shift`, python's `self`), or the one
-    /// its body holds with no parameter written (Corinna's `$self`).
+    /// name written there (`my $self = shift`, python's `self`) or the one
+    /// that holds it unwritten (a `method`'s `$self`).
     fn declared_receiver(&self, sym: &Symbol) -> Option<String> {
-        if let Some(p) = self.params_of(sym).iter().find(|p| p.is_invocant()) {
-            return Some(p.name.clone());
-        }
-        let body = self.scopes.iter().find(|s| s.owner == Some(sym.id))?;
-        self.symbols.declared_directly_in(body.id)
-            .find(|s| s.flags.contains(SymbolFlags::RECEIVER))
-            .map(|s| s.name.clone())
+        self.params_of(sym).iter().find(|p| p.is_invocant()).map(|p| p.name.clone())
     }
 }
 

@@ -1229,6 +1229,7 @@ impl<'a> Builder<'a> {
                         nv.kind_of(),
                         Kind::RefgenExpression
                             | Kind::AnonymousSubroutineExpression
+                            | Kind::AnonymousMethodExpression
                             | Kind::UndefExpression
                             | Kind::AnonymousHashExpression
                             | Kind::Scalar

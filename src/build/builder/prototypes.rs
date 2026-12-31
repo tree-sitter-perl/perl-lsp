@@ -261,7 +261,7 @@ impl<'t> PrototypeSurvey<'t> {
                     d.at = n.start_byte();
                 }
             }
-            Kind::AnonymousSubroutineExpression | Kind::MethodDeclarationStatement => self.open_code.push((n.end_byte(), false)),
+            Kind::AnonymousSubroutineExpression | Kind::AnonymousMethodExpression | Kind::MethodDeclarationStatement => self.open_code.push((n.end_byte(), false)),
             Kind::PhaserStatement => {
                 let word = n.child(0).and_then(|word| word.text(src));
                 self.open_code.push((n.end_byte(), word == Some("BEGIN")));
