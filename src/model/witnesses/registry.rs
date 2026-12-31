@@ -4010,9 +4010,7 @@ impl QueryState {
             }
         }
         let asked = self.rounds_for(outer, &(call.callee.clone(), key.clone(), call.demand));
-        let (round, name) = self.rounds.read(&asked, &call.args, call.whole(), order)?;
-        self.read_with(round, &call.args, order);
-        Some(TakenIn::By(name))
+        self.rounds.read(&asked, &call.args, call.whole(), order).map(|(_, name)| TakenIn::By(name))
     }
 
     /// The case of the call `send` on `receiver`, which comes back round to
@@ -4714,15 +4712,9 @@ impl QueryState {
     }
 
     /// `reads_walk` of round call `round`, by a call that passes `args`.
-    fn reads_round(&mut self, at: u32, round: usize, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) {
-        self.read_with(round, args, order);
+    fn reads_round(&mut self, at: u32, round: usize, args: &super::reducers::PassedArgs) {
+        self.rounds.0[round].read_with.insert(args.clone());
         self.reads_walk(at, WalkRead::Round(round));
-    }
-
-    /// A call that passes `args` reads what round call `round` gives.
-    fn read_with(&mut self, round: usize, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) {
-        let args = self.solved_args(args, order);
-        self.rounds.0[round].read_with.insert(args);
     }
 
     /// Whether the walks read beneath the frame `of` gave each reader its own
@@ -4753,27 +4745,30 @@ impl QueryState {
     fn own_answer_of(&self, of: u32, walk: &WalkRead, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
         match walk {
             WalkRead::Round(round) => self.stands_for_one(&self.rounds.0[*round], order),
-            // What the two pass is compared as it was passed: two unknowns
-            // solved to one type later may be so by this very answer.
-            WalkRead::Frame { walked, passed } => match self.looked_at(&[of]) {
-                Some(looked) => Some(walked.seen_by(looked) == passed.seen_by(looked)),
-                None => (walked == passed).then_some(true),
-            },
+            WalkRead::Frame { walked, passed } => {
+                let looked = self.looked_at(&[of]);
+                let of_all = |args: &super::reducers::PassedArgs| self.solved_args(args, order).seen_by(looked.at_most);
+                let (walked, passed) = (of_all(walked), of_all(passed));
+                match walked == passed {
+                    _ if walked.being_solved() || passed.being_solved() => None,
+                    true => Some(true),
+                    false => (walked.seen_by(looked.surely) != passed.seen_by(looked.surely)).then_some(false),
+                }
+            }
         }
     }
 
-    /// Which arguments the walks in the frames `serials` looked at, `None`
-    /// while one is open: what they give is the answer to any call that
-    /// passes the same there (`Solver/JoinWalk.lean`). A walk's looks count
-    /// from when its frame opened, whichever pass made them, and with them
-    /// those of each frame it came back to at what it was passed. One of
-    /// those still open may yet look at all it was handed.
-    fn looked_at(&self, serials: &[u32]) -> Option<super::Binders> {
+    /// Which arguments the walks in the frames `serials` looked at: what they
+    /// give is the answer to any call that passes the same there
+    /// (`Solver/JoinWalk.lean`). A walk's looks count from when its frame
+    /// opened, whichever pass made them, and with them those of each frame it
+    /// came back to at what it was passed.
+    fn looked_at(&self, serials: &[u32]) -> LookedAt {
         use super::Binders;
-        if serials.is_empty() || serials.iter().any(|s| !self.closed.contains_key(s)) {
-            return None;
+        if serials.is_empty() {
+            return LookedAt { surely: Binders::NONE, at_most: Binders::ALL };
         }
-        let mut looked = Binders::NONE;
+        let mut looked = LookedAt { surely: Binders::NONE, at_most: Binders::NONE };
         let mut asked: super::QueryMap<u32, Binders> = Default::default();
         let mut left: Vec<(u32, Binders)> = serials.iter().map(|&s| (s, Binders::ALL)).collect();
         while let Some((serial, of)) = left.pop() {
@@ -4784,67 +4779,97 @@ impl QueryState {
                 continue;
             }
             match self.closed.get(&serial) {
-                None => looked = looked.union(new),
+                None => looked.at_most = looked.at_most.union(new),
                 Some(closed) => {
-                    looked = looked.union(closed.reads.intersect(new));
+                    let read = closed.reads.intersect(new);
+                    looked = LookedAt { surely: looked.surely.union(read), at_most: looked.at_most.union(read) };
                     left.extend(closed.cuts.iter().map(|c| (c.frame, c.binders.intersect(new))));
                 }
             }
         }
-        Some(looked)
+        looked
     }
 
-    /// `args` as far as they are solved.
+    /// `args` as far as they are solved, as the list they are passed in holds
+    /// them.
     fn solved_args(&self, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) -> super::reducers::PassedArgs {
         let mut args = args.clone();
         args.iter_mut().for_each(|t| self.settle_in_hand(t, order));
-        args
+        args.stored()
+    }
+
+    /// `solved_args`, of the value at `i` alone.
+    fn solved_arg(&self, args: &super::reducers::PassedArgs, i: usize, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+        let mut t = args[i].clone();
+        self.settle_in_hand(&mut t, order);
+        args.stored_at(i, t)
     }
 
     /// Whether what `round` gives is what each call that read it gets by itself:
-    /// at each place it looked at they all pass the same, as they passed it,
-    /// or one of them passes anything (`gives_own`).
+    /// at each place it looked at they all pass what it was walked for, or one
+    /// of them passes anything (`gives_own`).
+    // TODO(alike-by-its-own-answer): two that come out alike only by what this
+    // very walk gave are not each given their own (`Solver/JoinWalk.lean`:
+    // `$u = f($u)` beside `f(1)`), and pass for it here. No file is known to
+    // show it.
     fn stands_for_one(&self, round: &RoundCall, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
-        let alike = |i: usize, _: &InferredType| {
-            let itself = |t: &InferredType| matches!(t, InferredType::Pending { pass } if *pass == round.names[i]);
-            let mut passed = round.read_with.iter().filter_map(|args| args.get(i)).filter(|t| !itself(t));
-            let first = passed.next();
-            Some(passed.all(|t| Some(t) == first))
+        let line_up = round.read_with.iter().all(|args| round.lines_up(args, round.whole));
+        let alike = |i: usize, walked: &InferredType| {
+            let mut own = Some(true);
+            for args in &round.read_with {
+                let passed = self.solved_arg(args, i, order);
+                match passed.names_a_pass() || passed.holds_lazy() {
+                    _ if passed == *walked => {}
+                    true => own = None,
+                    false => return Some(false),
+                }
+            }
+            own
         };
-        self.gives_own(round, &alike, order)
+        self.gives_own(round, line_up, &alike, order)
     }
 
     /// Whether `round`, which has closed, gives a call that passes `args` what
     /// it gets by itself.
     fn answers_for(&self, round: &RoundCall, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
-        let args = self.solved_args(args, order);
-        round.lines_up(&args, round.whole) && self.gives_own(round, &|i, walked| (args[i] == *walked).then_some(true), order) == Some(true)
+        self.gives_own(round, round.lines_up(args, round.whole), &|i, walked| Some(self.solved_arg(args, i, order) == *walked), order) == Some(true)
     }
 
-    /// Whether what `round` gives is the answer to calls that are `alike` it
-    /// at a place, handed with what it was walked for there. One it did not
-    /// look at tells no call from another, nor does one where a call it stands
-    /// for passes anything: the body makes those calls whichever of them it is
-    /// walked for, so each meets the one that passes anything, and what that
-    /// one gives takes in the rest. Not so in the place of the object a body
-    /// runs on, which reads as its class where nothing is known of it
-    /// (`make("Kid")` beside `make($any)`).
-    fn gives_own(&self, round: &RoundCall, alike: &dyn Fn(usize, &InferredType) -> Option<bool>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+    /// Whether what `round` gives is the answer to calls that pass values in
+    /// the same places (`line_up`) and are `alike` it at each, handed with what
+    /// it was walked for there. One it did not look at tells no call from
+    /// another, nor does one where a call it stands for passes anything: the
+    /// body makes those calls whichever of them it is walked for, so each meets
+    /// the one that passes anything, and what that one gives takes in the rest.
+    /// Not so in the place of the object a body runs on, which reads as its
+    /// class where nothing is known of it (`make("Kid")` beside `make($any)`).
+    fn gives_own(&self, round: &RoundCall, line_up: bool, alike: &dyn Fn(usize, &InferredType) -> Option<bool>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
         if !round.whole {
             return Some(false);
         }
+        let anything = |i: usize, walked: &InferredType| matches!(walked.without_hope(), InferredType::Unknown) && !(i == 0 && round.plain);
+        let walked = (0..round.passed.len()).map(|i| (i, self.solved_arg(&round.passed, i, order)));
+        let mut walked: Vec<(usize, InferredType)> = walked.filter(|(i, walked)| !anything(*i, walked)).collect();
+        if walked.is_empty() {
+            return Some(true);
+        }
+        if !line_up {
+            return Some(false);
+        }
         let looked = self.looked_at(&round.walked_in);
+        walked.retain(|(i, _)| looked.at_most.contains(super::Binders::arg(*i)));
+        // What it was walked for may still grow, and what it looked at come
+        // out as less.
+        if walked.iter().any(|(_, t)| t.names_a_pass() || t.holds_lazy()) {
+            return None;
+        }
         let mut own = Some(true);
-        for (i, walked) in self.solved_args(&round.passed, order).iter().enumerate() {
-            let unread = looked.is_some_and(|l| !l.contains(super::Binders::arg(i)));
-            let anything = matches!(walked.without_hope(), InferredType::Unknown) && !(i == 0 && round.plain);
-            if unread || anything || alike(i, walked) == Some(true) {
-                continue;
+        for (i, walked) in walked {
+            match alike(i, &walked) {
+                Some(true) => {}
+                Some(false) if looked.surely.contains(super::Binders::arg(i)) => return Some(false),
+                _ => own = None,
             }
-            if looked.is_some() && !walked.names_a_pass() && !walked.holds_lazy() {
-                return Some(false);
-            }
-            own = None;
         }
         own
     }
@@ -6508,11 +6533,7 @@ impl ReducerRegistry {
                 let args = q.keyed().args;
                 if args.of_a_call().is_some() && !state.asked_the_same(at, q) {
                     match state.entered_with.get(&at).and_then(|e| e.passed.clone()) {
-                        Some((walked, true)) if args.whole() => {
-                            let order = class_order(q);
-                            let (walked, passed) = (state.solved_args(&walked, order), state.solved_args(&args.passed_values(), order));
-                            state.reads_walk(at, WalkRead::Frame { walked, passed })
-                        },
+                        Some((walked, true)) if args.whole() => state.reads_walk(at, WalkRead::Frame { walked, passed: args.passed_values() }),
                         _ => state.assume_cut_at(at),
                     }
                 }
@@ -6683,7 +6704,7 @@ impl ReducerRegistry {
             let at = state.rounds.0[round].at;
             state.close_cut_at(at);
             state.owe_cut_at(at, Some(q));
-            state.reads_round(at, round, &on_this, order);
+            state.reads_round(at, round, &on_this);
             return Some(std::sync::Arc::new(ReducedValue::Type(v)));
         }
         let bodies: Vec<u32> = state.bodies_open.get(&body).into_iter().flatten().copied().filter(|&at| beneath(at)).collect();
@@ -6710,7 +6731,7 @@ impl ReducerRegistry {
                 }
                 v => v,
             };
-            state.reads_round(at, round, &on_this, order);
+            state.reads_round(at, round, &on_this);
             return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(v), q)));
         }
         crate::util::ghost_stats::count("args.round_call.path");
@@ -6724,7 +6745,7 @@ impl ReducerRegistry {
         let count = ArgCount::of_call(passed.places(), whole);
         let asked = q.whole().whole_as(q).same_call(held, count);
         let round = state.rounds.0.len() - 1;
-        state.reads_round(at, round, &on_this, order);
+        state.reads_round(at, round, &on_this);
         state.push_effect(Some(q));
         let v = self.query_rec(bag, &asked, state).filed();
         let effect = state.pop_effect(Some(q));
@@ -12877,6 +12898,14 @@ struct RoundCall {
 #[derive(Default)]
 struct Rounds(Vec<RoundCall>);
 
+/// Which arguments a walk looked at.
+struct LookedAt {
+    /// As far as the frames it was in, or came back to, have closed.
+    surely: super::Binders,
+    /// With every one it handed to a frame still open.
+    at_most: super::Binders,
+}
+
 impl Rounds {
     /// What a call that passes `args` reads, and of which of the round calls
     /// `asked` of its callee, each with the name of its answer: the one that
@@ -12887,6 +12916,9 @@ impl Rounds {
     /// would turn on the order.
     fn read(&mut self, asked: &[(u32, usize)], args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(usize, InferredType)> {
         let &(name, round) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order))?;
+        if !self.0[round].read_with.contains(args) {
+            self.0[round].read_with.insert(args.clone());
+        }
         Some((round, InferredType::pending(name)))
     }
 

@@ -747,14 +747,20 @@ impl PassedArgs {
 
     /// These as the list they are passed in holds them: a value that may be
     /// missing (`f($h{k})`) is one that may be undef there.
-    fn stored(mut self) -> PassedArgs {
-        let one = |p: Option<&PassedAs>| !matches!(p, Some(PassedAs::Place(gives)) if *gives != EntryGives::One);
+    pub(super) fn stored(mut self) -> PassedArgs {
         for i in 0..self.values.len() {
-            if matches!(self.values[i], InferredType::Hopefully(_)) && one(self.passed_as.get(i)) {
-                self.values[i] = std::mem::replace(&mut self.values[i], InferredType::Unknown).stored();
-            }
+            let t = std::mem::replace(&mut self.values[i], InferredType::Unknown);
+            self.values[i] = self.stored_at(i, t);
         }
         self
+    }
+
+    /// `t`, passed at `i`, as that list holds it.
+    pub(super) fn stored_at(&self, i: usize, t: InferredType) -> InferredType {
+        match self.passed_as.get(i) {
+            Some(PassedAs::Place(gives)) if *gives != EntryGives::One => t,
+            _ => t.stored(),
+        }
     }
 
     /// These as a reader of `read` saw them (`seen`).

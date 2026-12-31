@@ -504,25 +504,3 @@ sub new {
     let idx = index(&[("/w/Kind.pm", src)]);
     assert_eq!(super::called_on_tests::asked(&idx, "Kind->new(name => 'x')->coercion"), "Coercion|…");
 }
-
-/// Methods that call each other in a ring, each passing the field it fills,
-/// which none of them looks at: what one gives is what every call gets, so a
-/// ring twice as long is twice the work.
-#[test]
-fn a_ring_whose_calls_differ_in_an_argument_nobody_reads_is_walked_once() {
-    let work = |n: usize, takes: &str| {
-        let ring: String = (0..n)
-            .map(|i| format!("sub b{i} {{ {takes} $self->{{s{i}}} = $self->b{next}($h, $self->{{s{next}}}); return $self->{{s{i}}} || $h }}\n", next = (i + 1) % n))
-            .collect();
-        let src = format!("package Un;\nsub new {{ return bless {{ }}, shift }}\n{ring}1;\n");
-        let fa = build("/w/Un.pm", &src);
-        let idx = index(&[("/w/Un.pm", &src)]);
-        let before = super::registry::query_rec_bodies();
-        returns(&fa, &idx, "b0");
-        super::registry::query_rec_bodies() - before
-    };
-    for takes in ["my ($self, $h) = @_;", "my $self = shift; my $h = shift;"] {
-        let (short, long) = (work(5, takes), work(10, takes));
-        assert!(long < short * 5 / 2, "{takes} 5 methods take {short}, 10 take {long}");
-    }
-}

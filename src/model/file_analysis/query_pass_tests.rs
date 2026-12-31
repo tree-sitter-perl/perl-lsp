@@ -526,3 +526,24 @@ fn a_list_typed_inside_a_recursion_reads_whole_afterwards() {
     let typed: InferredType = serde_json::from_value(read[1]["type"].clone()).expect("the list has a type");
     assert_eq!(fa.render_type(&typed), "ArrayRef[Numeric|{ a3?: f(), k?: Numeric|ArrayRef[f()]|…, … }|Sequence<unknown, unknown…>|…]");
 }
+
+/// Methods that call each other in a ring, each passing the field it fills,
+/// which none of them looks at: what one gives is what every call gets, so
+/// asking all of a ring twice as long is twice the work.
+#[test]
+fn a_ring_whose_calls_differ_in_an_argument_nobody_reads_is_walked_once() {
+    let work = |n: usize, takes: &str| {
+        let ring: String = (0..n)
+            .map(|i| format!("sub b{i} {{ {takes} $self->{{s{i}}} = $self->b{next}($h, $self->{{s{next}}}); return $self->{{s{i}}} || $h }}\n", next = (i + 1) % n))
+            .collect();
+        let src = format!("package Un;\nsub new {{ return bless {{ }}, shift }}\n{ring}1;\n");
+        let fa = analyze(&src);
+        let before = crate::model::witnesses::query_rec_bodies();
+        fa.registry_answers(false);
+        crate::model::witnesses::query_rec_bodies() - before
+    };
+    for takes in ["my ($self, $h) = @_;", "my $self = shift; my $h = shift;"] {
+        let (short, long) = (work(6, takes), work(12, takes));
+        assert!(long < short * 5 / 2, "{takes} 6 methods take {short}, 12 take {long}");
+    }
+}
