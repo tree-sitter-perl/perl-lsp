@@ -3,8 +3,10 @@
 ## tree-sitter/
 
 The `tree-sitter` crate 0.27.3, exactly as crates.io ships it, except for
-`src/query.c`. `tree-sitter-query-analysis.patch` is that one change, written
-against upstream's `lib/src/query.c`. `Cargo.toml`'s `[patch.crates-io]` points
+`src/query.c` and eight `cfg` lines in `binding_rust/lib.rs`.
+`tree-sitter-query-analysis.patch` is the first change, written against
+upstream's `lib/src/query.c`; `tree-sitter-wasm-threads.patch` is the second
+(see "Threaded wasm" below). `Cargo.toml`'s `[patch.crates-io]` points
 every build from this repo here. `cargo install perl-lsp` builds the published
 crate, which drops the patch and uses crates.io's tree-sitter, so the gold job
 builds that way too.
@@ -49,3 +51,17 @@ tree-sitter release perl-lsp depends on has the fix.
 **Interaction.** An edge holds an index into the subgraph's `nodes`, so `nodes`
 must not change once the analysis starts. That holds today, because they are all
 built before the first analysis, but nothing enforces it.
+
+## Threaded wasm
+
+From 0.27, `Language`, `Parser` and the two lookahead iterators are `Send` and
+`Sync` everywhere but on wasm. Our wasm build (`wasm32-wasip1-threads`) is
+threaded and shares a `Language` between Rayon workers (`cst::is_perl`'s
+static, the C++ header gather's pooled parsers), so it stopped compiling. The
+patch keeps upstream's exclusion only for wasm without the `atomics` feature,
+which has no threads to share with; with threads, these types are `Send` and
+`Sync` as they were in 0.25.10, which the wasm build used. The C library's
+reference counts use real atomics under clang, and wasip1's `malloc` is
+thread-safe; the crate's own non-thread-safe allocator shim is compiled only for
+`wasm32-unknown-unknown`. `cargo install` builds natively, where nothing
+changes.

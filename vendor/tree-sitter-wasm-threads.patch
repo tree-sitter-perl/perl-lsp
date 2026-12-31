@@ -1,0 +1,38 @@
+--- a/lib/binding_rust/lib.rs
++++ b/lib/binding_rust/lib.rs
+@@ -4117,27 +4117,27 @@
+ #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+ impl error::Error for QueryError {}
+ 
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Send for Language {}
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Sync for Language {}
+ 
+ unsafe impl Send for Node<'_> {}
+ unsafe impl Sync for Node<'_> {}
+ 
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Send for LookaheadIterator {}
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Sync for LookaheadIterator {}
+ 
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Send for LookaheadNamesIterator<'_> {}
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Sync for LookaheadNamesIterator<'_> {}
+ 
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Send for Parser {}
+-#[cfg(not(target_family = "wasm"))]
++#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+ unsafe impl Sync for Parser {}
+ 
+ unsafe impl Send for Query {}
