@@ -564,6 +564,16 @@ at the first use that makes a container of that undef (`Access::Filled`:
 `$h->{x}{k} = 5`): the container holds what the use made, and no test read it.
 Of a variable it stands, and the use meets it: no container says more.
 
+A diagnostic asks a part by its place and a point. Where no fact stands on the
+place there and only its uses hold, the answer is the read's own
+(`WitnessBag::read_of_part`), so a branch the slot's test rules out reads as
+`Never` to the lint as it does to the code. A deref site is kept for the lints
+only where a fact or a test speaks of its place (`Witness::place_told`).
+
+The object a method runs on stands in for `$_[0]`, a guess. A test it passes
+leaves it; one that refuses it tested a value nothing typed, and says alone
+what that is, as for the variable it is unpacked into.
+
 Python's document declares `isinstance` and C++'s `dynamic_cast` as
 `@narrow.is` atoms naming their `@narrow.type`, read through the
 language's type spelling first (`isinstance(x, str)` is a string, not a
