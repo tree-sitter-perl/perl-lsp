@@ -304,6 +304,23 @@ rule the audit checks, so under the audit the found answer
 is scored against a fresh solve instead of served. The index holds an
 entry per memo entry, charged to the memo's bytes, and goes with it.
 
+The arguments are recorded one by one (`Binders::arg`), with how many there
+are, how each is passed and which never completes (`ARG_SHAPE`), so an answer
+that read the second is every call's that passes the same there. The body's
+`@_` is where they are read: `my ($x, $y) = @_`, `shift` and `$_[1]` each ask
+it for one place, and the window reads that argument alone
+(`the_place_asked`). It reads the whole list where the body stores in `@_`,
+shifts it on one path only or hands it to code that runs later, and where a
+call passes a list among its arguments, since what stands in a place then
+turns on the others. Past the 24th argument they are recorded together.
+
+Within one question the same index serves no answer that rests, at any depth,
+on what a walk gives other calls, unless that walk has closed and is known to
+give this call its own (`QueryState::takes_anothers_answer`,
+`Solver/JoinWalk.lean`): one still open may yet look at any argument it was
+handed. The frame an answer was cut at may itself have read such a walk after
+the answer was made, so the frames are followed to the end.
+
 Sharing by reads comes after the answer, so it saves nothing while the
 question is still being asked. Methods that each write a key of their class
 from another's ask for that key from inside each other, every time with their

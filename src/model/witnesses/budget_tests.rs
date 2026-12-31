@@ -88,7 +88,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3913, bytes: 105096 };
+const PARSE_COST: Cost = Cost { work: 3905, bytes: 110536 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
@@ -215,7 +215,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2031, bytes: 54862 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2023, bytes: 57582 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -345,9 +345,9 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let _scope = FoldMemoScope::enter();
     let before = budget::cuts();
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(700));
-    assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 3,734");
+    assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 12,739");
     let cuts = budget::cuts() - before;
-    assert_eq!(cuts, 11, "walks run to the budget");
+    assert_eq!(cuts, 7, "walks run to the budget");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and
@@ -545,7 +545,7 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!((some - few, many - some), (3_984, 3_984));
+    assert_eq!((some - few, many - some), (3_840, 3_840));
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
