@@ -436,21 +436,22 @@ impl LoadGraph {
     /// Which of `files` a load of `shape` runs. A relative path runs the one
     /// under the first base that has it. When no base has it, the program is
     /// started from a directory nothing here names, and any of them may be
-    /// the one.
+    /// the one. `"$os-lib.pl"` is looked for the same way.
     /// `here`: the directory of the file the load is written in.
     fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base], here: Option<&Path>) -> Vec<u32> {
         let starting = |from: &dyn Fn(&Path) -> bool| -> Vec<u32> {
             files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]).is_some_and(from)).collect()
         };
+        // Under the first base that has one.
+        let nearest = |up: usize| {
+            bases.iter().map(|base| starting(&|dir| base.is_up_from(dir, up))).find(|hits| !hits.is_empty()).unwrap_or_else(|| files.to_vec())
+        };
         match shape.anchor {
+            Anchor::NameOrAnywhere => nearest(0),
             Anchor::Anywhere => files.to_vec(),
             Anchor::Root => starting(&|dir| dir == Path::new("/")),
             Anchor::Here { up } => starting(&|dir| here.is_some_and(|h| h.ancestors().nth(up) == Some(dir))),
-            Anchor::Relative { up } => bases
-                .iter()
-                .map(|base| starting(&|dir| base.is_up_from(dir, up)))
-                .find(|hits| !hits.is_empty())
-                .unwrap_or_else(|| files.to_vec()),
+            Anchor::Relative { up } => nearest(up),
         }
     }
 
