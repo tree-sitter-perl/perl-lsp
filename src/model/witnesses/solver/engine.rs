@@ -433,7 +433,7 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// Those whose equation holds a right side nobody has typed yet.
     lazy: HashSet<u32>,
-    /// The names this question gave a value (`forget_solved`).
+    /// The names this question gave a value (`have_values`).
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
     filled: Vec<u32>,
@@ -3513,19 +3513,22 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     let taken = |k: &u32| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k));
     READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
     let mut closed = None;
+    let mut unfilled = Unfilled::default();
     while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
         // A write since `k` was found ready may hold it open again.
         if is_live(k) && taken(&k) && !look.held_open(k) {
-            let inside = reached_from(k);
             // A call in it with a receiver it has no case for is dispatched
             // by a frame that reads it. While one is open that may, giving
             // the system up here would lose the call's answer.
-            let undispatched = innermost_open().filter(|_| !sends_filled(&inside));
+            let undispatched = innermost_open().filter(|_| unfilled.reached_from(k, &mut look.walked));
             if let Some(frame) = undispatched {
                 waits_for(k, frame);
-            } else if !waits_for_its_reader(&inside) {
-                closed = Some((k, deferred_body(k), inside));
-                break;
+            } else {
+                let inside = reached_from(k);
+                if !waits_for_its_reader(&inside) {
+                    closed = Some((k, deferred_body(k), inside));
+                    break;
+                }
             }
         }
         READY.with(|r| r.borrow_mut().remove(&k));
@@ -3580,11 +3583,40 @@ fn no_longer_held_open(look: &mut Look, mut up: Vec<u32>) -> std::collections::B
 /// has no equation the solver can read without dispatching it.
 pub fn sends_filled(inside: &[u32]) -> bool {
     let mut on = Dispatched::default();
+    inside.iter().all(|k| has_its_cases(*k, &mut on))
+}
+
+/// `sends_filled` of the one unknown `k`.
+fn has_its_cases(k: u32, on: &mut Dispatched) -> bool {
     let none = InHand { frame: None, filling: &|_| None };
-    inside.iter().all(|k| match aux_of(*k).as_ref().and_then(|a| a.op.cases()) {
-        Some(cases) => on.of(*k, &none).1.keys().all(|r| cases.iter().any(|(on, _)| on == r)),
-        None => true,
-    })
+    match with_aux(k, |a| a.op.cases().is_some()) {
+        Some(true) => {
+            let asked = on.of(k, &none).1;
+            with_aux(k, |a| a.op.cases().is_none_or(|cases| asked.keys().all(|r| cases.iter().any(|(on, _)| on == r)))) != Some(false)
+        }
+        _ => true,
+    }
+}
+
+/// What reaches a call or member read missing a case, asked of many unknowns
+/// between writes: each is walked once, and only as far as the first such.
+#[derive(Default)]
+struct Unfilled {
+    on: Dispatched,
+    found: HashMap<u32, bool>,
+}
+
+impl Unfilled {
+    fn reached_from(&mut self, k: u32, walked: &mut u64) -> bool {
+        let Unfilled { on, found } = self;
+        walk_meets(k, found, walked, &mut |at, next| {
+            if !is_unknown(at) {
+                return false;
+            }
+            with_names(at, |ns| next.extend_from_slice(ns));
+            !has_its_cases(at, on)
+        })
+    }
 }
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
@@ -3752,6 +3784,11 @@ pub(crate) fn set_aux(name: u32, aux: Aux) {
 /// The unknowns a system solved: gone with it, and known to have a value.
 pub fn forget_solved(names: &[u32]) {
     forget_aux(names);
+    have_values(names.iter().copied());
+}
+
+/// This question gave each of `names` a value.
+pub fn have_values(names: impl IntoIterator<Item = u32>) {
     AUX.with(|a| a.borrow_mut().solved.extend(names));
 }
 
