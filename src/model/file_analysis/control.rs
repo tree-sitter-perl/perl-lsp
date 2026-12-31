@@ -224,6 +224,7 @@ impl TestedPaths {
     }
 
     /// Each path that is tested by where it is, its tests moved by `test`.
+    #[cfg(feature = "pack-langs")]
     pub fn remap(&mut self, span: impl Fn(Span) -> Span, mut test: impl FnMut(&mut crate::model::witnesses::WitnessAttachment)) {
         for paths in [&mut self.arms, &mut self.untaken] {
             *paths = std::mem::take(paths)
