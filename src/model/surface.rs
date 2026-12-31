@@ -130,6 +130,15 @@ pub struct ImportSurface {
     pub cleaned: Vec<CleanedNames>,
 }
 
+/// A sub installed under a computed name, or into a computed package.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ComputedSubSurface {
+    pub fills: String,
+    pub unplaced: bool,
+    pub name: crate::model::file_analysis::StringPattern,
+    pub by: crate::model::file_analysis::NamedBy,
+}
+
 /// The whole file's span-free cross-file surface. `Default` is the empty
 /// surface (a file exporting nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -153,6 +162,9 @@ pub struct Surface {
     /// DEPENDENCY half of the freshness edge: this file's enrichment
     /// depends on the Surface of each import ∪ parent ∪ bridge.
     pub imports: Vec<String>,
+    /// The modules the file may run without loading, sorted: what another
+    /// file is sure to have loaded turns on it.
+    pub maybe_loaded: Vec<(String, crate::model::file_analysis::LoadRuns)>,
     /// What each `use` line brings the package it is in: a name another file
     /// of the package can call, and one a call of the class's method runs
     /// ahead of what the class inherits. Sorted by package, each package's in
@@ -161,12 +173,13 @@ pub struct Surface {
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
-    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)>,
+    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>, crate::model::file_analysis::LoadRuns)>,
     /// Which export lists hold names that can't be read.
     pub unread_exports: crate::model::file_analysis::UnreadExports,
     /// Subs installed under computed names, by the package they may fill: a
-    /// missing name of that package is not known to be missing.
-    pub computed_subs: Vec<(String, crate::model::file_analysis::StringPattern, crate::model::file_analysis::NamedBy)>,
+    /// missing name of that package is not known to be missing. One no
+    /// package is known for may be any class's override of the name.
+    pub computed_subs: Vec<ComputedSubSurface>,
     /// Every class the file names or its values are of, and declares none
     /// of (`FileAnalysis::used_identities`), sorted: the files whose change
     /// can move an answer of this one. Perl needs no `use` to call
@@ -578,6 +591,10 @@ impl Surface {
             .collect();
         imports.sort_unstable();
         imports.dedup();
+        let mut maybe_loaded: Vec<_> =
+            feed.imports.iter().filter(|i| i.runs != crate::model::file_analysis::LoadRuns::Always).map(|i| (i.module_name.clone(), i.runs)).collect();
+        maybe_loaded.sort_unstable();
+        maybe_loaded.dedup();
         let mut brought: Vec<_> = feed
             .imports
             .in_own_scopes()
@@ -595,11 +612,11 @@ impl Surface {
         // Stable: where two lines bring one name, the later wins.
         brought.sort_by(|a, b| a.package.cmp(&b.package));
         brought.dedup();
-        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)> =
-            feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
+        let mut file_loads: Vec<_> =
+            feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone(), l.runs)).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
-        let mut computed_subs: Vec<_> = feed.computed_subs.iter().map(|s| (s.fills().to_string(), s.name.clone(), s.by)).collect();
+        let mut computed_subs: Vec<_> = feed.computed_subs.iter().map(|s| ComputedSubSurface { fills: s.fills().to_string(), unplaced: s.is_unplaced(), name: s.name.clone(), by: s.by }).collect();
         computed_subs.sort_unstable();
         computed_subs.dedup();
         // Resolved here rather than carried on the fact: `project` runs on the
@@ -684,6 +701,7 @@ impl Surface {
             macros,
             includes,
             imports,
+            maybe_loaded,
             file_loads,
             computed_subs,
             unread_exports: *feed.unread_exports,
@@ -811,14 +829,14 @@ fn structure_fingerprint(s: &Surface) -> u64 {
     let mut w = HashWriter(std::collections::hash_map::DefaultHasher::new());
     // Every field but `uses` and `equations`; a new one is named here or does not compile.
     let Surface {
-        packages, free_values, free_methods, macros, includes, imports, brought, file_loads, computed_subs, unread_exports, uses: _, prototypes, exports, exports_ok, loader_shapes,
+        packages, free_values, free_methods, macros, includes, imports, maybe_loaded, brought, file_loads, computed_subs, unread_exports, uses: _, prototypes, exports, exports_ok, loader_shapes,
         export_tags, reexports, plugin_bridges, gated, rails, equations: _,
     } = s;
     let _ = bincode::serialize_into(
         &mut w,
         &(
             (packages, free_values, free_methods, macros, includes, imports, file_loads, exports, exports_ok, loader_shapes),
-            (prototypes, brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails),
+            (prototypes, brought, computed_subs, unread_exports, export_tags, reexports, plugin_bridges, gated, rails, maybe_loaded),
         ),
     );
     w.0.finish()

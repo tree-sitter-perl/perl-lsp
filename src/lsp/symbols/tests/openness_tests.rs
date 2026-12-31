@@ -7,6 +7,14 @@ use crate::model::file_analysis::CrossFileLookup;
 
 /// The names reported as unknown in the first of `files`, all of one project.
 fn unknown_in(files: &[(&str, &str)]) -> Vec<String> {
+    let mut out: Vec<String> = messages_in(files).iter().filter_map(|m| m.split('\'').nth(1).map(str::to_string)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What is said of those names.
+fn messages_in(files: &[(&str, &str)]) -> Vec<String> {
     let index = crate::index::module_index::ModuleIndex::new_for_test();
     let read = |(path, source): &(&str, &str)| {
         let mut analysis = parse_analysis(source);
@@ -16,17 +24,14 @@ fn unknown_in(files: &[(&str, &str)]) -> Vec<String> {
     for file in files {
         index.insert_workspace_for_test(file.0.into(), read(file));
     }
-    let mut out: Vec<String> = collect_diagnostics(&read(&files[0]), &index, Default::default())
+    collect_diagnostics(&read(&files[0]), &index, Default::default())
         .into_iter()
         .filter(|d| {
             let of = |c: Check| d.code == Some(NumberOrString::String(c.name().into()));
             of(Check::UnresolvedFunction) || of(Check::UnresolvedMethod)
         })
-        .filter_map(|d| d.message.split('\'').nth(1).map(str::to_string))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+        .map(|d| d.message)
+        .collect()
 }
 
 fn unknown(source: &str) -> Vec<String> {
@@ -80,6 +85,42 @@ fn a_computed_name_in_main_opens_its_own_program() {
     assert_eq!(unknown_in(&[script, other]), ["get_x"]);
     let lib = ("/p/bin/lib.pl", other.1);
     assert_eq!(unknown_in(&[script, lib]), Vec::<String>::new());
+}
+
+/// `main` has what every file of the program imports, whatever one file's own
+/// `use` of the module leaves out, where that file is sure to be there.
+#[test]
+fn a_name_another_file_of_the_program_imports_is_known() {
+    let dir = ("/p/lib/Dir.pm", "package Dir;\nuse Exporter 'import';\nour @EXPORT_OK = qw(here there nowhere);\nsub here { 1 }\nsub there { 1 }\nsub nowhere { 1 }\n1;\n");
+    let hints = |load: &str, lib: &str| {
+        let script = format!("use Dir qw(here);\n{load}\nthere();\n");
+        messages_in(&[("/p/bin/run.pl", &script), dir, ("/p/bin/lib.pl", lib)])
+    };
+    let left_out = "'there' is exported by Dir but not imported";
+    let maybe = "'there' is exported by Dir but not imported here, only in lib.pl, which may not be loaded";
+    assert_eq!(hints("require './lib.pl';", "use Dir qw(there);"), Vec::<String>::new());
+    assert_eq!(hints("require './lib.pl';", "sub there { 2 }"), Vec::<String>::new());
+    assert_eq!(hints("require './lib.pl';", "use Dir qw(here);"), [left_out]);
+    assert_eq!(hints("", "use Dir qw(there);"), [left_out]);
+    assert_eq!(hints("require './lib.pl' if $ARGV[0];", "use Dir qw(there);"), [maybe]);
+    assert_eq!(hints("require './lib.pl';", "use if $] > 5.020, 'Dir', qw(there);"), [maybe]);
+}
+
+/// Either of two files is enough, and a loaded file surely has its loader.
+#[test]
+fn one_of_the_files_that_import_a_name_is_enough() {
+    let dir = ("/p/lib/Dir.pm", "package Dir;\nuse Exporter 'import';\nour @EXPORT_OK = qw(here there);\nsub here { 1 }\nsub there { 1 }\n1;\n");
+    let import = "use Dir qw(there);";
+    let run = "use Dir qw(here);\nif ($ARGV[0]) { require './a.pl' } else { require './b.pl' }\nthere();\n";
+    assert_eq!(messages_in(&[("/p/run.pl", run), dir, ("/p/a.pl", import), ("/p/b.pl", import)]), Vec::<String>::new());
+    let part = "use Dir qw(here);\nthere();\n";
+    assert_eq!(messages_in(&[("/p/part.pl", part), dir, ("/p/run.pl", "use Dir qw(there);\nrequire './part.pl' if $ARGV[0];\n")]), Vec::<String>::new());
+    // The script could load anything; what the project shows is what counts.
+    let open = "use Dir qw(there);\ndo $ARGV[1];\nrequire './part.pl' if $ARGV[0];\n";
+    assert_eq!(messages_in(&[("/p/part.pl", part), dir, ("/p/run.pl", open), ("/p/other.pl", "do $ARGV[0];\n")]), Vec::<String>::new());
+    let maybe = "'there' is exported by Dir but not imported here, only in a.pl and 1 other file, which may not be loaded";
+    let run = "use Dir qw(here);\nrequire './a.pl' if $ARGV[0];\nrequire './b.pl' if $ARGV[1];\nthere();\n";
+    assert_eq!(messages_in(&[("/p/run.pl", run), dir, ("/p/a.pl", import), ("/p/b.pl", import)]), [maybe]);
 }
 
 /// A role's requirement is met by a method made at run time.

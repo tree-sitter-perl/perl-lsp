@@ -309,7 +309,7 @@ impl FileAnalysis {
                 // A package name has no hover of its own here: the presenter
                 // renders the set's candidate, so a local and a cross-file
                 // package answer through the one resolution goto-def reads.
-                RefKind::PackageRef | RefKind::Bareword => {}
+                RefKind::PackageRef | RefKind::Bareword | RefKind::ClassArg => {}
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);
@@ -561,7 +561,9 @@ impl FileAnalysis {
                 Some(by) => Some(read.unwrap_or(InferredType::Unknown).used(by, &super::Unordered)),
                 None => read,
             };
-            if let Some(it) = read.and_then(|t| self.shown(t, module_index)) {
+            // What a sub's own body leaves open, its callers may say.
+            let from_callers = super::callers_may_say_more(read.as_ref()).then_some(module_index).flatten().and_then(|index| self.from_callers(at.at, index)?.shown(&sym.name, at));
+            if let Some(it) = from_callers.or_else(|| read.and_then(|t| self.shown(t, module_index))) {
                 text.push_str(&format!("\n\n*type: {}*", markdown_prose(&self.render_type(&it))));
                 text.push_str(&self.formal_line(&it));
             }

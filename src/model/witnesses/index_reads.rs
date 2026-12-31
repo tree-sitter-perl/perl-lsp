@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote, Unseen,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -121,6 +121,12 @@ impl<'a> IndexReads<'a> {
     /// says its own part once, however the file's subs call each other.
     pub fn residual(of: WitnessAttachment) -> Self {
         Self { reach: Reach::Residual(Some(of)), home: None }
+    }
+
+    /// [`IndexReads::residual`] with no key to stop at: the file answers all it
+    /// can, and only what it asks other files is held.
+    pub fn outside_held() -> Self {
+        Self { reach: Reach::Residual(None), home: None }
     }
 
     /// [`IndexReads::residual`] for a reader that takes every key of the file
@@ -364,8 +370,8 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
-        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files, unseen))
     }
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
         self.inner().and_then(|i| i.programs_of(asker))
@@ -389,6 +395,10 @@ impl CrossFileLookup for IndexReads<'_> {
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
+    }
+    fn unplaced_installs(&self, name: &str) -> Vec<crate::model::file_analysis::NamedClasses> {
+        self.asked("unplaced_installs", &[name]);
+        self.inner().map_or_else(Vec::new, |i| i.unplaced_installs(name))
     }
     fn project_file_at(&self, module: &str) -> bool {
         self.asked("project_file_at", &[module]);
@@ -485,6 +495,13 @@ impl CrossFileLookup for IndexReads<'_> {
     fn ref_candidate_paths(&self, keys: &[String]) -> Vec<CanonicalPath> {
         self.asked("ref_candidate_paths", &keys.iter().map(String::as_str).collect::<Vec<_>>());
         self.inner().map_or_else(Vec::new, |i| i.ref_candidate_paths(keys))
+    }
+
+    fn with_callers(&self, name: &str, read: &mut crate::model::file_analysis::ReadCallers) {
+        self.asked("with_callers", &[name]);
+        if let Some(i) = self.inner() {
+            i.with_callers(name, read);
+        }
     }
 
     // The whole index.

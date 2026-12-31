@@ -110,8 +110,9 @@ With an index, hop (1) of the ladder is a node of its own in
 `QueryState` (`fan_out_node`), keyed by attachment, receiver and arity.
 Where some file only opens the class, what the fan-out says also turns on
 which programs the asking file runs in (`program-boundaries.md`), so its
-answer is remembered with them (`programs_of`): files that run in the same
-programs share it.
+answer is remembered with them (`programs_of`), and with whether one of the
+files that declare the member is surely there for the asker: files that agree
+on both share it (`ClassLadder::heard_by`).
 When it is on the path, the inner frame skips it and counts a cut, and
 the frame that owns it walks the remaining candidates. Off the path, the
 first walk's answer serves the rest of the query. The key drops the

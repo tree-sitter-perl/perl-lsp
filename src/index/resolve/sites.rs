@@ -13,6 +13,7 @@ use crate::model::file_analysis::{
     name_match_key, split_qualified, CachedModule, HashKeyOwner, KeyOwners, MemberKey, NameSpellings, Ref, Symbol,
     SymbolDetail,
 };
+use crate::model::witnesses::RefIdx;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -77,8 +78,9 @@ impl Asked {
     }
 
     /// Whether reading these sites of `view` asks its witness bag: a member
-    /// access or a hash key whose verdict the build did not bake. A receiver
-    /// the source spells as a class (`receiver_is_spelled`) reads no bag.
+    /// access or a hash key whose verdict the build did not bake, or a class
+    /// passed to a method, which the receiver decides. A receiver the source
+    /// spells as a class (`receiver_is_spelled`) reads no bag.
     pub(super) fn needs_bag(&self, view: &FileAnalysis) -> bool {
         let mut refs = view.refs().found(view.ref_indices_keyed(&self.key)).filter(|r| !r.match_verdict_baked());
         match self.lane {
@@ -88,6 +90,7 @@ impl Asked {
                     && !view.receiver_is_spelled(r)
             }),
             Lane::Key => refs.any(|r| matches!(r.kind, RefKind::HashKeyAccess { .. }) && self.name.as_deref() == Some(&r.target_name)),
+            Lane::Class => refs.any(|r| r.class_arg().is_some_and(|(RefIdx(call), _)| !view.receiver_is_spelled(&view.refs()[call as usize]))),
             _ => false,
         }
     }

@@ -436,20 +436,16 @@ impl<'a> Builder<'a> {
                 // so the per-class slot is populated for class-scoped
                 // synth too. Bridges remain the dispatch mechanism for
                 // plugin namespaces (CLAUDE.md rule #8).
-                use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+                use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
                 let payload = if let Some(rt) = return_type {
                     Some(self.plugin_code.value(&rt, target_pkg.as_deref().filter(|_| is_method)).into())
                 } else if let Some(at) = returns_value {
                     Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)))
                 } else {
-                    // The value is read at query time: whatever callable it
-                    // holds there, the method returns what calling it does.
-                    callable.map(|at| WitnessPayload::Invoke {
-                        callee: Callee::Runs(WitnessAttachment::Expr(at)),
-                        receiver: None,
-                        args: None,
-                        demand: None,
-                    })
+                    if let Some(at) = callable {
+                        self.runs_what_is_at(sid, at, plugin_id.clone());
+                    }
+                    None
                 };
                 if let Some(payload) = payload {
                     self.push_witness(Witness {
@@ -511,6 +507,7 @@ impl<'a> Builder<'a> {
                 if already {
                     return;
                 }
+                let held = callable;
                 let callable = callable.and_then(|at| self.callable_at(at));
                 self.register_callable(callable.as_ref(), HashKeyOwner::Handler { owner: Box::new(owner.clone()), name: name.as_str().into(), slot: Default::default() });
                 let runs = self.named_callable_input(callable.as_ref());
@@ -522,6 +519,9 @@ impl<'a> Builder<'a> {
                     qualifier: qualifier.map(|q| Box::new(q.of(&plugin_id))),
                 };
                 let sid = self.add_symbol_ns(name, SymKind::Handler, span, selection_span, detail, ns);
+                if let Some(at) = held {
+                    self.runs_what_is_at(sid, at, plugin_id);
+                }
                 let presentation = crate::model::file_analysis::Presentation {
                     hide_in_outline,
                     doc: None,
@@ -654,6 +654,15 @@ impl<'a> Builder<'a> {
             }
             plugin::EmitAction::PackageVariable { name, span } => {
                 self.declare_package_variable(name, span);
+            }
+            plugin::EmitAction::MayLoad { path, span } => {
+                let package = self.import_scope_at(span.start).package().to_string();
+                self.may_loads.push(FileLoad { path: StringPattern::beside(&path), package: Some(package), span, runs: LoadRuns::Maybe });
+            }
+            plugin::EmitAction::UnplacedSub { name, span } => {
+                let written_in = self.import_scope_at(span.start).package().to_string();
+                let by = crate::model::file_analysis::NamedBy::Glob;
+                self.computed_subs.push(crate::model::file_analysis::ComputedSub { name: StringPattern::text(name), package: None, written_in, by, span });
             }
             plugin::EmitAction::RequireDeclaration { required, span } => {
                 self.switch_hint(span, crate::model::file_analysis::LexicalHint::RequireDeclaration, required);
@@ -809,7 +818,7 @@ impl<'a> Builder<'a> {
     /// a name no call spells (`conventions::wrapper_name`), so whoever looks
     /// the method up finds it as it finds a sub of any file.
     fn wrap_method(&mut self, plugin_id: String, name: String, span: Span, callable: Span, around: bool) {
-        use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        use crate::model::witnesses::{Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(package) = self.current_package.clone() else { return };
         self.modified_methods.insert((package.clone(), name.clone()));
         let of = around.then(|| {
@@ -817,7 +826,14 @@ impl<'a> Builder<'a> {
             *nth += 1;
             (name.clone(), *nth)
         });
-        self.wrapping_bodies.push(super::WrappingBody { callable, package, around: of.clone() });
+        self.wrapping_bodies.push(super::WrappingBody { callable, package: package.clone(), around: of.clone() });
+        let runs = crate::model::witnesses::RunsWith { value: WitnessAttachment::Expr(callable), package, method: name.clone(), ahead: u32::from(around) };
+        self.push_witness(Witness {
+            attachment: WitnessAttachment::CallableArgs { callable: None },
+            source: WitnessSource::Plugin(plugin_id.clone()),
+            payload: WitnessPayload::RunsWith(Box::new(runs)),
+            span: callable,
+        });
         let Some((_, nth)) = of else { return };
         let detail = SymbolDetail::Sub {
             params: Vec::new(),
@@ -842,15 +858,18 @@ impl<'a> Builder<'a> {
             s.presentation.hide_in_outline = true;
             *s.flags |= crate::model::file_analysis::SymbolFlags::ANONYMOUS;
         });
+        self.runs_what_is_at(sid, callable, plugin_id);
+    }
+
+    /// The value is read at query time: whatever callable `at` holds there,
+    /// a call of `sid` runs it and returns what it does.
+    fn runs_what_is_at(&mut self, sid: SymbolId, at: Span, plugin_id: String) {
+        use crate::model::witnesses::{Callee, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let span = self.symbols[sid.0 as usize].span;
         self.push_witness(Witness {
             attachment: WitnessAttachment::Symbol(sid),
             source: WitnessSource::Plugin(plugin_id),
-            payload: WitnessPayload::Invoke {
-                callee: Callee::Runs(WitnessAttachment::Expr(callable)),
-                receiver: None,
-                args: None,
-                demand: None,
-            },
+            payload: WitnessPayload::Invoke { callee: Callee::Runs(WitnessAttachment::Expr(at)), receiver: None, args: None, demand: None },
             span,
         });
     }

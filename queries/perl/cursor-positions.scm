@@ -53,6 +53,15 @@
 ;   @dash     the dash of a flag no `;` ends, an operator before it
 (unary_expression "-" @dash (ambiguous_function_call_expression function: (function)) @item)
 
+; ---- `with 'Role'`, `$x->isa('Foo')` ----
+;   @call     a call. A quoted word is one of its arguments when only items lie
+;             between the two.
+([
+  (function_call_expression arguments: (_))
+  (ambiguous_function_call_expression arguments: (_))
+  (method_call_expression arguments: (_))
+] @call)
+
 ; ---- `use VERSION` ----
 ;   @version  the version a file asks for, spelled as a v-string
 ((use_version_statement version: (version) @version) (#match? @version "^v"))

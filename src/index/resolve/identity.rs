@@ -285,7 +285,7 @@ pub fn resolve_symbol_scoped(
                 return Some(ResolvedTarget::Target(t));
             }
         }
-        if matches!(r.kind, RefKind::Variable | RefKind::PackageRef) {
+        if matches!(analysis.resolved_kind(r, module_index), RefKind::Variable | RefKind::PackageRef) {
             let class_or_value = |a: &FileAnalysis, s: &crate::model::file_analysis::Symbol| {
                 if a.names_macro_def(&s.name, Some(s.selection_span))
                     || a.symbol_is_file_scope_value(s)

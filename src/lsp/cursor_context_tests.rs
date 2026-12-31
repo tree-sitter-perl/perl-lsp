@@ -82,6 +82,7 @@ fn test_detect_hashkey_arrow() {
             var_text: "$self".to_string(),
             source_sub: None,
             held: None,
+            written: Some(WrittenReceiver::name("$self", Point::new(0, 0))),
         }
     );
 }
@@ -97,6 +98,7 @@ fn test_detect_hashkey_arrow_midword() {
             var_text: "$self".to_string(),
             source_sub: None,
             held: None,
+            written: Some(WrittenReceiver::name("$self", Point::new(0, 0))),
         }
     );
 }
@@ -112,6 +114,7 @@ fn test_detect_hashkey_direct_midword() {
             var_text: "$hash".to_string(),
             source_sub: None,
             held: None,
+            written: None,
         }
     );
 }
@@ -127,6 +130,7 @@ fn test_detect_hashkey_direct() {
             var_text: "$hash".to_string(),
             source_sub: None,
             held: None,
+            written: None,
         }
     );
 }
@@ -368,7 +372,10 @@ fn use_ctx(source: &str, point: Point) -> Option<CursorContext> {
     let positions = driver.cursor_positions().expect("perl's cursor positions compile");
     let mut parser = driver.make_parser();
     crate::build::cursor_positions::cursor_position(positions, &mut parser, source, &parse(source), point)
-        .map(|position| context_of_position(position, &crate::model::conventions::PERL_CONVENTIONS))
+        .and_then(|position| {
+            let plugins = crate::build::plugin::plugin_registry("perl");
+            context_of_position(position, &crate::model::conventions::PERL_CONVENTIONS, plugins.class_table(), |_, _| None)
+        })
 }
 
 /// The statement is the tree's: a second statement after `use` on the same

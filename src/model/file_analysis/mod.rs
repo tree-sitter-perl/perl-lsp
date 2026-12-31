@@ -90,6 +90,10 @@ mod laid;
 pub use laid::Laid;
 mod queries;
 pub use queries::{hint_in, vivify_dies_in};
+mod callers;
+pub use callers::{callers_may_say_more, KeptCalls, ReadCallers};
+mod call_sites;
+pub use call_sites::*;
 mod sub_needs;
 pub use sub_needs::*;
 mod child_contracts;
@@ -596,12 +600,13 @@ impl FileAnalysis {
     /// the refs, less what the file declares: each class reference's identity
     /// as the file spells it with each class its own types name, and each
     /// call's or constant's name where the language files one under an
-    /// identity (a use-map).
+    /// identity (a use-map). A `ClassArg` counts whatever its receiver turns
+    /// out to be.
     fn mint_referenced_names(&self) -> (Vec<String>, Vec<String>) {
         let files_free_names = self.pack.names.use_map_sep().is_some();
         let (mut classes, mut free) = (Vec::new(), Vec::new());
         for r in self.refs().every() {
-            if matches!(r.kind, RefKind::PackageRef) {
+            if matches!(r.kind, RefKind::PackageRef | RefKind::ClassArg) {
                 classes.push(self.spelled_identity(r));
             } else if let Some(table) = r.free_name_table().filter(|_| files_free_names) {
                 let last = self.free_name_identities(r).pop();

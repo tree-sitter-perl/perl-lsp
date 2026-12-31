@@ -93,6 +93,7 @@ mod infra;
 use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
+mod class_names;
 mod overloads;
 mod plugin_code;
 pub(crate) use plugin_code::reads_as_sub_body;
@@ -495,6 +496,9 @@ struct Builder<'a> {
     lib_roots: Vec<crate::model::file_analysis::StringPattern>,
     /// Flushed into `FileAnalysis.file_loads`.
     file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Those a plugin says may run (`EmitAction::MayLoad`), which join them
+    /// once it is settled how the written ones run (`settle_load_runs`).
+    may_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// Flushed into `FileAnalysis.computed_subs`.
     computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
     /// Flushed into `FileAnalysis.unread_exports`.
@@ -824,11 +828,11 @@ struct Builder<'a> {
     declared_fills: Vec<constructors::DeclaredFill>,
     /// By node, the declaration of a `:param` field: its place there.
     param_fields: std::collections::HashMap<usize, usize>,
-    /// Packages that called `extends`: their declared parent replaces the
-    /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
+    /// Packages whose parents a call replaced (`Inherits::Replaces`), the
+    /// framework base among them, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
-    /// The roles each package has composed (`with`), which a later `extends`
-    /// leaves in place.
+    /// The roles each package has composed (`Inherits::Composes`), which a
+    /// later `extends` leaves in place.
     composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into

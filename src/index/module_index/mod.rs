@@ -286,6 +286,7 @@ mod package_fill;
 pub(crate) mod rereads;
 mod shared_imports;
 pub(crate) mod joined_packages;
+mod sure_loads;
 mod load_graph;
 #[cfg(test)]
 mod stale_tests;
@@ -354,6 +355,9 @@ pub struct ModuleIndex {
     /// read under: every call of an imported name asks. One entry per module
     /// asked about, overwritten when the epoch moves.
     exports_memo: Arc<DashMap<String, (u64, Option<Arc<crate::model::file_analysis::ModuleExports>>)>>,
+    /// What the calls of the names last asked about pass (`kept_calls`): at
+    /// most a question's calls for each, gone when the epoch moves.
+    kept_calls: std::sync::Mutex<(u64, std::collections::VecDeque<(String, Arc<crate::model::file_analysis::KeptCalls>)>)>,
     /// What subs need, solved: whole under one `enrichment_epoch`, a new one
     /// taking its place when the epoch moves.
     needs_memo: Arc<std::sync::RwLock<(u64, Arc<crate::index::sub_needs::NeedsMemo>)>>,

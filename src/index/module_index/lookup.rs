@@ -471,8 +471,8 @@ impl CrossFileLookup for ModuleIndex {
         self.core.edges.declared(name)
     }
 
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
-        self.load_graph().always_runs_one_of(asker, files)
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>], unseen: crate::model::file_analysis::Unseen) -> bool {
+        self.load_graph().always_runs_one_of(asker, files, unseen)
     }
 
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
@@ -672,6 +672,24 @@ impl CrossFileLookup for ModuleIndex {
         .unwrap_or_default()
     }
 
+    fn with_callers(&self, name: &str, read: &mut crate::model::file_analysis::ReadCallers) {
+        let rows = self.with_rows_conn(|conn| crate::index::module_cache::calls_named(conn, name)).unwrap_or_default();
+        let mut out: Vec<_> = rows
+            .into_iter()
+            .filter_map(|(path, sites)| Some((self.cached_by_path(&crate::util::canonical_path::CanonicalPath::from_stored(path.into()))?, sites)))
+            .collect();
+        // A copy held whole says it itself: the store may hold an older one,
+        // or nothing.
+        self.for_each_workspace_file(&mut |cached| {
+            if cached.analysis.is_fully_resident() {
+                out.retain(|(held, _)| held.path != cached.path);
+                out.extend(cached.analysis.call_sites().remove(name).map(|sites| (Arc::clone(cached), sites)));
+            }
+        });
+        out.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path));
+        read(self, out, &self.kept_calls(name));
+    }
+
     fn file_role(&self, path: &crate::util::canonical_path::CanonicalPath) -> Option<crate::model::file_analysis::FileRole> {
         self.core.records.role_of(path)
     }
@@ -799,6 +817,10 @@ impl CrossFileLookup for ModuleIndex {
             !self.is_project_file(&f.path) && f.analysis.computed_subs.iter().any(|s| s.fills() == package)
         });
         project.chain(installed).collect()
+    }
+
+    fn unplaced_installs(&self, name: &str) -> Vec<crate::model::file_analysis::NamedClasses> {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).unplaced_installs(name)
     }
 
     fn project_file_at(&self, module: &str) -> bool {
