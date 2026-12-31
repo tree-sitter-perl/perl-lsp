@@ -105,6 +105,16 @@ fn a_hash_slice_by_a_variable_key_is_that_elements_read() {
     assert_eq!(returns("my $k = $in ? 'a' : 'b'; my $r = { a => Cart->new, b => Dog->new, c => 3 }; my ($n, $x) = @{$r}{'c', $k}; return $x"), "Cart|Dog");
 }
 
+/// No type says which number a variable holds, so an index in one picks any
+/// of the values, or undef past the end.
+#[test]
+fn an_array_slice_by_a_variable_index_is_that_elements_read() {
+    assert_eq!(returns("my $x = $l[$in]; return $x"), "Hopefully<Numeric|Cart|Dog>");
+    assert_eq!(returns("my ($x) = @l[$in]; return $x"), "Hopefully<Numeric|Cart|Dog>");
+    assert_eq!(returns("my @s = @l[$in, 0]; return @s"), "Sequence<Maybe<Numeric|Cart|Dog>, Cart>");
+    assert_eq!(returns("my $r = [Cart->new, Cart->new]; my ($n, $x) = @{$r}[0, $in]; return $x"), "Maybe<Cart>");
+}
+
 /// A bareword is a key where it stands alone in the braces. In a list it is
 /// a call.
 #[test]
