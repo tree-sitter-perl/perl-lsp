@@ -2549,8 +2549,8 @@ fn the_calls_of_a_name_are_kept_by_file() {
     let at = |from: usize, to: usize| Span { start: tree_sitter::Point::new(1, from), end: tree_sitter::Point::new(1, to) };
     let arg = |from: usize, to: usize| SiteArg { at: at(from, to), gives: EntryGives::One };
     let want = vec![
-        CallSite { runs: CallRuns::Written { package: "Far".into(), name: "take".into() }, args: [arg(39, 40), arg(42, 45)].into() },
-        CallSite { runs: CallRuns::On { on: at(55, 59), name: "take".into() }, args: [arg(66, 67)].into() },
+        CallSite { runs: CallRuns::Written { package: "Far".into(), name: "take".into() }, args: [arg(39, 40), arg(42, 45)].into(), hands_on: None },
+        CallSite { runs: CallRuns::On { on: at(55, 59), name: "take".into() }, args: [arg(66, 67)].into(), hands_on: None },
     ];
     assert_eq!(calls_named(&conn, "take"), [("/p/Near.pm".to_string(), want)]);
     assert_eq!(calls_named(&conn, "go"), []);

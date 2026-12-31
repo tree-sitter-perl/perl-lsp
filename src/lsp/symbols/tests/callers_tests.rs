@@ -227,3 +227,117 @@ fn a_helper_of_a_loaded_file_is_the_scripts() {
     ];
     assert_eq!(shown("Bug.pm", &bug, &files).as_deref(), Some("'fixed'|…"));
 }
+
+/// `sub show` is what `src` (after its `use` lines) runs without naming it.
+fn view_with(params: &str, rest: &str) -> String {
+    format!("package View;\nuse Bug;\nsub show {{ my ({params}) = @_; return 1 }}\n{rest}\n1;\n")
+}
+
+#[test]
+fn a_call_through_a_value_counts() {
+    let bug = [("Bug.pm", BUG)];
+    let runs = |params: &str, rest: &str| shown("View.pm", &view_with(params, rest), &bug);
+    assert_eq!(runs("^$it", "my $f = \\&show; $f->(Bug->new(1));").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("^$it", "my %do = (show => \\&show); $do{show}->(Bug->new(1));").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("$it, ^$n", "my $f = \\&show; Bug->new(1)->$f(7);").as_deref(), Some("Numeric|…"));
+    assert_eq!(runs("^$it, $n", "my $f = \\&show; Bug->new(1)->$f(7);").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("^$it", "sub other { return 2 }\nmy $f = \\&other; $f->(Bug->new(1));"), None, "another sub's call");
+}
+
+/// What holds the sub may be put in an object or handed back by a sub, and
+/// read where another variable names it.
+#[test]
+fn a_sub_kept_in_an_object_or_returned_is_heard() {
+    let bug = [("Bug.pm", BUG)];
+    let runs = |rest: &str| shown("View.pm", &view_with("$x, ^$it", rest), &bug);
+    let kept = "sub new { my $self = bless {}, shift; $self->{cb} = \\&show; return $self }\nsub go { my $self = shift; $self->{cb}->(1, Bug->new(1)) }";
+    assert_eq!(runs(kept).as_deref(), Some("Bug|…"));
+    assert_eq!(runs("sub pick { return \\&show }\nmy $f = pick(); $f->(1, Bug->new(1));").as_deref(), Some("Bug|…"));
+    let table = "sub table { return { show => \\&show, hide => sub { 1 } } }\nsub go { my ($self, $name) = @_; my $all = table(); $all->{$name}->(1, Bug->new(1)) }";
+    assert_eq!(runs(table).as_deref(), Some("Bug|…"));
+    assert_eq!(runs("my @each = (\\&show); $_->(1, Bug->new(1)) for @each;").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("my @each = (\\&show); for my $f (@each) { my $g = $f || next; $g->(1, Bug->new(1)) }").as_deref(), Some("Bug|…"));
+}
+
+#[test]
+fn a_sub_with_no_name_hears_the_calls_of_what_holds_it() {
+    let src = "use Bug;\nmy $f = sub { my (^$it) = @_; return 1 };\n$f->(Bug->new(1));\n";
+    assert_eq!(shown("a.pl", src, &[("Bug.pm", BUG)]).as_deref(), Some("Bug|…"));
+}
+
+/// The callee's body says what a callback is passed, in whichever file it is.
+#[test]
+fn a_callback_hears_what_the_sub_it_is_passed_to_passes() {
+    let each = ("Each.pm", "package Each;\nuse Bug;\nsub each_bug { my ($n, $cb) = @_; return $cb->(Bug->new(1), $n) }\n1;\n");
+    let files = [("Bug.pm", BUG), each];
+    let named = |params: &str| view_with(params, "Each::each_bug(7, \\&show);");
+    assert_eq!(shown("View.pm", &named("^$bug, $n"), &files).as_deref(), Some("Bug|…"));
+    assert_eq!(shown("View.pm", &named("$bug, ^$n"), &files).as_deref(), Some("Numeric|…"));
+    let unnamed = "use Each;\nEach::each_bug('x', sub { my ($bug, ^$n) = @_; return 1 });\n";
+    assert_eq!(shown("a.pl", unnamed, &files).as_deref(), Some("'x'|…"));
+}
+
+/// A file that takes the sub as a value and hands it over counts for a sub
+/// another file declares.
+#[test]
+fn a_sub_taken_in_another_file_is_heard() {
+    let files = [("Bug.pm", BUG), ("a.pl", "use View; use Bug;\nmy $f = \\&View::show;\n$f->(Bug->new(1));\n")];
+    assert_eq!(shown("View.pm", &view_with("^$it", ""), &files).as_deref(), Some("Bug|…"));
+}
+
+/// `&show;` and `goto &show` run `show` on the `@_` they are written in.
+#[test]
+fn a_sub_run_on_its_callers_arguments_hears_that_callers_callers() {
+    let files = [("Bug.pm", BUG)];
+    let runs = |rest: &str| shown("View.pm", &view_with("^$it", rest), &files);
+    assert_eq!(runs("sub outer { my ($x) = @_; &show; }\nouter(Bug->new(1));").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("sub outer { my ($x) = @_; goto &show; }\nouter(Bug->new(1));").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("sub outer { shift; goto &show; }\nouter(7, Bug->new(1));").as_deref(), Some("Bug|…"));
+    assert_eq!(runs("sub outer { @_ = (Bug->new(1)); goto &show; }").as_deref(), Some("Bug|…"));
+}
+
+/// A handler hears what its event is fired with, past what the framework
+/// passes itself.
+#[test]
+fn an_event_handler_hears_what_the_event_is_fired_with() {
+    let fires = ("Fire.pm", "package Fire;\nuse Mojo::Base 'Feed';\nuse Bug;\nsub go { my $self = shift; $self->emit(ready => Bug->new(1)) }\n1;\n");
+    let files = [("Bug.pm", BUG), ("Mojo/EventEmitter.pm", "package Mojo::EventEmitter;\nsub on { }\nsub emit { }\n1;\n"), fires];
+    let feed = |rest: &str| format!("package Feed;\nuse Mojo::Base 'Mojo::EventEmitter';\nuse Bug;\n{rest}\nsub fire {{ my $self = shift; $self->emit(ready => Bug->new(1)) }}\n1;\n");
+    let unnamed = feed("sub setup { my $self = shift; $self->on(ready => sub { my ($e, ^$bug) = @_; return 1 }) }");
+    assert_eq!(shown("Feed.pm", &unnamed, &files).as_deref(), Some("Bug|…"));
+    let named = feed("sub setup { my $self = shift; $self->on(ready => \\&ready) }\nsub ready { my ($e, ^$bug) = @_; return 1 }");
+    assert_eq!(shown("Feed.pm", &named, &files).as_deref(), Some("Bug|…"));
+}
+
+/// A job is run with the list it was queued with, wherever it was queued.
+#[test]
+fn a_task_hears_what_it_is_queued_with() {
+    let minion = ("Minion.pm", "package Minion;\nsub new { return bless {}, shift }\nsub add_task { }\nsub enqueue { }\n1;\n");
+    let queues = ("Queue.pm", "package Queue;\nuse Minion; use Bug;\nsub go { my $m = Minion->new; $m->enqueue(mail => [Bug->new(1), 7]) }\n1;\n");
+    let files = [("Bug.pm", BUG), minion, queues];
+    let tasks = |params: &str| format!("package Tasks;\nuse Minion;\nsub setup {{ my $m = Minion->new; $m->add_task(mail => \\&mail) }}\nsub mail {{ my ({params}) = @_; return 1 }}\n1;\n");
+    assert_eq!(shown("Tasks.pm", &tasks("$job, ^$bug, $n"), &files).as_deref(), Some("Bug|…"));
+    assert_eq!(shown("Tasks.pm", &tasks("$job, $bug, ^$n"), &files).as_deref(), Some("Numeric|…"));
+}
+
+/// What runs beside a method is passed what the method is, and what runs in
+/// its place is passed the method first.
+#[test]
+fn a_wrapper_hears_the_calls_of_the_method() {
+    let files = [("Bug.pm", BUG), ("a.pl", "use Desk; use Bug;\nDesk->new->take(Bug->new(1));\n")];
+    let desk = |with: &str| format!("package Desk;\nuse Moo;\nsub take {{ return 1 }}\n{with}\n1;\n");
+    let before = desk("before take => sub { my ($self, ^$bug) = @_; return };");
+    assert_eq!(shown("Desk.pm", &before, &files).as_deref(), Some("Bug|…"));
+    let around = desk("around take => sub { my ($orig, $self, ^$bug) = @_; return $self->$orig };");
+    assert_eq!(shown("Desk.pm", &around, &files).as_deref(), Some("Bug|…"));
+}
+
+/// A route's action is passed a controller, whether or not the project has a
+/// class below it.
+#[test]
+fn an_action_hears_the_controller_where_the_project_has_one_of_its_own() {
+    let base = ("Mojolicious/Controller.pm", "package Mojolicious::Controller;\nsub new { my $class = shift; return bless @_ ? {@_} : {}, ref $class || $class }\nsub render { }\n1;\n");
+    let own = ("Own.pm", "package Own;\nour @ISA = ('Mojolicious::Controller');\n1;\n");
+    let app = "use Mojolicious::Lite;\nget '/' => sub { my (^$c) = @_; $c->render };\n";
+    assert_eq!(shown("a.pl", app, &[base, own]).as_deref(), Some("Mojolicious::Controller"));
+}
