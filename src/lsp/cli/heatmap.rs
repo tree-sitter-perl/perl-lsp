@@ -406,7 +406,7 @@ pub(crate) fn cli_heatmap(root: &str, opts: &[String]) {
     // `heatmap_symbol_eligible` keeps it to nameable callables/packages.
     let mut items: Vec<HeatmapItem<'_>> = Vec::new();
     for (path, analysis) in &entries {
-        for sym in analysis.symbols().every() {
+        for sym in analysis.listed_symbols() {
             if sym.hidden_in_outline() || !heatmap_symbol_eligible(sym) {
                 continue;
             }

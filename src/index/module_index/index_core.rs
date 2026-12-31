@@ -49,7 +49,7 @@ pub(crate) struct IndexCore {
     /// start, because only module-name completion reads it and a one-shot
     /// run never does; the lock is held across the walk so concurrent
     /// askers share one listing.
-    pub(crate) available: std::sync::Mutex<Option<(u64, Arc<std::collections::HashSet<String>>)>>,
+    pub(crate) available: std::sync::Mutex<Option<(u64, Arc<AvailableNames>)>>,
     /// ALL cross-file candidates per name, not just the winner in `cache` —
     /// the honest relation for every tier, because a name maps to a SET of
     /// files. Pack: C's flat linkage lets unrelated files each define
@@ -200,10 +200,13 @@ enum SlotRank {
     Reopening,
 }
 
+/// The names the dependency map places, each with the table it binds in.
+pub(crate) type AvailableNames = std::collections::HashMap<String, crate::model::file_analysis::NameTable>;
+
 impl IndexCore {
     /// Every name the current map places, listed on the first ask of each
     /// map generation and kept until the map moves.
-    pub(crate) fn available_names(&self) -> Arc<std::collections::HashSet<String>> {
+    pub(crate) fn available_names(&self) -> Arc<AvailableNames> {
         let mut memo = self.available.lock().unwrap_or_else(|e| e.into_inner());
         let (map, gen) = self.current_map();
         if let Some((at, names)) = memo.as_ref() {
@@ -213,10 +216,10 @@ impl IndexCore {
         }
         let workspace = self.workspace_dir();
         let extensions = crate::build::language_driver::LanguageRegistry::served().extensions();
-        let mut names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut names = AvailableNames::new();
         crate::util::ghost_stats::timed("resolver.list_names", || {
-            map.for_each_name(workspace.as_deref(), extensions, &mut |n| {
-                names.insert(n);
+            map.for_each_name(workspace.as_deref(), extensions, &mut |n, table| {
+                names.entry(n).or_insert(table);
             })
         });
         log::info!("Dependency map lists {} names", names.len());
@@ -428,6 +431,13 @@ impl IndexCore {
         self.asked.get(ask).is_some_and(|e| e.0 == now)
     }
 
+    /// Whether the ask for `name` was answered at the current generation:
+    /// the map places it nowhere.
+    pub(crate) fn looked_for_in_vain(&self, name: &str) -> bool {
+        let answer = self.asked.get(&crate::build::dependency_map::Ask::Name(name.to_string())).map(|e| *e);
+        answer == Some((self.map_generation(), Outcome::Miss))
+    }
+
     /// THE ask: queue each of `asks` not answered at the current generation
     /// for the resolver thread. Non-blocking; one-shot callers `wait_idle`.
     pub(crate) fn ask(&self, asks: impl IntoIterator<Item = crate::build::dependency_map::Ask>) {
@@ -454,6 +464,19 @@ impl IndexCore {
     pub(crate) fn placed_now(&self, path: &crate::util::canonical_path::CanonicalPath, name: &str) -> bool {
         !self.map_moving.load(std::sync::atomic::Ordering::Acquire)
             || self.records.placed_at(path, name, self.map_generation())
+    }
+
+    /// `CrossFileLookup::for_each_filed_name`. A dependency an older map
+    /// placed is left out (`placed_now`).
+    pub(crate) fn for_each_filed_name(
+        &self,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, Option<crate::model::file_analysis::FileRole>),
+    ) {
+        let moving = self.map_moving.load(std::sync::atomic::Ordering::Acquire).then(|| self.map_generation());
+        self.records.for_each_filed_name(moving, &mut |name, table, role| f(name, table, Some(role)));
+        for (name, table) in self.available_names().iter() {
+            f(name, *table, None);
+        }
     }
 
     /// Mint a fresh monotonic registration generation for `path`. The
@@ -565,7 +588,10 @@ impl IndexCore {
         for (precedence, (whole, m)) in providers.iter().zip(&stored).enumerate() {
             self.records.land_dependency(
                 &m.path,
-                package_names(&whole.analysis),
+                match door {
+                    FrontDoor::Hub => package_names(&whole.analysis),
+                    FrontDoor::Pack => collect_linkage_feed(&whole.analysis),
+                },
                 file_records::Placement { name: module_name.to_string(), placed_as, precedence, map_gen },
                 crate::index::module_cache::file_stamp(&m.path),
             );
@@ -770,7 +796,7 @@ impl IndexCore {
 
     /// A project file that answered asks went away: those asks are open
     /// again, so the tier is asked for an installed copy next time.
-    fn forget_project_answers(&self, names: &[(String, bool)]) {
+    fn forget_project_answers(&self, names: &[crate::model::file_analysis::FiledName]) {
         for (name, _) in names {
             self.asked.remove(&crate::build::dependency_map::Ask::Name(name.clone()));
         }
@@ -1040,7 +1066,7 @@ impl IndexCore {
             let Some(names) = self.records.dependency_names(path) else { continue };
             let Some(held) = self.all_files.get(path).map(|e| e.clone()) else { continue };
             let identities = held.analysis.identity_names(&names);
-            for (name, _) in names {
+            for (name, _) in names.into_iter().filter(|(_, t)| *t == Some(crate::model::file_analysis::NameTable::Class)) {
                 // A member's name extends its module's (`member_of` strips
                 // trailing segments), so no other name needs the map asked.
                 if name.len() <= module_name.len() || !name.starts_with(module_name) {
@@ -1130,8 +1156,8 @@ impl IndexCore {
         &self,
         path: &crate::util::canonical_path::CanonicalPath,
         analysis: &FileAnalysis,
-        names: Vec<(String, bool)>,
-    ) -> Option<Vec<(String, bool)>> {
+        names: Vec<crate::model::file_analysis::FiledName>,
+    ) -> Option<Vec<crate::model::file_analysis::FiledName>> {
         self.retire_dependency(path);
         let identities = analysis.identity_names(&names);
         let workspace = self.workspace_dir();
@@ -1148,7 +1174,7 @@ impl IndexCore {
         &self,
         path: &crate::util::canonical_path::CanonicalPath,
         language: &str,
-    ) -> Option<Vec<(String, bool)>> {
+    ) -> Option<Vec<crate::model::file_analysis::FiledName>> {
         let names = self.records.forget_workspace(path)?;
         let moved = self.known_roots.forget(path, language, &names);
         self.rederive_under(&moved);
@@ -1168,7 +1194,7 @@ impl IndexCore {
     pub(crate) fn defines_class(&self, m: &CachedModule, name: &str) -> bool {
         if let Some(declares) = self
             .records
-            .with_names(&m.path, |names| names.iter().any(|(n, is_class)| n == name && *is_class))
+            .with_names(&m.path, |names| names.contains(&(name.to_string(), Some(crate::model::file_analysis::NameTable::Class))))
         {
             return declares;
         }

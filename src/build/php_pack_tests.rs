@@ -95,6 +95,9 @@ trait Greets { use Talks; }
     assert_eq!(
         fa.declared_parents("App\\Models\\User"),
         [
+            // the order members are looked up in: traits before what is inherited
+            "App\\Models\\HasNames",
+            "Traits\\Stamps",
             "Illuminate\\Database\\Eloquent\\Model",
             "Vendor\\Pkg\\Speaker",
             "App\\Contracts\\Listener",
@@ -102,8 +105,6 @@ trait Greets { use Talks; }
             // a function or constant import names no class
             "App\\Models\\Countable",
             "App\\Models\\Local\\Thing",
-            "App\\Models\\HasNames",
-            "Traits\\Stamps",
         ]
     );
     assert_eq!(fa.declared_parents("App\\Models\\Contract"), ["App\\Contracts\\Listener"]);
@@ -625,16 +626,16 @@ fn a_declared_property_type_is_the_members_value() {
     assert_eq!(value("plain"), None, "a plain parameter is no property");
 }
 
-/// An intersection or a DNF group names no single class, and an arm that
-/// can't be read types nothing rather than claiming the arms that can.
+/// A type with a part that can't be read types nothing rather than claiming
+/// the parts that can.
 #[cfg(feature = "php")]
 #[test]
 fn a_type_with_an_unreadable_arm_types_nothing() {
     use crate::model::file_analysis::InferredType as T;
     let fa = php("<?php
 class Box {
-    public Clock&Countable $both;
-    public (A&B)|null $group;
+    public static&Countable $both;
+    public (A&object)|null $group;
     public object|string $mixed;
     public array|string $listed;
     public ?string $maybe;
@@ -650,6 +651,44 @@ class Box {
     let maybe = value("maybe");
     assert_eq!(maybe, crate::model::file_analysis::join_all(&[T::String, T::Undef], &crate::model::file_analysis::Unordered));
     assert_eq!(fa.render_type(&maybe.unwrap()), "string|null", "a nullable reads in PHP's words");
+}
+
+const WRITTEN: &str = "<?php
+namespace App;
+use Lib\\Clock;
+class Node {
+    private Clock&\\Countable $both;
+    function both(Clock&Node $x) { return $x; }
+    function group(): (Clock&Node)|null {}
+    function of() { return $this->both; }
+    function text(string $m = null) { return $m; }
+    function none(string $m = null) { if ($m === null) { return $m; } return 1; }
+    function own(self $n = NULL) { return $n; }
+    function mine(?self $n) { if ($n === null) { return $n; } return 1; }
+    function plain(string $m = 'a') { return $m; }
+    function hop() { }
+    function use(Clock&Node $x) { $x->hop(); }
+}
+";
+
+/// `A&B` is an object of both classes, each read through the file's `use`
+/// lines, and a parameter whose default is null takes null whatever its type
+/// says, so a null test of one leaves null.
+#[cfg(feature = "php")]
+#[test]
+fn a_written_type_says_every_class_and_whether_it_takes_null() {
+    let fa = php(WRITTEN);
+    let ret = |m: &str| fa.find_method_return_type("App\\Node", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ret("both").as_deref(), Some("App\\Node&Lib\\Clock"));
+    assert_eq!(ret("group").as_deref(), Some("App\\Node&Lib\\Clock|null"));
+    assert_eq!(ret("of").as_deref(), Some("Countable&Lib\\Clock"));
+    assert_eq!(ret("text").as_deref(), Some("string|null"));
+    assert_eq!(ret("none").as_deref(), Some("int|float|null"), "the string is tested away");
+    assert_eq!(ret("own").as_deref(), Some("App\\Node|null"));
+    assert_eq!(ret("mine").as_deref(), Some("int|float|null"), "so is the class");
+    assert_eq!(ret("plain").as_deref(), Some("string"));
+    let ws = Workspace::new(&[("/w/node.php", WRITTEN)]);
+    assert_eq!(ws.defs("node.php", "$x->hop()", 4), [site("node.php", 13, 13)]);
 }
 
 #[cfg(feature = "php")]
@@ -669,6 +708,50 @@ fn the_outline_lists_properties_under_their_class() {
     );
     let ctor = class.children.iter().find(|c| c.name == "__construct").unwrap();
     assert!(ctor.children.is_empty(), "the constructor lists none of its promoted properties");
+}
+
+/// A hover quotes the line that names the declaration, not the attribute
+/// above it.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_with_an_attribute_hovers_by_its_own_line() {
+    const SRC: &str = "<?php\n#[Pure]\nfunction one(int $a): int {}\nclass K {\n    #[Pure]\n    public function two(int $a): int {}\n}\none(1);\n(new K)->two(1);\n";
+    let ws = Workspace::new(&[("/w/a.php", SRC)]);
+    let hover = |needle: &str| ws.ask("a.php", needle, 0, |cs| crate::lsp::symbols::pack_hover_markdown(cs, "php")).unwrap();
+    assert!(hover("one(1)").starts_with("```php\nfunction one(int $a): int {}\n```"), "{}", hover("one(1)"));
+    assert!(hover("two(1)").starts_with("```php\npublic function two(int $a): int {}\n```"), "{}", hover("two(1)"));
+}
+
+/// A class whose line declares no constructor still constructs: the hover
+/// says what it takes, a jump goes to the class, and nothing is there under
+/// the name `__construct`. A constructor a parent declares is the one it runs.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_with_no_constructor_has_the_one_php_gives_it() {
+    const SRC: &str = "<?php
+class Plain { function up() { parent::__construct(); } }
+class Kid extends Plain { function make() { parent::__construct(); } }
+class Made { function __construct(int $n) {} }
+class Child extends Made {}
+$p = new Plain();
+$k = new Kid();
+$c = new Child(1);
+$p->__construct();
+";
+    let ws = Workspace::new(&[("/w/a.php", SRC)]);
+    let hover = |needle: &str| ws.ask("a.php", needle, 4, |cs| crate::lsp::symbols::pack_hover_markdown(cs, "php")).unwrap();
+    let given = |class: &str| format!("```php\n{class}()\n```\n\n*class {class}*\n\nNo class here declares a constructor, so this one takes nothing.");
+    assert!(hover("new Plain").ends_with(&given("Plain")), "{}", hover("new Plain"));
+    assert!(hover("new Kid").ends_with(&given("Kid")), "{}", hover("new Kid"));
+    assert!(hover("new Child").contains("function __construct(int $n)"), "{}", hover("new Child"));
+    assert_eq!(ws.defs("a.php", "new Plain", 4), [("a.php".to_string(), 1, 6)]);
+    assert_eq!(
+        unknown_names(&[], SRC),
+        [
+            "2: Warning: '__construct' is not defined in Plain",
+            "8: Warning: '__construct' is not defined in Plain",
+        ]
+    );
 }
 
 /// A property's hover names it as it is listed, `$` and all.
@@ -1066,7 +1149,7 @@ impl Workspace {
         let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
         let fa = self.idx.workspace_file_for_test(path).unwrap();
         let point = at(src, needle, offset);
-        f(&resolve(&self.store, &fa, FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(path.clone())), point, Some(&self.idx), OverrideScope::default()))
+        f(&resolve(&self.store, &fa, FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(path.clone())), point, Some(&self.idx), OverrideScope::default()).with_source(src))
     }
 
     fn sites(locs: impl IntoIterator<Item = crate::index::resolve::RefLocation>) -> Sites {
@@ -1085,6 +1168,16 @@ impl Workspace {
 
     fn defs(&self, file: &str, needle: &str, offset: usize) -> Sites {
         self.ask(file, needle, offset, |cs| Self::sites(cs.definitions()))
+    }
+
+    /// What `$it` holds after each line of `file` that writes it.
+    fn held(&self, file: &str) -> Vec<String> {
+        let (path, src) = self.files.iter().find(|(p, _)| p.ends_with(file)).expect("a workspace file");
+        let fa = self.idx.workspace_file_for_test(path).unwrap();
+        let after = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, l)| tree_sitter::Point::new(row, l.len()));
+        let seen = crate::model::file_analysis::ScopedLookup::for_origin(&self.idx, &fa, None, crate::build::language_driver::LanguageRegistry::pack_visibility(&fa.language));
+        let held = |at| fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(at), Some(&seen));
+        after.map(|at| held(at).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))).collect()
     }
 
     fn renames(&self, file: &str, needle: &str, offset: usize) -> Sites {
@@ -1456,15 +1549,15 @@ fn a_declared_return_is_the_callables_value() {
     assert_eq!(ret("again"), builder, "`self`");
     let or = |a: T, b: T| crate::model::file_analysis::join_all(&[a, b], &crate::model::file_analysis::Unordered);
     assert_eq!(ret("maybe"), or(T::ClassName("App\\Builder".into()), T::Undef), "a nullable class");
-    assert_eq!(ret("nullable"), builder, "a nullable `static`");
+    assert_eq!(ret("nullable"), or(T::ClassName("App\\Builder".into()), T::Undef), "a nullable `static`");
     assert_eq!(ret("clock"), clock, "an imported class");
     assert_eq!(ret("full"), clock, "a fully qualified class");
     assert_eq!(ret("count"), Some(T::Numeric));
     assert_eq!(ret("either"), or(T::ClassName("Lib\\Clock".into()), T::Numeric), "a union is the join of its arms");
     let union = php("<?php\nclass A {\n    public function orNull(): self|null {}\n    public function either(): self|int {}\n}\n");
-    let a = Some(T::ClassName("A".into()));
+    let a = or(T::ClassName("A".into()), T::Undef);
     assert_eq!(union.find_method_return_type("A", "orNull", None, None), a, "`self|null` reads as `?self`");
-    assert_eq!(union.find_method_return_type("A", "either", None, None), None, "a union of `self` with another type");
+    assert_eq!(union.find_method_return_type("A", "either", None, None), or(T::Numeric, T::ClassName("A".into())), "a union of `self` with another type");
     assert_eq!(ret("nothing"), None);
     assert_eq!(ret("bare"), None);
     assert_eq!(fa.sub_return_type_at_arity("make", Some(0)), builder, "a function's declared return");
@@ -2085,7 +2178,9 @@ fn parent_names_the_class_extended() {
     assert_eq!(ty("d", kid_end), base, "a parameter typed `parent`");
     assert_eq!(ty("e", kid_end), base, "a property typed `parent`");
     let ret = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None);
-    assert_eq!(ret("App\\Kid", "own"), base, "a nullable `parent` return");
+    let base_or_null =
+        crate::model::file_analysis::join_all(&[T::ClassName("App\\Base".into()), T::Undef], &crate::model::file_analysis::Unordered);
+    assert_eq!(ret("App\\Kid", "own"), base_or_null, "a nullable `parent` return");
     // an interface or a trait is never what `parent` names
     let lone_end = at(PARENT, "        $z = new $u();", 0);
     assert_eq!(ty("x", lone_end), None);
@@ -2340,14 +2435,9 @@ fn a_construction_reaches_an_inherited_constructor_across_files() {
 #[cfg(feature = "php")]
 #[test]
 fn a_construction_is_never_an_unresolved_method() {
-    let fa = php("<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n");
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let messages: Vec<String> = crate::lsp::symbols::found_by(crate::model::checks::Check::UnresolvedMethod, &fa, &idx)
-        .into_iter()
-        .map(|d| d.message.clone())
-        .collect();
     // `gone` shows the check runs on this class.
-    assert_eq!(messages, ["'gone' is not defined in Plain"]);
+    let src = "<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n";
+    assert_eq!(unknown_names(&[], src), ["3: Warning: 'gone' is not defined in Plain"]);
 }
 
 /// Every language states its unreadable text the same way, so nothing is
@@ -2663,6 +2753,71 @@ fn a_function_is_its_identity_across_files() {
         [site("a.php", 2, 19), site("a.php", 4, 4), site("other.php", 2, 9)]
     );
     assert_eq!(ws.renames("lib.php", "helper", 0), [site("a.php", 5, 9), site("lib.php", 2, 9)]);
+}
+
+/// `$response` and `response()` are two names. In a workspace that spells
+/// both, a call reaches the function, a variable read never does, and a
+/// rename of either leaves the other alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_variable_is_never_the_function_of_its_name() {
+    let index = "<?php\n$response = 3;\necho $response;\n";
+    let helpers = "<?php\nfunction response() { return 'ok'; }\n";
+    let page = "<?php\nnamespace App;\nresponse();\n";
+    let both = Workspace::new(&[("a_index.php", index), ("helpers.php", helpers), ("page.php", page)]);
+    assert_eq!(both.defs("page.php", "response();", 1), [site("helpers.php", 1, 9)]);
+    assert_eq!(both.renames("helpers.php", "response()", 1), [site("helpers.php", 1, 9), site("page.php", 2, 0)]);
+    assert_eq!(both.renames("a_index.php", "$response =", 1), [site("a_index.php", 1, 1), site("a_index.php", 2, 6)]);
+
+    let only_variable = Workspace::new(&[("a_index.php", index), ("page.php", page)]);
+    assert_eq!(only_variable.defs("page.php", "response();", 1), []);
+    let only_function = Workspace::new(&[("helpers.php", helpers), ("view.php", "<?php\nfunction show() { return $response; }\n")]);
+    assert_eq!(only_function.defs("view.php", "$response;", 1), []);
+}
+
+/// Two files that each declare a function are told apart by which of them
+/// runs with the caller, whether it is the caller that loads the file or a
+/// file that loads them both.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_two_files_declare_is_the_one_that_runs_with_the_caller() {
+    let ws = Workspace::new(&[
+        ("/w/admin/noop.php", "<?php\nfunction __($t) {}\n"),
+        ("/w/admin/load.php", "<?php\nrequire __DIR__ . '/noop.php';\n__('x');\n"),
+        ("/w/inc/l10n.php", "<?php\n\nfunction __($t) { return $t; }\n"),
+        ("/w/inc/post.php", "<?php\nfunction title() { return __('t'); }\n"),
+        ("/w/index.php", "<?php\nrequire ABSPATH . 'inc/l10n.php';\nrequire dirname(__FILE__) . '/inc/post.php';\n__('i');\n"),
+    ]);
+    assert_eq!(ws.defs("index.php", "__('i')", 0), [site("l10n.php", 2, 9)]);
+    assert_eq!(ws.defs("post.php", "__('t')", 0), [site("l10n.php", 2, 9)]);
+    assert_eq!(ws.defs("load.php", "__('x')", 0), [site("noop.php", 1, 9)]);
+}
+
+/// A file that runs under many pages and under the script that stubs its
+/// functions out calls the ones most of its programs run.
+#[cfg(feature = "php")]
+#[test]
+fn a_file_of_several_programs_calls_what_most_of_them_run() {
+    let page = "<?php\nrequire __DIR__ . '/load.php';\n";
+    let ws = Workspace::new(&[
+        ("/w/a/noop.php", "<?php\nfunction __($t) {}\n"),
+        ("/w/a/scripts.php", "<?php\nrequire __DIR__ . '/noop.php';\nrequire __DIR__ . '/../media.php';\n"),
+        ("/w/l10n.php", "<?php\n\nfunction __($t) { return $t; }\n"),
+        ("/w/load.php", "<?php\nrequire __DIR__ . '/l10n.php';\nrequire __DIR__ . '/media.php';\n"),
+        ("/w/media.php", "<?php\nfunction title() { return __('t'); }\n"),
+        ("/w/one.php", page),
+        ("/w/two.php", page),
+    ]);
+    assert_eq!(ws.defs("media.php", "__('t')", 0), [site("l10n.php", 2, 9)]);
+}
+
+/// `main` is a name like any other where files don't share a package: a
+/// function so called is found whether or not its file runs with the caller.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_function_called_main_is_found_in_a_file_nothing_loads() {
+    let ws = Workspace::new(&[("/w/a.php", "<?php\nfunction main() {}\n"), ("/w/b.php", "<?php\nmain();\n")]);
+    assert_eq!(ws.defs("b.php", "main()", 0), [site("a.php", 1, 9)]);
 }
 
 /// An imported function's alias is its own spelling: a rename of the
@@ -3487,6 +3642,48 @@ fn two_instanceof_tests_prove_both_classes() {
     assert_eq!(read("R $x", "$x instanceof W"), ["R&W", "Numeric", "String"]);
 }
 
+/// `is_string($x)` and its kin keep what may have passed where the test
+/// holds, and drop what surely would have where it fails.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_a_values_kind_filters_what_it_may_be() {
+    let read = |doc: &str, body: &str| {
+        let src = format!("<?php\nclass Dog {{}}\n/** @param {doc} $x */\nfunction f($x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+    };
+    let held = |doc: &str, test: &str| read(doc, &format!("if ({test}($x)) {{ run($x); }}"));
+    let failed = |doc: &str, test: &str| read(doc, &format!("if ({test}($x)) {{ return; }} run($x);"));
+    let any = "array<string, Dog>|string|null";
+    assert_eq!([held(any, "is_array"), held(any, "is_string"), held(any, "is_scalar")], ["HashRef", "String", "String"]);
+    assert_eq!([failed(any, "is_array"), failed(any, "is_string")], ["Maybe<String>", "Maybe<HashRef>"], "null fails every one");
+    assert_eq!([held("Dog|int", "is_int"), held("Dog|int", "is_object")], ["Numeric", "Dog"]);
+    assert_eq!(failed("Dog|int", "is_int"), "Numeric|Dog", "`is_int` fails on a float");
+    assert_eq!(failed("bool|int", "is_bool"), "Numeric");
+    assert_eq!([held("?string", "is_numeric"), failed("?string", "is_numeric")], ["String", "Maybe<String>"], "some strings are numeric");
+    assert_eq!([held("Dog|string", "is_string"), failed("Dog|string", "is_string")], ["String|Dog", "Dog"], "a class type is its name too");
+    assert_eq!([held("callable", "is_string"), held("callable|int", "is_callable")], ["CodeRef", "CodeRef"], "a callable may be a name");
+}
+
+/// A value nothing types is of the one kind the test holds of, and where a
+/// test holds of several it says nothing of it.
+#[cfg(feature = "php")]
+#[test]
+fn a_test_of_an_untyped_values_kind_types_it() {
+    let read = |body: &str| {
+        let src = format!("<?php\nfunction f($x) {{\n    {body}\n}}\n");
+        php(&src).inferred_type_via_bag("x", at(&src, "run(", 0)).as_ref().map(crate::model::file_analysis::format_inferred_type).unwrap_or_default()
+    };
+    let held = |test: &str| read(&format!("if ({test}($x)) {{ run($x); }}"));
+    assert_eq!(
+        ["is_string", "\\is_array", "is_float", "is_bool", "is_numeric", "is_callable", "is_object"].map(held),
+        ["String", "HashRef", "Numeric", "Bool", "", "", ""]
+    );
+    assert_eq!(read("if (is_string($x)) { return; } run($x);"), "unknown");
+    assert_eq!(read("assert(is_string($x)); run($x);"), "String");
+    assert_eq!(read("if (is_string($x) && $x !== '') { run($x); }"), "String");
+    assert_eq!(read("if (is_string($x)) { $x = [1]; run($x); }"), "Sequence<Numeric>", "a write ends it");
+}
+
 /// A test of an assignment tests what it wrote, and each later clause of an
 /// `if` starts from the last test that ran, with what that test wrote.
 #[cfg(feature = "php")]
@@ -3781,6 +3978,75 @@ class Holder {
         dispatch_rows(&fa, "run"),
         [(7, class("Foo")), (9, class("Base")), (13, class("Foo")), (15, class("Base"))]
     );
+}
+
+/// A tested property read as a value, stored or passed on, is what the test
+/// left of it until something may write it.
+#[cfg(feature = "php")]
+#[test]
+fn a_tested_property_reads_as_what_the_test_left() {
+    let ws = Workspace::new(&[(
+        "/w/C.php",
+        "<?php
+class Dog { public ?Dog $kid; }
+class Cat {}
+class C {
+    public ?Dog $dog; public $any; /** @var string|Dog[] */ public $mix;
+    function m(Dog $o, $c) {
+if ($this->dog !== null) {
+$it = $this->dog;
+$this->m($o, $c);
+$it = $this->dog;
+}
+if (!$o->kid) { return; }
+$it = $o->kid;
+if (is_array($this->mix)) {
+$it = $this->mix;
+} else {
+$it = $this->mix;
+}
+if ($this->any instanceof Dog && $c) {
+$it = $this->any;
+$this->any = 5;
+$it = $this->any;
+}
+    }
+}
+",
+    )]);
+    assert_eq!(ws.held("/w/C.php"), ["Dog", "Dog|null", "Dog", "array<int|float|string|…, Dog|…>", "string", "Dog", "int|float|…"]);
+}
+
+/// A loop that writes the property reaches the reads before the write on its
+/// next pass, so what a test ahead of the loop proved ends where it starts.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_that_writes_a_tested_property_ends_the_proof() {
+    let ws = Workspace::new(&[(
+        "/w/C.php",
+        "<?php
+class Dog {}
+class Cat {}
+class C {
+    public Dog|Cat $pet;
+    function m($c) {
+if (!$this->pet instanceof Dog) { return; }
+$it = $this->pet;
+while ($c) {
+$it = $this->pet;
+$this->pet = new Cat;
+}
+    }
+    function n($c) {
+if (!$this->pet instanceof Dog) { return; }
+while ($c) {
+$it = $this->pet;
+}
+    }
+}
+",
+    )]);
+    assert_eq!(ws.held("/w/C.php"), ["Dog", "Cat|Dog", "Dog"]);
 }
 
 /// `isset`, `!== null`, `=== null` and `is_null` decide whether the
@@ -4412,7 +4678,7 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::String))), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")))), "the initializer of an untyped property, or what another file writes");
     assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
 }
 
@@ -4674,8 +4940,8 @@ function run(Users $u) {
 }
 ";
 
-/// A declared `static` return is the class the call is made on, nullable
-/// (`?static`, `static|null`, `null|static`) or not, and `self` the class
+/// A declared `static` return is the class the call is made on, or null
+/// where the type says so (`?static`, `static|null`, `null|static`), and `self` the class
 /// the method is written in.
 #[cfg(feature = "php")]
 #[test]
@@ -4697,10 +4963,399 @@ fn a_static_return_is_the_class_the_call_is_made_on() {
             ("active", "Users"),
         ])
     );
-    assert_eq!(fa.find_method_return_type("Query", "orNull", None, None), Some(T::ClassName("Query".into())));
+    let or_null = |class: &str| {
+        crate::model::file_analysis::join_all(&[T::ClassName(class.into()), T::Undef], &crate::model::file_analysis::Unordered)
+    };
+    assert_eq!(fa.find_method_return_type("Query", "orNull", None, None), or_null("Query"));
+    assert_eq!(fa.find_method_return_type("Users", "maybe", None, None), or_null("Users"));
     assert_eq!(fa.find_method_return_type("Users", "where", None, None), Some(T::ClassName("Users".into())));
     assert_eq!(fa.find_method_return_type("Query", "where", None, None), Some(T::ClassName("Query".into())));
     assert_eq!(fa.find_method_return_type("Users", "again", None, None), Some(T::ClassName("Query".into())));
+}
+
+/// A parameter, a return and a property read the type their docblock
+/// states: a comment is the more exact of two declarations. It never
+/// contradicts the code, a null the code allows stays, and a tool's own tag
+/// is read before the plain one.
+#[cfg(feature = "php")]
+#[test]
+fn a_docblock_types_what_it_documents() {
+    let src = r#"<?php
+namespace App;
+interface Animal {}
+class Dog implements Animal { public string $name; }
+class Rock {}
+class Farm {
+    /** @var Dog[] */
+    private array $dogs = [];
+    /** @var Dog */
+    private $guard;
+    /**
+     * Those of a name.
+     *
+     * @param  list<Dog>  $dogs  the ones to look in
+     * @param  array{
+     *     name: string,
+     *     age?: int,
+     * } $by
+     * @param string|null $or
+     * @return array<string, Dog>
+     */
+    public function named(array $dogs, $by, $or = null) { $dogs; $by; $or; }
+    /** @return Dog */
+    public function animal(): Animal {}
+    /** @return Rock */
+    public function kept(): Dog {}
+    /** @return Dog */
+    public function maybe(): ?Animal {}
+    /**
+     * @return array
+     * @phpstan-return Dog
+     */
+    public function tool() {}
+    /** @return $this the farm */
+    public function open() {}
+    /** @return ($x is null ? Dog : Rock) */
+    public function either($x) {}
+    /** @param Dog ...$all */
+    public function all(...$all) { $all; }
+    public function __construct(
+        /** @var Dog */
+        private Animal $first,
+    ) { $this->dogs; $this->guard; $this->first; }
+}
+class Small extends Farm {}
+"#;
+    let fa = php(src);
+    let returned = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    let farm = |m: &str| returned("App\\Farm", m);
+    assert_eq!(farm("named").as_deref(), Some("array<string, App\\Dog>"));
+    assert_eq!(farm("animal").as_deref(), Some("App\\Dog"), "the comment is the more exact");
+    assert_eq!(farm("kept").as_deref(), Some("App\\Dog"), "the comment contradicts the code");
+    assert_eq!(farm("maybe").as_deref(), Some("App\\Dog|null"), "the code allows null");
+    assert_eq!(farm("tool").as_deref(), Some("App\\Dog"));
+    assert_eq!(returned("App\\Small", "open").as_deref(), Some("App\\Small"));
+    assert_eq!(farm("either").as_deref(), Some("App\\Dog|App\\Rock"));
+    let read = |of: &str| {
+        let start = src.rfind(of).unwrap();
+        let row = src[..start].matches('\n').count();
+        let col = start - src[..start].rfind('\n').unwrap() - 1;
+        let span = Span { start: Point::new(row, col), end: Point::new(row, col + of.len() - 1) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(read("$dogs;").as_deref(), Some("list<App\\Dog>"));
+    assert_eq!(read("$by;").as_deref(), Some("array{age?: int|float, name: string}"));
+    assert_eq!(read("$or;").as_deref(), Some("string|null"));
+    assert_eq!(read("$all;").as_deref(), Some("list<App\\Dog>"));
+    assert_eq!(read("$this->dogs;").as_deref(), Some("array<int|float|string|…, App\\Dog|…>"), "a write elsewhere may put more there");
+    assert_eq!(read("$this->guard;").as_deref(), Some("App\\Dog"));
+    assert_eq!(read("$this->first;").as_deref(), Some("App\\Dog"));
+}
+
+/// A member a class's docblock declares is one: it is found, typed, listed
+/// and renamed as one the class writes, which it gives way to.
+#[cfg(feature = "php")]
+#[test]
+fn a_docblock_declares_members() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+/**
+ * @method static \Lib\Store store(string|null $name = null, int ...$more) The store.
+ * @method $this keep()
+ * @method static static make(array $of = ['a', 'b'], $by = null)
+ * @method written()
+ * @property-read Store|null $current what is open
+ */
+class Cache { public function written(): Store {} }
+class Store { public function get() {} }
+class Fast extends Cache {}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\Cache;
+use Lib\Fast;
+Cache::store('a')->get();
+$c = Fast::make();
+$c->keep()->current->get();
+$c->written()->get();
+"#;
+    let w = Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]);
+    let lib = |row, col| ("Lib.php".to_string(), row, col);
+    assert_eq!(w.defs("/w/App.php", "store('a')", 1), [lib(3, 29)]);
+    assert_eq!(w.defs("/w/App.php", "get();", 1), [lib(10, 30)], "what a documented method returns");
+    assert_eq!(w.defs("/w/App.php", "keep()", 1), [lib(4, 17)]);
+    assert_eq!(w.defs("/w/App.php", "current", 1), [lib(7, 30)]);
+    assert_eq!(w.defs("/w/App.php", "written()", 1), [lib(9, 30)], "the one the class writes runs");
+    let fa = php(LIB);
+    let store = fa.symbols().named("store").next().unwrap();
+    let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &store.detail else { panic!("a method") };
+    let listed: Vec<_> = params.iter().map(|p| (p.name.as_str(), p.default.as_deref())).collect();
+    assert_eq!(listed, [("$name", Some("null")), ("...$more", None)]);
+    assert_eq!(fa.symbols().named("make").next().unwrap().arity.map(|a| (a.required, a.total)), Some((0, 2)));
+    let returned = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(returned("Lib\\Fast", "make").as_deref(), Some("Lib\\Fast"));
+    assert_eq!(returned("Lib\\Cache", "written").as_deref(), Some("Lib\\Store"));
+}
+
+/// A class or a parameter a docblock names is found and renamed with the
+/// ones in the code, whatever tag it stands under; a template parameter is
+/// no class.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_in_a_docblock_is_a_reference() {
+    const LIB: &str = "<?php
+namespace Lib;
+class Dog {}
+";
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\Dog;
+/**
+ * @template T
+ * @extends Base<Dog, T>
+ */
+class Farm {
+    /**
+     * @param array<string, Dog>|\Lib\Dog $dogs all of them
+     * @param T $other
+     * @throws Dog
+     */
+    function named($dogs, $other) { return $dogs; }
+}
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", LIB), ("/w/Farm.php", APP)]);
+    assert_eq!(
+        ws.renames("/w/Dog.php", "Dog", 0),
+        [
+            site("Dog.php", 2, 6),
+            site("Farm.php", 2, 8),
+            site("Farm.php", 5, 17),
+            site("Farm.php", 9, 28),
+            site("Farm.php", 9, 38),
+            site("Farm.php", 11, 15),
+        ]
+    );
+    assert_eq!(
+        ws.renames("/w/Farm.php", "dogs; }", 0),
+        [site("Farm.php", 9, 43), site("Farm.php", 13, 20), site("Farm.php", 13, 44)]
+    );
+}
+
+/// A loop reads what a docblock says its collection holds, an array's
+/// values and a class's type arguments alike.
+/// `@var` over a statement types what the statement writes, or else what its
+/// variable holds from there to the next write, never as less than the code
+/// says; `@global` types what `global` brings in.
+#[cfg(feature = "php")]
+#[test]
+fn a_comment_over_a_statement_types_its_variables() {
+    let src = r#"<?php
+class Animal {}
+class Dog extends Animal { public string $name; }
+class Rock {}
+function find(): ?Animal {}
+/** @global Dog $theGlobal */
+function f($m, $rows, Dog $known) {
+    /** @var Dog $named */
+    $named = $m->get();
+    /** @var Dog */
+    $unnamed = $m->get();
+    /** @var Dog $sharper */
+    $sharper = find();
+    /** @var Animal $broader */
+    $broader = new Dog();
+    /** @var Rock $wrong */
+    $wrong = new Dog();
+    /** @var Dog $before */
+    $before = $m->get();
+    $before = new Rock();
+    /** @var Dog $m */
+    if ($m) { }
+    /** @var Animal $known */
+    /**
+     * @var Dog  $first
+     * @var Rock $second
+     */
+    [$first, $second] = $rows;
+    /**
+     * @var string $key
+     * @var Dog    $row
+     */
+    foreach ($rows as $key => $row) { $body = [$key, $row]; }
+    /** @var Dog[] $empty */
+    $empty = [];
+    /** @var Dog $null */
+    $null = null;
+    /** @var Dog $list */
+    $list = [];
+    global $theGlobal;
+    if ($rows) {
+        /** @var Dog $merged */
+        $merged = $rows->get();
+    } else {
+        $merged = new Rock();
+    }
+    $after = [$named, $unnamed, $sharper, $broader, $wrong, $before, $m, $known, $first, $second, $theGlobal, $merged, $empty[$key], $null, $list];
+}
+"#;
+    let fa = php(src);
+    let read = |of: &str| {
+        let on = |l: &str| l.contains("= [").then(|| [",", "]"].iter().find_map(|end| l.find(&format!("{of}{end}")))).flatten();
+        let (row, column) = src.lines().enumerate().find_map(|(row, l)| Some((row, on(l)?))).unwrap();
+        let span = Span { start: Point::new(row, column), end: Point::new(row, column + of.len()) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    for (variable, holds) in [
+        ("$named", "Dog"),
+        ("$unnamed", "Dog"),
+        ("$sharper", "Dog"),
+        ("$empty[$key]", "Hopefully<Dog>"),
+        ("$null", "Dog|null"),
+        ("$list", "array{}"),
+        ("$broader", "Dog"),
+        ("$wrong", "Dog"),
+        ("$before", "Rock"),
+        ("$m", "Dog"),
+        ("$known", "Dog"),
+        ("$first", "Dog"),
+        ("$second", "Rock"),
+        ("$key", "string"),
+        ("$row", "Dog"),
+        ("$theGlobal", "Dog|…"),
+        ("$merged", "Dog|Rock"),
+    ] {
+        assert_eq!(read(variable).as_deref(), Some(holds), "{variable}");
+    }
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_reads_what_a_docblock_says_is_in_it() {
+    let src = r#"<?php
+class Dog {}
+/**
+ * @param array<string, Dog> $map
+ * @param \Traversable<int, Dog> $walk
+ */
+function f(array $map, $walk) {
+    foreach ($map as $k => $one) { $k; $one; }
+    foreach ($walk as $two) { $two; }
+}
+"#;
+    let fa = php(src);
+    let read = |row: usize, of: &str| {
+        let col = src.lines().nth(row).unwrap().rfind(of).unwrap();
+        let span = Span { start: Point::new(row, col), end: Point::new(row, col + of.len() - 1) };
+        fa.expr_type_whole(span, None).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(read(7, "$k;").as_deref(), Some("string"));
+    assert_eq!(read(7, "$one;").as_deref(), Some("Dog"));
+    assert_eq!(read(8, "$two;").as_deref(), Some("Dog"));
+}
+
+/// A name a docblock declares is no class: a template parameter is its
+/// bound, an alias what it spells, in the class's own docblock and in its
+/// members'. A type nothing reads types nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_a_docblock_declares_is_no_class() {
+    let fa = php(
+        r#"<?php
+class Model {}
+/**
+ * @template T of Model
+ * @template U
+ * @phpstan-type Row array{id: int}
+ * @phpstan-import-type Other from Elsewhere as Theirs
+ */
+class Query {
+    /** @return T */
+    function first() {}
+    /** @return U */
+    function second() {}
+    /** @return Row */
+    function row() {}
+    /** @return Theirs */
+    function theirs() {}
+    /** @return Model::KINDS_* */
+    function kind() {}
+    /** @return Model<int> |> what */
+    function broken() {}
+    /** @return class-string<Model> */
+    function name() {}
+    /** @return \Closure(int $x, string): Model */
+    function make() {}
+}
+"#,
+    );
+    let returned = |m: &str| fa.find_method_return_type("Query", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(returned("first").as_deref(), Some("Model"));
+    assert_eq!(returned("second").as_deref(), Some("unknown"));
+    assert_eq!(returned("row").as_deref(), Some("array{id: int|float}"));
+    assert_eq!(returned("theirs"), None);
+    assert_eq!(returned("kind"), None);
+    assert_eq!(returned("broken"), None);
+    assert_eq!(returned("name").as_deref(), Some("string"));
+    assert_eq!(returned("make").as_deref(), Some("Closure(int|float, string): Model"));
+}
+
+/// `self` stands in an intersection as in a union, spaces and case are
+/// PHP's to ignore, and a type cut short or with an unknown part in it is
+/// read as nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_written_type_reads_whole_or_not_at_all() {
+    let fa = php(
+        "<?php
+interface Tagged { function tag(); }
+class Item {
+    function both(): self & Tagged {}
+    function dnf(): (SELF&Tagged) | NULL {}
+    function wide(): (self&Tagged)|int|null {}
+    function odd(): object|Item {}
+}
+",
+    );
+    let ty = |m: &str| fa.find_method_return_type("Item", m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ty("both").as_deref(), Some("Item&Tagged"));
+    assert_eq!(ty("dnf").as_deref(), Some("Item&Tagged|null"));
+    assert_eq!(ty("wide").as_deref(), Some("int|float|(Item&Tagged)|null"));
+    assert_eq!(ty("odd"), None);
+}
+
+/// A union with a relative class in it is read arm by arm: `static` is the
+/// class the call is made on, `self` and `parent` the ones the site names.
+/// An arm nothing reads still leaves the whole unread.
+#[cfg(feature = "php")]
+#[test]
+fn a_union_says_static_self_and_parent_beside_its_other_arms() {
+    let fa = php(
+        "<?php
+class Root { function up() {} }
+class Date extends Root {
+    function add(): static|false {}
+    function either(): Other|self|null {}
+    function above(): parent|string {}
+    function odd(): static|object {}
+    function take(self|false $d) { $d->own(); }
+    function own() {}
+}
+class Holiday extends Date { function party() {} }
+(new Holiday)->add()->party();
+",
+    );
+    let ty = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
+    assert_eq!(ty("Holiday", "add").as_deref(), Some("bool|Holiday"));
+    assert_eq!(ty("Date", "add").as_deref(), Some("bool|Date"));
+    assert_eq!(ty("Holiday", "either").as_deref(), Some("Date|Other|null"));
+    assert_eq!(ty("Date", "above").as_deref(), Some("string|Root"));
+    assert_eq!(ty("Date", "odd"), None);
+    let hoped = |m: &str| {
+        let call = fa.refs().iter().find(|r| r.target_name == m && matches!(r.kind, crate::model::file_analysis::RefKind::MethodCall { .. }));
+        fa.receiver_classes(call.unwrap(), None, crate::model::file_analysis::ReceiverPolicy::Navigate).hoped().map(str::to_string)
+    };
+    assert_eq!(hoped("own").as_deref(), Some("Date"));
+    assert_eq!(hoped("party").as_deref(), Some("Holiday"));
 }
 
 const STATIC_CALL: &str = "<?php
@@ -4865,6 +5520,124 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
     let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, lang, Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
     items
+}
+
+/// `/w/main.php`, `src` with the item `label` picked at its `|` (the one
+/// whose detail starts with `from`), beside a shop and a zoo that both
+/// declare a `Dog`.
+#[cfg(feature = "php")]
+fn picked(src: &str, label: &str, from: &str) -> Option<String> {
+    let shop = "<?php\nnamespace Shop;\nclass Dog {}\nclass Ledger {}\nfunction shop_open() {}\nconst SHOP_SIZE = 3;\n";
+    let zoo = "<?php\nnamespace Zoo;\nclass Dog {}\n";
+    let at = src.find('|').expect("a cursor");
+    let src = src.replacen('|', "", 1);
+    let offset = |p: tower_lsp::lsp_types::Position| {
+        src.split_inclusive('\n').take(p.line as usize).map(str::len).sum::<usize>() + p.character as usize
+    };
+    let row = src[..at].matches('\n').count();
+    let point = tree_sitter::Point { row, column: at - src[..at].rfind('\n').map_or(0, |n| n + 1) };
+    let reg = crate::build::language_driver::LanguageRegistry::compiled();
+    let driver = reg.for_id("php").unwrap();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, text) in [("/w/shop.php", shop), ("/w/zoo.php", zoo), ("/w/main.php", src.as_str())] {
+        idx.insert_workspace_for_test(path.into(), driver.analyze(text));
+    }
+    let path = std::path::PathBuf::from("/w/main.php");
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let tree = driver.make_parser().parse(&src, None).unwrap();
+    let store = crate::index::open_docs::OpenDocs::new();
+    let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "php", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
+    let item = items.into_iter().find(|i| i.label == label && i.detail.as_deref().unwrap_or_default().starts_with(from))?;
+    let word = src[..at].rfind(|c: char| !c.is_alphanumeric() && c != '_').map_or(0, |n| n + 1);
+    let mut out = format!("{}{}{}", &src[..word], item.insert_text.as_ref().unwrap_or(&item.label), &src[at..]);
+    for edit in item.additional_text_edits.into_iter().flatten() {
+        assert_eq!(edit.range.start, edit.range.end);
+        out.insert_str(offset(edit.range.start), &edit.new_text);
+    }
+    Some(out)
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_name_from_another_file_brings_its_use_line() {
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\nnew Led|;\n", "Ledger", "Shop\\Ledger").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse Shop\\Ledger;\n\nnew Ledger;\n")
+    );
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\nshop_o|();\n", "shop_open", "Shop").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse function Shop\\shop_open;\n\nshop_open();\n")
+    );
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\necho SHOP|;\n", "SHOP_SIZE", "Shop").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse const Shop\\SHOP_SIZE;\n\necho SHOP_SIZE;\n")
+    );
+}
+
+/// What already reaches a name is what is written: its namespace, a `use`
+/// line, an alias, a qualifier typed. A leaf that means another name here
+/// is left to it, and the new one is written whole.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_from_another_file_is_written_as_the_file_reaches_it() {
+    for (src, from, after) in [
+        ("<?php\nnamespace Shop;\nnew Do|;", "Shop\\Dog", "<?php\nnamespace Shop;\nnew Dog;"),
+        ("<?php\nuse Shop\\Dog;\nnew Do|;", "Shop\\Dog", "<?php\nuse Shop\\Dog;\nnew Dog;"),
+        ("<?php\nuse Shop\\Dog as Pup;\nnew Do|;", "Shop\\Dog", "<?php\nuse Shop\\Dog as Pup;\nnew Pup;"),
+        ("<?php\nuse Shop\\Dog;\nnew Do|;", "Zoo\\Dog", "<?php\nuse Shop\\Dog;\nnew \\Zoo\\Dog;"),
+        ("<?php\nnamespace Shop;\nnew Dog;\nnew Do|;", "Zoo\\Dog", "<?php\nnamespace Shop;\nnew Dog;\nnew \\Zoo\\Dog;"),
+        ("<?php\nnamespace Shop;\nnew Do|;", "Zoo\\Dog", "<?php\nnamespace Shop;\n\nuse Zoo\\Dog;\n\nnew Dog;"),
+        ("<?php\nnew Shop\\Do|;", "Shop\\Dog", "<?php\nnew Shop\\Dog;"),
+    ] {
+        assert_eq!(picked(src, "Dog", from).as_deref(), Some(after), "{src}");
+    }
+}
+
+/// `new` takes a class and a call a function; a name being declared and a
+/// variable take none.
+#[cfg(feature = "php")]
+#[test]
+fn a_place_is_offered_only_the_names_it_can_read() {
+    assert_eq!(picked("<?php\nnew shop_o|;", "shop_open", "Shop"), None);
+    assert_eq!(picked("<?php\nLed|();", "Ledger", "Shop"), None);
+    assert_eq!(picked("<?php\nclass Led| {}", "Ledger", "Shop"), None);
+    assert_eq!(picked("<?php\n$Led|;", "Ledger", "Shop"), None);
+    assert!(picked("<?php\nLed|;", "Ledger", "Shop").is_some());
+    assert!(picked("<?php\nif (is_a($x, Led|::class)) {}", "Ledger", "Shop").is_some());
+}
+
+/// A line half typed, with code below it, reads the name all the same.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_still_being_typed_is_completed() {
+    for (src, class, function) in [
+        ("<?php\nshop|\n$x = 1;", false, true),
+        ("<?php\n$y = shop|\n$x = 1;", false, true),
+        ("<?php\nif (Led|", true, false),
+        ("<?php\n$y = new Led|\n$x = 1;", true, false),
+        ("<?php\n$y = new shop|\n$x = 1;", false, false),
+        ("<?php\nclass Kennel { private Led|\n}", true, false),
+        ("<?php\nfunction shop|", false, false),
+        ("<?php\nclass Led|", false, false),
+    ] {
+        let got = (picked(src, "Ledger", "Shop").is_some(), picked(src, "shop_open", "Shop").is_some());
+        assert_eq!(got, (class, function), "{src}");
+    }
+}
+
+/// A closure is no name to write.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_is_not_offered() {
+    assert!(!labels("<?php\n$f = function () {};\nclo|;").iter().any(|l| l.contains("closure")));
+}
+
+/// A file's own class is listed by the leaf its code writes.
+#[cfg(feature = "php")]
+#[test]
+fn a_files_own_class_is_listed_by_its_leaf() {
+    assert_eq!(picked("<?php\nnamespace App;\nclass Kennel {}\nnew Ken|;", "Kennel", "").as_deref(), Some("<?php\nnamespace App;\nclass Kennel {}\nnew Kennel;"));
 }
 
 /// Every pack's member item replaces the member as written up to the
@@ -5405,9 +6178,10 @@ fn a_construction_hovers_its_class_and_constructor() {
     assert!(class.starts_with("```php\nclass Foo\n```\n\n*class*") && class.ends_with("A box of things."), "{class}");
     assert!(ctor.contains("public function __construct(int $n)"), "{ctor}");
     assert!(ctor.contains("*class App\\Foo*") && ctor.ends_with("Make a Foo."), "{ctor}");
-    // a class with no constructor is the class alone
+    // a class with no constructor has the one PHP gives it
     let bar = php_hover(&idx, path, HOVERS, "Bar()", 0);
-    assert!(!bar.contains("---"), "{bar}");
+    let (_, given) = bar.split_once("\n\n---\n\n").unwrap_or_else(|| panic!("{bar}"));
+    assert_eq!(given, "```php\nBar()\n```\n\n*class App\\Bar*\n\nNo class here declares a constructor, so this one takes nothing.");
 
     let lib = "<?php\nnamespace Lib;\n\nclass Handler {\n    /** Wrap a level. */\n    public function __construct(int $level) {}\n}\n";
     let app = "<?php\nnamespace App;\n\nuse Lib\\Handler;\n\nfunction go() { return new Handler(1); }\n";
@@ -5434,7 +6208,7 @@ fn a_construction_hovers_its_class_and_constructor() {
 #[test]
 fn a_free_constant_is_a_def_in_both_spellings() {
     use crate::model::file_analysis::SymbolFlags;
-    let fa = php("<?php\nnamespace App;\nconst LIMIT = 3;\ndefine('MAX', 'x');\nclass C { const INNER = 1; }\n");
+    let fa = php("<?php\nnamespace App;\nconst LIMIT = 3;\ndefine('MAX', 'x');\ndefine(\"MIN\", 1);\nclass C { const INNER = 1; }\n");
     let constants: Vec<_> = fa
         .symbols()
         .iter()
@@ -5446,9 +6220,273 @@ fn a_free_constant_is_a_def_in_both_spellings() {
         [
             ("LIMIT".to_string(), Some("App".to_string()), "App\\LIMIT".to_string()),
             ("MAX".to_string(), None, "MAX".to_string()),
+            ("MIN".to_string(), None, "MIN".to_string()),
         ]
     );
     assert!(fa.symbols().iter().filter(|s| s.flags.contains(SymbolFlags::CONSTANT)).all(|s| s.variable_decl().is_none()));
+}
+
+/// `isset`, `empty`, `eval` and `die` are words of the language, in any case: none
+/// calls a function of that name, and the first two are a yes or a no.
+#[cfg(feature = "php")]
+#[test]
+fn a_reserved_word_calls_no_function() {
+    let src: &'static str = "<?php\nif (isset($a) && ISSET($b)) { eval($c); }\n$it = empty($a);\nf($it) or die(1);\n";
+    let calls: Vec<_> = php(src).refs().iter().filter(|r| r.kind == crate::model::file_analysis::RefKind::FunctionCall).map(|r| r.target_name.clone()).collect();
+    assert_eq!(calls, ["f"]);
+    assert_eq!(Workspace::new(&[("/w/a.php", src)]).held("a.php"), ["bool"]);
+}
+
+/// A number's arguments are bounds and constants, a hyphenated word is one of
+/// a tool's own, and a variance says how an argument may be used: a docblock
+/// names no class by any of them.
+#[cfg(feature = "php")]
+#[test]
+fn a_docblock_word_that_is_no_class_is_no_reference() {
+    let src = "<?php
+/**
+ * @param int<0, max> $a
+ * @param int-mask-of<SORT_ASC|Flags::*> $b
+ * @param array<some-new-string, Dog> $c
+ * @param Box<covariant Cat> $d
+ */
+function f($a, $b, $c, $d) {}
+";
+    let named: Vec<_> = php(src).refs().iter().filter(|r| r.kind == crate::model::file_analysis::RefKind::PackageRef).map(|r| r.target_name.clone()).collect();
+    assert_eq!(named, ["Flags", "Dog", "Box", "Cat"]);
+}
+
+/// Each unknown name of `src`, a file of a project whose packages are all
+/// installed, under a PHP that has `strlen` and `Closure` and whose next version
+/// adds `later`: `line: severity: message`.
+#[cfg(feature = "php")]
+fn unknown_names(others: &[(&'static str, &'static str)], src: &'static str) -> Vec<String> {
+    use crate::build::dependency_map::{DependencyMap, HeldName, Lane};
+    use crate::model::file_analysis::{LaterNames, NameTable};
+    let mine = "/fake/php/App/mine.php";
+    let files: Vec<_> = others.iter().copied().chain([(mine, src)]).collect();
+    let idx = php_indexed(&files);
+    let names = [
+        ("Closure", NameTable::Class),
+        ("strlen", NameTable::Function),
+        ("class_exists", NameTable::Function),
+        ("function_exists", NameTable::Function),
+        ("method_exists", NameTable::Function),
+        ("is_callable", NameTable::Function),
+        ("E_ALL", NameTable::Constant),
+    ];
+    let names = names.map(|(name, table)| HeldName { name: name.into(), file: 0, table }).into();
+    let later = std::sync::Arc::new(LaterNames { names: vec![("later".to_string(), NameTable::Function)], methods: vec![("Clock".into(), "stop".into())] });
+    idx.publish_map_for_test(DependencyMap::new(vec![Lane::Holds { files: vec!["/none.php".into()], names, later }], vec![], vec![]));
+    let fa = idx.workspace_file_for_test(std::path::Path::new(mine)).unwrap();
+    crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(tower_lsp::lsp_types::NumberOrString::String(c)) if c.starts_with("unresolved-")))
+        .map(|d| format!("{}: {:?}: {}", d.range.start.line, d.severity.unwrap(), d.message))
+        .collect()
+}
+
+/// A class or a function that nothing declares is said, in the namespace the
+/// file looks for it in, with the one other class it may have meant.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_nothing_declares_is_said() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php\nnamespace Lib;\nclass Cart {}\nfunction pack() {}\n");
+    let src = "<?php
+namespace App;
+use Lib\\Crat;
+new Crat;
+new Cat;
+new \\Lib\\Cart;
+strln('a');
+\\Lib\\pack();
+strlen('a');
+/** @param Dgo $d */
+function f(\\Closure $c, $d) {}
+";
+    assert_eq!(
+        unknown_names(&[lib], src),
+        [
+            "2: Warning: nothing declares the class `Lib\\Crat`",
+            "3: Warning: nothing declares the class `Lib\\Crat`",
+            "4: Warning: nothing declares the class `App\\Cat`",
+            "9: Information: nothing declares the class `App\\Dgo`",
+            "6: Warning: nothing declares the function `strln`",
+        ]
+    );
+}
+
+/// What may be there after all is not said to be missing: a name the file
+/// asks for, one of a namespace no file here declares into, one written in
+/// another case, one a newer PHP has, a namespace, and a constant a comment
+/// names.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_that_may_be_there_is_not_said_to_be_missing() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php\nnamespace Lib\\Deep;\nclass Cart {}\n");
+    let src = "<?php
+namespace App;
+use Lib\\Deep;
+use Vendor\\Thing;
+if (class_exists('App\\\\Extra')) { new Extra; }
+if (class_exists(Other::class)) { new Other; }
+if (\\function_exists('fast')) { fast(); }
+new Thing;
+new Deep\\CART;
+later();
+/** @param E_ALL $level */
+function f($level) {}
+";
+    assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
+}
+
+/// A call of a method the object's class doesn't have, and nothing it takes
+/// methods from has, is said: a warning, and a hint where the value may be
+/// another object that has it, of a class no file here declares included.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_nothing_declares_is_said() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php
+namespace Lib;
+interface Sound {}
+class Animal { function eat() {} }
+class Dog extends Animal implements Sound { function bark() {} static function make() {} public $name; }
+class Cat extends Animal { function __get($n) {} }
+interface Quiet {}
+class Hush implements Quiet {}
+");
+    let src = "<?php
+namespace App;
+use Lib\\{Dog, Cat, Quiet, Sound};
+(new Dog)->brak();
+(new Dog)->bark();
+(new Dog)->eat();
+Dog::mkae();
+Dog::make();
+(new Cat)->purr();
+function f(Dog|Cat $x, Sound $s) { $x->bark(); $s->growl(); }
+class Mine { function run() { $this->go(); return function () { $this->went(); }; } }
+function g(Quiet $q) { $q->run(); $q->growl(); }
+";
+    assert_eq!(
+        unknown_names(&[lib], src),
+        [
+            "3: Warning: 'brak' is not defined in Lib\\Dog",
+            "6: Warning: 'mkae' is not defined in Lib\\Dog",
+            "8: Warning: 'purr' is not defined in Lib\\Cat",
+            "9: Hint: 'bark' is not defined in Lib\\Cat, which $x may be",
+            "9: Warning: 'growl' is not defined in Lib\\Sound",
+            "10: Warning: 'go' is not defined in App\\Mine",
+            "10: Hint: 'went' is not defined in App\\Mine",
+            "11: Hint: 'run' is not defined in Lib\\Quiet",
+            "11: Warning: 'growl' is not defined in Lib\\Quiet",
+        ]
+    );
+}
+
+/// What may answer the call after all keeps it quiet: a class below that has
+/// the method, a trait's user, `__call`, a parent or a `@mixin` no file here
+/// declares, though another class has its short name.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_that_may_be_there_is_not_said_to_be_missing() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php
+namespace Lib;
+interface Sound {}
+class Dog implements Sound { function bark() {} }
+class Any { function __call($n, $a) {} }
+class AnyStatic { static function __callStatic($n, $a) {} }
+class Base {}
+class Far extends \\Vendor\\Base {}
+/** @mixin \\Vendor\\Base */
+class Blend {}
+class Clock {}
+trait Unused { function a() { $this->b(); } }
+");
+    let src = "<?php
+namespace App;
+use Lib\\{Sound, Any, AnyStatic, Far, Blend, Dog};
+function f(Sound $s) { $s->bark(); }
+(new Any)->x();
+AnyStatic::x();
+(new Far)->x();
+(new Blend)->x();
+(new Dog)->BARK();
+";
+    assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
+}
+
+/// A declared `static` promises the called class or one below it, `$this` the
+/// object itself.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_static_may_be_a_class_below() {
+    let src = "<?php
+class Con {
+  /** @return static */
+  static function get() {}
+  static function native(): static {}
+  /** @return $this */
+  function same() {}
+}
+class App extends Con { function locale() {} }
+Con::get()->locale();
+Con::native()->locale();
+(new Con)->same()->locale();
+App::get()->locale();
+App::get()->nope();
+";
+    assert_eq!(
+        unknown_names(&[], src),
+        ["11: Warning: 'locale' is not defined in Con", "13: Warning: 'nope' is not defined in App"]
+    );
+}
+
+/// Asking for a method keeps every call of that name in the file quiet, and
+/// only of that name.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_asked_for_is_not_said_to_be_missing() {
+    let src = "<?php
+class Dog {}
+$d = new Dog;
+if (method_exists($d, 'bark')) { $d->bark(); }
+if (is_callable([$d, 'sit'])) { $d->sit(); }
+$d->roll();
+";
+    assert_eq!(unknown_names(&[], src), ["5: Warning: 'roll' is not defined in Dog"]);
+}
+
+/// A string that asks for a method refers to that method.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_asked_for_in_a_string_is_a_reference() {
+    let src: &'static str = "<?php\nclass Dog { function bark() {} function sit() {} }\n$d = new Dog;\nmethod_exists($d, 'bark');\nis_callable([$d, 'sit']);\n";
+    let w = Workspace::new(&[("/w/a.php", src)]);
+    assert_eq!(w.defs("a.php", "bark');", 0), [site("a.php", 1, 21)]);
+    assert_eq!(w.renames("a.php", "sit()", 0), [site("a.php", 1, 40), site("a.php", 4, 18)]);
+}
+
+/// A string that asks for a name refers to what it names.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_asked_for_in_a_string_is_a_reference() {
+    let lib = ("/w/lib.php", "<?php\nnamespace Lib;\nclass Dog {}\nfunction run() {}\n");
+    let ask = ("/w/ask.php", "<?php\nnamespace App;\nclass_exists('Lib\\Dog');\nfunction_exists(\"\\\\Lib\\\\run\");\nis_callable('Dog::bark');\n");
+    let w = Workspace::new(&[lib, ask]);
+    assert_eq!(w.defs("ask.php", "Dog');", 0), [site("lib.php", 2, 6)]);
+    assert_eq!(w.renames("lib.php", "Dog", 0), [site("ask.php", 2, 18), site("lib.php", 2, 6)]);
+    assert_eq!(w.renames("lib.php", "run", 0), [site("ask.php", 3, 24), site("lib.php", 3, 9)]);
+}
+
+/// A key in a string is its own text, and a constant's name between braces.
+#[cfg(feature = "php")]
+#[test]
+fn a_bare_key_in_a_string_is_no_constant() {
+    use crate::model::file_analysis::RefKind;
+    let read = |src| php(src).refs().iter().filter(|r| r.kind == RefKind::Constant).map(|r| r.span.start.column).collect::<Vec<_>>();
+    assert_eq!(read("<?php\necho \"$a[ID] {$a[ID]}\";\n"), [17]);
+    assert_eq!(read("<?php\necho $a[ID];\n"), [8]);
 }
 
 /// Within a file a constant's uses — bare and `\`-qualified — land on it, hover with its value's type, and
@@ -5618,10 +6656,10 @@ fn a_constant_and_a_variable_of_one_name_hold_their_own_values() {
     let idx = php_indexed(&[("/fake/php/App/v.php", src)]);
     let constant = php_hover(&idx, "/fake/php/App/v.php", src, "LIMIT = 3", 0);
     let variable = php_hover(&idx, "/fake/php/App/v.php", src, "$LIMIT = 'x'", 1);
-    assert!(constant.contains("int") && !constant.contains("string"), "{constant}");
-    assert!(variable.contains("string") && !variable.contains("int"), "{variable}");
+    assert!(constant.contains("int") && !constant.contains("'x'"), "{constant}");
+    assert!(variable.contains("'x'") && !variable.contains("int"), "{variable}");
     let read = php_hover(&idx, "/fake/php/App/v.php", src, "$LIMIT;\n$c", 1);
-    assert!(read.contains("string") && !read.contains("int"), "{read}");
+    assert!(read.contains("'x'") && !read.contains("int"), "{read}");
 
     // `define` binds its value the same way, from inside a function too.
     let src = "<?php\nnamespace App;\nfunction boot() { define('MAX', 'x'); }\n$MAX = 1;\n$m = MAX;\necho $m;\n";
@@ -5654,7 +6692,7 @@ fn a_constant_read_holds_the_value_another_file_declares() {
     assert_eq!(ty(qualified, "a"), numeric, "a qualified read");
     assert_eq!(ty(imported, "a"), numeric, "a read through `use const`");
     assert_eq!(ty(bare, "a"), numeric, "a bare read in the constant's namespace");
-    assert_eq!(ty(qualified, "m"), Some(InferredType::String), "the global fallback");
+    assert_eq!(ty(qualified, "m"), Some(InferredType::text("x")), "the global fallback");
     let hover = php_hover(&idx, qualified.0, qualified.1, "$a;", 1);
     assert!(hover.contains("int"), "hover reads the same value: {hover}");
     // the value is the declaring file's: this file alone states none
@@ -5883,7 +6921,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
         Some(T::Open(Box::new(file_logger()))),
         "a member reads its writes, opened, within its declaration"
     );
-    assert_eq!(at("n", 8, 39), Some(T::String), "a write retires an entry bound");
+    assert_eq!(at("n", 8, 39), Some(T::text("s")), "a write retires an entry bound");
     assert_ne!(at("q", 9, 43), Some(logger()), "even an untyped one");
     assert_eq!(at("q", 10, 32), Some(logger()), "unwritten, the parameter holds its declared type");
     assert_eq!(at("q", 11, 64), Some(T::ClassName("FileLogger".into())), "a guard narrows within the bound");
@@ -6072,6 +7110,157 @@ class P {
     );
 }
 
+/// `self::` and `parent::` name the class the code is written in wherever
+/// in its body that is: a constant's value and a property's default as much
+/// as a method, and an anonymous class's own body rather than the method
+/// around it.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_body_names_its_class_outside_its_methods() {
+    let src = "<?php
+namespace N;
+class Base { const LOW = 1; }
+class Box extends Base {
+    const A = 2;
+    const B = self::A;
+    const C = parent::LOW;
+    public $p = self::A . 'p';
+    function f() {
+        return new class { const A = 3; const D = self::A . 'd'; };
+    }
+}
+";
+    let ws = Workspace::new(&[("body.php", src)]);
+    assert_eq!(ws.defs("body.php", "self::A;", 6), [site("body.php", 4, 10)]);
+    assert_eq!(ws.defs("body.php", "parent::LOW", 8), [site("body.php", 2, 19)]);
+    assert_eq!(ws.defs("body.php", "self::A . 'p'", 6), [site("body.php", 4, 10)]);
+    assert_eq!(ws.defs("body.php", "self::A . 'd'", 6), [site("body.php", 9, 33)]);
+}
+
+const ENUMS: &str = "<?php
+namespace Shop;
+interface HasLabel { public function label(): string; }
+trait Shouts { public function shout(): string { return 'x'; } }
+/** Where an order stands. */
+enum Status: string implements HasLabel {
+    use Shouts;
+    const START = self::Open;
+    /** Not paid yet. */
+    case Open = 'open';
+    case Paid = 'paid';
+    public function label(): string { return $this->shout(); }
+}
+class Order { public $status = Status::Paid; }
+Status::Open;
+Status::START;
+$s = Status::Paid;
+$s->label();
+$t = Status::START;
+$t->label();
+$t->shout();
+$o = new Order();
+$o->status->label();
+";
+
+/// A case is a constant of its enum: `Status::Open` and `self::Open` reach
+/// it, a rename rewrites each of them, and an enum's own `const` is one
+/// beside it.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_case_is_a_constant_of_its_enum() {
+    let ws = Workspace::new(&[("enums.php", ENUMS)]);
+    let open = site("enums.php", 9, 9);
+    assert_eq!(ws.defs("enums.php", "Status::Open;", 8), [open.clone()]);
+    assert_eq!(ws.defs("enums.php", "self::Open;", 6), [open.clone()]);
+    assert_eq!(ws.defs("enums.php", "Status::START;", 8), [site("enums.php", 7, 10)]);
+    assert_eq!(ws.renames("enums.php", "Open = 'open'", 0), [site("enums.php", 7, 24), open, site("enums.php", 14, 8)]);
+}
+
+/// A case holds an instance of its enum, so a call on it reaches the
+/// enum's methods and those of the traits it uses, however the case got
+/// there: written out, through a constant, or out of a property.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_case_is_an_instance_of_its_enum() {
+    let ws = Workspace::new(&[("enums.php", ENUMS)]);
+    let label = [site("enums.php", 11, 20)];
+    assert_eq!(ws.defs("enums.php", "$s->label", 4), label);
+    assert_eq!(ws.defs("enums.php", "$t->label", 4), label);
+    assert_eq!(ws.defs("enums.php", "$o->status->label", 12), label);
+    assert_eq!(ws.defs("enums.php", "$t->shout", 4), [site("enums.php", 3, 31)]);
+    let fa = php(ENUMS);
+    let status = Some(InferredType::ClassName(ObjectOf::exactly("Shop\\Status")));
+    assert_eq!(fa.inferred_type_via_bag("s", tree_sitter::Point { row: 17, column: 0 }), status);
+    assert_eq!(fa.declared_parents("Shop\\Status"), ["Shop\\Shouts", "UnitEnum", "BackedEnum", "Shop\\HasLabel"]);
+}
+
+/// `Status::` lists the cases beside the enum's constants, and a case's
+/// docblock documents it.
+#[cfg(feature = "php")]
+#[test]
+fn an_enums_cases_are_completed_and_documented() {
+    let listed = labels("<?php
+enum Status { const START = self::Open; case Open; case Paid; }
+Status::|");
+    assert_eq!(listed, ["Open", "Paid", "START", "class"]);
+    let fa = php(ENUMS);
+    let doc = |n: &str| fa.symbols().iter().find(|s| s.name == n).and_then(|s| s.doc().map(str::to_string));
+    assert_eq!(doc("Open").as_deref(), Some("Not paid yet."));
+    assert_eq!(doc("Shop\\Status").as_deref(), Some("Where an order stands."));
+}
+
+/// What PHP says of every enum and every class with a `__toString`, in the
+/// words its own files use.
+#[cfg(feature = "php")]
+const PHP_ENUMS: &str = "<?php
+interface UnitEnum {
+    public readonly string $name;
+    public static function cases(): array;
+}
+interface BackedEnum extends UnitEnum {
+    public readonly int|string $value;
+    public static function from(int|string $value): static;
+    public static function tryFrom(int|string $value): ?static;
+}
+interface Stringable { public function __toString(): string; }
+";
+
+/// `cases()`, `from()` and `tryFrom()` are PHP's, found through the parents
+/// it gives an enum; a pure enum has only the first. `->value` is of the
+/// type the enum says its cases are stored as. It can't be renamed,
+/// where the enum's own names can.
+#[cfg(feature = "php")]
+#[test]
+fn an_enum_has_the_members_php_gives_it() {
+    use crate::model::file_analysis::InferredType as T;
+    const APP: &str = "<?php
+namespace App;
+enum Status: string { case Open = 'o'; function label(): string { return $this->value; } }
+enum Suit { case Hearts; }
+class Tag { function __tostring() { return ''; } }
+Status::from('o')->label();
+Status::cases();
+Status::Open->value;
+Suit::cases();
+Suit::from('x');
+";
+    let w = Workspace::new(&[("/w/core.php", PHP_ENUMS), ("/w/app.php", APP)]);
+    assert_eq!(w.defs("app.php", "from('o')", 0), [site("core.php", 7, 27)]);
+    assert_eq!(w.defs("app.php", "label();", 0), [site("app.php", 2, 48)]);
+    assert_eq!(w.defs("app.php", "cases();\nStatus", 0), [site("core.php", 3, 27)]);
+    assert_eq!(w.defs("app.php", "cases();\nSuit", 0), [site("core.php", 3, 27)]);
+    assert_eq!(w.defs("app.php", "from('x')", 0), []);
+    assert_eq!(w.defs("app.php", "value;\n", 0), [site("app.php", 2, 13)]);
+    assert_eq!(w.ask("app.php", "value;\n", 0, |cs| cs.rename_edits("renamed").unwrap_err()), "`value` is a name the language gives, so it can't be renamed");
+    let fa = w.idx.workspace_file_for_test(std::path::Path::new("/w/app.php")).unwrap();
+    assert_eq!(fa.find_method_return_type("App\\Status", "from", Some(&w.idx), None), Some(T::ClassName("App\\Status".into())));
+    assert_eq!(fa.find_method_return_type("App\\Status", "label", Some(&w.idx), None), Some(T::String));
+    let parents = |c: &str| fa.declared_parents(c).to_vec();
+    assert_eq!(parents("App\\Status"), ["UnitEnum", "BackedEnum"]);
+    assert_eq!(parents("App\\Suit"), ["UnitEnum"]);
+    assert_eq!(parents("App\\Tag"), ["Stringable"]);
+}
+
 /// An enum is a class, so its static method's labels are its parameters;
 /// an attribute constructs its class, so its labels are the constructor's.
 #[cfg(feature = "php")]
@@ -6145,7 +7334,7 @@ fn a_php_callable_states_its_parameters() {
         [
             ("$x", ParamPass::Either, Some("x"), Some("1")),
             ("$y", ParamPass::Either, Some("y"), None),
-            ("$r", ParamPass::Rest, None, None),
+            ("...$r", ParamPass::Rest, None, None),
         ]
     );
 }
@@ -6422,7 +7611,52 @@ fn containers_display_in_phps_words() {
     assert_eq!(fa.render_type(&shape), "array{id: int|float}");
 }
 
-/// An `array` (and an `iterable`) is a map; a nullable one is optional.
+/// `Box<Dog>` in a comment says more than the `Box` the code declares, on
+/// whatever it documents.
+#[cfg(feature = "php")]
+#[test]
+fn a_comment_fills_in_the_arguments_of_a_declared_class() {
+    const LIB: &str = r#"<?php
+class Dog {}
+/** @template T */
+class Box { /** @return T */ public function get() {} }
+/** @extends Box<Dog> */
+class Kennel extends Box {}
+class Owner {
+/** @var Box<Dog> */
+public Box $one;
+/** @var Box<Dog>|null */
+public ?Box $maybe;
+/** @var Box<Dog> */
+public Dog $wrong;
+/** @return Box<Dog> */
+public function made(): Box { return unknown(); }
+/** @return Box<Dog> */
+public function kennel(): Kennel { return unknown(); }
+}
+"#;
+    const USE: &str = r#"<?php
+/** @param Box<Dog> $box */
+function takes(Box $box) {
+$it = $box;
+$it = $box->get();
+}
+$o = new Owner;
+$it = $o->one;
+$it = $o->maybe;
+$it = $o->wrong;
+$it = $o->made();
+$it = $o->kennel();
+/** @var Box<Dog> $new */
+$new = new Box;
+$it = $new;
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(ws.held("Use.php"), ["Box<Dog>", "Dog", "Box<Dog>", "Box<Dog>|null", "Dog", "Box<Dog>", "Kennel", "Box<Dog>"]);
+}
+
+/// An `array` is a map, an `iterable` one or an object a loop walks; a
+/// nullable one is optional.
 #[cfg(feature = "php")]
 #[test]
 fn a_declared_array_is_a_map() {
@@ -6432,7 +7666,82 @@ fn a_declared_array_is_a_map() {
     let shown = |v: &str| fa.inferred_type_via_bag(v, body).map(|t| fa.render_type(&t)).unwrap_or_default();
     assert_eq!(shown("a"), "array");
     assert_eq!(shown("b"), "array|null");
-    assert_eq!(shown("c"), "array");
+    assert_eq!(shown("c"), "array|Traversable");
+}
+
+/// No object is exactly of an interface, so a method that returns its own
+/// object gives one of the interface or a class below it, beside the class
+/// here that implements it.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_an_interface_declares_runs_on_no_exact_interface() {
+    use crate::model::file_analysis::ObjectOf;
+    let ws = Workspace::new(&[
+        ("/w/Lib.php", r#"<?php
+interface Base { /** @return static */ function partial(); }
+interface Double extends Base {}
+class Made implements Double { function partial() { return $this; } }
+class Lib { static function mock(): Double { return new Made; } }
+"#),
+        ("/w/Use.php", "<?php
+function f() {
+$it = Lib::mock()->partial();
+}
+"),
+    ]);
+    let fa = ws.idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let seen = crate::index::resolve::origin_scope(&ws.idx, &fa, None);
+    let held = fa.variable_type_whole("it", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 30)), Some(&seen));
+    assert_eq!(held, Some(InferredType::ClassName(ObjectOf::from("Double"))), "it covers the `Made` beside it");
+}
+
+/// The arguments of `new class(…) {…}` are code of the method around it: its
+/// `$this` and `self`, not the new class's.
+#[cfg(feature = "php")]
+#[test]
+fn an_anonymous_classs_arguments_are_the_outer_methods_code() {
+    let ws = Workspace::new(&[("/w/A.php", r#"<?php
+class A {
+    const K = 'k';
+    function m() {
+        return new class(
+$it = $this,
+$it = self::K
+        ) {
+            const K = 1;
+            function n() {
+$it = $this;
+$it = self::K;
+            }
+        };
+    }
+}
+"#)]);
+    assert_eq!(ws.held("A.php"), ["A", "'k'", "class@anonymous:5:20", "int|float"]);
+}
+
+/// What a comment says an `iterable` holds is what a loop over it binds,
+/// whichever of the two it is.
+#[cfg(feature = "php")]
+#[test]
+fn a_loop_over_an_iterable_binds_what_it_holds() {
+    let ws = Workspace::new(&[("/w/A.php", r#"<?php
+class Dog {}
+/**
+ * @param iterable<string, Dog> $dogs
+ * @param iterable<Dog> $more
+ */
+function each(iterable $dogs, iterable $more) {
+foreach ($dogs as $name => $dog) {
+$it = $name;
+$it = $dog;
+}
+foreach ($more as $dog) {
+$it = $dog;
+}
+}
+"#)]);
+    assert_eq!(ws.held("A.php"), ["string", "Dog", "Dog"]);
 }
 
 /// A loop over an array with named keys binds each of its values, whether the
@@ -6448,7 +7757,7 @@ function e($c) { foreach (g($c) as $x) { return $x; } }
 function n($c) { foreach ([['k' => 1]] as $m) { foreach ($m as $x) { return $x; } } }
 ");
     let ret = |name: &str| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "string", "int|float|string", "int|float"]);
+    assert_eq!(["a", "b", "e", "n"].map(ret), ["int|float", "'s'", "int|float|'s'", "int|float"]);
 }
 
 /// A letter of a string is a string.
@@ -6531,11 +7840,11 @@ function f() {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 9, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     assert_eq!(shown("x"), "int|float");
-    assert_eq!(shown("y"), "string");
+    assert_eq!(shown("y"), "'x'");
     assert_eq!(shown("z"), "int|float");
-    assert_eq!(shown("w"), "string");
-    assert_eq!(shown("a"), "array{0: int|float, 1: int|float, k: string}");
-    assert_eq!(shown("l"), "array{int|float, string}");
+    assert_eq!(shown("w"), "'two'");
+    assert_eq!(shown("a"), "array{0: int|float, 1: int|float, k: 'x'}");
+    assert_eq!(shown("l"), "array{int|float, 'two'}");
     assert_eq!(shown("e"), "array{}");
 }
 
@@ -6569,7 +7878,7 @@ class Item {}
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 18, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["c", "l", "q", "m", "n", "r", "t"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host: string|Item, port: int|float}", "array{int|float, string}", "list<Item>", "array{a: int|float|string, …}", "array{int|float, string}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: string}}"]);
+    assert_eq!(got, ["array{host: Item|'db', port: int|float}", "array{int|float, 'a'}", "list<Item>", "array{a: int|float|'x', …}", "array{int|float, 'z'}", "array{a?: int|float|…, …}", "array{a: array{b: int|float, c: 'x'}}"]);
 }
 
 #[cfg(feature = "php")]
@@ -6588,7 +7897,7 @@ class A {
     // leaves room for writes this file does not see, as a read out of
     // any property does. A write on a value that may be anything makes
     // what it wrote there too, so even `a` may be missing.
-    assert_eq!(shown, "array{a?: int|float|…, b?: string|…, …}|…");
+    assert_eq!(shown, "array{a?: int|float|…, b?: 'x'|…, …}|…");
 }
 
 /// The test proves a value the declaration takes, so what it ruled out stays
@@ -6608,7 +7917,7 @@ function f(Foo|array|null $x) {
 ";
     let fa = php(src);
     let shown = fa.inferred_type_via_bag("y", tree_sitter::Point { row: 6, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default();
-    assert_eq!(shown, "Foo|array{name: string, …}");
+    assert_eq!(shown, "Foo|array{name: 'n', …}");
 }
 
 /// A declaration with more than one choice shows what was written to the one
@@ -6633,7 +7942,7 @@ class A {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["m", "e", "h"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{host?: string|…, …}|…", "int|float|array{host?: string|…, …}|…", "string|…"]);
+    assert_eq!(got, ["array{host?: 'x'|…, …}|…", "int|float|array{host?: 'x'|…, …}|…", "'x'|…"]);
 }
 
 #[cfg(feature = "php")]
@@ -6655,7 +7964,7 @@ function f($xs) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["u", "s", "o"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["array{string, int|float}", "Sequence<int|float, int|float|string…>", "array{int|float|string, int|float|string}"]);
+    assert_eq!(got, ["array{'a', int|float}", "Sequence<int|float, int|float|'x'…>", "array{int|float|'b', int|float|'b'}"]);
 }
 
 /// `array_splice` adds the values of the list it is given, and a value that is
@@ -6677,7 +7986,7 @@ function f() {
     let shown = |v: &str| {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 7, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|string…>"; 2]);
+    assert_eq!(["a", "b"].map(shown), ["Sequence<int|float, int|float|'x'…>"; 2]);
 }
 
 /// What stands before the offset stays; a computed one may be the front.
@@ -6700,7 +8009,7 @@ function f($n) {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 8, column: 4 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     let got: Vec<String> = ["a", "b", "c"].iter().map(|v| shown(v)).collect();
-    assert_eq!(got, ["Sequence<string, int|float…>", "Sequence<string, int|float…>", "list<int|float|string>"]);
+    assert_eq!(got, ["Sequence<'a', int|float…>", "Sequence<'a', int|float…>", "list<int|float|'a'>"]);
 }
 
 /// `unset` takes the element out, as php does (php 8, run offline:
@@ -6754,13 +8063,14 @@ class F {
         fa.inferred_type_via_bag(v, tree_sitter::Point { row: 12, column: 8 }).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
     // No code writes a constant: what it declares is all it holds.
+    const AB: &str = "array{'a', 'b'}";
     let closed: Vec<String> = ["x", "o", "fr", "d"].iter().map(|v| shown(v)).collect();
-    assert_eq!(closed, ["array{string, string}"; 4]);
+    assert_eq!(closed, ["array{'a'|'c', 'b'|'d'}", AB, AB, AB]);
     // The parts of a property's value are open, static or not, and an open
     // tuple ends as an open shape does; a static one is the class's, set
     // past whatever ran before, so the whole value is open too.
     let open: Vec<String> = ["s", "b", "m"].iter().map(|v| shown(v)).collect();
-    assert_eq!(open, ["array{string|…, string|…, …}|…", "array{string|…, string|…, …}", "array{k?: int|float|…, …}"]);
+    assert_eq!(open, ["array{'a'|…, 'b'|…, …}|…", "array{'a'|…, 'b'|…, …}", "array{k?: int|float|…, …}"]);
 }
 
 /// A property's default is one write among those other files may make, so a
@@ -6775,7 +8085,7 @@ fn a_property_default_is_one_write_among_others() {
     };
     let open = |t: T| Some(T::Open(Box::new(t)));
     assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
-    assert_eq!(ret("public $p = '';", "$this->p"), open(T::String));
+    assert_eq!(ret("public $p = '';", "$this->p"), open(T::text("")));
     assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
     assert_eq!(ret("function w() { $this->q = 1; }", "$this->q"), open(T::Numeric), "a property no declaration names");
     assert_eq!(ret("public int $p = 1;", "$this->p"), Some(T::Numeric), "a declared type");
@@ -6785,6 +8095,238 @@ fn a_property_default_is_one_write_among_others() {
     let looped = php("<?php\nclass C { public $p = null;\nfunction f() { foreach ($this->p as $x) { return $x; } return 1; } }\n");
     assert_ne!(looped.sub_return_type_at_arity("f", Some(0)), Some(T::Never));
     assert_ne!(looped.inferred_type_via_bag("x", tree_sitter::Point { row: 2, column: 52 }), Some(T::Never), "the loop may run");
+}
+
+/// A property a child gives a default of its own holds that or what its
+/// parent says, whichever file the parent is in; a default the parent's type
+/// already covers adds nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_childs_default_stands_beside_its_parents() {
+    const PARENT: &str = "class Pet {}
+class Dog extends Pet {}
+class P {
+  public string $rows = '';
+  /** @var Pet */
+  public $pet;
+}
+";
+    const CHILD: &str = "class K extends P {
+  public $rows = ['a' => 1];
+  public $pet = new Dog;
+  function rows() { return $this->rows; }
+  function pet() { return $this->pet; }
+}
+$it = (new K)->rows();
+$it = (new K)->pet();
+";
+    let one: &'static str = format!("<?php\n{PARENT}{CHILD}").leak();
+    let (parent, child): (&'static str, &'static str) = (format!("<?php\n{PARENT}").leak(), format!("<?php\n{CHILD}").leak());
+    let holds = ["array{a?: int|float|…, …}|''|…", "Pet"];
+    assert_eq!(Workspace::new(&[("/w/K.php", one)]).held("/w/K.php"), holds);
+    assert_eq!(Workspace::new(&[("/w/K.php", child), ("/w/P.php", parent)]).held("/w/K.php"), holds);
+}
+
+/// A parameter declared `&$x` is the caller's own variable: past the call it
+/// holds what the body leaves in it, in one file and in two. One taken by
+/// value leaves it as it was.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_leaves_what_its_body_puts_in_a_by_reference_parameter() {
+    const TAKES: &str = "class Dog {}
+class Cat {}
+function fill(&$out) { $out = new Dog; }
+function copy_of($out) { $out = new Dog; }
+function either(&$out, $c) { if ($c) { $out = new Dog; return; } $out = 1; }
+function maybe(&$out, $c) { if ($c) { $out = new Dog; } }
+function second($a, &$out) { $out = $a; }
+function reads(&$out) { return $out; }
+function unknown(&$out) { $out = load(); }
+function gives(&$out) { $out = new Dog; return new Cat; }
+class Box {
+  public function __construct(&$made) { $made = new Cat; }
+  public function put(&$out) { $out = new Cat; }
+  public static function make(&$out) { $out = new Dog; }
+}
+class SmallBox extends Box {}
+";
+    const CALLS: &str = "$x = 'text'; fill($x);
+$it = $x;
+$x = 'text'; copy_of($x);
+$it = $x;
+either($new, 1);
+$it = $new;
+$x = 'text'; maybe($x, 1);
+$it = $x;
+$x = 'text'; second(new Cat, $x);
+$it = $x;
+$x = 'text'; second(out: $x, a: 2);
+$it = $x;
+$x = 'text'; reads($x);
+$it = $x;
+$x = 'text'; unknown($x);
+$it = $x;
+$x = 'text'; (new SmallBox($made))->put($x);
+$it = $x;
+$it = $made;
+$x = 'text'; Box::make($x);
+$it = $x;
+function inner() { $y = 'text'; if (fill($y)) { return $y; } return $y; }
+$it = inner();
+$x = 'text'; $x = gives($x);
+$it = $x;
+$x = 'text'; $x = gives(fill($x));
+$it = $x;
+$x = 'text'; $x = load($x);
+$it = $x;
+$x = 'text'; $f = fn() => fill($x);
+$it = $x;
+$x = 'text'; $f = function () use ($x) { fill($x); };
+$it = $x;
+$x = 'text'; $f = function () use (&$x) { fill($x); }; $f();
+$it = $x;
+";
+    let holds = [
+        "Dog", "'text'", "int|float|Dog", "Dog|'text'", "Cat", "int|float", "'text'", "unknown", "Cat", "Cat", "Dog", "Dog",
+        "Cat", "Cat", "unknown", "'text'", "'text'", "Dog|'text'",
+    ];
+    let one: &'static str = format!("<?php\n{TAKES}{CALLS}").leak();
+    let (takes, calls): (&'static str, &'static str) = (format!("<?php\n{TAKES}").leak(), format!("<?php\n{CALLS}").leak());
+    assert_eq!(Workspace::new(&[("/w/calls.php", one)]).held("/w/calls.php"), holds);
+    assert_eq!(Workspace::new(&[("/w/calls.php", calls), ("/w/takes.php", takes)]).held("/w/calls.php"), holds);
+}
+
+/// What a call leaves in a variable where its declaration says it
+/// (`@param-out`), and where it has no body to say.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_leaves_what_its_declaration_says_in_a_by_reference_parameter() {
+    const SRC: &str = "<?php
+class Dog {}
+/** @param-out Dog $out */
+function find(&$out) { $out = load(); }
+/**
+ * @template T
+ * @param list<T> $of
+ * @param-out T $first
+ */
+function first(array $of, &$first) { $first = pick($of); }
+/** @param-out mixed $out */
+function any(&$out) { }
+interface Reads { public function read(&$into); }
+$x = 'text'; find($x);
+$it = $x;
+first([new Dog], $x);
+$it = $x;
+function g(Reads $r) { $x = null; $r->read($x); return $x; }
+$it = g(load());
+$x = null; any($x);
+$it = $x;
+";
+    assert_eq!(Workspace::new(&[("/w/a.php", SRC)]).held("/w/a.php"), ["Dog", "Dog", "unknown", "unknown"]);
+}
+
+/// `preg_match($re, $s, $m)` is where `$m` first appears: it is that
+/// function's own variable, declared there.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_declares_the_variable_it_is_first_to_see() {
+    let ws = Workspace::new(&[("/w/words.php", "<?php
+/** @param-out list<string> $found */
+function words($s, &$found) {}
+function a($s) {
+    words($s, $m);
+    return $m;
+}
+function b($s) {
+    words($s, $m);
+    return $m;
+}
+function c($s) {
+    words($s, $k);
+    $k = 2;
+    return words($_GET, $k);
+}
+$it = a('x');
+")]);
+    assert_eq!(ws.held("words.php"), ["list<string>"]);
+    assert_eq!(ws.defs("words.php", "$m;\n}\nfunction b", 1), [site("words.php", 4, 15)]);
+    assert_eq!(ws.defs("words.php", "$m;\n}\nfunction c", 1), [site("words.php", 8, 15)]);
+    assert_eq!(ws.renames("words.php", "$m;\n}\nfunction c", 1), [site("words.php", 8, 15), site("words.php", 9, 12)]);
+    assert_eq!(ws.defs("words.php", "$k);\n}", 1), [site("words.php", 13, 5)], "an assignment declares it wherever it is");
+    assert_eq!(ws.defs("words.php", "$_GET", 1), []);
+}
+
+/// What a call hands a function rules out the branches whose test it cannot
+/// pass, in this file and in another: only what the rest give comes back.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_reads_the_branches_its_arguments_can_take() {
+    const LIB: &str = "<?php
+class M { function attr() { return new Dog; } } class Dog {} class Cat {} class Eel {}
+function picked($d = null) { return $d instanceof M ? $d->attr() : $d; }
+function left_early($d = null) { if ($d === null) return new Cat; if (is_array($d)) { return new Dog; } return new Eel; }
+function written($d) { $r = new Cat; if (is_string($d)) { $r = new Dog; } return $r; }
+function chained($d) { if (is_array($d)) { return new Cat; } elseif ($d === null) { return new Dog; } else { return new Eel; } }
+function matched($d) { return match (true) { is_array($d) => new Cat, $d === null => new Dog, default => new Eel }; }
+function both($a, $b) { if ($a !== null && $b !== null) { return new Cat; } return new Dog; }
+function nested($a, $b) { if ($a !== null) { if (is_string($b)) { return new Cat; } return new Dog; } return new Eel; }
+function thrown($d) { if (!is_string($d)) { throw new Exception; } return new Cat; }
+function closes($d) { if ($d === null) { return function () { return new Cat; }; } return new Dog; }
+";
+    let calls = "$it = picked();
+$it = picked(new M);
+$it = picked($any);
+$it = left_early();
+$it = left_early([1]);
+$it = left_early('a');
+$it = left_early($any);
+$it = written('a');
+$it = written(1);
+$it = chained([1]);
+$it = chained(null);
+$it = chained('a');
+$it = matched([1]);
+$it = matched(null);
+$it = matched('a');
+$it = both(1, null);
+$it = both(1, 'a');
+$it = nested(null, 'a');
+$it = nested(1, 'a');
+$it = nested(1, 2);
+$it = thrown('a');
+$it = closes(null)();
+$it = closes(1);
+";
+    let gives = [
+        "null", // picked()
+        "Dog|M", // picked(new M)
+        "Dog|…", // picked($any)
+        "Cat", // left_early()
+        "Dog", // left_early([1])
+        "Eel", // left_early('a')
+        "Cat|Dog|Eel", // left_early($any)
+        "Dog", // written('a')
+        "Cat", // written(1)
+        "Cat", // chained([1])
+        "Dog", // chained(null)
+        "Eel", // chained('a')
+        "Cat", // matched([1])
+        "Dog", // matched(null)
+        "Eel", // matched('a')
+        "Dog", // both(1, null)
+        "Cat|Dog", // both(1, 'a')
+        "Eel", // nested(null, 'a')
+        "Cat", // nested(1, 'a')
+        "Dog", // nested(1, 2)
+        "Cat", // thrown('a')
+        "Cat", // closes(null)()
+        "Dog", // closes(1)
+    ];
+    let one = format!("{LIB}function all($any) {{\n{calls}}}\n").leak();
+    assert_eq!(Workspace::new(&[("/w/one.php", one)]).held("one.php"), gives);
+    let two = format!("<?php\nfunction all($any) {{\n{calls}}}\n").leak();
+    assert_eq!(Workspace::new(&[("/w/lib.php", LIB), ("/w/two.php", two)]).held("two.php"), gives);
 }
 
 /// A static property, a global and a function's static local are places
@@ -6859,7 +8401,7 @@ fn a_list_and_a_map_join_the_same_beside_another_function() {
         let fa = php(&src);
         fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t)).unwrap_or_default()
     };
-    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|string>")] {
+    for (name, says) in [("f", "array{k?: int|float, …}"), ("at", "Hopefully<int|float|'s'>")] {
         assert_eq!(returns(format!("<?php\nclass A {{{f}"), name), says, "{name}");
         assert_eq!(returns(format!("<?php\nclass A {{\n{e}{f}"), name), says, "{name}, beside `e`");
     }
@@ -6892,10 +8434,10 @@ function f($c, $i) {
     assert_eq!(
         got,
         [
-            "array{string, int|float, int|float}",
-            "array{0: int|float, 1: int|float, 2: int|float, k: string}",
-            "array{array{0: int|float, k: string}, array{int|float}}",
-            "array{a: int|float|string, …}",
+            "array{'s', int|float, int|float}",
+            "array{0: int|float, 1: int|float, 2: int|float, k: 's'}",
+            "array{array{0: int|float, k: 's'}, array{int|float}}",
+            "array{a: int|float|'s', …}",
             "array{a: int|float, …}",
         ]
     );
@@ -6978,7 +8520,7 @@ end();
         ("default", "A"),
         ("nothing", "B"),
         ("by_name_alone", "B"),
-        ("literal", "String"),
+        ("literal", "'n'"),
         ("passed", "B"),
         ("named", "B"),
         ("left_out", "A"),
@@ -6992,6 +8534,24 @@ end();
         let t = fa.inferred_type_via_bag(var, end);
         assert_eq!(t.as_ref().map(format_inferred_type).as_deref(), Some(holds), "${var}");
     }
+}
+
+/// An array that goes on for an unknown length fills the places it starts
+/// with.
+#[cfg(feature = "php")]
+#[test]
+fn an_unpacked_array_fills_the_places_it_starts_with() {
+    const SRC: &str = "<?php
+class A {}
+class B {}
+function first($a, $b = 1) { return $a; }
+function second($a, $b = 1) { return $b; }
+$l = [new A, new B, ...load()];
+$it = first(...$l);
+$it = second(...$l);
+$it = second(...[new A, ...load()]);
+";
+    assert_eq!(Workspace::new(&[("/w/A.php", SRC)]).held("/w/A.php"), ["A", "B", "unknown"]);
 }
 
 /// An array nobody has measured may fill any place and any name, so a
@@ -7033,7 +8593,7 @@ second(b: new B(), a: 1)->go();
 fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
     let fa = php("<?php\nfunction f($x, $c) {\n    if ($x !== null) {\n        $x = 1;\n    } elseif ($c) {\n        $x = 'a';\n        g($x);\n    } else {\n        g($x);\n    }\n}\n");
     let at = |row: usize| fa.inferred_type_via_bag("x", tree_sitter::Point::new(row, 10));
-    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::String), "rebound in this arm");
+    assert_eq!(at(6), Some(crate::model::file_analysis::InferredType::text("a")), "rebound in this arm");
     assert_eq!(at(8), Some(crate::model::file_analysis::InferredType::Undef), "neither write ran");
 }
 
@@ -7042,6 +8602,140 @@ fn a_rebind_in_one_arm_leaves_the_later_arms_their_fact() {
 fn returned(body: &str) -> Option<String> {
     let fa = php(&format!("<?php\nclass B {{}}\nclass C {{}}\nfunction t($n) {{ {body} }}\n"));
     fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t))
+}
+
+/// A choice is one of its arms: `?:` and `??` give the left where it holds a
+/// value, and an arm that throws gives none.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_choice_gives_one_of_its_arms() {
+    for (value, shown) in [
+        ("$n ? new B : new C", "B|C"),
+        ("$n ? new B : null", "B|null"),
+        ("$n ? new B : throw new C", "B"),
+        ("(rand() ? new B : null) ?: new C", "B|C"),
+        ("(rand() ? new B : null) ?? new C", "B|C"),
+        ("(rand() ? new B : null) ?? throw new C", "B"),
+        ("match ($n) { 1, 2 => new B, 3 => new C }", "B|C"),
+        ("match ($n) { 1 => new B, default => throw new C }", "B"),
+        ("match ($n) { default => new B }", "B"),
+    ] {
+        assert_eq!(returned(&format!("return {value};")).as_deref(), Some(shown), "{value}");
+    }
+}
+
+/// `[…] =` and `list(…) =` hand each name the slot its place or its key
+/// names, however deep, in an assignment and in a loop.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_array_is_taken_apart_into_names() {
+    for (body, shown) in [
+        ("[$x, $y] = [new B, new C]; return $y;", "C"),
+        ("[, $y] = [new B, new C]; return $y;", "C"),
+        ("[$x, [$y, $z]] = [1, [new B, new C]]; return $z;", "C"),
+        ("list($x, list($y)) = [1, [new B]]; return $y;", "B"),
+        ("['b' => $x, 'c' => $y] = ['c' => new C, 'b' => new B]; return $y;", "C"),
+        ("['b' => ['c' => $x]] = ['b' => ['c' => new C]]; return $x;", "C"),
+        ("[3 => $x] = [3 => new B]; return $x;", "B"),
+        ("$k = 'c'; [$k => $x] = ['c' => new C]; return $x;", "C"),
+        ("$k = new C; [$k->id => $x] = [1]; [$k => $x] = [1]; return $k;", "C"),
+        ("foreach ([[1, new B]] as [$x, $y]) { return $y; }", "B"),
+        ("foreach ([['c' => new C]] as $i => ['c' => $x]) { return $x; }", "C"),
+    ] {
+        assert_eq!(returned(body).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// A property, a static one and an element each take their slot too, and a
+/// key among them is read, not written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_array_is_taken_apart_into_places() {
+    let class = "class A {}\nclass B {}\n";
+    for (body, shown) in [
+        ("$z = []; [$z['a'], $z['b']['c']] = [new A, new B]; return $z['b']['c'];", "B"),
+        ("$o = new P; [$o->x, [$o->y, P::$s]] = [new A, [new B, new A]]; return $o->y;", "B|…"),
+        ("$o = new P; [$o->x, [$o->y, P::$s]] = [new A, [new B, new A]]; return P::$s;", "A|…"),
+        ("$o = new P; $o->x = new A; [$o->x => $v] = f(); return $o->x;", "A|…"),
+    ] {
+        let src = format!("<?php\n{class}class P {{ public $x; public $y; public static $s; }}\nfunction t() {{ {body} }}\n");
+        let fa = php(&src);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// The right side is read before any name is written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_swap_swaps() {
+    assert_eq!(returned("$x = new B; $y = new C; [$x, $y] = [$y, $x]; return $x;").as_deref(), Some("C"));
+    assert_eq!(returned("$x = new B; $y = new C; [$x, $y] = [$y, $x]; return $y;").as_deref(), Some("B"));
+}
+
+/// Most operators and casts say by their name what they give.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_operator_states_its_value() {
+    for (value, shown) in [
+        ("'a' . $n", "string"),
+        ("($n . 'a')", "string"),
+        ("(string) $n", "string"),
+        ("$n * 2", "int|float"),
+        ("-$n", "int|float"),
+        ("(int) $n", "int|float"),
+        ("$n == 2", "bool"),
+        ("$n && $n", "bool"),
+        ("$n instanceof B", "bool"),
+        ("!$n", "bool"),
+        ("(bool) $n", "bool"),
+    ] {
+        assert_eq!(returned(&format!("$x = {value}; return $x;")).as_deref(), Some(shown), "{value}");
+    }
+}
+
+/// A compound write leaves the variable holding what it gives: `??=` what
+/// was there, or the right side where that was nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_compound_write_stores_its_value() {
+    for (body, shown) in [
+        ("$x = new B; $x .= 'b'; return $x;", "string"),
+        ("$x = 'b'; $x -= 1; return $x;", "int|float"),
+        ("$x = null; $x++; return $x;", "int|float"),
+        ("$x = null; $x ??= new B; return $x;", "B"),
+        ("$x = new B; $x ??= new C; return $x;", "B|C"),
+        ("$x = 1; return $x .= 'b';", "string"),
+        ("$x = ['a' => 1]; $x['a'] .= 'b'; return $x['a'];", "string"),
+        ("$x = ['a' => null]; $x['a'] ??= new B; return $x['a'];", "B"),
+        ("$x = []; $x['a'] ??= new B; return $x['a'];", "B"),
+        ("$x = 1; $x += 2; return $x;", "int|float"),
+    ] {
+        assert_eq!(returned(body).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// A choice on the right side of an element's write is the value written,
+/// not code around the write, so the element holds nothing it held before.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_element_written_with_a_choice_is_replaced() {
+    assert_eq!(returned("$x = ['a' => 1]; $x['a'] = $n ? new B : new C; return $x['a'];").as_deref(), Some("B|C"));
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_php_copy_or_a_silenced_value_is_its_operand() {
+    assert_eq!(returned("$b = new B; return clone $b;").as_deref(), Some("B"));
+    assert_eq!(returned("$b = new B; return @$b;").as_deref(), Some("B"));
+}
+
+/// The right of `??` runs only where the left is null, so what it writes is
+/// one of two ways here.
+#[cfg(feature = "php")]
+#[test]
+fn a_write_right_of_a_null_test_may_not_have_run() {
+    assert_eq!(returned("$x = null; $n ?? ($x = new B); return $x;").as_deref(), Some("B|null"));
+    assert_eq!(returned("$x = null; $n ??= ($x = new B); return $x;").as_deref(), Some("B|null"));
 }
 
 #[cfg(feature = "php")]
@@ -7136,8 +8830,8 @@ fn a_numbered_key_reads_its_place_in_a_long_list() {
         "<?php\nclass A {{}}\nfunction placed() {{ $k = [{row}]; $k[3] = new A(); $k[] = 'x'; return [$k[2], $k[3], $k['4'], $k[12]]; }}\nfunction mapped() {{ $k = [{row}]; $k[3] = new A(); $k['z'] = 'x'; return [$k[2], $k[3], $k['4'], $k['z']]; }}\n"
     ));
     let returned = |f: &str| fa.render_type(&fa.sub_return_type_at_arity(f, None).unwrap_or_else(|| panic!("{f} answers")));
-    assert_eq!(returned("placed"), "array{int|float, A, int|float, string}");
-    assert_eq!(returned("mapped"), "array{int|float, A, int|float, string}");
+    assert_eq!(returned("placed"), "array{int|float, A, int|float, 'x'}");
+    assert_eq!(returned("mapped"), "array{int|float, A, int|float, 'x'}");
 }
 
 /// `new Lib` is an object of exactly `Lib`, so a call on it asks `Lib`
@@ -7148,14 +8842,14 @@ fn a_numbered_key_reads_its_place_in_a_long_list() {
 #[test]
 fn a_call_asks_the_children_only_where_the_object_may_be_one() {
     for (body, reads) in [
-        ("$r = (new Lib())->mk();", "string"),
-        ("$o = new Lib(); $r = $o->mk();", "string"),
-        ("$o = new Lib(); $r = $o->go();", "string"),
+        ("$r = (new Lib())->mk();", "'x'"),
+        ("$o = new Lib(); $r = $o->mk();", "'x'"),
+        ("$o = new Lib(); $r = $o->go();", "'x'"),
         ("$o = new Kid(); $r = $o->go();", "bool"),
-        ("if ($c) { $o = new Kid(); } else { $o = new Lib(); } $r = $o->mk();", "bool|string"),
-        ("$r = $y->mk();", "bool|string"),
-        ("$r = $y->go();", "bool|string"),
-        ("if (!($c instanceof Lib)) { return; } $r = $c->mk();", "bool|string"),
+        ("if ($c) { $o = new Kid(); } else { $o = new Lib(); } $r = $o->mk();", "bool|'x'"),
+        ("$r = $y->mk();", "bool|'x'"),
+        ("$r = $y->go();", "bool|'x'"),
+        ("if (!($c instanceof Lib)) { return; } $r = $c->mk();", "bool|'x'"),
     ] {
         let src = format!(
             "<?php\nclass Lib {{ function mk() {{ return 'x'; }} function go() {{ return $this->mk(); }} }}\n\
@@ -7166,4 +8860,1383 @@ fn a_call_asks_the_children_only_where_the_object_may_be_one() {
         let held = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
         assert_eq!(held.as_deref(), Some(reads), "{body}");
     }
+}
+
+/// PHP looks a method up in the class, then its traits (each with its own
+/// traits), then its parent, wherever the `use` is written; an interface's
+/// declaration is reached last. `parent::` names the parent class alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_traits_method_stands_before_an_inherited_one() {
+    let fa = php(
+        "<?php
+class B {}
+class C {}
+interface I { function m(); function only(); }
+class P { function m() { return new C; } }
+trait T { function m() { return new B; } }
+trait V { use T; }
+abstract class K extends P implements I { use T; function up() { return parent::m(); } }
+abstract class L extends P implements I { use V; }
+class M extends P { use T; function m() { return new C; } }
+enum E implements I { use T; }
+",
+    );
+    for (class, method, on, shown) in [
+        ("K", "m", "T", Some("B")),
+        ("L", "m", "T", Some("B")),
+        ("M", "m", "M", Some("C")),
+        ("E", "m", "T", Some("B")),
+        ("K", "only", "I", None),
+        ("K", "up", "K", Some("C")),
+    ] {
+        let found = fa.resolve_method_in_ancestors(class, method, None).map(|r| r.class().to_string());
+        assert_eq!(found.as_deref(), Some(on), "{class}::{method}");
+        let given = fa.find_method_return_type(class, method, None, None).map(|t| fa.render_type(&t));
+        assert_eq!(given.as_deref(), shown, "{class}::{method}");
+    }
+}
+
+/// `use T { m as go; }` gives T's `m` another name: `go` is found, typed and
+/// given its named arguments as `m` is, in whichever file T is, while the
+/// class's own `m` stays its own. Each name renames its own uses.
+#[cfg(feature = "php")]
+#[test]
+fn a_trait_method_answers_to_its_alias() {
+    const USE: &str = "<?php
+class P { function k() { return new C; } }
+class K extends P {
+  use U, T { k as go; T::sized as protected em; u as private; }
+  function k() { return $this->go(); }
+}
+$k = new K;
+$made = $k->go();
+$made->b();
+$same = $k->em(size: 1);
+$same->k();
+";
+    const TRAITS: &str = "<?php
+class B { function b() {} }
+class C { function c() {} }
+trait T {
+  function sized(int $size): static { return $this; }
+  function k() { return new B; }
+}
+trait U { function u() { return new C; } }
+";
+    let ws = Workspace::new(&[("/w/traits.php", TRAITS), ("/w/use.php", USE)]);
+    let k_of_t = [site("traits.php", 5, 11)];
+    assert_eq!(ws.defs("use.php", "$k->go", 4), k_of_t);
+    assert_eq!(ws.defs("use.php", "k as go", 0), k_of_t);
+    assert_eq!(ws.defs("use.php", "$made->b", 7), [site("traits.php", 1, 19)]);
+    assert_eq!(ws.defs("use.php", "$k->em", 4), [site("traits.php", 4, 11)]);
+    assert_eq!(ws.defs("use.php", "T::sized", 3), [site("traits.php", 4, 11)]);
+    assert_eq!(ws.defs("use.php", "size: 1", 0), [site("traits.php", 4, 22)]);
+    assert_eq!(ws.defs("use.php", "$same->k", 7), [site("use.php", 4, 11)]);
+    // the alias and its uses; a trait's method, where the clause names it
+    let go = [site("use.php", 3, 18), site("use.php", 4, 31), site("use.php", 7, 12)];
+    assert_eq!(ws.renames("use.php", "$k->go", 4), go);
+    assert_eq!(ws.renames("use.php", "go; T::", 0), go);
+    assert_eq!(ws.renames("traits.php", "sized(", 0), [site("traits.php", 4, 11), site("use.php", 3, 25)]);
+    assert_eq!(ws.renames("traits.php", "u()", 0), [site("traits.php", 7, 19), site("use.php", 3, 48)]);
+}
+
+/// What a docblock's type parameter is, a call's arguments say: a class
+/// name's class, a list's element, one of several, the default of one left
+/// out. One that says nothing, or steps outside the bound, leaves the bound.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_picks_a_docblocks_type_parameter() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+class Dog implements Pet {}
+class Cat implements Pet {}
+class Mock {}
+interface Pet {}
+class Of {
+/**
+ * @template T of object
+ * @param class-string<T> $id
+ * @return T
+ */
+public static function make(int $n, string $id = Cat::class) { return x($id); }
+/** @template T
+ * @param T[] $of
+ * @return T|null */
+public static function first(array $of) { return x($of); }
+/** @template K
+ * @template V
+ * @param iterable<K, V> $of
+ * @return array<K, list<V>> */
+public static function group($of) { return x($of); }
+/** @template T
+ * @param T ...$of
+ * @return T */
+public static function any(...$of) { return x($of); }
+/** @template T of object
+ * @param class-string<T>|T $id
+ * @return Mock&T */
+public static function mock($id) { return x($id); }
+/** @template T of Pet
+ * @param T|null $pet
+ * @return T */
+public static function pet($pet) { return x($pet); }
+}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\{Dog, Cat, Mock, Of};
+$it = Of::make(1, Dog::class);
+$it = Of::make(id: Dog::class, n: 1);
+$it = Of::make(1);
+$it = Of::make(1, $any);
+$it = Of::first([new Dog, new Cat]);
+$it = Of::group([new Dog])[0][0];
+$it = Of::any(new Dog, new Cat);
+$it = Of::mock(Dog::class);
+$it = Of::mock(new Dog);
+$it = Of::mock($any);
+$it = Of::pet(new Dog);
+$it = Of::pet(new Mock);
+"#;
+    let says = [
+        "Lib\\Dog",
+        "Lib\\Dog",
+        "Lib\\Cat",
+        "unknown",
+        "Lib\\Cat|Lib\\Dog|null",
+        "Hopefully<Lib\\Dog>",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Dog&Lib\\Mock",
+        "Lib\\Dog&Lib\\Mock",
+        "Lib\\Mock",
+        "Lib\\Dog",
+        "Lib\\Pet",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
+}
+
+/// `($x is T ? A : B)` gives the branch the call's argument takes, and
+/// either where that does not show: a test may ask more than the type we
+/// read it as.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_picks_a_docblocks_branch() {
+    const LIB: &str = r#"<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+class Box {
+    /** @template T
+     * @param string|class-string<T>|null $id
+     * @return ($id is class-string<T> ? T : ($id is null ? Box : mixed)) */
+    public function get($id = null) { return x($id); }
+    /** @return ($n is not string ? Dog : Cat) */
+    public static function either($n) { return x($n); }
+    /** @return ($n is non-empty-string ? Dog : Cat) */
+    public static function some($n) { return x($n); }
+    /** @return ($n is callable ? Dog : Cat) */
+    public static function call($n) { return x($n); }
+    /** @return (func_num_args() is 1 ? Dog : Cat) */
+    public function count($a, $b = 1) { return x($a); }
+}
+"#;
+    const APP: &str = r#"<?php
+namespace App;
+use Lib\{Dog, Cat, Box};
+$it = (new Box)->get(Dog::class);
+$it = (new Box)->get();
+$it = (new Box)->get('router');
+$it = Box::either('a');
+$it = Box::either(1);
+$it = Box::either($any);
+$it = Box::some(null);
+$it = Box::some('a');
+$it = Box::call('strlen');
+$it = (new Box)->count(1);
+$it = (new Box)->count(1, 2);
+$it = (new Box)->count(...$any);
+"#;
+    let says = [
+        "Lib\\Dog",
+        "Lib\\Box",
+        "unknown",
+        "Lib\\Cat",
+        "Lib\\Dog",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Cat",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Cat|Lib\\Dog",
+        "Lib\\Dog",
+        "Lib\\Cat",
+        "Lib\\Cat|Lib\\Dog",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Lib.php", LIB), ("/w/App.php", APP)]).held("App.php"), says);
+}
+
+/// Past an `assert`, what it tests holds, by the same rules as past an `if`
+/// that leaves where it fails.
+#[cfg(feature = "php")]
+#[test]
+fn an_assert_proves_what_it_tests() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass Foo {{}}\nclass Bar {{}}\nfunction f($x, ?Foo $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        ["x", "y"].map(|var| fa.inferred_type_via_bag(var, at(&src, "run();", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t)))
+    };
+    assert_eq!(read("assert($x instanceof Foo); $x->run();"), ["N\\Foo", "N\\Foo|null"]);
+    assert_eq!(read("\\assert($x instanceof Foo && $y !== null, 'why'); $x->run();"), ["N\\Foo", "N\\Foo"]);
+    assert_eq!(read("assert(!$x instanceof Foo); $x->run();"), ["unknown", "N\\Foo|null"]);
+    assert_eq!(read("if ($x) { assert($x instanceof Foo); } $x->run();")[0], "unknown");
+    assert_eq!(read("assert($x instanceof Foo); $x = new Bar(); $x->run();")[0], "N\\Bar");
+}
+
+/// Tests of one subject that each prove a type prove, where any one of them
+/// holds, that it is one of those types; a side that says nothing of it
+/// leaves it as it was.
+#[cfg(feature = "php")]
+#[test]
+fn one_of_several_tests_proves_one_of_their_types() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))
+    };
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { $x->run(); }"), "N\\A|N\\B");
+    assert_eq!(read("if ($x instanceof A || ($x instanceof B || $x instanceof C) && $y) { $x->run(); }"), "N\\A|N\\B|N\\C");
+    assert_eq!(read("if (!$x instanceof A && !$x instanceof B) { return; } $x->run();"), "N\\A|N\\B");
+    assert_eq!(read("if ($x === null || $x instanceof A) { $x->run(); }"), "N\\A|null");
+    assert_eq!(read("if ($x instanceof A || $y) { $x->run(); }"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $y instanceof B) { $x->run(); }"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { } $x->run();"), "unknown");
+    assert_eq!(read("if ($x instanceof A || $x instanceof B) { $x = new C; $x->run(); }"), "N\\C");
+}
+
+/// The other ways PHP asks an object's class prove what `instanceof` does,
+/// and `match (true)` runs an arm where its condition holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_test_is_read_however_it_is_written() {
+    let read = |body: &str| {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t))
+    };
+    for test in ["is_a($x, A::class)", "$x::class === A::class", "A::class == $x::class", "get_class($x) === A::class", "A::class === \\get_class($x)"] {
+        assert_eq!(read(&format!("if ({test}) {{ $x->run(); }}")), "N\\A", "{test}");
+    }
+    assert_eq!(read("if ($x::class === $y::class) { $x->run(); }"), "unknown");
+    assert_eq!(read("return match (true) { $x instanceof A => $x->run(), default => 1 };"), "N\\A");
+    assert_eq!(read("return match (true) { $y => 1, $x instanceof A, $x instanceof B => $x->run(), default => 1 };"), "N\\A|N\\B");
+    assert_eq!(read("return match (true) { !$x instanceof A => 1, default => $x->run() };"), "N\\A");
+    assert_eq!(read("return match ($y) { $x instanceof A => $x->run(), default => 1 };"), "unknown");
+    // What an arm stores is nothing the arms after it see.
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => $x = new B, $y > 1 => $x->run() };"), "N\\A");
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => $x = new B, $y > 1 => 1, default => $x->run() };"), "N\\A");
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => 1, $y > 1 => $x = new B, default => 1 }; $x->run();"), "N\\A|N\\B");
+}
+
+/// A class's own type parameters are what the object asked is given for
+/// them: by the arguments its type writes, or by what a class between
+/// states (`@extends`, `@implements`, `@use`), in another file too.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_gives_its_parents_type_parameters() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            r#"<?php
+namespace Lib;
+class Animal {}
+class Dog extends Animal {}
+class Cat extends Animal {}
+/** @template T of Animal */
+class Box {
+    /** @var T */
+    public $kept;
+    /** @return T */
+    public function get() {}
+    /** @return T|null */
+    public function maybe() {}
+    /** @return list<T> */
+    public function all() {}
+    /** @return static */
+    public function same() {}
+    /** @return Bag<list<T>> */
+    public function boxed() {}
+}
+/**
+ * @template K
+ * @template V
+ * @extends Box<V>
+ */
+class Pair extends Box {
+    /** @return K */
+    public function key() {}
+}
+/** @template T */
+class Bag {
+    /** @return T */
+    public function get() {}
+}
+/** @template T */
+trait Makes {
+    /** @return T */
+    public function make() {}
+}
+/** @template T
+ *  @extends \IteratorAggregate<int, T> */
+interface Many extends \IteratorAggregate {}
+"#,
+        ),
+        (
+            "/w/App.php",
+            r#"<?php
+namespace App;
+use Lib\{Box, Cat, Dog, Makes, Many, Pair};
+/** @extends Box<Dog> */
+class Kennel extends Box {
+    public function mine() { return $this->get(); }
+}
+class Small extends Kennel {}
+/** @extends Pair<Cat, Dog> */
+class Both extends Pair {}
+class Plain extends Box {}
+class Maker {
+    /** @use Makes<Dog> */
+    use Makes;
+}
+/** @implements Many<Dog> */
+class Pack implements Many { public function getIterator(): \Traversable {} }
+class Take {
+    /** @template T
+     *  @param Box<T> $b
+     *  @return T */
+    public static function out($b) {}
+}
+/** @param Box<Cat> $box
+ *  @param Pair<Cat, Dog> $pair */
+function f($box, $pair, Kennel $kennel, Small $small, Both $both, Plain $plain, Maker $maker, Pack $pack) {
+$it = $box->get();
+$it = $box->kept;
+$it = $box->maybe();
+$it = $box->all()[0];
+$it = $box->same()->get();
+$it = $box->boxed()->get()[0];
+$it = $pair->get();
+$it = $pair->key();
+$it = $kennel->get();
+$it = $kennel->kept;
+$it = $kennel->mine();
+$it = $small->get();
+$it = $both->get();
+$it = $both->key();
+$it = $plain->get();
+$it = $maker->make();
+$it = Take::out($box);
+$it = Take::out($small);
+foreach ($pack as $dog) {
+$it = $dog;
+}
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        ws.held("/w/App.php"),
+        [
+            "Lib\\Cat", "Lib\\Cat", "Lib\\Cat|null", "Hopefully<Lib\\Cat>", "Lib\\Cat", "Hopefully<Lib\\Cat>", "Lib\\Dog", "Lib\\Cat", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog",
+            "Lib\\Dog", "Lib\\Dog", "Lib\\Cat", "Lib\\Animal", "Lib\\Dog", "Lib\\Cat", "Lib\\Dog", "Lib\\Dog",
+        ]
+    );
+}
+
+/// A class documented `@mixin C` answers with `C`'s members where it has
+/// none of its own or its parents', typed as on itself, and is no `C`.
+#[cfg(feature = "php")]
+#[test]
+fn a_mixin_answers_what_a_class_lacks() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+/** @template T */
+class Query {
+    /** @return $this */
+    public function where() {}
+    /** @return T */
+    public function first() {}
+    public function name(): int {}
+}
+class Base { public function name(): Dog {} }
+/** @template T
+ * @mixin Query<T> */
+class Relation extends Base {}
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Dog, Relation};
+/** @extends Relation<Dog> */
+class Kids extends Relation {}
+/** @param Relation<Dog> $rel */
+function f($rel, Kids $kids) {
+$it = $rel->first();
+$it = $rel->where()->first();
+$it = $rel->name();
+$it = $kids->first();
+$it = $kids->where();
+if ($kids instanceof \\Lib\\Query) { return; }
+$it = $kids;
+}
+",
+        ),
+    ]);
+    assert_eq!(ws.held("/w/App.php"), ["Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "App\\Kids", "App\\Kids"]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->first", 7), [site("Lib.php", 8, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->name", 7), [site("Lib.php", 11, 29)]);
+}
+
+/// What a class inherits comes before what any class above it mixes in, and
+/// what it mixes in itself before what they do.
+#[cfg(feature = "php")]
+#[test]
+fn a_nearer_mixin_comes_before_an_inherited_one() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+class Query {
+    public function where(): Cat {}
+    public function kept(): Cat {}
+    public $row = new Cat;
+}
+class Builder {
+    public function where(): Dog {}
+}
+/** @mixin Query */
+interface Contract {}
+class Base {
+    public function kept(): Dog {}
+    public Dog $row;
+}
+/** @mixin Builder */
+class Relation extends Base implements Contract {}
+/** @mixin Query */
+trait Asks {}
+class Kids extends Base { use Asks; }
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Kids, Relation};
+function f(Relation $rel, Kids $kids) {
+$it = $rel->where();
+$it = $rel->kept();
+$it = $kids->kept();
+$it = $kids->row;
+$it = $kids->where();
+}
+",
+        ),
+    ]);
+    assert_eq!(ws.held("/w/App.php"), ["Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Dog", "Lib\\Cat"]);
+    assert_eq!(ws.defs("/w/App.php", "$rel->where", 7), [site("Lib.php", 10, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$kids->kept", 8), [site("Lib.php", 15, 20)]);
+    assert_eq!(ws.defs("/w/App.php", "$kids->row", 8), [site("Lib.php", 16, 16)]);
+}
+
+/// The keys WordPress's comments list in braces are the array's: a
+/// parameter's may be missing, a return's are there, and `...$0` is what
+/// every entry holds.
+#[cfg(feature = "php")]
+#[test]
+fn a_comment_lists_an_arrays_keys() {
+    let fa = php(
+        r#"<?php
+class Post {}
+/**
+ * Asks.
+ *
+ * @param string|array $query {
+ *     Optional. What to ask.
+ *
+ *     @type int    $id     The id.
+ *                          Over two lines.
+ *     @type Post[] $posts  Some posts.
+ *     @type array  $date {
+ *         @type string $after From when.
+ *     }
+ *     @type bool   $exact  Whether.
+ * }
+ * @param int $n How many.
+ * @return array {
+ *     What came.
+ *
+ *     @type Post $first The first.
+ * }
+ */
+function ask($query, $n) {}
+/**
+ * @return array[] {
+ *     @type array ...$0 {
+ *         @type Post $post It.
+ *     }
+ * }
+ */
+function each_one() {}
+/** @return array[] {
+ *     @type Post $post It.
+ * } */
+function rows() {}
+/** @return array|false { No keys. } */
+function plain() {}
+"#,
+    );
+    let param = |p: &str| fa.inferred_type_via_bag(p, tree_sitter::Point::new(23, 27)).map(|t| fa.render_type(&t));
+    let returned = |f: &str| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(
+        param("query").as_deref(),
+        Some("string|array{date?: array{after?: string, …}, exact?: bool, id?: int|float, posts?: array<int|float|string, Post>, …}")
+    );
+    assert_eq!(param("n").as_deref(), Some("int|float"));
+    assert_eq!(returned("ask").as_deref(), Some("array{first: Post, …}"));
+    assert_eq!(returned("each_one").as_deref(), Some("array<int|float|string, array{post: Post, …}>"));
+    assert_eq!(returned("rows").as_deref(), Some("array<int|float|string, array{post: Post, …}>"));
+    assert_eq!(returned("plain").as_deref(), Some("bool|array"));
+}
+
+/// Where a comment names some keys and says what the others hold, a named
+/// key reads as its own line and any other, which may be missing, as the rest.
+#[cfg(feature = "php")]
+#[test]
+fn the_other_keys_of_a_listed_array_hold_what_the_comment_says() {
+    const SRC: &str = "<?php
+class Post {}
+/**
+ * @return array {
+ *     @type string $relation Joins them.
+ *     @type array  ...$0 {
+ *         @type Post $post It.
+ *     }
+ * }
+ */
+function clauses() {}
+/** @return array{relation: string, ...<int, Post>} */
+function spelled() {}
+$it = clauses()['relation'];
+$it = clauses()[0]['post'];
+$it = spelled()['relation'];
+$it = spelled()[3];
+";
+    let ws = Workspace::new(&[("/w/Ask.php", SRC)]);
+    assert_eq!(ws.held("Ask.php"), ["string", "Hopefully<Post>", "string", "Hopefully<Post>"]);
+}
+
+/// `new Box($dog)` is a `Box<Dog>` where the constructor's documentation says
+/// which argument is the class's type parameter; one the arguments do not
+/// decide, or a child's, is the class alone.
+#[cfg(feature = "php")]
+#[test]
+fn a_construction_gives_its_class_the_type_arguments_it_passes() {
+    let ws = Workspace::new(&[
+        (
+            "/w/Lib.php",
+            "<?php
+namespace Lib;
+class Dog {}
+class Cat {}
+/** @template T */
+class Box {
+    /** @param T $of */
+    public function __construct($of) {}
+    /** @return T */
+    public function open() {}
+    /** @param T $of */
+    public static function make($of) { return new static($of); }
+}
+class Kennel extends Box {}
+/** @template K
+ * @template V */
+class Map {
+    /** @param array<K, V> $of */
+    public function __construct(array $of = []) {}
+    /** @return V */
+    public function first() {}
+}
+/** @template T of Dog */
+class Bare { public function __construct($of) {} }
+",
+        ),
+        (
+            "/w/App.php",
+            "<?php
+namespace App;
+use Lib\\{Bare, Box, Cat, Dog, Kennel, Map};
+/** @param Dog[] $dogs */
+function f(array $dogs, $any) {
+$it = new Box(new Dog);
+$it = (new Box(new Cat))->open();
+$it = (new Map($dogs))->first();
+$it = new Map;
+$it = new Box($any);
+$it = new Kennel(new Dog);
+$it = new Bare(new Dog);
+}
+",
+        ),
+    ]);
+    assert_eq!(
+        ws.held("/w/App.php"),
+        ["Lib\\Box<Lib\\Dog>", "Lib\\Cat", "Lib\\Dog", "Lib\\Map", "Lib\\Box", "Lib\\Kennel", "Lib\\Bare"]
+    );
+}
+
+/// A call through a value runs the callable the value holds: a closure, an
+/// arrow function, a call taken with `...`.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_through_a_value_runs_what_it_holds() {
+    const SRC: &str = r#"<?php
+class Dog { public function same($x) { return $x; } public static function make(): Dog { return new Dog; } }
+class Cat {}
+function mk(): Dog { return new Dog; }
+function second($x, $y) { return $y; }
+$dog = new Dog;
+$closure = function ($x) { return $x; };
+$it = $closure(new Cat);
+$arrow = fn() => new Cat;
+$it = $arrow();
+$declared = function (): Dog { };
+$it = $declared();
+$it = (fn($x) => $x)($dog);
+$table = ['make' => fn() => new Cat];
+$it = $table['make']();
+$it = mk(...);
+$named = mk(...);
+$it = $named();
+$method = $dog->same(...);
+$it = $method(new Cat);
+$static = Dog::make(...);
+$it = $static();
+$placed = second(...);
+$it = $placed($dog, new Cat);
+$again = $placed(...);
+$it = $again(1, $dog);
+"#;
+    let ws = Workspace::new(&[("/w/Call.php", SRC)]);
+    let cat = "Cat";
+    let dog = "Dog";
+    assert_eq!(ws.held("Call.php"), [cat, cat, dog, dog, cat, "callable", dog, cat, dog, cat, dog]);
+}
+
+/// Calling an object runs its `__invoke`, its parent's where it has none.
+#[cfg(feature = "php")]
+#[test]
+fn calling_an_object_runs_its_invoke() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {}
+class Same { public function __invoke($x) { return $x; } }
+class Kid extends Same {}
+class Maker { public function __invoke(): Dog { return new Dog; } }
+class Uses { private Maker $m; public function go() { return ($this->m)(); } }
+$o = new Kid;
+$it = $o(new Cat);
+$it = (new Maker)();
+$it = (new Uses)->go();
+$taken = $o(...);
+$it = $taken(new Dog);
+"#;
+    let ws = Workspace::new(&[("/w/Call.php", SRC)]);
+    assert_eq!(ws.held("Call.php"), ["Cat", "Dog", "Dog", "Dog"]);
+}
+
+/// A declared return is what a call gives; what it leaves out (a list's
+/// contents, a class's type arguments) is read off the body, from another file
+/// too.
+#[cfg(feature = "php")]
+#[test]
+fn a_body_fills_in_what_its_declared_return_leaves_out() {
+    const OWNER: &str = r#"<?php
+class Dog {}
+class Cat {}
+/** @template T */
+class Rel { /** @return T */ public function first() {} }
+/** @template T
+ * @extends Rel<T> */
+class Many extends Rel { /** @param T $x */ public function __construct($x) {} }
+class Owner {
+  /** @template R
+   * @param class-string<R> $c
+   * @return Many<R> */
+  public function has($c) {}
+  public function dogs(): Many { return $this->has(Dog::class); }
+  public function above(): Rel { return $this->has(Dog::class); }
+  public function made(): Many { return new Many(new Dog); }
+  public function maybe($x): ?Many { if ($x) { return null; } return $this->has(Dog::class); }
+  public function either($x): Many|Cat { return $x ? new Cat : $this->has(Dog::class); }
+  public function pair(): array { return [new Dog, new Cat]; }
+  public function again($n): array { if ($n) { return $this->again($n - 1); } return [new Dog]; }
+  /** @return array */
+  public function keyed() { return ['a' => new Dog]; }
+  public function nothing(): array { return []; }
+  public function some(): array { if (unknown()) { return unknown(); } return [new Dog]; }
+  public function yields(): iterable { yield new Dog; return [new Cat]; }
+}
+"#;
+    const USE: &str = r#"<?php
+$o = new Owner;
+$it = $o->dogs();
+$it = $o->dogs()->first();
+$it = $o->above();
+$it = $o->made();
+$it = $o->maybe(1);
+$it = $o->either(1);
+$it = $o->pair()[1];
+$it = $o->again(3)[0];
+$it = $o->keyed()['a'];
+$it = $o->nothing();
+$it = $o->some();
+$it = $o->yields();
+"#;
+    let ws = Workspace::new(&[("/w/Owner.php", OWNER), ("/w/Use.php", USE)]);
+    let filled = ["Many<Dog>", "Dog", "Rel<Dog>", "Many<Dog>", "Many<Dog>|null", "Cat|Many<Dog>", "Cat", "Dog", "Dog"];
+    assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array|Traversable"]].concat());
+}
+
+/// What a callable written in a function captured is what a call of it
+/// returns there.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_returns_what_it_captured() {
+    const SRC: &str = r#"<?php
+class Dog {}
+function by_use() { $dog = new Dog; $f = function () use ($dog) { return $dog; }; return $f(); }
+function by_arrow(Dog $dog) { $f = fn() => $dog; return $f(); }
+$it = by_use();
+$it = by_arrow(new Dog);
+"#;
+    assert_eq!(Workspace::new(&[("/w/Call.php", SRC)]).held("Call.php"), ["Dog", "Dog"]);
+}
+
+/// A string literal is the text it spells, so one that names a class is
+/// that class where a class is asked for; a string with a variable in it is
+/// some string.
+#[cfg(feature = "php")]
+#[test]
+fn a_string_literal_keeps_its_text() {
+    const SRC: &str = r#"<?php
+class Dog { static function make(): Cat { return new Cat; } }
+class Cat {}
+$c = 'Dog';
+$it = $c;
+$it = new $c;
+$it = $c::make();
+$it = "Dog";
+$it = "a $c";
+$it = "a {$c}";
+$it = 'a $c';
+$it = 'App\\Dog';
+$it = "it's \$5";
+$it = "line\n";
+$it = 'a' . 'b';
+$it = ['type' => 'post'];
+"#;
+    let want = [
+        "'Dog'", "Dog", "Cat", "'Dog'", "string", "string", "'a $c'", "'App\\Dog'", "'it's $5'", "string", "string", "array{type: 'post'}",
+    ];
+    assert_eq!(Workspace::new(&[("/w/Text.php", SRC)]).held("Text.php"), want);
+}
+
+/// A type that names a callable says what calling it gives, and what a type
+/// parameter in it is: read off the callable the call passes.
+#[cfg(feature = "php")]
+#[test]
+fn a_written_callable_type_says_what_its_call_gives() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+class Cache {
+  /**
+   * @template TValue
+   * @param string $key
+   * @param \Closure(): TValue|callable(): TValue $make
+   * @return TValue
+   */
+  function remember($key, $make) { return cached($key); }
+  /** @return callable(int, mixed...): ?Dog */
+  function maker() { return load(); }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+class Reads {
+  /** @param \Closure(int $n, string=): Dog $make */
+  function dog(\Closure $make) { return $make(1); }
+  /** @param callable(Dog): static $next */
+  function next(callable $next) { return $next(new Dog); }
+  /** @param callable $any */
+  function any($any) { return $any(); }
+}
+$r = new Reads;
+$c = new Cache;
+$it = $r->dog(load());
+$it = $r->next(load());
+$it = $r->any(load());
+$it = $c->maker();
+$it = $c->maker()(1);
+$it = $c->remember('k', [new Dog, 'bark']);
+$it = $c->remember('k', load());
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    assert_eq!(
+        ws.held("Use.php"),
+        [dog, "App\\Reads", "unknown", "callable(int|float, …): App\\Dog|null", "App\\Dog|null", cat, "unknown"]
+    );
+}
+
+/// The name an argument is passed by is that call's own: one written inside
+/// the argument's value names an argument of the call there.
+#[cfg(feature = "php")]
+#[test]
+fn a_named_argument_names_one_of_the_call_it_is_written_in() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {}
+class Pick {
+  /**
+   * @template T
+   * @param T $it
+   * @return T
+   */
+  function same($it) { return $it; }
+  /**
+   * @template T
+   * @param T $it
+   * @return T
+   */
+  function second($of, $it) { return $it; }
+}
+$p = new Pick;
+$it = $p->second($p->same(it: new Cat), new Dog);
+$it = $p->second($p->same(new Cat), it: new Dog);
+"#;
+    assert_eq!(Workspace::new(&[("/w/Use.php", SRC)]).held("Use.php"), ["Dog", "Dog"]);
+}
+
+/// A callback whose return decides a type parameter runs on what its caller
+/// is documented to pass it, however the callback is written: held in a
+/// variable, named, or run by a function of its own over what that is given.
+#[cfg(feature = "php")]
+#[test]
+fn a_callback_runs_on_what_its_caller_passes_it() {
+    const SRC: &str = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Sound { function echo(): Echoed { return new Echoed; } }
+class Echoed {}
+function same($x) { return $x; }
+function first($a, $b) { return $a; }
+/**
+ * @template TIn
+ * @template TOut
+ * @param callable(TIn): TOut $make
+ * @param TIn $on
+ * @return TOut
+ */
+function run(callable $make, $on) { return $make($on); }
+/**
+ * @template A
+ * @template B
+ * @template C
+ * @param A $a
+ * @param callable(A): B $ab
+ * @param callable(B): C $bc
+ * @return C
+ */
+function pipe($a, callable $ab, callable $bc) { return $bc($ab($a)); }
+/**
+ * @template TStart
+ * @template TNext
+ * @param callable(TStart|TNext, int): TNext $step
+ * @param TStart $start
+ * @return TStart|TNext
+ */
+function fold(callable $step, $start) { return $start; }
+/**
+ * @template T
+ * @param callable(class-string): T $make
+ * @return T
+ */
+function made(callable $make) { return $make(Dog::class); }
+function ran($f) { return run($f, new Dog); }
+
+$bark = fn ($d) => $d->bark();
+$it = run($bark, new Dog);
+$it = run('App\\same', new Dog);
+$it = run(same(...), new Dog);
+$it = run(fn ($d) => [$d, $d->bark()], new Dog);
+$it = pipe(new Dog, $bark, fn ($s) => $s->echo());
+$it = fold(fn ($all, $n) => $n, new Dog);
+$it = fold('App\\first', new Dog);
+$it = made(fn ($class) => $class);
+$it = ran($bark);
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("/w/Dog.php"), ["App\\Sound", "App\\Dog", "App\\Dog", "array{App\\Dog, App\\Sound}", "App\\Echoed", "int|float|App\\Dog", "App\\Dog|…", "string", "App\\Sound"]);
+}
+
+/// A callback written as an argument is given what the documentation of the
+/// callable it is passed to says: a class, the object itself, or a type
+/// parameter the object or the other arguments decide. What the callback
+/// returns then types with it.
+#[cfg(feature = "php")]
+#[test]
+fn a_callbacks_parameters_are_what_its_caller_says_it_passes() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Pup extends Dog {}
+class Sound {}
+/**
+ * @template TKey
+ * @template TValue
+ */
+class Items {
+  /**
+   * @param callable(TValue, TKey): bool $keep
+   */
+  function __construct(array $of = [], ?callable $keep = null) {}
+  /** @param (callable(TValue, TKey): bool)|string|null $keep */
+  function filter($keep = null) { return $this; }
+  /**
+   * @template TMade
+   * @param callable(TValue): TMade $make
+   * @return Items<TKey, TMade>
+   */
+  function map(callable $make) { return new static; }
+  /**
+   * @template TStart
+   * @template TNext
+   * @param callable(TStart|TNext, TValue): TNext $step
+   * @param TStart $start
+   * @return TStart|TNext
+   */
+  function reduce(callable $step, $start = null) { return $start; }
+  /** @param callable(static, int): mixed $run */
+  static function each(callable $run) {}
+}
+/** @extends Items<TKey, TValue>
+ * @template TKey
+ * @template TValue */
+class Sorted extends Items {
+  function filter($by = null) { return parent::filter($by); }
+}
+class Kennel {
+  /** @param \Closure(Dog, string): void $setup */
+  function __construct(\Closure $setup) {}
+  /** @return Sorted<int, Pup> */
+  function pups() { return load(); }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+$k = new Kennel(function ($dog, $name) {
+$it = $dog;
+$it = $name;
+});
+$k->pups()->filter(function ($pup, $key, $more) {
+$it = $pup;
+$it = $key;
+$it = $more;
+});
+$k->pups()->filter(keep: function (Dog $pup) {
+$it = $pup;
+});
+$it = $k->pups()->map(fn ($pup) => $pup->bark());
+$it = $k->pups()->map(fn ($pup) => $pup->bark())->map(fn ($s) => [$s]);
+$k->pups()->reduce(function ($all, $pup) {
+$it = $all;
+$it = $pup;
+return $pup->bark();
+}, new Dog);
+Sorted::each(function ($items, $n) {
+$it = $items;
+$it = $n;
+});
+$k->pups()->unknown(function ($what) {
+$it = $what;
+});
+$f = function ($what) {
+$it = $what;
+};
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, pup, sound) = ("App\\Dog", "App\\Pup", "App\\Sound");
+    assert_eq!(
+        ws.held("Use.php"),
+        [
+            dog,
+            "string",
+            pup,
+            "int|float",
+            "unknown",
+            pup,
+            "App\\Items<int|float, App\\Sound>",
+            "App\\Items<int|float, array{App\\Sound}>",
+            &format!("{dog}|{sound}"),
+            pup,
+            "App\\Sorted",
+            "int|float",
+            "unknown",
+            "unknown",
+        ]
+    );
+}
+
+/// A function says it as a method does, under its namespace, to a callback
+/// passed by place or by name; and what says it is listed nowhere.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_says_what_it_passes_to_a_callback() {
+    const SRC: &str = r#"<?php
+namespace App;
+class Dog {}
+/**
+ * @template T
+ * @param callable(T): mixed $f
+ * @param array<T> $of
+ */
+function walk(callable $f, array $of) {}
+/** @var Dog[] $dogs */
+$dogs = load();
+walk(function ($d) {
+$it = $d;
+}, $dogs);
+\App\walk(function ($d) {
+$it = $d;
+}, of: $dogs);
+walk(of: $dogs, f: function ($d) {
+$it = $d;
+});
+"#;
+    let ws = Workspace::new(&[("/w/Use.php", SRC)]);
+    assert_eq!(ws.held("Use.php"), ["App\\Dog"; 3]);
+    let fa = ws.idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let listed: Vec<_> = fa.symbols().every().filter(|s| matches!(s.kind, SymKind::Sub) && !s.hidden_in_outline()).map(|s| s.name.clone()).collect();
+    assert_eq!(listed, ["walk", "{closure}", "{closure}", "{closure}"]);
+}
+
+/// A string names the function or the static method it is called as, a list
+/// of an object or a class and a name that object's method, and `$o->$m()`
+/// the method `$m` holds the name of.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_held_in_a_value_is_called() {
+    const DOG: &str = r#"<?php
+namespace App;
+class Cat { function purr(): Cat { return $this; } }
+class Dog { function bark(): Cat { return new Cat; } static function make(): Dog { return new Dog; } }
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+class Pup extends Dog {
+  static function make(): Cat { return new Cat; }
+  function own() { $m = 'make'; return self::$m(); }
+  function late() { $m = 'make'; return static::$m(); }
+  function above() { $m = 'make'; return parent::$m(); }
+}
+function here(): Cat { return new Cat; }
+function mk(): Dog { return new Dog; }
+function apply($f) { return $f(); }
+function on($o, $m) { return $o->$m(); }
+function pair($o, $m) { return [$o, $m](); }
+$d = new Dog;
+$f = 'App\mk';
+$it = $f();
+$g = 'App\here';
+$it = $g();
+$h = 'App\Dog::make';
+$it = $h();
+$b = [$d, 'bark'];
+$it = $b();
+$it = ['App\Dog', 'make']();
+$it = [Dog::class, 'make']();
+$it = apply('App\mk');
+$it = apply([$d, 'bark']);
+$m = 'bark';
+$it = $d->$m()->purr();
+$it = on($d, 'bark');
+$it = pair($d, 'bark');
+$it = (unknown() ? 'App\mk' : [$d, 'bark'])();
+$n = 'make';
+$it = Dog::$n();
+$p = new Pup;
+$it = $p->own();
+$it = $p->late();
+$it = $p->above();
+$it = apply('App\nope');
+$it = apply([$d, 'nope']);
+$it = apply([$d, 'bark', 1]);
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", DOG), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    let want = [dog, cat, dog, cat, dog, dog, dog, cat, cat, cat, cat, "App\\Cat|App\\Dog", dog, cat, cat, dog];
+    assert_eq!(ws.held("Use.php"), [&want[..], &["unknown"; 3]].concat());
+}
+
+/// A closure is run in the file that wrote it, wherever the call of it is.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_passed_to_another_file_is_run() {
+    const LIB: &str = r#"<?php
+namespace App;
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+/** @template T */
+class Lazy {
+  /** @param \Closure(): T $make */
+  function __construct(private \Closure $make) {}
+  /** @return T */
+  function get() { return ($this->make)(); }
+}
+class Cache {
+  /**
+   * @template TValue
+   * @param \Closure(): TValue $make
+   * @return TValue
+   */
+  function remember($key, $make) { return cached($key); }
+  function on($pet, $does) { return $does($pet); }
+  function same() { return fn($x) => $x; }
+}
+"#;
+    const USE: &str = r#"<?php
+namespace App;
+function mk(): Dog { return new Dog; }
+$c = new Cache;
+$it = $c->remember('k', fn() => new Dog);
+$it = $c->remember('k', function () { return new Dog; })->bark();
+$it = $c->remember('k', mk(...));
+$it = $c->on(new Dog, fn($pet) => $pet->bark());
+$it = $c->same()(new Dog);
+$l = new Lazy(fn() => new Dog);
+$it = $l->get();
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    let (dog, cat) = ("App\\Dog", "App\\Cat");
+    assert_eq!(ws.held("Use.php"), [dog, cat, dog, cat, dog, dog]);
+}
+
+/// What a parameter declares holds inside the function whichever file calls
+/// it: a value nobody knows reads as the declared type, and a known one that
+/// fits as itself.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_parameter_holds_for_a_call_from_another_file() {
+    const LIB: &str = r#"<?php
+class Cat {}
+class Dog { function bark(): Cat { return new Cat; } }
+class Pup extends Dog {}
+class Reads {
+  /** @param Dog $x */
+  function said($x) { return $x; }
+  function native(Dog $x) { return $x; }
+  function bark(Dog $x) { return $x->bark(); }
+  function maybe(?Dog $x) { return $x; }
+  /** @param list<Dog> $all */
+  function first(array $all) { return $all[0]; }
+  function noted($x) { /** @var Dog $d */ $d = $x->owner(); return $d; }
+}
+"#;
+    const USE: &str = r#"<?php
+$r = new Reads;
+$it = $r->said(load());
+$it = $r->native(load());
+$it = $r->native(new Pup);
+$it = $r->native('text');
+$it = $r->bark(load());
+$it = $r->maybe(load());
+$it = $r->first(load());
+$it = $r->noted(load());
+"#;
+    let ws = Workspace::new(&[("/w/Lib.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(ws.held("Use.php"), ["Dog", "Dog", "Pup", "Dog", "Cat", "Dog|null", "Hopefully<Dog>", "Dog"]);
+}
+
+/// A target that takes an array apart by place reads the keys 0, 1, …,
+/// whatever order the array names them in.
+#[cfg(feature = "php")]
+#[test]
+fn a_place_of_a_list_target_is_a_number_key() {
+    const SRC: &str = r#"<?php
+class Cat {}
+class Dog {
+  /** @return array{0: Dog, 1: array{0: Cat}} */
+  static function both() {}
+}
+[$a, [$b]] = Dog::both();
+$it = $a;
+$it = $b;
+[$a, $b] = [1 => new Cat, 0 => new Dog];
+$it = $a;
+$it = $b;
+[, $b] = [new Dog, new Cat];
+$it = $b;
+$all = [];
+foreach (names() as $n) {
+  [$a, $b] = Dog::both();
+  $all[] = $a;
+}
+$it = $all;
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("Dog.php"), ["Dog", "Cat", "Dog", "Cat", "Cat", "list<Dog>"]);
+}
+
+/// `static<…>` is the class the method is called on, with those type
+/// arguments in place of its own.
+#[cfg(feature = "php")]
+#[test]
+fn static_with_type_arguments_replaces_the_receivers() {
+    const LIB: &str = r#"<?php
+class Dog {}
+/**
+ * @template K
+ * @template V
+ */
+class Bag {
+  /** @param array<K, V> $all */
+  function __construct(array $all) {}
+  /** @return static<int, K> */
+  function keys() {}
+  /** @return self<int, K> */
+  function names() {}
+  /** @return static<int, V>|null */
+  function some() {}
+  /** @return static<int, static<K, V>> */
+  function parts() {}
+  /** @return K */
+  function key() {}
+  /** @return V */
+  function first() {}
+}
+/**
+ * @template K
+ * @template V
+ * @extends Bag<K, V>
+ */
+class Sack extends Bag {}
+"#;
+    const USE: &str = r#"<?php
+$dogs = ['rex' => new Dog];
+$it = (new Bag($dogs))->keys()->first();
+$it = (new Bag($dogs))->keys()->key();
+$it = (new Bag($dogs))->keys()->keys()->first();
+/** @var Sack<string, Dog> $sack */
+$sack = load();
+$it = $sack->keys();
+$it = $sack->names();
+$it = (new Bag($dogs))->some();
+$it = (new Bag($dogs))->parts()->first()->first();
+"#;
+    let ws = Workspace::new(&[("/w/Bag.php", LIB), ("/w/Use.php", USE)]);
+    assert_eq!(
+        ws.held("Use.php"),
+        ["string", "int|float", "int|float", "Sack<int|float, string>", "Bag<int|float, string>", "Bag<int|float, Dog>|null", "Dog"]
+    );
+}
+
+/// A `case` starts from the value the `switch` was entered with, or from the
+/// case above it that runs on into it, and past the `switch` stands what each
+/// way out of it left. A `default` runs where nothing else does, wherever it
+/// is written.
+#[cfg(feature = "php")]
+#[test]
+fn a_php_case_starts_from_the_switch() {
+    const SRC: &str = r#"<?php
+class Dog {} class Cat {} class Hen {}
+$q = new Dog;
+switch (a()) {
+case 1:
+  $q = new Cat;
+  break;
+case 2:
+$it = $q;
+  $q = new Hen;
+case 3:
+$it = $q;
+}
+$it = $q;
+$q = new Dog;
+switch (a()) {
+default: exit;
+case 1: $q = new Cat; break;
+case 2: { $q = new Hen; break; }
+}
+$it = $q;
+$q = new Dog;
+switch (a()) {
+case 1: if (b()) { $q = new Cat; break; }
+default: exit;
+}
+$it = $q;
+$q = new Dog;
+foreach (all() as $a) {
+  switch ($a):
+  case 1: $q = new Cat; continue 2;
+  default: $q = new Hen;
+  endswitch;
+$it = $q;
+}
+"#;
+    let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
+    assert_eq!(ws.held("Dog.php"), ["Dog", "Dog|Hen", "Cat|Dog|Hen", "Cat|Hen", "Cat", "Hen"]);
+}
+
+/// A comment's condition an argument may pass or fail gives either branch:
+/// one that may be null, or one of two classes, is not one that fails.
+#[cfg(feature = "php")]
+#[test]
+fn a_condition_some_of_the_argument_passes_gives_either_branch() {
+    const SRC: &str = r#"<?php
+class Dog {} class Cat {}
+class Db {
+  /** @return ($q is string ? Dog : Cat) */
+  function of($q) {}
+  /** @return ($q is Dog ? Dog : null) */
+  function dog($q) {}
+  /** @return ($q is class-string ? Dog : Cat) */
+  function named($q) {}
+}
+/** @var Db $db */
+$db = load();
+/** @var string|null $text */
+$text = load();
+/** @var Dog|Cat $pet */
+$pet = load();
+/** @var class-string<Dog>|null $class */
+$class = load();
+$it = $db->of($text);
+$it = $db->of('x');
+$it = $db->of(null);
+$it = $db->dog($pet);
+$it = $db->dog(new Dog);
+$it = $db->dog(new Cat);
+$it = $db->named($class);
+"#;
+    let ws = Workspace::new(&[("/w/Db.php", SRC)]);
+    assert_eq!(ws.held("Db.php"), ["Cat|Dog", "Dog", "Cat", "Dog|null", "Dog", "null", "Cat|Dog"]);
 }

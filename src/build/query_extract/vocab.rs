@@ -59,6 +59,10 @@ spelled! {
         /// the declaration, unless a declaration the write reaches is
         /// already in force; every other one is a write of that declaration.
         Assigned = "assigned",
+        /// A variable passed to a call that may set it (php's
+        /// `preg_match($re, $s, $m)`): declared there where nothing else its
+        /// callable sees declares it.
+        Passed = "passed",
         /// A struct/class data member.
         Field = "field",
         /// An instance slot: a key of the per-instance store a write through
@@ -95,6 +99,16 @@ spelled! {
         Dataclass = "dataclass",
         /// A method that takes no receiver.
         NoReceiver = "no_receiver",
+        /// The key an element of a `@flow.slots` target is named by: read,
+        /// never written.
+        SlotKey = "slot_key",
+        /// The cases of a `switch` that runs one of them whatever its value.
+        Defaulted = "defaulted",
+        /// The case a `match` tries first.
+        FirstCase = "first_case",
+        /// A clause of a `match` that runs where its own condition holds
+        /// (php's `match (true)`), or where no other's does.
+        TestedClause = "tested_clause",
     }
 }
 
@@ -215,6 +229,10 @@ spelled! {
         /// An import token that is a source PATH, not a name: C/C++
         /// `#include` splices a file and binds no name.
         Path = "path",
+        /// The expression a statement runs a file by (php's `require
+        /// __DIR__ . '/x.php'`), read by the language's path document
+        /// (`build::path_spelling`).
+        File = "file",
         /// The module an import CALL names (R `library(pkg)`, CMake
         /// `include(f)`), as written.
         Arg = "arg",
@@ -307,9 +325,26 @@ spelled! {
         /// A name whose value a read hands on by reference (php's `&$a`,
         /// any python argument): whoever holds it may write any key.
         Escape = "escape",
-        /// A target that unpacks the value into its names (`for k, v in
-        /// pairs`): each `Rebind` in it holds its position of the value.
+        /// A target that takes the value flowing into it apart (`[$a, $b] =
+        /// f()`, `for k, v in pairs`).
         Unpack = "unpack",
+        /// An `Unpack` target whose places are keys of the value (php's `[$a,
+        /// $b] = $x` is `$x[0]` and `$x[1]`), not the values it gives in turn.
+        UnpackKeys = "unpack_keys",
+        /// The `Unpack` target the match's own target is an element of,
+        /// however wrapped: that target takes its slot of the value, and an
+        /// `Unpack` one takes the slot apart in turn.
+        Slots = "slots",
+        /// What ends one position of the match's `Slots` and starts the next
+        /// (the comma): an element's position is how many stand before it.
+        SlotNext = "slot_next",
+        /// An element of a `Slots` target that is named by a key, not by
+        /// where it stands (`['id' => $id]`): the key is its match's
+        /// `@drill.*`, read as a subscript's is.
+        Slot = "slot",
+        /// An element that takes a list of the values left (python's
+        /// `*rest`).
+        SlotRest = "slot_rest",
     }
 }
 
@@ -318,6 +353,9 @@ spelled! {
     /// chooses which nodes carry each kind.
     pub enum LitKind {
         String = "string",
+        /// A string whose own text the source fixes: a class, a function or
+        /// a key named by it is read from the value (`LangPack::literal_text`).
+        Text = "text",
         Number = "number",
         Bool = "bool",
         ArrayRef = "arrayref",
@@ -331,6 +369,9 @@ spelled! {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExprCap {
     Call,
+    /// The callee of an `@expr.call` that is an expression, not a name: the
+    /// call runs the callable it holds.
+    Callee,
     Lit(LitKind),
     ReadVar,
     /// The name token of a variable read whose node also spells a sigil
@@ -367,6 +408,24 @@ pub enum ExprCap {
     /// `@expr.wrapper.inner` shares the match.
     Wrapper,
     WrapperInner,
+    /// A node whose value is one of several others' (`c ? a : b`): each
+    /// match of it carries one `@expr.choice.*` part.
+    Choice,
+    ChoicePart(ChoicePart),
+    /// An expression that throws and so gives no value (php's `throw`).
+    Throw,
+}
+
+spelled! {
+    /// What the value of an `@expr.choice` may be.
+    pub enum ChoicePart {
+        /// The part's own value.
+        Arm = "arm",
+        /// The part's own value where that holds one: the left of `a ?? b`.
+        Set = "set",
+        /// The part's own value, wherever the `set` one holds none.
+        Floor = "floor",
+    }
 }
 
 spelled! {
@@ -388,13 +447,18 @@ spelled! {
         Value = "value",
         /// The subject is the class `@narrow.type` names where the atom
         /// holds, or with none, what its declared type holds engaged (the
-        /// pack's `narrow_guard`); its failure proves nothing.
+        /// pack's `narrow_guard`); its failure proves nothing. A test only
+        /// values of some kinds pass sets them (`#set! narrow.passes`).
         Is = "is",
         /// The subject holds a value where the atom holds, the null value
         /// where it fails.
         Set = "set",
         /// `set` with the polarity swapped.
         Unset = "unset",
+        /// The subject's value is of a kind the pattern sets
+        /// (`#set! narrow.passes`) where the atom holds, and of no kind it
+        /// surely holds of (`#set! narrow.surely`) where it fails.
+        Kind = "kind",
         /// The subject's own truth: it holds a value where the atom holds
         /// (the null value is false in every language that marks it), and
         /// a false value may be one, so its failure proves nothing.
@@ -426,9 +490,16 @@ spelled! {
         Cond = "cond",
         /// What runs where the condition holds.
         Then = "then",
+        /// All of the branch past its condition runs where it holds, or
+        /// where control comes in from the code above (a `case`, whose
+        /// statements no node of their own holds).
+        ThenRest = "then.rest",
         /// What runs where the condition fails.
         Else = "else",
         ElseUnset = "else.unset",
+        /// On a branch no code of which runs where the condition fails: it
+        /// throws there (`assert`).
+        ElseThrows = "else.throws",
         /// A position match's construct that tests its condition again
         /// after each run of its arm (a loop): a `@ctl.leave.break` or
         /// `@ctl.leave.continue` in the arm goes to the loop, so the arm leaves only where none is in it.
@@ -531,6 +602,7 @@ impl CtlCap {
         matches!(
             self,
             CtlCap::Then
+                | CtlCap::ThenRest
                 | CtlCap::Else
                 | CtlCap::ElseUnset
                 | CtlCap::LoopBody
@@ -656,6 +728,15 @@ spelled! {
         /// return, by identity: the language's own class, never a
         /// spelling the file's imports resolve.
         ReturnClass = "return.class",
+        /// The kinds of value a `@narrow.kind` test holds of, by a space
+        /// between them.
+        NarrowPasses = "narrow.passes",
+        /// Those of them it holds of every value of, where that is not all.
+        NarrowSurely = "narrow.surely",
+        /// The class a `@parent.class` site gives the declaration for a
+        /// parent, by identity: one the language adds and no code writes
+        /// (php's `BackedEnum`).
+        ParentClass = "parent.class",
         /// What follows a call argument's label as written (`: `, `=`), set
         /// on the `@arity.label` pattern: what label completion writes.
         LabelWritten = "label.written",
@@ -665,6 +746,11 @@ spelled! {
         /// `default_name` names an anchored def.
         DefName = "def.name",
     }
+}
+
+/// The word the pattern sets under `key`.
+pub(super) fn setting(query: &tree_sitter::Query, pattern: usize, key: SettingKey) -> Option<&str> {
+    query.property_settings(pattern).iter().find(|s| *s.key == *key.spelling()).and_then(|s| s.value.as_deref())
 }
 
 /// Every `#set!` a document states uses a key of the vocabulary and gives
@@ -703,6 +789,9 @@ spelled! {
         /// The class the same token anchors the declaration of (php's
         /// `class` in `new class {…}`).
         Declared = "declared",
+        /// Whichever of the enclosing class's mixins has the member named on
+        /// it (php's `m` in `use T, U { m as go; }`, on the clause's list).
+        Mixins = "mixins",
     }
 }
 
@@ -721,34 +810,29 @@ impl ReceiverCap {
     pub fn is_one_class(self) -> bool {
         match self {
             ReceiverCap::Class | ReceiverCap::Enclosing | ReceiverCap::Super | ReceiverCap::Declared => true,
-            ReceiverCap::Called => false,
+            ReceiverCap::Called | ReceiverCap::Mixins => false,
         }
     }
 }
 
-spelled! {
-    /// A class a written type names by where it is written, not by its
-    /// spelling. Resolved the way the same `@receiver.*` mark is.
-    pub enum RelativeClass {
-        /// The class it is written in (php's `self`).
-        Enclosing = "enclosing",
-        /// The class the call is made on, the class it is written in where
-        /// no call supplies one (php's `static`).
-        Called = "called",
-        /// The class that class's `@parent.super` edge names (php's `parent`).
-        Super = "super",
-    }
+/// A class a written type names by where it is written, not by its
+/// spelling. Resolved the way the same `@receiver.*` mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeClass {
+    /// The class it is written in (php's `self`).
+    Enclosing,
+    /// The class the call is made on, the class it is written in where no
+    /// call supplies one (php's `static`): of a value, an object of it or of
+    /// one below.
+    Called,
+    /// The object the call is made on (a docblock's `$this`).
+    #[cfg(feature = "php")]
+    Object,
+    /// The class that class's `@parent.super` edge names (php's `parent`).
+    Super,
 }
 
-impl RelativeClass {
-    /// What a callable declaring this return returns, given the class the
-    /// mark resolves to.
-    pub fn returns(self, class: String) -> StatedReturn {
-        class_by_site(class, self == RelativeClass::Called)
-    }
-}
-
-/// A class named by where it is written: that class, or, late-bound, the
+/// A class code names by where it is written: that class, or, late-bound, the
 /// receiver of the call that runs the code (`StatedReturn::Receiver`, as Perl's
 /// `$self` and a receiver `bless` are), that class where no call supplies
 /// one.
@@ -789,6 +873,12 @@ spelled! {
         ByPlace = "by_place",
         /// A variadic that collects only the places left (`*args`) or only
         /// the names left (`**kw`); a bare `@arity.variadic` collects both.
+        // What is written before a parameter's name and says how it binds
+        // (php's `&` and `...`, python's `*`): shown with the name.
+        Mark = "mark",
+        /// The parameter is the caller's own variable (php's `&$x`): what the
+        /// body leaves in it, the caller has.
+        ByRef = "by_ref",
         RestPlaces = "rest_places",
         RestNames = "rest_names",
         /// An optional parameter's default value, as written.
@@ -948,6 +1038,11 @@ pub enum DefPart {
     /// `self.x = …`): the slot belongs to the class the receiver is typed
     /// as at the write.
     Receiver,
+    /// The member the def gives another name to (php's `m` in `use T { m as
+    /// go; }`), and the class it is named on. Where the pattern names no
+    /// class, it is a mixin's of the class the def is in.
+    Of,
+    OfClass,
 }
 
 /// What a declared type states of its target: its value, or each value a
@@ -979,6 +1074,12 @@ pub enum Capture {
     /// spelling nests (`a::b::f` is `a::(b::f)`), the `spelled` walk carries
     /// the reference from the node the document tagged down to that leaf.
     RefSpelled,
+    /// A name asked for (php's `class_exists('Lib\Dog')`,
+    /// `class_exists(Dog::class)`): a reference that nothing need declare.
+    /// On a string literal it is the name the text spells whole.
+    Asked(crate::model::file_analysis::NameTable),
+    /// `@asked.method`: the same for a method, of the match's `@member.recv`.
+    AskedMethod,
     Scope(ScopeCap),
     /// A variable the callable around it takes from outside
     /// (`Scope::captures`): `@closure.capture` from the code around it by
@@ -990,9 +1091,13 @@ pub enum Capture {
     /// A base class, paired with the match's `@def.class.name`.
     Parent,
     /// The base class the language's own parent keyword names (php's
-    /// `extends`): a `Parent` edge the class's `@receiver.super` and
-    /// `@type.super` resolve through.
+    /// `extends`): a `Parent` edge the class's `@receiver.super` and a
+    /// type naming it (`RelativeClass::Super`) resolve through.
     ParentSuper,
+    ParentMixin,
+    /// The declaration has a parent no code writes: the class the pattern
+    /// sets (`SettingKey::ParentClass`).
+    ParentClass,
     Import(ImportCap),
     Alias(AliasPart),
     MacroAlias(AliasPart),
@@ -1038,9 +1143,9 @@ pub enum Capture {
     /// comes back (php `: never`, python `-> NoReturn`, c++
     /// `[[noreturn]]`), but not how it leaves.
     EndsNever,
-    /// A written type (a declared return, a parameter's or property's
-    /// declared type) that names a class by where it is written.
-    TypeRelative(RelativeClass),
+    /// A written type null is a value of beside what it spells: the type of
+    /// a parameter whose default is null.
+    TypeNullable,
     /// A declared type, bounding its target's value for as long as the
     /// extent says: `@type.annot` for the binding's life, `@type.annot.entry`
     /// on entry only (a parameter a write may retype).
@@ -1056,6 +1161,14 @@ pub enum Capture {
     /// declaration reads its doc off its name token, as a `@mark.<flag>`.
     Doc,
     DocOf,
+    /// The name token of a parameter its callable's documentation may type
+    /// (`@doc.param`, `@doc.param.places` for a variadic), and of a member
+    /// its own may (`@doc.var`).
+    DocParam(Collects),
+    DocVar,
+    /// The name token a statement writes, in a match with the comment over
+    /// it (`@doc.written`): the comment types what it is written.
+    DocWritten,
     /// A member namespace the declaration or member site at this token
     /// lives in or may land in, by the pack's own namespace names
     /// (`@space.<name>`, `@space.<name>.<mark>`). Resolved against the
@@ -1127,10 +1240,19 @@ impl Capture {
             Capture::Import(ImportCap::Name | ImportCap::Module | ImportCap::Prefix | ImportCap::Path | ImportCap::Arg) => {
                 Some(IdentitySpelling::Import)
             }
-            Capture::Ref(RefCap::Type) | Capture::NamedReceiver(ReceiverCap::Class) | Capture::Parent | Capture::ParentSuper => {
+            Capture::Ref(RefCap::Type) | Capture::NamedReceiver(ReceiverCap::Class) | Capture::Parent | Capture::ParentSuper | Capture::ParentMixin => {
                 Some(IdentitySpelling::Reference)
             }
             _ => None,
+        }
+    }
+
+    /// The table a name read through this capture's token is looked up in.
+    pub fn name_table(&self) -> Option<crate::model::file_analysis::NameTable> {
+        match self {
+            Capture::Ref(RefCap::Call) => Some(crate::model::file_analysis::NameTable::Function),
+            Capture::Ref(RefCap::Constant) => Some(crate::model::file_analysis::NameTable::Constant),
+            _ => (self.identity_spelling() == Some(IdentitySpelling::Reference)).then_some(crate::model::file_analysis::NameTable::Class),
         }
     }
 
@@ -1148,8 +1270,14 @@ impl Capture {
             ["def", k, "name"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Name },
             ["def", k, "spelled"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Spelled },
             ["def", k, "anchor"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Anchor },
+            ["def", k, "of"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Of },
+            ["def", k, "of", "class"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::OfClass },
             ["def", k, "receiver"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Receiver },
             ["ref", "spelled"] => C::RefSpelled,
+            ["asked", "class"] => C::Asked(crate::model::file_analysis::NameTable::Class),
+            ["asked", "function"] => C::Asked(crate::model::file_analysis::NameTable::Function),
+            ["asked", "constant"] => C::Asked(crate::model::file_analysis::NameTable::Constant),
+            ["asked", "method"] => C::AskedMethod,
             ["ref", rest @ ..] => C::Ref(RefCap::parse(&rest.join("."))?),
             ["scope"] => C::Scope(ScopeCap::Block),
             ["scope", "sub", "implicit_receiver"] => C::Scope(ScopeCap::SubImplicitReceiver),
@@ -1161,6 +1289,8 @@ impl Capture {
             ["context", k] => C::Context(ContextKind::parse(k)?),
             ["parent"] => C::Parent,
             ["parent", "super"] => C::ParentSuper,
+            ["parent", "mixin"] => C::ParentMixin,
+            ["parent", "class"] => C::ParentClass,
             ["import"] => C::Import(ImportCap::Statement),
             ["import", k] if !k.is_empty() => C::Import(ImportCap::parse(k)?),
             ["alias", k] => C::Alias(AliasPart::parse(k)?),
@@ -1168,6 +1298,7 @@ impl Capture {
             ["tmpl", k] => C::Tmpl(TmplCap::parse(k)?),
             ["flow", rest @ ..] => C::Flow(FlowCap::parse(&rest.join("."))?),
             ["expr", "call"] => C::Expr(ExprCap::Call),
+            ["expr", "callee"] => C::Expr(ExprCap::Callee),
             ["expr", "lit", k] => C::Expr(ExprCap::Lit(LitKind::parse(k)?)),
             ["expr", "read", "var"] => C::Expr(ExprCap::ReadVar),
             ["expr", "read", "var", "name"] => C::Expr(ExprCap::ReadVarName),
@@ -1180,6 +1311,9 @@ impl Capture {
             ["expr", "class"] => C::Expr(ExprCap::Class),
             ["expr", "wrapper"] => C::Expr(ExprCap::Wrapper),
             ["expr", "wrapper", "inner"] => C::Expr(ExprCap::WrapperInner),
+            ["expr", "throw"] => C::Expr(ExprCap::Throw),
+            ["expr", "choice"] => C::Expr(ExprCap::Choice),
+            ["expr", "choice", k] => C::Expr(ExprCap::ChoicePart(ChoicePart::parse(k)?)),
             ["obs", k] => C::Obs(ObsKind::parse(k)?),
             ["narrow", k] => C::Narrow(NarrowCap::parse(k)?),
             ["ctl", rest @ ..] => C::Ctl(CtlCap::parse(&rest.join("."))?),
@@ -1208,12 +1342,16 @@ impl Capture {
             ["type", "annot", "entry"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::One),
             ["type", "annot", "places"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Places),
             ["type", "annot", "names"] => C::TypeAnnot(crate::model::witnesses::Extent::Entry, Collects::Names),
-            ["type", k] => C::TypeRelative(RelativeClass::parse(k)?),
+            ["type", "nullable"] => C::TypeNullable,
             ["sym", "attr"] => C::SymAttr,
             ["spec", "primary"] => C::SpecPrimary,
             ["ns", "inline"] => C::NsInline,
             ["doc"] => C::Doc,
             ["doc", "of"] => C::DocOf,
+            ["doc", "param"] => C::DocParam(Collects::One),
+            ["doc", "param", "places"] => C::DocParam(Collects::Places),
+            ["doc", "var"] => C::DocVar,
+            ["doc", "written"] => C::DocWritten,
             ["anonagg", "member"] => C::AnonAggMember,
             ["link", "from", w] => C::LinkFrom(LinkWalk::parse(w)?),
             ["deref", "leaf", k] => C::DerefLeaf(DefCap::parse(k)?),
@@ -1241,19 +1379,28 @@ impl fmt::Display for Capture {
             C::ClosureCapture(CaptureFrom::Enclosing, CaptureBy::Value) => f.write_str("closure.capture"),
             C::ClosureCapture(CaptureFrom::Enclosing, CaptureBy::Reference) => f.write_str("closure.capture.ref"),
             C::ClosureCapture(CaptureFrom::Module, _) => f.write_str("closure.capture.global"),
+            C::Def { kind, part: DefPart::Of } => write!(f, "def.{kind}.of"),
+            C::Def { kind, part: DefPart::OfClass } => write!(f, "def.{kind}.of.class"),
             C::Def { kind, part: DefPart::Receiver } => write!(f, "def.{kind}.receiver"),
             C::Ref(k) => write!(f, "ref.{k}"),
             C::RefSpelled => f.write_str("ref.spelled"),
+            C::Asked(crate::model::file_analysis::NameTable::Class) => f.write_str("asked.class"),
+            C::Asked(crate::model::file_analysis::NameTable::Function) => f.write_str("asked.function"),
+            C::Asked(crate::model::file_analysis::NameTable::Constant) => f.write_str("asked.constant"),
+            C::AskedMethod => f.write_str("asked.method"),
             C::Scope(k) => family(f, "scope", k.spelling()),
             C::Context(k) => write!(f, "context.{k}"),
             C::Parent => f.write_str("parent"),
             C::ParentSuper => f.write_str("parent.super"),
+            C::ParentMixin => f.write_str("parent.mixin"),
+            C::ParentClass => f.write_str("parent.class"),
             C::Import(k) => family(f, "import", k.spelling()),
             C::Alias(k) => write!(f, "alias.{k}"),
             C::MacroAlias(k) => write!(f, "macro.alias.{k}"),
             C::Tmpl(k) => write!(f, "tmpl.{k}"),
             C::Flow(k) => write!(f, "flow.{k}"),
             C::Expr(ExprCap::Call) => f.write_str("expr.call"),
+            C::Expr(ExprCap::Callee) => f.write_str("expr.callee"),
             C::Expr(ExprCap::Lit(k)) => write!(f, "expr.lit.{k}"),
             C::Expr(ExprCap::ReadVar) => f.write_str("expr.read.var"),
             C::Expr(ExprCap::ReadVarName) => f.write_str("expr.read.var.name"),
@@ -1266,6 +1413,9 @@ impl fmt::Display for Capture {
             C::Expr(ExprCap::Class) => f.write_str("expr.class"),
             C::Expr(ExprCap::Wrapper) => f.write_str("expr.wrapper"),
             C::Expr(ExprCap::WrapperInner) => f.write_str("expr.wrapper.inner"),
+            C::Expr(ExprCap::Throw) => f.write_str("expr.throw"),
+            C::Expr(ExprCap::Choice) => f.write_str("expr.choice"),
+            C::Expr(ExprCap::ChoicePart(k)) => write!(f, "expr.choice.{k}"),
             C::Obs(k) => write!(f, "obs.{k}"),
             C::Narrow(k) => write!(f, "narrow.{k}"),
             C::Ctl(k) => write!(f, "ctl.{k}"),
@@ -1289,7 +1439,7 @@ impl fmt::Display for Capture {
             C::OolDef => f.write_str("ool.def"),
             C::RetType => f.write_str("rettype"),
             C::EndsNever => f.write_str("ends.never"),
-            C::TypeRelative(k) => write!(f, "type.{k}"),
+            C::TypeNullable => f.write_str("type.nullable"),
             C::TypeAnnot(_, Collects::Places) => f.write_str("type.annot.places"),
             C::TypeAnnot(_, Collects::Names) => f.write_str("type.annot.names"),
             C::TypeAnnot(crate::model::witnesses::Extent::Lifetime | crate::model::witnesses::Extent::Slot, Collects::One) => {
@@ -1301,6 +1451,11 @@ impl fmt::Display for Capture {
             C::NsInline => f.write_str("ns.inline"),
             C::Doc => f.write_str("doc"),
             C::DocOf => f.write_str("doc.of"),
+            C::DocParam(Collects::One) => f.write_str("doc.param"),
+            C::DocParam(Collects::Places) => f.write_str("doc.param.places"),
+            C::DocParam(Collects::Names) => f.write_str("doc.param.names"),
+            C::DocVar => f.write_str("doc.var"),
+            C::DocWritten => f.write_str("doc.written"),
             C::Space { id, mark } => write!(f, "space#{}{}", id.0, mark.map(|m| format!(".{m}")).unwrap_or_default()),
             C::AnonAggMember => f.write_str("anonagg.member"),
             C::LinkFrom(w) => write!(f, "link.from.{w}"),
@@ -1469,7 +1624,7 @@ impl DefCap {
             DefCap::Field => SymKind::Field,
             DefCap::Slot | DefCap::Input => SymKind::HashKeyDef,
             DefCap::Enumerator => SymKind::Enumerator,
-            DefCap::Var | DefCap::Local | DefCap::Assigned | DefCap::Label | DefCap::UnionField => {
+            DefCap::Var | DefCap::Local | DefCap::Assigned | DefCap::Passed | DefCap::Label | DefCap::UnionField => {
                 SymKind::Variable
             }
         }
@@ -1479,7 +1634,7 @@ impl DefCap {
     /// `@def.assigned`): a more specific def at the same token (R's
     /// `f <- function…` is a sub) stands in for it.
     pub fn is_general(self) -> bool {
-        matches!(self, DefCap::Var | DefCap::Assigned)
+        matches!(self, DefCap::Var | DefCap::Assigned | DefCap::Passed)
     }
 
     /// The structural marker a def of this kind carries onto
@@ -1520,9 +1675,11 @@ impl MarkCap {
 }
 
 impl LitKind {
-    pub fn value_type(self) -> StatedType {
+    /// The value `literal` is, its text read by the language's `literal_text`.
+    pub fn value_type(self, literal: &str, literal_text: fn(&str) -> Option<String>) -> StatedType {
         match self {
             LitKind::String => StatedType::string(),
+            LitKind::Text => literal_text(literal).map_or_else(StatedType::string, StatedType::text),
             LitKind::Number => StatedType::number(),
             LitKind::Bool => StatedType::boolean(),
             LitKind::ArrayRef => StatedType::any_list(),

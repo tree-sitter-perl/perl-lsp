@@ -860,6 +860,7 @@ fn sksym(src: &str, kind: DefCap, name: &str, occ: usize, package: Option<&str>)
         member_space: None,
         flags: Default::default(),
         never_returns: false,
+        gives_name_to: None,
         inner: None,
         enum_of: None,
         body: None,
@@ -1333,7 +1334,7 @@ fn cmake_cross_file_function_rename_and_subdirectory_resolution() {
 #[test]
 fn python_union_annotations_are_unions() {
     use crate::model::file_analysis::format_inferred_type;
-    let at = |t: &str| (python_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
+    let at = |t: &str| (python_pack().annot_type)(t).and_then(WrittenType::stated).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     let spelled = |t: &str| at(t).map(|t| format_inferred_type(&t));
     for (src, want) in [
         ("Cat | Bird", "Bird|Cat"),
@@ -2289,6 +2290,7 @@ fn a_pack_chain_narrows_the_rest_of_the_block_to_its_one_falling_arm() {
         ("    if (o) { log(); } else if (z) { return; } else { throw 1; }", "only the then falls"),
         ("    if (!o) { if (z) { return; } else { throw 1; } }", "a nested chain whose every arm leaves"),
         ("    if (!o) {\n        return; // why\n    }", "a comment after the exit"),
+        ("    if (!o) { switch (z) { case 1: log(); default: return; } }", "a switch whose every case leaves"),
     ];
     for (chain, why) in narrows {
         assert_eq!(cpp(chain), class("Widget"), "cpp: {why}");
@@ -2297,7 +2299,8 @@ fn a_pack_chain_narrows_the_rest_of_the_block_to_its_one_falling_arm() {
         ("    if (o) { return; } else { throw 1; }", "every arm leaves"),
         ("    if (o) { log(); } else if (z) { log(); } else { return; }", "two arms fall through"),
         ("    if (!o) for (;;) break;", "a loop's body is no statement of the arm"),
-        ("    if (!o) { switch (z) { default: return; } }", "a switch"),
+        ("    if (!o) { switch (z) { case 1: return; } }", "a switch that may run no case"),
+        ("    if (!o) { switch (z) { case 1: break; default: return; } }", "a switch a case breaks out of"),
     ];
     for (chain, why) in nothing {
         assert_ne!(cpp(chain), class("Widget"), "cpp: {why}");
@@ -3076,7 +3079,7 @@ fn canonical_template_spelling_normalizes_whitespace() {
 #[test]
 fn cpp_annot_type_peels_template_spellings_to_instance() {
     use crate::model::file_analysis::{InferredType, ParametricType};
-    let at = |t: &str| (cpp_pack().annot_type)(t).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
+    let at = |t: &str| (cpp_pack().annot_type)(t).and_then(WrittenType::stated).map(|t| crate::model::witnesses::BagType::from(t).raw().clone());
     match at("Box<Widget>") {
         Some(InferredType::Parametric(ParametricType::Instance { base, .. })) => {
             assert_eq!(base, "Box")
@@ -4327,7 +4330,7 @@ fn python_a_nested_body_reads_writes_after_its_making() {
 fn php_a_closure_holds_its_capture_as_made() {
     use crate::model::file_analysis::InferredType as T;
     let src = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use ($x) { return $x; };\n$x = 1;\n}\n";
-    assert_eq!(analyzed("/x/a.php", src).inferred_type_via_bag("x", tree_sitter::Point { row: 3, column: 34 }), Some(T::String));
+    assert_eq!(analyzed("/x/a.php", src).inferred_type_via_bag("x", tree_sitter::Point { row: 3, column: 34 }), Some(T::text("a")));
 }
 
 /// A php closure's `use (&$x)` is the variable itself: it reads every write
@@ -4343,7 +4346,7 @@ fn php_a_closure_shares_a_capture_by_reference() {
     let writes = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use (&$x) { $x = 1; };\n$g();\nreturn $x;\n}\n";
     assert!(matches!(at(writes, "x", 5, 8), Some(T::Union(_))), "{:?}", at(writes, "x", 5, 8));
     let copy = "<?php\nfunction f() {\n$x = 'a';\n$g = function() use ($x) { $x = 1; return $x; };\n$g();\nreturn $x;\n}\n";
-    assert_eq!(at(copy, "x", 5, 8), Some(T::String));
+    assert_eq!(at(copy, "x", 5, 8), Some(T::text("a")));
     assert_eq!(at(copy, "x", 3, 43), Some(T::Numeric));
 }
 
@@ -4513,16 +4516,43 @@ fn cpp_inline_methods_share_the_writes_of_a_member() {
 #[cfg(feature = "php")]
 #[test]
 fn php_an_assignment_stands_past_every_branch_in_its_value() {
-    use crate::model::file_analysis::InferredType as T;
     let after = |value: &str| past_a_gated_write("/x/a.php", &format!("<?php\nfunction f($c) {{\n$x = 's';\n$x = {value};\n$y = $x;\n}}\n"), "x", 4);
     assert_eq!(after("[g($c ? 1 : ($x = 2))]").as_ref().map(crate::model::file_analysis::format_type_shape).as_deref(), Some("Sequence<unknown>"));
-    assert_eq!(after("$c ? 1 : g($x = 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+    let shown = after("$c ? 1 : g($x = 's')").as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(shown.as_deref(), Some("Numeric|…"), "1, or whatever `g` gives");
 }
 
 #[cfg(feature = "python")]
 #[test]
 fn python_an_assignment_stands_past_every_branch_in_its_value() {
-    use crate::model::file_analysis::InferredType as T;
     let after = |value: &str| past_a_gated_write("/x/a.py", &format!("def f(c):\n    x = 's'\n    x = {value}\n    y = x\n"), "x", 3);
-    assert_eq!(after("1 if c else g(x := 's')"), Some(T::Unknown), "`g` says nothing of what it gives");
+    let shown = after("1 if c else g(x := 's')").as_ref().map(crate::model::file_analysis::format_type_shape);
+    assert_eq!(shown.as_deref(), Some("Numeric|…"), "1, or whatever `g` gives");
+}
+
+/// A `case` starts from the value the `switch` was entered with, or from the
+/// case above it that runs on into it, and past the `switch` stands what each
+/// way out of it left.
+#[test]
+fn a_cpp_case_starts_from_the_switch() {
+    const SRC: &str = "struct Dog {}; struct Cat {}; struct Hen {};
+void f(int a, Dog dog, Cat cat, Hen hen) {
+  auto q = dog;
+  switch (a) {
+    case 1: q = cat; break;
+    case 2: use(q); q = hen;
+    case 3: feed(q);
+  }
+  keep(q);
+}
+";
+    let fa = cpp_skel(SRC).into_file_analysis();
+    let at = |call: &str| {
+        let row = SRC.lines().position(|l| l.contains(call)).unwrap();
+        let column = SRC.lines().nth(row).unwrap().find(call).unwrap() + call.len();
+        fa.inferred_type_via_bag("q", tree_sitter::Point { row, column }).map(|t| fa.render_type(&t))
+    };
+    assert_eq!(at("use(").as_deref(), Some("Dog"));
+    assert_eq!(at("feed(").as_deref(), Some("Dog|Hen"));
+    assert_eq!(at("keep(").as_deref(), Some("Cat|Dog|Hen"));
 }

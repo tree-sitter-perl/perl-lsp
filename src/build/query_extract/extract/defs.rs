@@ -172,18 +172,23 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     if let Some(primary) = mine(Capture::SpecPrimary) {
         st.out.specializations.push((shaped.clone(), (pack.shape_name)(&primary.text)));
     }
-    // A written return resolves like a parameter's type once the walk is
-    // done (`resolve_returns`): a spelling at its site, a relative mark
-    // through the class body the def is written in, which only the walk
-    // knows; outside every class body the mark names none.
-    let return_type = match mine(Capture::RetType) {
-        Some(t) if names_relative(ad, t).is_some() => {
-            st.minted[ix].return_home = super::scopes::enclosing_class(st).map(str::to_string);
-            None
-        }
-        Some(t) => (pack.annot_type)(&t.text).map(StatedReturn::Type),
-        None => None,
+    // The def's documentation, off its name token.
+    let comment = name_ix.and_then(|n| {
+        let of = ad.on(&ad.events()[n]).find(|t| t.cap == Capture::DocOf)?;
+        ad.in_match(of.match_id, Capture::Doc)
+    });
+    let doc = comment.and_then(|c| ad.on_ixs(c).find_map(|i| st.minted[i].doc.clone()));
+    // A declared return resolves like a parameter's type once the walk is
+    // done (`resolve_returns`).
+    let home = || super::scopes::enclosing_class(st).map(str::to_string);
+    let returned = mine(Capture::RetType);
+    let declared = Declared {
+        under: returned.and_then(|t| Written::read(pack, &t.text, home)),
+        says: doc.as_ref().and_then(|d| Some(Written::of(d.returns.clone()?, home))),
+        #[cfg(any(test, feature = "php"))]
+        doc: doc.clone(),
     };
+    let declared_at = returned.map_or(e.start, |t| t.start);
     // Flags another pattern states about the def's name token
     // (`@mark.<flag>`, `@ns.inline`).
     let on_name: Vec<&Event> = name_tok.map(|n| ad.on(n).collect()).unwrap_or_default();
@@ -192,9 +197,14 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         _ => f,
     });
     // A written return type: a hint would echo it.
-    let flags = match mine(Capture::RetType) {
-        Some(_) => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
-        None => flags,
+    let flags = match returned.is_some() || declared.says.is_some() {
+        true => flags | crate::model::file_analysis::SymbolFlags::DECLARED_RETURN,
+        false => flags,
+    };
+    let named_by_language = name_tok.is_some_and(|n| n.cap == Capture::Def { kind, part: DefPart::Anchor }) && !defaulted;
+    let flags = match named_by_language {
+        true => flags | crate::model::file_analysis::SymbolFlags::NAMED_BY_LANGUAGE,
+        false => flags,
     };
     let symbol = SkelSymbol {
         name: shaped,
@@ -206,13 +216,9 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         package: pkg,
         scope,
         spelled: mine(Capture::Def { kind, part: DefPart::Spelled }).map(|t| t.text.to_string()),
-        doc: on_name
-            .iter()
-            .filter(|t| t.cap == Capture::DocOf)
-            .find_map(|t| ad.in_match(t.match_id, Capture::Doc))
-            .and_then(|d| (pack.doc_text)(&d.text)),
+        doc: doc.as_ref().and_then(|d| d.text.clone()),
         pair: mine(Capture::DefPair).map(|_| name_tok.map_or(e.site, |n| n.site).index()),
-        return_type,
+        return_type: None,
         deref_stack: ad
             .of_match(e.match_id)
             .find_map(|t| match t.payload.as_deref() {
@@ -246,6 +252,10 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             _ => None,
         }),
         never_returns: on_name.iter().any(|t| t.cap == Capture::EndsNever),
+        gives_name_to: mine(Capture::Def { kind, part: DefPart::Of }).map(|of| {
+            let on = mine(Capture::Def { kind, part: DefPart::OfClass }).map(|c| (c.text.to_string(), c.start));
+            (of.text.to_string(), on)
+        }),
         body: None,
         inner: None,
         enum_of: None,
@@ -253,6 +263,22 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     match through {
         Some(receiver) => st.out.slot_writes.push(SlotWrite { symbol, receiver }),
         None => {
+            if declared.under.is_some() || declared.says.is_some() {
+                st.returns.push((st.out.symbols.len(), declared, declared_at));
+            }
+            #[cfg(any(test, feature = "php"))]
+            if let Some(doc) = doc.as_ref().filter(|_| symbol.flags.contains(crate::model::file_analysis::SymbolFlags::CONSTRUCTOR)) {
+                st.constructors.push((st.out.symbols.len(), doc.clone()));
+            }
+            #[cfg(any(test, feature = "php"))]
+            if let (Some(doc), Some(comment), DefCap::Sub | DefCap::Method) = (&doc, comment, kind) {
+                if !doc.left.is_empty() || doc.params.iter().any(|(_, ty)| !ty.hands().is_empty()) {
+                    st.hands_on.push((st.out.symbols.len(), doc.clone(), comment.span()));
+                }
+            }
+            if let Some(n) = name_ix {
+                st.minted[n].doc = doc;
+            }
             st.minted[ix].def_row = Some(st.out.symbols.len());
             st.minted[ix].def_name = name_ix;
             st.out.symbols.push(symbol);
@@ -263,31 +289,15 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
 /// Resolve each written return to the identities it names at its site, the
 /// way a parameter's declared type is.
 pub(super) fn resolve_returns(st: &mut ExtractState) {
-    let ad = st.adorned;
-    for (ix, e) in ad.events().iter().enumerate() {
-        let Some(i) = st.minted[ix].def_row else { continue };
-        let Some(written) = ad.in_match(e.match_id, Capture::RetType) else { continue };
-        let t = match names_relative(ad, written) {
-            Some(rel) => {
-                let class = st.minted[ix].return_home.take();
-                class.and_then(|c| st.out.relative_class(rel, &c)).map(|c| rel.returns(c))
-            }
-            None => {
-                let stated = st.out.symbols[i].return_type.take();
-                stated.map(|r| r.map_stated(|t| written_type_at(&st.out, &st.pack.names, t, written.start)))
-            }
-        };
-        st.out.symbols[i].return_type = t;
+    for (row, declared, at) in std::mem::take(&mut st.returns) {
+        st.out.symbols[row].return_type = declared.returned(&st.out, st.pack, row, at);
     }
 }
 
-/// The class the written type `t` names by where it is written: a
-/// `@type.<relative>` another pattern states on its node.
-pub(super) fn names_relative(ad: &Adorned, t: &Event) -> Option<RelativeClass> {
-    ad.on(t).find_map(|x| match x.cap {
-        Capture::TypeRelative(rel) => Some(rel),
-        _ => None,
-    })
+/// Whether null is a value of the written type `t` beside what it spells: a
+/// `@type.nullable` another pattern states on its node.
+pub(super) fn takes_null(ad: &Adorned, t: &Event) -> bool {
+    ad.on(t).any(|x| x.cap == Capture::TypeNullable)
 }
 
 /// Variables declared by being written (`@def.assigned`). In source order,
@@ -299,9 +309,11 @@ pub(super) fn names_relative(ad: &Adorned, t: &Event) -> Option<RelativeClass> {
 /// (`use (&$x)` declares in the function around the closure, `global` in
 /// the file), so every use in the body reaches it whatever the order.
 /// Every other write is a `var_writes` row of the declaration it reaches.
+/// A variable a call is passed (`@def.passed`) comes last: it is declared at
+/// the first such call where nothing it can read declares it, before or after.
 pub(super) fn unify_assigned(st: &mut ExtractState) {
-    use crate::model::file_analysis::{write_lookup_chain, ScopeId, SymKind};
-    if !st.out.symbols.iter().any(|s| s.kind == DefCap::Assigned) {
+    use crate::model::file_analysis::{variable_lookup_chain, write_lookup_chain, ScopeId, SymKind};
+    if !st.out.symbols.iter().any(|s| matches!(s.kind, DefCap::Assigned | DefCap::Passed)) {
         return;
     }
     // Every assigned def still here writes its name token, as the
@@ -326,7 +338,7 @@ pub(super) fn unify_assigned(st: &mut ExtractState) {
     // first one is, the top for a variable a write declares.
     let mut in_force_from: HashMap<String, HashMap<ScopeId, tree_sitter::Point>> = HashMap::new();
     let variable = |s: &&SkelSymbol| {
-        s.kind != DefCap::Assigned
+        !matches!(s.kind, DefCap::Assigned | DefCap::Passed)
             && s.kind.sym_kind() == SymKind::Variable
             && !s.flags.contains(crate::model::file_analysis::SymbolFlags::CONSTANT)
     };
@@ -356,12 +368,27 @@ pub(super) fn unify_assigned(st: &mut ExtractState) {
             out.symbols[i].scope = home;
         }
     }
+    let mut passed: Vec<usize> = (0..out.symbols.len()).filter(|&i| out.symbols[i].kind == DefCap::Passed).collect();
+    passed.sort_by_key(|&i| out.symbols[i].name_start);
+    for i in passed {
+        let s = &out.symbols[i];
+        let declared = in_force_from.entry(s.name.clone()).or_default();
+        if variable_lookup_chain(&out.scopes, s.scope, &s.name).scopes().any(|sc| declared.contains_key(&sc)) {
+            keep[i] = false;
+            continue;
+        }
+        let home = write_lookup_chain(&out.scopes, s.scope, &s.name).scopes().last().unwrap_or(s.scope);
+        declared.insert(home, tree_sitter::Point::default());
+        out.symbols[i].scope = home;
+        out.symbols[i].kind = DefCap::Assigned;
+    }
     st.retain_symbols(&keep);
 }
 
 /// Template params joined to their owner class — the owner shaped like a
 /// def name (a partial spec's spelling canonicalizes) so the key matches
-/// the Class symbol's identity. Source order = the `ParamOf` index axis.
+/// the Class symbol's identity, beside the ones a class's documentation
+/// declares. Source order = the `ParamOf` index axis.
 pub(super) fn join_template_params(st: &mut ExtractState) {
     let ad = st.adorned;
     let mut rows: Vec<(String, String, usize)> = ad
@@ -373,6 +400,7 @@ pub(super) fn join_template_params(st: &mut ExtractState) {
             Some(((st.pack.shape_name)(&owner.text), p.text.to_string(), ad.start_byte(p)))
         })
         .collect();
+    rows.append(&mut st.out.template_params);
     rows.sort_by_key(|&(_, _, pos)| pos);
     rows.dedup();
     st.out.template_params = rows;

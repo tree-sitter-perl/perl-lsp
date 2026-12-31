@@ -32,6 +32,12 @@ as the callable's `SymbolDetail::Sub` parameters, as Perl's does.
 the signature says it can be named, so a binder matches a label to a key
 and never strips a sigil.
 
+A token written on a parameter that is no part of its name is an
+`@arity.mark` (php's `&` and `...`, python's `*` and `**`). It only shows:
+`ParamInfo::name` is the marks and the name as written, and a reader that
+wants the parameter's variable asks by where it is bound
+(`FileAnalysis::param_symbol`), never by that name.
+
 A parameter list is therefore two carriers: a positional sequence
 (`takes_position`) and a keyed map (`takes_name`); `Either` sits in both.
 The extractor mints the mode from the signature's syntax. A consumer asks

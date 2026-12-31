@@ -33,7 +33,7 @@ Checks	--check	input.key-reads.work
 Checks	--check	input.pair-lists.work
 ChecksCpp	--check	input.arrow-uses.work
 ChecksCpp	--check	input.moved-reads.work
-ChecksPhp	--check	input.widened-names.work
+ChecksPhp	--check	input.undeclared-names.work
 ChecksPhp	--check	input.member-writes.work
 clique	--check	hop.
 clique	--heatmap	hop.
@@ -45,6 +45,8 @@ guarded-hash	--check	hop.
 guarded-scalar	--check	hop.
 key-ring	--check	work.steps
 listed-objects	--check	work.steps
+typed-late	--check	work.steps
+defaults	--check	work.steps
 loop-keys	--check	materialize.witnesses_read
 merge	--check	solver.system_equations
 merge	--heatmap	hop.
@@ -54,6 +56,7 @@ own-key	--check	work.steps
 ring	--check	hop.
 ring	--heatmap	hop.
 same-name-circle	--check	work.steps
+handed-circle	--check	work.steps
 settled-circle	--check	work.steps
 shared-writes	--check	hop.
 slot-relay	--check	solver.system_equations

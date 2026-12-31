@@ -178,6 +178,93 @@ impl<'a> CandidateSet<'a> {
         out
     }
 
+    /// The names other files declare that `site` may be the start of, each
+    /// as it is written at the cursor and with the import that needs. A
+    /// name typed under a qualifier is one of that namespace.
+    pub fn complete_names(&self, site: &crate::build::cursor_sentinel::NameSite) -> Vec<CompletionCandidate> {
+        use crate::model::file_analysis::{FileRole, NameTable, QualifiedName, SpelledAt};
+        let (Some(idx), Some(map)) = (self.module_index, self.origin.use_map_at(self.point)) else { return Vec::new() };
+        let names = self.origin.names();
+        let (qualifier, typed) = crate::model::conventions::split_qualified(&site.written, names);
+        if typed.is_empty() && qualifier.is_none() {
+            return Vec::new();
+        }
+        let within = qualifier.map(|q| map.resolve_in(q, "").namespace);
+        let starts = |word: &str| word.get(..typed.len()).is_some_and(|w| w.eq_ignore_ascii_case(typed));
+        let mut found: std::collections::BTreeMap<(QualifiedName, u8), (NameTable, Option<FileRole>)> = Default::default();
+        idx.for_each_filed_name(&mut |identity, table, role| {
+            if !site.tables.contains(&table) {
+                return;
+            }
+            let (namespace, leaf) = crate::model::conventions::split_qualified(identity, names);
+            let namespace = namespace.unwrap_or_default();
+            let name = || QualifiedName::new(namespace, leaf);
+            let typed_here = match &within {
+                Some(ns) => ns == namespace && starts(leaf),
+                None => starts(leaf) || map.bound_as(table, &name()).is_some_and(starts),
+            };
+            if typed_here {
+                let role_of = found.entry((name(), table as u8)).or_insert((table, role));
+                if role_of.1.is_none() || role == Some(FileRole::Workspace) {
+                    role_of.1 = role;
+                }
+            }
+        });
+        let mask = self.completion_visibility();
+        found
+            .iter()
+            .filter(|((name, _), (table, role))| {
+                let tier = match role {
+                    Some(FileRole::Workspace) => RoleMask::WORKSPACE,
+                    _ => RoleMask::DEPENDENCY,
+                };
+                // The origin's own names are its in-scope ones.
+                mask.contains(tier) && self.origin.declared_free_name(*table, &name.identity(map.sep)).is_none()
+            })
+            .map(|((name, key), (table, role))| {
+                let identity = name.identity(map.sep);
+                let spelled = match within {
+                    Some(_) => SpelledAt::As(name.leaf.clone()),
+                    None => self.origin.spelling_at(self.point, *table, name, &|q| found.contains_key(&(q.clone(), *key))),
+                };
+                let (written, edit) = match (spelled, &site.import) {
+                    (SpelledAt::As(written), _) => (written, None),
+                    (SpelledAt::Imported, Some(i)) => {
+                        (name.leaf.clone(), Some((Span { start: i.at, end: i.at }, i.import(*table, &identity))))
+                    }
+                    (SpelledAt::Imported, None) => (format!("{}{identity}", map.sep), None),
+                };
+                // Nearest the source as it is first; written whole, last.
+                let tier = match (&edit, written == name.leaf) {
+                    (Some(_), _) => crate::model::file_analysis::PRIORITY_UNIMPORTED,
+                    (None, false) if written.starts_with(map.sep) => crate::model::file_analysis::PRIORITY_DYNAMIC,
+                    _ => crate::model::file_analysis::PRIORITY_BARE_IMPORT,
+                };
+                CompletionCandidate {
+                    label: name.leaf.clone(),
+                    is_static: false,
+                    kind: match table {
+                        NameTable::Class => SymKind::Class,
+                        NameTable::Function => SymKind::Sub,
+                        NameTable::Constant => SymKind::Variable,
+                    },
+                    detail: Some(if edit.is_some() { format!("{identity} (auto-import)") } else { identity }.into()),
+                    insert_text: (written != name.leaf).then_some(written),
+                    sort_priority: tier
+                        + match role {
+                            Some(FileRole::Workspace) => 0,
+                            Some(FileRole::Dependency) => 1,
+                            None => 2,
+                        },
+                    additional_edits: edit.into_iter().collect(),
+                    import_fact: None,
+                    display_override: None,
+                    member_rank: None,
+                }
+            })
+            .collect()
+    }
+
     /// The loadable-module half of the completion universe: names a `use`
     /// statement (or a `Foo::` path drill) can reach, as
     /// (name, is_resolved). Dependency-tier by construction — what each
@@ -223,6 +310,22 @@ impl<'a> CandidateSet<'a> {
                 }
             })
             .collect()
+    }
+
+    /// The classes the package at the cursor can inherit from: the loadable
+    /// modules and, where `declared_here`, the origin file's own packages.
+    pub fn complete_parent_candidates(&self, prefix: &str, declared_here: bool) -> Vec<CompletionCandidate> {
+        let mut out = Vec::new();
+        if declared_here {
+            out.extend(
+                self.complete(prefix, false).into_iter().filter(|c| matches!(c.kind, SymKind::Package | SymKind::Class)),
+            );
+        }
+        out.extend(self.complete_module_candidates(prefix));
+        let child = self.origin.package_at(self.point);
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|c| Some(c.label.as_str()) != child && seen.insert(c.label.clone()));
+        out
     }
 
     /// The classes an expression can name whole (`Data::Pr|` typed from its

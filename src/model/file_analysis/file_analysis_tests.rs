@@ -172,6 +172,7 @@ fn test_resolve_sub_return_type() {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -4282,7 +4283,9 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
+        bodiless_files,
         files_computing_subs,
+        looked_for_in_vain,
         project_file_at,
         exports_of,
         program_of,
@@ -4294,9 +4297,9 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
             visible_def_candidates_widening, bag_present, enriched_present, serves_enriched,
             whole_present, symbols_present, sweep_consult_answer, remember_sweep_consult,
             candidate_may_declare, candidate_bag_may_answer, refs_present, ref_candidate_paths,
-            ref_indexed_paths, with_callers, cached_by_path, parents_cached, module_has_symbol,
+            ref_indexed_paths, with_callers, cached_by_path, file_of_source, above_cached, module_has_symbol,
             search_roots, file_role, workspace_root_path, module_path_cached, is_scoped,
-            include_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_workspace_file,
+            include_scope, flat_scope, for_each_cached_file, for_each_class_name, for_each_filed_name, names_seen, for_each_workspace_file,
             for_each_entity_bridged_to_named, for_each_handler_bridged_to,
             direct_specializations_of, includers_of, visible_defs_with_prefix,
         );
@@ -4724,7 +4727,7 @@ fn a_read_through_a_level_vivifies_it() {
         ("my @s = @{$h{n}}{qw(a)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my @s = $h{n}->@{qw(a b)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("f(@{$h{n}})", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
-        ("chomp(@{$h{n}})", "{ k: Numeric, n: ArrayRef }", "{k=>1,n=>[]}"),
+        ("chomp(@{$h{n}})", "{ k: Numeric, n: Sequence<String…> }", "{k=>1,n=>[]}"),
         ("@{$h{n}} = ()", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
         ("my $t = $h{n}", "{ k: Numeric }", "{k=>1}"),
         ("my $t = join ',', @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),

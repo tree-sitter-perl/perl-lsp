@@ -218,11 +218,13 @@ impl<'a> Builder<'a> {
                 constructs: crate::model::conventions::is_constructor_name(&name),
                 name,
                 lookup: Lookup::Next { writer },
+                beside: false,
             },
             (None, MethodToken::Bare(name)) if walked.is_none() => Callee::Method {
                 constructs: crate::model::conventions::is_constructor_name(name),
                 name: name.to_string(),
                 lookup: Lookup::Named(self.method_call_invocant.get(&i)?.clone()),
+                beside: false,
             },
             _ => Callee::spelled(&r.target_name, self.package_at_pos(r.span.start))?,
         };

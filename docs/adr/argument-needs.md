@@ -29,6 +29,13 @@ under the hints in force there) or by calling a method on it. Or it hands
 arguments on to another call (`SubNeeds::hands`), one entry per call, with
 where each of its own arguments lands among the callee's.
 
+Where a language checks the type a parameter is declared of and refuses the
+call for any other (PHP; `Enforcement::Checked`), the declaration is the need
+(`ArgumentUse::Declared`), whatever the body does. Python checks nothing and
+C++ converts, so their declarations are none. A type only a comment says is
+none either: the call goes through. A name declared twice in one file has no
+row, since either may run.
+
 `FileAnalysis::sub_needs` holds one row per body that needs anything. The row
 names the body by where it starts, which is how a callee finds it
 (`FileAnalysis::body_of`), and by every name a call may run it by, a
@@ -39,7 +46,8 @@ typeglob's included.
 A witness goes with the bag, and a symbol with the symbol table, once a file is
 stored. A caller's check must not read the file back: doing so took 24% more
 memory over nine codebases (2026-12-29). So the rows stay on the stripped copy,
-as the exports do. They hold no type and conclude nothing about a call.
+as the exports do. They conclude nothing about a call, and hold no type but
+the one a parameter is declared of.
 
 ## Which sub an argument is handed on to
 
@@ -101,6 +109,18 @@ calls reach and types none of its arguments.
 - a method called on a string, which may name a class, or on a hash known only
   by its reads, which may be an object.
 
+Of a declared type, a warning needs every value the argument may be to be
+refused (`Value::is_refused`). So it says nothing of:
+
+- a scalar for another, or null for a scalar: PHP converts it, or refuses it
+  only under `strict_types` or for a function a project declares;
+- an object for a string: it may have a `__toString`;
+- a string, a list or an object for a `callable`;
+- an object of a class or one below it, unless both classes are known down to
+  the root, neither is an interface and neither is above the other
+  (`FileAnalysis::classes_apart`): in a language where a class extends one
+  other at most (`Subsumption::OneParent`), no object is of both.
+
 What a sub needs, with every sub it hands the argument on to followed, is the
 least answer of the bodies it reaches, so subs that call each other settle. Each
 body is visited once and each use travels each edge once. A use reached two
@@ -128,4 +148,6 @@ for the other.
 
 - A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
+- Of the declared ones: a rest parameter, an argument given by name, and a call
+  through a variable.
 - Callbacks, and subs named by a string.

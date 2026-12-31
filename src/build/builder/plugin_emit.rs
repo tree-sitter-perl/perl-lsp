@@ -371,6 +371,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 };
                 let target_pkg = home.clone().or_else(|| self.current_package.clone());
                 // Projection-group enrollment: the plugin declared which
@@ -827,6 +828,7 @@ impl<'a> Builder<'a> {
             lexical: false,
             returns_own_keys: false,
             installs: None,
+            prototype: None,
         };
         let sid = self.add_symbol_ns(
             crate::model::conventions::wrapper_name(&name, nth),

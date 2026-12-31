@@ -19,6 +19,7 @@ mod callers_tests;
 mod ignore_actions_tests;
 mod ignore_tests;
 mod inlay_tests;
+mod declarations_tests;
 mod expression_receiver_tests;
 mod signature_tests;
 mod stand_in_tests;

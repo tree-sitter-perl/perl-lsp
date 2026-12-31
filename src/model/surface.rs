@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::file_analysis::{
-    CleanedNames, FileAnalysis, HashKeyOwner, ImportedSymbol, InferredType, SymKind,
+    CleanedNames, FileAnalysis, HashKeyOwner, ImportedSymbol, InferredType, Returns, SymKind,
 };
 
 /// One package/class/namespace's cross-file-visible facts.
@@ -40,6 +40,8 @@ pub struct PackageSurface {
     pub name: String,
     /// Resolved isa/roles/loaded components, post-fold (`PackageFacts::parents`).
     pub parents: Vec<String>,
+    /// The classes it hands a member it lacks to (`PackageFacts::forwards`).
+    pub forwards: Vec<String>,
     /// Is this package a role (plugin-declared role-maker verdict)?
     pub is_role: bool,
     /// Class-flavor flag bits (`PackageFacts::flavor`): a class turning
@@ -76,7 +78,8 @@ pub struct MethodSurface {
     pub names: Vec<(String, Option<u32>)>,
     /// How a call to this ends, as far as this file alone can tell, and
     /// whether it writes the arguments it is handed (`local_ends`). `None`:
-    /// nothing the file states, as for a plugin's gated candidate.
+    /// nothing the file states, as for a plugin's gated candidate and a
+    /// callable declared without a body.
     pub ends: Option<crate::model::witnesses::Ends>,
 }
 
@@ -158,7 +161,7 @@ pub struct Surface {
     /// Files this file runs by path, each with the package it runs in,
     /// sorted. A load joins two files' packages, so adding or dropping one
     /// changes what a bare name means in both.
-    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, String)>,
+    pub file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)>,
     /// Which export lists hold names that can't be read.
     pub unread_exports: crate::model::file_analysis::UnreadExports,
     /// Subs installed under computed names, by the package they may fill: a
@@ -226,7 +229,7 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. })
-                && !s.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+                && !s.flags.intersects(crate::model::file_analysis::SymbolFlags::REPLACED | crate::model::file_analysis::SymbolFlags::BODILESS)
         })
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
@@ -409,6 +412,7 @@ impl Surface {
             let crate::model::file_analysis::PackageFacts {
                 // ---- Cross-file-visible: projected below.
                 parents,
+                forwards,
                 is_role,
                 flavor,
                 // ---- File-internal: shape THIS file's own answers, not
@@ -430,6 +434,7 @@ impl Surface {
                     entry.parents.push(p.clone());
                 }
             }
+            entry.forwards = forwards.clone();
             entry.is_role = *is_role;
             entry.flavor = flavor.bits();
         }
@@ -492,7 +497,8 @@ impl Surface {
                         hash_keys,
                         input_keys,
                         names: names_of(sym),
-                        ends: solved.then(|| feed.analysis.local_ends(sym.id)),
+                        ends: (solved && !sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS))
+                            .then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
                         // Package-less callables (C free functions, subs in
@@ -589,7 +595,7 @@ impl Surface {
         // Stable: where two lines bring one name, the later wins.
         brought.sort_by(|a, b| a.package.cmp(&b.package));
         brought.dedup();
-        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, String)> =
+        let mut file_loads: Vec<(crate::model::file_analysis::StringPattern, Option<String>)> =
             feed.file_loads.iter().map(|l| (l.path.clone(), l.package.clone())).collect();
         file_loads.sort_unstable();
         file_loads.dedup();
@@ -716,8 +722,8 @@ pub(crate) fn despan(t: &InferredType) -> InferredType {
     let despanned = t.rewrite(
         &crate::model::file_analysis::Unordered,
         &mut |t| match t {
-            InferredType::CodeRef { return_edge: Some(WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. }) } => None,
-            InferredType::CodeRef { return_edge: Some(_) } => Some(InferredType::CodeRef { return_edge: None }),
+            InferredType::CodeRef { return_edge: Some(Returns::At(WitnessAttachment::Member { aspect: MemberAspect::Returns | MemberAspect::Beneath(_), .. })) } => None,
+            InferredType::CodeRef { return_edge: Some(Returns::At(_)) } => Some(InferredType::CodeRef { return_edge: None }),
             InferredType::RefTagOf { .. } => Some(InferredType::String),
             _ => None,
         },

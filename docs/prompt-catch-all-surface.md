@@ -227,11 +227,11 @@ readable from `symbols_present`: a bag rehydrate per flagged class on
 
 ## Relation to Epic 3 (Openness)
 
-`OpenCause::Autoload` is this fact. With this brief, openness becomes
+`OpenCause::CatchAll` is this fact. With this brief, openness becomes
 per name: a class with a `Declared` catch-all is Open for its declared
 names and Closed for the rest. The verdict is `method_may_exist`
 (`docs/adr/openness.md`), and it takes the member name for that reason:
-`catch_all_answers` narrows its `Autoload` cause, not a parallel rule.
+`catch_all_answers` narrows its `CatchAll` cause, not a parallel rule.
 
 ## Open questions for Veesh
 

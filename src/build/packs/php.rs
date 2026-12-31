@@ -1,13 +1,29 @@
 //! PHP's pack.
 
+mod doc;
+mod spelling;
+pub use spelling::php_string;
+
+use crate::model::roots::{RootMember, RootReach, RootSurface};
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{ClassCall, ClassSpelling, ConstructionKey, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId, SpaceSet};
-use crate::model::witnesses::StatedType;
 use std::borrow::Cow;
+
+/// `new C(…)` works where no class of C's line declares `__construct`; a
+/// call of `__construct` by name does not.
+const PHP_ROOT: RootSurface = RootSurface {
+    class: None,
+    members: &[RootMember {
+        name: "__construct",
+        reach: RootReach::Construction,
+        params: &[],
+        doc: "No class here declares a constructor, so this one takes nothing.",
+    }],
+};
 
 /// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
 /// an `int`, so `bool|int` is a union a signature spells.
-const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap, Subsumption::StringIntoLetters]);
+const PHP_LATTICE: LatticeRules = LatticeRules::new(&[Subsumption::ListIntoMap, Subsumption::StringIntoLetters, Subsumption::OneParent]);
 
 pub fn php_pack() -> LangPack {
     LangPack {
@@ -23,6 +39,13 @@ pub fn php_pack() -> LangPack {
             sigils: std::borrow::Cow::Borrowed(&['$']),
             class_spelling: ClassSpelling::UseMap,
             class_call: ClassCall::FunctionCall,
+            called_object: Some(std::borrow::Cow::Borrowed("__invoke")),
+            called_missing: std::borrow::Cow::Borrowed(&[
+                std::borrow::Cow::Borrowed("__call"),
+                std::borrow::Cow::Borrowed("__callStatic"),
+            ]),
+            calls_ignore_case: true,
+            called_name: Some(std::borrow::Cow::Borrowed("::")),
             ..NameSpellings::NONE
         },
         // A bare call or constant names the one its namespace declares,
@@ -39,8 +62,11 @@ pub fn php_pack() -> LangPack {
         // Composer's autoloader loads a file for the class it declares; a
         // namespace, function or constant lives inside one.
         file_identity: FileIdentity::Classes,
+        root: PHP_ROOT,
         iteration_source: include_str!("../../../queries/php/iteration"),
         comments_source: include_str!("../../../queries/php/comments.scm"),
+        paths_source: include_str!("../../../queries/php/paths.scm"),
+        imports_source: include_str!("../../../queries/php/imports.scm"),
         lattice: PHP_LATTICE,
         type_display: display_type,
         carrier_display: display_carrier,
@@ -53,9 +79,10 @@ pub fn php_pack() -> LangPack {
             DefCap::Anon => Some("{closure}".to_string()),
             _ => None,
         },
-        annot_type: declared_type,
+        literal_text: spelling::php_string,
+        annot_type: spelling::declared,
         annot_enforcement: crate::model::witnesses::Enforcement::Checked,
-        doc_text: docblock_description,
+        doc: doc::docblock,
         // Where a namespace lives is composer's autoload map, not a rule
         // over the name.
         module_paths: |_| Vec::new(),
@@ -131,61 +158,4 @@ fn display_carrier(kind: crate::model::conventions::CarrierKind) -> Option<crate
         CarrierKind::Tuple | CarrierKind::Shape => CarrierSpelling::new("array{", "}"),
         CarrierKind::Map => CarrierSpelling::keyed("array<", ">"),
     })
-}
-
-/// A docblock's description: the text before its first tag, the `/** */`
-/// frame and each line's leading `*` stripped. A block of tags alone
-/// (`/** @var int */`) describes nothing.
-fn docblock_description(comment: &str) -> Option<String> {
-    let body = comment.strip_prefix("/**")?;
-    let body = body.strip_suffix("*/").unwrap_or(body);
-    let lines: Vec<&str> = body
-        .lines()
-        .map(|l| {
-            let l = l.trim();
-            l.strip_prefix('*').map_or(l, |rest| rest.strip_prefix(' ').unwrap_or(rest)).trim_end()
-        })
-        .take_while(|l| !l.starts_with('@'))
-        .collect();
-    let text = lines.join("\n");
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-/// A declared type as written (`int`, `?Foo`, `\App\User`, `int|string`).
-/// A union is the join of its arms and `?T` is `T|null`; a spelling with
-/// an arm this can't read (an intersection, `array`) types nothing, rather
-/// than claiming the arms it can. A lone `self`, `static` or `parent` is
-/// marked `@type.enclosing` / `@type.called` / `@type.super` and never
-/// reaches here; inside a union it is an arm this can't read. A class
-/// spelling resolves through the use-map at its site.
-fn declared_type(text: &str) -> Option<StatedType> {
-    let t = text.trim();
-    let alternatives: Vec<&str> = match t.strip_prefix('?') {
-        Some(inner) => vec![inner.trim(), "null"],
-        None => t.split('|').map(str::trim).collect(),
-    };
-    StatedType::any_of(alternatives.into_iter().map(arm_type), &PHP_LATTICE)
-}
-
-/// One arm of a declared type.
-fn arm_type(arm: &str) -> Option<StatedType> {
-    match arm.to_ascii_lowercase().as_str() {
-        "int" | "float" => Some(StatedType::number()),
-        "string" => Some(StatedType::string()),
-        "bool" | "true" | "false" => Some(StatedType::boolean()),
-        "null" => Some(StatedType::null()),
-        // A callable's body is not in its type.
-        "callable" => Some(StatedType::callable(None)),
-        // An array is a map (a list is one under `ListIntoMap`), and so is
-        // what an `iterable` is read as.
-        "array" | "iterable" => Some(StatedType::any_map()),
-        "object" | "mixed" | "void" | "never" | "self" | "static" | "parent" => None,
-        // A class spelling is a name, possibly qualified; anything else
-        // (an intersection or DNF group) names no single class.
-        _ if !arm.is_empty() && arm.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '\\') => {
-            Some(StatedType::class(arm))
-        }
-        _ => None,
-    }
 }

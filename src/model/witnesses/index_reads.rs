@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -103,13 +103,15 @@ impl EdgeReads {
 
 pub struct IndexReads<'a> {
     reach: Reach<'a>,
+    /// The file the chase reads through this handle (`within`).
+    home: Option<&'a FileAnalysis>,
 }
 
 impl<'a> IndexReads<'a> {
     /// The index a chase reads, or none for a question with no index in
     /// reach (a build-time fold, a test).
     pub fn new(index: Option<&'a dyn CrossFileLookup>) -> Self {
-        Self { reach: index.map_or(Reach::Absent, Reach::Live) }
+        Self { reach: index.map_or(Reach::Absent, Reach::Live), home: None }
     }
 
     /// An index that holds nothing, under which each exit of the chase is
@@ -118,25 +120,33 @@ impl<'a> IndexReads<'a> {
     /// under a key other than `of` is held as a question too, so each system
     /// says its own part once, however the file's subs call each other.
     pub fn residual(of: WitnessAttachment) -> Self {
-        Self { reach: Reach::Residual(Some(of)) }
+        Self { reach: Reach::Residual(Some(of)), home: None }
     }
 
     /// [`IndexReads::residual`] for a reader that takes every key of the file
     /// together.
     /// `reads` takes what the run left to them and to other files.
     pub fn residual_of(of: WitnessAttachment, reads: &'a EdgeReads) -> Self {
-        Self { reach: Reach::OneKey(of, reads) }
+        Self { reach: Reach::OneKey(of, reads), home: None }
+    }
+
+    /// This handle, held by a chase of `file`. A chase that steps into
+    /// another file hands it this one as its index, so every file on the way
+    /// is found by the values it wrote (`file_of_source`).
+    pub(crate) fn within(self, file: &'a FileAnalysis) -> Self {
+        IndexReads { home: Some(file), ..self }
     }
 
     /// How a plugin's code this chase reads reaches the index: as the chase
     /// does. The code has no keys of its own to stop at, so a one-key chase
     /// holds only what it asks other files.
-    pub(super) fn for_code(&self) -> IndexReads<'a> {
-        match self.reach {
-            Reach::Live(idx) => IndexReads { reach: Reach::Live(idx) },
-            Reach::Residual(..) | Reach::OneKey(..) => IndexReads { reach: Reach::Residual(None) },
-            Reach::Absent => IndexReads { reach: Reach::Absent },
-        }
+    pub(super) fn for_code(&self) -> IndexReads<'_> {
+        let reach = match self.reach {
+            Reach::Live(_) => Reach::Live(self),
+            Reach::Residual(..) | Reach::OneKey(..) => Reach::Residual(None),
+            Reach::Absent => Reach::Absent,
+        };
+        IndexReads { reach, home: None }
     }
 
     /// The one key this chase answers, when every other is held.
@@ -307,6 +317,10 @@ impl CrossFileLookup for IndexReads<'_> {
     fn cached_by_path(&self, path: &CanonicalPath) -> Option<Arc<CachedModule>> {
         self.inner().and_then(|i| i.cached_by_path(path))
     }
+    fn file_of_source(&self, source: super::SourceMark) -> Option<Wrote<'_>> {
+        let home = self.home.filter(|fa| !fa.bag_is_evicted() && fa.witnesses.source() == Some(source));
+        home.map(Wrote::OnTheWay).or_else(|| self.inner()?.file_of_source(source))
+    }
 
     fn member_ends(&self, class: &str, name: &str) -> MemberEnds {
         self.asked("member_ends", &[class, name]);
@@ -364,6 +378,14 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("declaring_files", &[package, name]);
         self.inner().map_or_else(Vec::new, |i| i.declaring_files(package, name))
     }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.asked("bodiless_files", &[package, name]);
+        self.inner().map_or_else(Vec::new, |i| i.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.asked("looked_for_in_vain", &[module]);
+        self.inner().is_some_and(|i| i.looked_for_in_vain(module))
+    }
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
@@ -383,9 +405,9 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("imported_elsewhere", &[package, name]);
         self.inner().and_then(|i| i.imported_elsewhere(package, name))
     }
-    fn parents_cached(&self, module_name: &str) -> Vec<String> {
-        self.asked("parents_cached", &[module_name]);
-        self.inner().map_or_else(Vec::new, |i| i.parents_cached(module_name))
+    fn above_cached(&self, module_name: &str) -> crate::model::file_analysis::Above {
+        self.asked("above_cached", &[module_name]);
+        self.inner().map_or_else(Default::default, |i| i.above_cached(module_name))
     }
     fn module_path_cached(&self, module_name: &str) -> Option<CanonicalPath> {
         self.asked("module_path_cached", &[module_name]);
@@ -506,6 +528,19 @@ impl CrossFileLookup for IndexReads<'_> {
         if let Some(i) = self.inner() {
             i.for_each_class_name(f)
         }
+    }
+    fn for_each_filed_name(
+        &self,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, Option<crate::model::file_analysis::FileRole>),
+    ) {
+        self.asked("for_each_filed_name", &[]);
+        if let Some(i) = self.inner() {
+            i.for_each_filed_name(f)
+        }
+    }
+    fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        self.asked("names_seen", &[]);
+        self.inner().map_or_else(Default::default, |i| i.names_seen())
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.asked("complete_module_names", &[prefix]);

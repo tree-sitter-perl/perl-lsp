@@ -170,7 +170,7 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
 
 /// [`build`] with unknowns bound to nodes (an SCC's holes). One node per
 /// term node, so a recursion is a cycle through a hole.
-pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N {
+pub fn build_in(t: &T, bound: &HashMap<u32, N>, store: &mut Store, fv: &mut Fv) -> N {
     fn go(t: &T, env: &HashMap<u32, N>, store: &mut Store, fv: &mut Fv, memo: &mut HashMap<usize, N>) -> N {
         crate::util::stack::with_stack_headroom(|| go_node(t, env, store, fv, memo))
     }
@@ -228,8 +228,7 @@ pub fn build_in(t: &T, bound: &[(u32, N)], store: &mut Store, fv: &mut Fv) -> N 
         memo.insert(ptr(t), n);
         n
     }
-    let env: HashMap<u32, N> = bound.iter().copied().collect();
     let mut memo = HashMap::default();
     let _ = fv;
-    go(t, &env, store, fv, &mut memo)
+    go(t, bound, store, fv, &mut memo)
 }

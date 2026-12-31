@@ -1,5 +1,5 @@
-//! Slices of an array, a hash and a list, and what `delete` and `pop`
-//! take out of a container (`docs/adr/sequence-types.md` §List
+//! Slices of an array, a hash and a list, and what `splice`, `delete` and
+//! `pop` take out of a container (`docs/adr/sequence-types.md` §List
 //! operators).
 
 use super::*;
@@ -105,6 +105,16 @@ fn a_hash_slice_by_a_variable_key_is_that_elements_read() {
     assert_eq!(returns("my $k = $in ? 'a' : 'b'; my $r = { a => Cart->new, b => Dog->new, c => 3 }; my ($n, $x) = @{$r}{'c', $k}; return $x"), "Cart|Dog");
 }
 
+/// No type says which number a variable holds, so an index in one picks any
+/// of the values, or undef past the end.
+#[test]
+fn an_array_slice_by_a_variable_index_is_that_elements_read() {
+    assert_eq!(returns("my $x = $l[$in]; return $x"), "Hopefully<Numeric|Cart|Dog>");
+    assert_eq!(returns("my ($x) = @l[$in]; return $x"), "Hopefully<Numeric|Cart|Dog>");
+    assert_eq!(returns("my @s = @l[$in, 0]; return @s"), "Sequence<Maybe<Numeric|Cart|Dog>, Cart>");
+    assert_eq!(returns("my $r = [Cart->new, Cart->new]; my ($n, $x) = @{$r}[0, $in]; return $x"), "Maybe<Cart>");
+}
+
 /// A bareword is a key where it stands alone in the braces. In a list it is
 /// a call.
 #[test]
@@ -116,6 +126,26 @@ fn a_bareword_in_a_list_of_keys_names_no_key() {
     let slice = tree.root_node().descendant_for_byte_range(at, at + "@h{A, 'b'}".len()).unwrap();
     let (_, keys) = crate::cst::hash_slice_keys(slice, src.as_bytes()).expect("a hash slice");
     assert_eq!(keys.into_iter().map(|(k, _)| k).collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
+fn splice_gives_the_values_it_takes_out() {
+    assert_eq!(returns("my @s = splice(@l, 0, 2); return @s"), "Sequence<Cart, Dog>");
+    assert_eq!(returns("my @s = splice(@l, 1); return @s"), "Sequence<Dog, Numeric>");
+    assert_eq!(returns("my @s = splice(@l, -2, 1); return @s"), "Sequence<Dog>");
+    assert_eq!(returns("my @s = splice(@l, 0, -1); return @s"), "Sequence<Cart, Dog>");
+    assert_eq!(returns("my @s = splice @l; return @s"), "Sequence<Cart, Dog, Numeric>");
+    assert_eq!(returns("my @s = splice(@l, 2, 5); return @s"), "Sequence<Numeric>");
+}
+
+#[test]
+fn splice_read_as_one_value_is_the_last_it_took() {
+    assert_eq!(returns("my $x = splice(@l, 0, 2); return $x"), "Dog");
+}
+
+#[test]
+fn splice_at_a_place_no_number_spells_gives_any_of_the_values() {
+    assert_eq!(returns("my @s = splice(@l, $in, 1); return @s"), "ArrayRef[Numeric|Cart|Dog]");
 }
 
 /// What `delete` and `pop` take out of a slot is what it held before them.

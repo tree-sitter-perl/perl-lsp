@@ -171,6 +171,12 @@ pub trait LanguageDriver: Send + Sync {
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         None
     }
+    /// The document completion finds the positions with that only a word of
+    /// the language's own fits, compiled once per process
+    /// (`build::cursor_positions`). `None` = the language marks none.
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
+        None
+    }
     fn module_marker(&self) -> Option<&'static str> {
         None
     }
@@ -322,6 +328,9 @@ impl LanguageDriver for PerlDriver {
     fn syntax_docs(&self) -> Option<&'static crate::build::syntax_docs::SyntaxDocs> {
         perl_syntax_docs().as_ref().ok()
     }
+    fn cursor_positions(&self) -> Option<&'static crate::build::cursor_positions::CursorPositions> {
+        perl_cursor_positions().as_ref().ok()
+    }
 }
 
 /// Perl's keyword-hover documents, compiled on the first ask.
@@ -333,6 +342,18 @@ pub(crate) fn perl_syntax_docs() -> &'static Result<crate::build::syntax_docs::S
             include_str!("../../queries/perl/syntax-docs.scm"),
             include_str!("../../queries/perl/syntax-docs.json"),
             crate::build::core_pods::syntax_section,
+        )
+    })
+}
+
+/// Perl's cursor positions, compiled on the first ask.
+pub(crate) fn perl_cursor_positions() -> &'static Result<crate::build::cursor_positions::CursorPositions, String> {
+    static POSITIONS: std::sync::OnceLock<Result<crate::build::cursor_positions::CursorPositions, String>> =
+        std::sync::OnceLock::new();
+    POSITIONS.get_or_init(|| {
+        crate::build::cursor_positions::CursorPositions::compile(
+            &ts_parser_perl::LANGUAGE.into(),
+            include_str!("../../queries/perl/cursor-positions.scm"),
         )
     })
 }
@@ -1026,11 +1047,11 @@ fn macro_return_hints(
 fn inject_member_blocks(
     skel: &mut crate::build::query_extract::SkeletonAnalysis,
     plan: &crate::build::cpp_reparse::MemberBlockPlan,
-    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
+    annot_type: fn(&str) -> Option<crate::build::query_extract::WrittenType>,
     annot_enforcement: crate::model::witnesses::Enforcement,
 ) {
     use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
-    use crate::build::query_extract::SkelSymbol;
+    use crate::build::query_extract::{ParentEdge, SkelParent, SkelSymbol};
     use crate::model::witnesses::{BoundType, Evidence, Extent, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
     if plan.is_empty() {
@@ -1039,7 +1060,7 @@ fn inject_member_blocks(
     // `struct op → BASEOP`, one edge per pasting struct — the copypasta IS
     // inheritance. `into_file_analysis` folds these into `package_parents`.
     for (child, parent) in &plan.edges {
-        skel.parents.push((child.clone(), parent.clone()));
+        skel.parents.push(SkelParent { child: child.clone(), parent: parent.clone(), edge: ParentEdge::Base });
     }
     for base in &plan.bases {
         // The macro's object-like `#define` symbol becomes the navigable base
@@ -1096,6 +1117,7 @@ fn inject_member_blocks(
                 flags: Default::default(),
                 member_space: None,
                 never_returns: false,
+                gives_name_to: None,
                 inner: None,
                 enum_of: None,
                 body: None,
@@ -1104,7 +1126,7 @@ fn inject_member_blocks(
             // does: the `TypeName` edge is canonical (the hover leaf and the
             // type chase resolve `op_type` → `unsigned short`), and a slot's
             // bound holds class-wide wherever it is stated.
-            let declared = if m.type_is_pasted { None } else { annot_type(&m.type_text) };
+            let declared = if m.type_is_pasted { None } else { annot_type(&m.type_text).and_then(crate::build::query_extract::WrittenType::stated) };
             if let Some(ty) = BoundType::declared(declared) {
                 let enforcement = annot_enforcement.of_binding(!m.deref_stack.is_empty());
                 skel.witnesses.push(Witness {
@@ -1157,7 +1179,7 @@ fn stamp_access_regions(fa: &mut FileAnalysis, regions: &[crate::build::cpp_repa
 fn emit_external_type_aliases(
     witnesses: &mut Vec<crate::model::witnesses::Witness>,
     external: &crate::build::cpp_reparse::PreExpandedExternal,
-    annot_type: fn(&str) -> Option<crate::model::witnesses::StatedType>,
+    annot_type: fn(&str) -> Option<crate::build::query_extract::WrittenType>,
 ) {
     use crate::model::file_analysis::Span;
     use tree_sitter::Point;
@@ -1224,6 +1246,7 @@ fn remap_spans(
         symbols,
         refs,
         imports: _,
+        file_loads,
         import_sites,
         use_rows,
         namespace_ranges,
@@ -1233,11 +1256,10 @@ fn remap_spans(
         scopes,
         witnesses,
         parents: _,
-        super_parents: _,
         var_reads,
         var_writes,
         key_writes,
-        label_refs,
+        unordered_refs,
         flow_edges,
         moved_from,
         control_regions,
@@ -1247,12 +1269,14 @@ fn remap_spans(
         // Populated in enrich_skeleton (post-remap) already in original coords.
         macro_call_arg_spans: _,
         call_sites,
+        closures: _,
         receiver_sites,
         specializations: _,
         // name-keyed, ordered by byte position pre-remap — no spans to fix.
         template_params: _,
         // name/scope-keyed — no spans to fix.
         field_types: _,
+        field_gives: _,
         decl_facts,
         return_sites,
         class_returns,
@@ -1273,6 +1297,7 @@ fn remap_spans(
         control_bounds,
         // scope-keyed — no spans to fix.
         class_scopes: _,
+        taken_types: _,
     } = skel;
 
     for s in symbols.iter_mut().chain(slot_writes.iter_mut().map(|w| &mut w.symbol)) {
@@ -1297,6 +1322,7 @@ fn remap_spans(
             flags: _,
             member_space: _,
             never_returns: _,
+            gives_name_to,
             inner: _,
             enum_of: _,
             body: _,
@@ -1304,6 +1330,9 @@ fn remap_spans(
         for p in params.iter_mut().flatten() {
             p.info.binding_site = p.info.binding_site.map(r);
             p.default = p.default.map(&rspan);
+        }
+        if let Some((_, Some((_, site)))) = gives_name_to {
+            *site = r(*site);
         }
         *start = r(*start);
         *end = r(*end);
@@ -1352,7 +1381,8 @@ fn remap_spans(
             *key = rspan(*key);
         }
     }
-    for w in key_writes.iter_mut() {
+    for (token, w) in key_writes.iter_mut() {
+        *token = rspan(*token);
         w.span = rspan(w.span);
         let mut remap = |att: &mut crate::model::witnesses::WitnessAttachment| {
             if let crate::model::witnesses::WitnessAttachment::Expr(s) = att {
@@ -1374,6 +1404,9 @@ fn remap_spans(
         if let Some(recv) = site.receiver.as_mut() {
             *recv = rspan(*recv);
         }
+        if let crate::build::query_extract::Calls::Held(callable) = &mut site.calls {
+            *callable = rspan(*callable);
+        }
         for arg in site.args.iter_mut().flatten() {
             arg.span = rspan(arg.span);
         }
@@ -1393,7 +1426,7 @@ fn remap_spans(
     // Member writes settle through `expr_type_whole` on the receiver and an
     // edge to the value's `Expr`, both of which speak original coords.
     for w in member_writes.iter_mut() {
-        let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, value_expr: _, place: _ } = w;
+        let crate::build::query_extract::MemberWrite { receiver, member: _, spaces: _, value, place: _ } = w;
         *receiver = rspan(*receiver);
         *value = rspan(*value);
     }
@@ -1412,6 +1445,9 @@ fn remap_spans(
         sc.span.start = r(sc.span.start);
         sc.span.end = r(sc.span.end);
     });
+    for load in file_loads.iter_mut() {
+        load.span = rspan(load.span);
+    }
     // `#include` path tokens — goto-def on the token is span-keyed.
     for (_, span) in import_sites.iter_mut() {
         *span = rspan(*span);
@@ -1455,7 +1491,6 @@ fn remap_spans(
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Effects, .. }
         | WitnessAttachment::SymbolEffects(_)
-        | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
         | WitnessAttachment::PlaceWrites(_)
         | WitnessAttachment::Uses(_)
@@ -1515,7 +1550,7 @@ fn remap_spans(
         }
         *source = rspan(*source);
     }
-    for (_, _, span) in label_refs.iter_mut() {
+    for (_, _, span) in unordered_refs.iter_mut() {
         *span = rspan(*span);
     }
     for m in moved_from.iter_mut() {
@@ -1538,6 +1573,7 @@ fn remap_spans(
             a.span = rspan(a.span);
         }
     }
+    control.tested.remap(&rspan, &mut remap_att);
     for l in control.leaves.iter_mut() {
         l.span = rspan(l.span);
     }

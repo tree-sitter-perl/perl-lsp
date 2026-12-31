@@ -16,8 +16,9 @@ use std::sync::{Arc, OnceLock};
 
 use dashmap::DashMap;
 
-use crate::model::conventions::perl_module_rel_path;
+use crate::model::conventions::{perl_module_rel_path, FileIdentity};
 use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
+use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
 use super::joined_packages::Joins;
@@ -27,6 +28,9 @@ use super::joined_packages::Joins;
 /// writer of one can forget the other.
 pub(crate) struct HeldFiles {
     files: DashMap<CanonicalPath, Arc<CachedModule>>,
+    /// The same files by the text they were read from, which is how a value
+    /// names the file that wrote it. Files of one text share an entry.
+    sources: DashMap<SourceMark, Vec<Arc<CachedModule>>>,
     graph: std::sync::RwLock<Option<Arc<LoadGraph>>>,
     /// The graph the last change dropped: who ran with the changed file
     /// before it, which is who a dropped load leaves behind.
@@ -38,7 +42,7 @@ pub(crate) struct HeldFiles {
 
 impl HeldFiles {
     pub(crate) fn new(queue: Arc<super::ResolveQueue>) -> Self {
-        HeldFiles { files: DashMap::new(), graph: Default::default(), before: Default::default(), queue }
+        HeldFiles { files: DashMap::new(), sources: DashMap::new(), graph: Default::default(), before: Default::default(), queue }
     }
 
     pub(crate) fn insert(&self, file: Arc<CachedModule>, role: FileRole) {
@@ -57,6 +61,12 @@ impl HeldFiles {
     fn put(&self, file: Arc<CachedModule>, role: FileRole) {
         let now = Arc::clone(&file);
         let before = self.files.insert(file.path.clone(), file);
+        if let Some(gone) = &before {
+            self.forget_source(gone);
+        }
+        if let Some(source) = now.analysis.witnesses.source() {
+            self.sources.entry(source).or_default().push(Arc::clone(&now));
+        }
         if role == FileRole::Workspace && !before.is_some_and(|b| same_loads(&b.analysis, &now.analysis)) {
             self.forget_graph();
         }
@@ -64,7 +74,8 @@ impl HeldFiles {
 
     pub(crate) fn remove(&self, path: &CanonicalPath) -> Option<(CanonicalPath, Arc<CachedModule>)> {
         let gone = self.files.remove(path);
-        if gone.is_some() {
+        if let Some((_, gone)) = &gone {
+            self.forget_source(gone);
             self.forget_graph();
             self.queue.file_moved(path, true);
         }
@@ -73,6 +84,21 @@ impl HeldFiles {
 
     pub(crate) fn get(&self, path: &CanonicalPath) -> Option<dashmap::mapref::one::Ref<'_, CanonicalPath, Arc<CachedModule>>> {
         self.files.get(path)
+    }
+
+    /// A file whose text is `source`; the first by path, where several are.
+    pub(crate) fn of_source(&self, source: SourceMark) -> Option<Arc<CachedModule>> {
+        self.sources.get(&source)?.iter().min_by(|a, b| a.path.cmp(&b.path)).map(Arc::clone)
+    }
+
+    fn forget_source(&self, gone: &Arc<CachedModule>) {
+        let Some(source) = gone.analysis.witnesses.source() else { return };
+        if let dashmap::mapref::entry::Entry::Occupied(mut held) = self.sources.entry(source) {
+            held.get_mut().retain(|f| !Arc::ptr_eq(f, gone));
+            if held.get().is_empty() {
+                held.remove();
+            }
+        }
     }
 
     pub(crate) fn iter(&self) -> dashmap::iter::Iter<'_, CanonicalPath, Arc<CachedModule>> {
@@ -150,7 +176,12 @@ fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
 
 /// The modules a file loads by name: what it imports, and the parents its
 /// packages declare (`use parent 'Shop::Base'` loads the class it names).
+/// None where a name spells no path (every identity but `Packages`): which
+/// file declares a PHP class, its autoloader's map says.
 fn modules_loaded(analysis: &FileAnalysis) -> std::collections::BTreeSet<&str> {
+    if crate::model::conventions::conventions_of(&analysis.language).file_identity != FileIdentity::Packages {
+        return Default::default();
+    }
     let parents = analysis.package_parent_edges().flat_map(|(_, parents)| parents.iter().map(String::as_str));
     analysis.imports.iter().map(|i| i.module_name.as_str()).chain(parents).collect()
 }
@@ -349,14 +380,14 @@ impl LoadGraph {
                 Arc::new((shape, files))
             });
             let (shape, files) = &**hit;
-            let hits = self.from_bases(shape, files, bases).into_iter().filter(|&f| self.files[f as usize] != *path);
+            let hits = self.from_bases(shape, files, bases, dir.as_deref()).into_iter().filter(|&f| self.files[f as usize] != *path);
             match package.filter(|p| *p != crate::model::conventions::PERL_ROOT_PACKAGE).map(Arc::from) {
                 Some(package) => out.named.extend(hits.map(|f| (f, Arc::clone(&package)))),
                 None => out.files.extend(hits),
             }
         };
         for l in &analysis.file_loads {
-            load(&l.path, &for_paths, Some(&l.package));
+            load(&l.path, &for_paths, l.package.as_deref());
         }
         for module in modules {
             load(&StringPattern::text(perl_module_rel_path(module)), &for_modules, None);
@@ -388,13 +419,15 @@ impl LoadGraph {
     /// under the first base that has it. When no base has it, the program is
     /// started from a directory nothing here names, and any of them may be
     /// the one.
-    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base]) -> Vec<u32> {
+    /// `here`: the directory of the file the load is written in.
+    fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base], here: Option<&Path>) -> Vec<u32> {
         let starting = |from: &dyn Fn(&Path) -> bool| -> Vec<u32> {
             files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]).is_some_and(from)).collect()
         };
         match shape.anchor {
             Anchor::Anywhere => files.to_vec(),
             Anchor::Root => starting(&|dir| dir == Path::new("/")),
+            Anchor::Here { up } => starting(&|dir| here.is_some_and(|h| h.ancestors().nth(up) == Some(dir))),
             Anchor::Relative { up } => bases
                 .iter()
                 .map(|base| starting(&|dir| base.is_up_from(dir, up)))
@@ -409,9 +442,15 @@ impl LoadGraph {
             return true;
         }
         let (Some(&a), Some(&b)) = (self.index.get(a), self.index.get(b)) else { return false };
-        let (a, b) = (self.programs.starts_of(a), self.programs.starts_of(b));
-        let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-        few.iter().any(|s| many.binary_search(s).is_ok())
+        self.programs.shared(a, b).next().is_some()
+    }
+
+    /// How many programs run both files.
+    pub(crate) fn programs_shared(&self, a: &CanonicalPath, b: &CanonicalPath) -> usize {
+        match (self.index.get(a), self.index.get(b)) {
+            (Some(&a), Some(&b)) => self.programs.shared(a, b).count(),
+            _ => 0,
+        }
     }
 
     /// `path`'s place in the graph, where it has one: an installed file has
@@ -482,6 +521,10 @@ pub(crate) struct ProgramOf {
 impl crate::model::file_analysis::Program for ProgramOf {
     fn runs(&self, path: &CanonicalPath) -> bool {
         self.graph.run_together(&self.file, path)
+    }
+
+    fn shared(&self, path: &CanonicalPath) -> usize {
+        self.graph.programs_shared(&self.file, path)
     }
 
     fn always_runs_one_of(&self, files: &[Arc<CachedModule>]) -> bool {
@@ -617,6 +660,13 @@ impl Programs {
         }
         let loaded = loaders.iter().map(|by| !by.is_empty()).collect();
         Programs { group, loaded, loaders: group_loaders, starts: vec![OnceLock::new(); groups as usize] }
+    }
+
+    /// The starting groups that reach both files.
+    fn shared(&self, a: u32, b: u32) -> impl Iterator<Item = &u32> {
+        let (a, b) = (self.starts_of(a), self.starts_of(b));
+        let (few, many) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        few.iter().filter(|s| many.binary_search(s).is_ok())
     }
 
     fn starts_of(&self, file: u32) -> &[u32] {

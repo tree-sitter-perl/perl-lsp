@@ -286,13 +286,13 @@ pub(super) fn parse_pool() -> &'static rayon::ThreadPool {
 /// The files landing `ask` parses: those the tier does not hold yet.
 fn jobs_of(core: &IndexCore, map: &DependencyMap, ask: &Ask) -> Vec<Job> {
     let mut jobs: Vec<Job> = Vec::new();
-    match ask {
-        Ask::File(path) => jobs.push(Job { label: path.to_string_lossy().into_owned(), path: path.clone() }),
-        Ask::Name(name) => {
-            for label in landing_names(core, map, name) {
-                if !core.project_answers(&label) {
-                    jobs.extend(located_as(map, &label).into_iter().map(|path| Job { label: label.clone(), path }));
-                }
+    for landing in landings_of(core, map, ask) {
+        match landing {
+            Ask::Free(_) => unreachable!("a free name lands a file"),
+            Ask::File(path) => jobs.push(Job { label: path.to_string_lossy().into_owned(), path }),
+            Ask::Name(label) if core.project_answers(&label) => {}
+            Ask::Name(label) => {
+                jobs.extend(located_as(map, &label).into_iter().map(|path| Job { label: label.clone(), path }))
             }
         }
     }

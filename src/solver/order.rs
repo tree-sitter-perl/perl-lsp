@@ -19,6 +19,9 @@ pub enum Subsumption {
     /// A string is read by position like a list, its letters strings
     /// (`$s[0]`, `s[0]`, `for c in s`).
     StringIntoLetters,
+    /// A class extends at most one other, so an object is of two classes only
+    /// where one is above the other. An interface is no such class.
+    OneParent,
 }
 
 /// What a join reads beyond the types themselves: the class order and the

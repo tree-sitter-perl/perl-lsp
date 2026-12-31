@@ -457,8 +457,7 @@ impl<'a> Builder<'a> {
     fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, laid: &mut Laid<'_, '_>) {
         let end = self.scopes[scope.0 as usize].span.end;
         laid.region(place, join, end, |region| {
-            let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
-            crate::model::file_analysis::cut_region(region, [disturbed])
+            self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region)
         });
     }
 

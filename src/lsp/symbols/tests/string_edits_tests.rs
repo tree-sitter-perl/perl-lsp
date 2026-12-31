@@ -55,7 +55,7 @@ fn an_edit_of_the_topic_reaches_what_the_loop_runs_over() {
         ("my $v = 'a'; my @n = map { s/a/b/; $_ } $v", "String"),
         ("my $v = 'a'; my @n = map { s/a/b/r } $v", "'a'"),
         ("my $v = ['a']; for ($v->[0]) { tr/a/b/ }", "Sequence<String>"),
-        ("my $v = 'a'; for ($v) { chomp }", "'a'|…"),
+        ("my $v = 'a'; for ($v) { chomp }", "String"),
     ] {
         assert_eq!(returned(body), ty, "{body}");
     }
@@ -66,8 +66,8 @@ fn an_edit_of_the_topic_reaches_what_the_loop_runs_over() {
 fn an_edit_inside_a_closure_reaches_the_variable_outside() {
     for (body, ty) in [
         ("my $v = 'a'; my $c = sub { $v =~ s/a/b/; 1 }; $c->()", "String"),
-        ("my $v = 'a'; my $c = sub { chomp $v; 1 }; $c->()", "'a'|…"),
-        ("my $v = 'a'; my $c = sub { read(STDIN, $v, 4); 1 }; $c->()", "'a'|…"),
+        ("my $v = 'a'; my $c = sub { chomp $v; 1 }; $c->()", "String"),
+        ("my $v = 'a'; my $c = sub { read(STDIN, $v, 4); 1 }; $c->()", "String"),
     ] {
         assert_eq!(returned(body), ty, "{body}");
     }

@@ -788,7 +788,10 @@ impl<'a> Builder<'a> {
     pub(super) fn builtin_writes(&self, call: Node<'a>, name: &str, pos: usize) -> Option<StatedType> {
         use crate::model::builtins::{assigns_argument, writes_the_string_it_parts};
         if assigns_argument(Some(name), pos) {
-            return Some(StatedType::unknown());
+            return Some(match crate::model::builtins::fills_with_text(name) {
+                true => StatedType::string(),
+                false => StatedType::unknown(),
+            });
         }
         let writes = pos == 0
             && writes_the_string_it_parts(name, |at| crate::cst::call_arg(call, at).is_some(), crate::cst::is_written_through(self.syntax, call, self.source));
