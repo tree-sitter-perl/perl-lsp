@@ -14,6 +14,7 @@ pub fn perl_pack() -> LangPack {
         member_spaces: crate::model::conventions::PERL_CONVENTIONS.member_spaces.clone(),
         family_reach: crate::model::conventions::PERL_CONVENTIONS.family_reach,
         file_identity: crate::model::conventions::PERL_CONVENTIONS.file_identity,
+        root: crate::model::conventions::PERL_CONVENTIONS.root,
         iteration_source: "",
         comments_source: include_str!("../../../queries/perl/comments.scm"),
         paths_source: "",

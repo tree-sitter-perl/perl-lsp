@@ -902,14 +902,14 @@ impl<'a> CandidateSet<'a> {
             // Cross-file member goto-def: inherited methods and fields
             // through the index, walking the family the use's syntax names.
             if let Some(want) = MemberKind::of_ref(&r.kind) {
-                use crate::model::file_analysis::MethodResolution;
+                use crate::model::file_analysis::{CalledMember, MethodResolution};
                 // A union receiver dispatches on every arm: each arm's
                 // definition is offered.
                 let mut found: Vec<RefLocation> = Vec::new();
                 for cn in analysis.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere() {
                     // FQ `$o->Foo::Bar::m` dispatches the bare `m` on the named
                     // class; a construction calls its class's constructor.
-                    let Some(called) = analysis.called_member(r, cn, Some(idx)) else { continue };
+                    let Some(called) = analysis.called_member(r, cn, Some(idx)).and_then(CalledMember::name) else { continue };
                     let method: &str = &called;
                     let on_class = |cn: String| -> Vec<RefLocation> {
                         // The invocant resolved (e.g. a plugin-bridged route token

@@ -1,6 +1,7 @@
 //! Completion + signature help: priority constants, candidate types, the
 //! completion query methods and their helpers.
 
+use crate::model::roots::RootMember;
 use super::*;
 
 // ---- Completion priority constants ----
@@ -70,13 +71,19 @@ pub enum MethodResolution {
     /// the walk that found it, and `flags` are the declaration's own (empty
     /// where the hit is a name-keyed lane with no declaration in hand).
     CrossFile { class: String, member: String, at: Option<Declared>, widened: bool, flags: SymbolFlags },
+    /// Declared nowhere: the language gives it to every class
+    /// (`model::roots`). `class` is the language's root class, else the one
+    /// asked.
+    Root { class: String, member: &'static RootMember },
 }
 
 impl MethodResolution {
-    /// The class the method resolved on (both variants carry it).
+    /// The class the method resolved on (every variant carries it).
     pub fn class(&self) -> &str {
         match self {
-            MethodResolution::Local { class, .. } | MethodResolution::CrossFile { class, .. } => class,
+            MethodResolution::Local { class, .. }
+            | MethodResolution::CrossFile { class, .. }
+            | MethodResolution::Root { class, .. } => class,
         }
     }
 }
@@ -93,6 +100,8 @@ pub enum ResolvedSub<'a> {
         /// The names the callable takes as named arguments.
         input_keys: Vec<String>,
     },
+    /// One the language gives every class.
+    Root(&'static RootMember),
 }
 
 // ---- Completion types ----
@@ -190,8 +199,14 @@ impl MemberPlace {
 }
 
 impl MemberRank {
+    /// A member the language gives every class.
+    pub fn of_root() -> Self {
+        MemberRank { class_level: false, fits_receiver: false, declared: FileRole::Dependency, role: NameRole::Internal, depth: u16::MAX }
+    }
+
     /// A member left out of the list until the typed prefix names it: an
-    /// internal name a dependency declares is the dependency's business.
+    /// internal name a dependency declares is the dependency's business, and
+    /// what every class has (`MemberRank::of_root`) says nothing of this one.
     pub fn waits_for_prefix(&self) -> bool {
         self.declared == FileRole::Dependency && self.role == NameRole::Internal
     }
@@ -293,6 +308,15 @@ pub struct SignatureInfo {
     pub body_end: Point,
     /// Pre-resolved param types (for cross-file subs where body_end is meaningless).
     pub param_types: Option<Vec<Option<InferredType>>>,
+}
+
+impl SignatureInfo {
+    /// What a member the language gives every class takes.
+    pub fn of_root(name: &str, member: &RootMember) -> Self {
+        let params = member.params();
+        let param_types = Some(vec![None; params.len()]);
+        SignatureInfo { name: name.to_string(), params, body_end: Point::new(0, 0), param_types }
+    }
 }
 
 // ---- Completion query methods ----
@@ -909,6 +933,7 @@ impl FileAnalysis {
                     })
                     .collect()
             }
+            ResolvedSub::Root(_) => Vec::new(),
             ResolvedSub::CrossFile { input_keys, .. } => {
                 input_keys.into_iter()
                     .filter(|k| !used_keys.contains(k))
@@ -1014,6 +1039,7 @@ impl FileAnalysis {
                     param_types: Some(param_types),
                 })
             }
+            ResolvedSub::Root(member) => Some(SignatureInfo::of_root(name, member)),
         }
     }
 
@@ -1064,6 +1090,7 @@ impl FileAnalysis {
                     let whole = idx.bag_present(&at.module);
                     at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
                 }
+                MethodResolution::Root { member, .. } => Some(ResolvedSub::Root(member)),
             })
             .collect();
         if !per_class.is_empty() {

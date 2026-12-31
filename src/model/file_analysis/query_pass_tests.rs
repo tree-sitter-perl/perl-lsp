@@ -104,6 +104,7 @@ fn listing_methods_types_none_of_them() {
     let before = crate::model::witnesses::query_rec_bodies();
     let mut members = fa.complete_methods_for_class("Leaf", Some(&idx));
     assert_eq!(crate::model::witnesses::query_rec_bodies() - before, 0, "a list asked for a type");
+    members.retain(|m| !m.member_rank.is_some_and(|r| r.waits_for_prefix()));
     members.sort_by(|a, b| a.label.cmp(&b.label));
     let row = |method: &str, from: Option<&str>| {
         Some(CandidateDetail::Method(MethodRow { class: "Leaf".into(), method: method.into(), from: from.map(str::to_string) }))

@@ -30,6 +30,9 @@ pub fn cpp_pack() -> LangPack {
         // A translation unit is reached by `#include`, never by a module
         // path; its classes are what a name finds.
         file_identity: FileIdentity::Classes,
+        // C++ gives each class its own constructors and inherits none, so
+        // nothing answers after the whole walk.
+        root: crate::model::roots::RootSurface::NONE,
         iteration_source: include_str!("../../../queries/cpp/iteration"),
         comments_source: include_str!("../../../queries/cpp/comments.scm"),
         paths_source: "",

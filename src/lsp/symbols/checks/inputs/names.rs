@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::conventions::MethodToken;
-use crate::model::file_analysis::{some_class_declares, Acquire, FileRole, CrossFileLookup, ImportScope, OpenCause, Ref, ReceiverClasses};
+use crate::model::file_analysis::{some_class_declares, Acquire, FileRole, CrossFileLookup, ImportScope, MemberKind, OpenCause, Ref, ReceiverClasses};
 use crate::model::file_analysis::AccessKind;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -174,8 +174,9 @@ impl<'a> MissingModules<'a> {
 /// warn on any untyped invocant.
 pub(in super::super) struct MethodCalls<'a> {
     file: &'a File<'a>,
-    /// What every class answers without declaring it: `UNIVERSAL`'s own, and
-    /// what a plugin says its framework adds (`meta_methods()`).
+    /// What a plugin says its framework adds to every class (`meta_methods()`),
+    /// and `new` (`TODO(perl-missing-new)`). What the language itself adds
+    /// is resolution's answer (`model::roots`).
     answered: HashSet<&'a str>,
     /// The packages this file gives a method. One it opens without any is
     /// likely another file's.
@@ -227,10 +228,7 @@ impl<'a> MethodCalls<'a> {
             })
             .map(|r| (r, analysis.receiver_classes(r, Some(file.module_index), ReceiverPolicy::Stated)))
             .collect();
-        let answered = ["new", "AUTOLOAD", "DESTROY", "can", "isa", "DOES", "VERSION"]
-            .into_iter()
-            .chain(analysis.plugin.meta_methods.iter().map(String::as_str))
-            .collect();
+        let answered = std::iter::once("new").chain(analysis.plugin.meta_methods.iter().map(String::as_str)).collect();
         let with_methods = analysis
             .symbols()
             .every()
@@ -258,7 +256,7 @@ impl<'a> MethodCalls<'a> {
         // The class has it, or may: an `AUTOLOAD`, a name the source
         // computes, a parent nobody can see.
         let has = |class: &str| {
-            analysis.resolve_method_in_ancestors(class, method, Some(*module_index)).is_some()
+            analysis.resolve_member_key_in_ancestors(class, r.member_key(analysis.names()), Some(*module_index), MemberKind::CALLABLE).is_some()
                 || analysis.method_may_exist(class, method, Some(scoped)).inspect(|cause| Self::open(cause)).is_some()
                 || self.in_another_case(class, method)
         };
@@ -305,9 +303,8 @@ impl MethodCall<'_> {
     pub(in super::super) fn missing_in(&self, seen: Seen) -> Vec<&str> {
         let _part = timings::check_part(MethodCalls::NAME);
         let RefKind::MethodCall { invocant, named_by_string: false, .. } = &self.r.kind else { return Vec::new() };
-        // A plugin says what a bridged call reaches. A class with no
-        // constructor still constructs.
-        if invocant.is_bridged() || self.r.constructs() || self.calls.answered.contains(self.method) || self.calls.asked.contains(self.method) {
+        // A plugin says what a bridged call reaches.
+        if invocant.is_bridged() || self.calls.answered.contains(self.method) || self.calls.asked.contains(self.method) {
             return Vec::new();
         }
         let mut missing: Vec<&str> = Vec::new();

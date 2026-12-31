@@ -1,5 +1,6 @@
 //! Python's pack.
 
+use crate::model::roots::{RootMember, RootReach, RootSurface};
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{
     ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, ListForm,
@@ -9,6 +10,19 @@ use crate::build::walk_markers::MarkedDirs;
 use crate::model::witnesses::StatedType;
 use crate::model::file_analysis::CallableForm;
 use std::path::Path;
+
+/// What `object` gives every class, as far as making one needs: the rest of
+/// it, and `object` as a class code names, come with the standard library
+/// (`TODO(python-stdlib-roots)`).
+const PYTHON_ROOT: RootSurface = RootSurface {
+    class: None,
+    members: &[RootMember {
+        name: "__init__",
+        reach: RootReach::Both,
+        params: &[],
+        doc: "No class here declares an `__init__`, so this is `object`'s, which takes nothing.",
+    }],
+};
 
 /// Python's subsumption rules: `bool <: int`.
 const PYTHON_LATTICE: crate::model::file_analysis::LatticeRules =
@@ -52,6 +66,7 @@ pub fn python_pack() -> LangPack {
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         // `import pkg.models` names the file, wherever its classes live.
         file_identity: FileIdentity::FileModule,
+        root: PYTHON_ROOT,
         iteration_source: include_str!("../../../queries/python/iteration"),
         comments_source: include_str!("../../../queries/python/comments.scm"),
         paths_source: "",

@@ -2,6 +2,7 @@
 //! bounded isa walkers, the include-self MRO walk with its method
 //! resolution, and the family/descendant walks.
 
+use crate::model::roots::RootMember;
 use super::*;
 
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
@@ -600,7 +601,7 @@ impl FileAnalysis {
         let (defining, widened) = match self.resolve_member_key_in_ancestors(class_name, member.into(), module_index, want) {
             Some(MethodResolution::Local { class, .. }) => (class, false),
             Some(MethodResolution::CrossFile { class, widened, .. }) => (class, widened),
-            None => return vec![class_name.to_string()],
+            Some(MethodResolution::Root { .. }) | None => return vec![class_name.to_string()],
         };
         let mut chain = Vec::new();
         self.for_each_ancestor_class(class_name, module_index, |cls| {
@@ -870,22 +871,33 @@ impl FileAnalysis {
         match self.resolve_constructor_in_ancestors(class_name, module_index)? {
             MethodResolution::Local { class, sym_id } => Some((class, self.symbol(sym_id).name.clone())),
             MethodResolution::CrossFile { class, member, .. } => Some((class, member)),
+            // Nothing in the source is called by its name.
+            MethodResolution::Root { .. } => None,
         }
     }
 
-    /// The member `r` calls on `class`: its token's name, or the name of
-    /// the constructor a construction runs. `None` when a construction's
-    /// class declares no constructor anywhere in its MRO.
+    /// The member `r` calls on `class`: the one its token names, or the
+    /// constructor a construction runs. `None` when a construction's class
+    /// has no constructor, not even one its language gives it.
     pub fn called_member<'r>(
         &self,
         r: &'r Ref,
         class: &str,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<std::borrow::Cow<'r, str>> {
+    ) -> Option<CalledMember<'r>> {
         match r.member_key(self.names()) {
-            MemberKey::Named(n) => Some(std::borrow::Cow::Borrowed(n)),
-            MemberKey::Constructor => self.constructor_of(class, module_index).map(|(_, n)| n.into()),
+            MemberKey::Named(n) => Some(CalledMember::Named(n.into())),
+            MemberKey::Constructor => self.constructor_run(class, module_index),
         }
+    }
+
+    /// The constructor a construction of `class` runs.
+    pub fn constructor_run(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<CalledMember<'static>> {
+        Some(match self.resolve_constructor_in_ancestors(class, module_index)? {
+            MethodResolution::Local { sym_id, .. } => CalledMember::Named(self.symbol(sym_id).name.clone().into()),
+            MethodResolution::CrossFile { member, .. } => CalledMember::Named(member.into()),
+            MethodResolution::Root { member, .. } => CalledMember::Root(member),
+        })
     }
 
     /// `resolve_member_in_ancestors`, asking by name or by role. The
@@ -926,6 +938,24 @@ impl FileAnalysis {
                 });
                 Some((found?, HeldBy::Import))
             })
+            .or_else(|| Some((self.root_member(class_name, member, module_index, want)?, HeldBy::Declaration)))
+    }
+
+    /// What the language gives `class_name` where its whole MRO has no such
+    /// member: what source adds to the root class, else the root's own.
+    fn root_member(
+        &self,
+        class_name: &str,
+        member: MemberKey<'_>,
+        module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
+    ) -> Option<MethodResolution> {
+        let root = &crate::model::conventions::conventions_of(&self.language).root;
+        let added = root.class.and_then(|class| self.method_resolution_on_class(class, member, module_index, want));
+        added.or_else(|| {
+            want.admits_decl(SymKind::Method, None, self.member_spaces()).then_some(())?;
+            Some(MethodResolution::Root { class: root.class.unwrap_or(class_name).to_string(), member: root.member(member)? })
+        })
     }
 
     /// The package whose sub a call of `name` on `class_name` runs, where
@@ -936,6 +966,7 @@ impl FileAnalysis {
             (_, HeldBy::Declaration) => None,
             (MethodResolution::Local { class, sym_id }, HeldBy::Import) => (self.symbol(sym_id).name == name).then_some(class),
             (MethodResolution::CrossFile { class, member, .. }, HeldBy::Import) => (member == name).then_some(class),
+            (MethodResolution::Root { .. }, HeldBy::Import) => None,
         }
     }
 
@@ -955,7 +986,7 @@ impl FileAnalysis {
                 MethodResolution::CrossFile { at: Some(there), .. } => {
                     module_index.and_then(|idx| installs(there.symbol(&idx.symbols_present(&there.module))?))
                 }
-                MethodResolution::CrossFile { at: None, .. } => None,
+                MethodResolution::CrossFile { at: None, .. } | MethodResolution::Root { .. } => None,
             };
             let source = renames.and_then(|run| run.of.iter().find_map(|c| self.resolve_method_in_ancestors(c, &run.name, module_index)));
             match source {
@@ -972,6 +1003,7 @@ impl FileAnalysis {
         match self.resolve_member_key_walk(class_name, MemberKey::Named(name), Some(index), MemberKind::CALLABLE.legal())? {
             (_, HeldBy::Import) => None,
             (MethodResolution::Local { class, .. } | MethodResolution::CrossFile { class, .. }, HeldBy::Declaration) => Some(class),
+            (MethodResolution::Root { .. }, _) => None,
         }
     }
 
@@ -1097,6 +1129,7 @@ impl FileAnalysis {
     ) -> bool {
         match r {
             MethodResolution::Local { .. } => self.declares_class_with(cls, flag),
+            MethodResolution::Root { .. } => false,
             MethodResolution::CrossFile { .. } => {
                 self.declares_class_with(cls, flag)
                     || module_index.is_some_and(|i| {
@@ -1169,7 +1202,7 @@ impl FileAnalysis {
                 }
             },
         );
-        result
+        result.or_else(|| self.root_member(enclosing, MemberKey::Named(method_name), module_index, MemberKind::CALLABLE))
     }
 
     /// Whether `class_name` may get methods from something nobody can read:
@@ -1184,8 +1217,9 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> bool {
         use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
+        let root = crate::model::conventions::conventions_of(&self.language).root.class;
         let unseen = |c: &str| {
-            parents_unseen(c, &self.packages, module_index, &|c| class_declared(c, self.symbols(), module_index))
+            root != Some(c) && parents_unseen(c, &self.packages, module_index, &|c| class_declared(c, self.symbols(), module_index))
         };
         let mut found = unseen(class_name);
         if !found {
@@ -1222,7 +1256,7 @@ impl FileAnalysis {
     /// One class's own methods for `collect_ancestor_methods`: local,
     /// bridged plugin entities, and every cross-file file declaring it.
     #[allow(clippy::too_many_arguments)]
-    fn collect_class_methods(
+    pub(super) fn collect_class_methods(
         &self,
         original_class: &str,
         class_name: &str,
@@ -1477,6 +1511,26 @@ impl<'a> NamingSite<'a> {
         let hit = fa.class_isa(declaring, class, module_index);
         self.descends.borrow_mut().insert(declaring.to_string(), hit);
         hit
+    }
+}
+
+/// What a call or a construction runs, as `FileAnalysis::called_member`
+/// answers it.
+pub enum CalledMember<'r> {
+    /// The member of this name.
+    Named(std::borrow::Cow<'r, str>),
+    /// One the language gives every class, which asking again by name may
+    /// not find (`RootReach::Construction`).
+    Root(&'static RootMember),
+}
+
+impl<'r> CalledMember<'r> {
+    /// Its name, where something in the source may declare it.
+    pub fn name(self) -> Option<std::borrow::Cow<'r, str>> {
+        match self {
+            CalledMember::Named(name) => Some(name),
+            CalledMember::Root(_) => None,
+        }
     }
 }
 

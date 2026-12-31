@@ -264,8 +264,45 @@ impl FileAnalysis {
         // is private or protected, so the site outside every class names
         // them all.
         self.collect_ancestor_methods(class_name, module_index, &mut candidates, &mut seen_names, &NamingSite::outside(), None, false);
+        self.collect_root_methods(class_name, module_index, &mut candidates, &mut seen_names);
 
         candidates
+    }
+
+    /// What the language gives every class, held back until the typed prefix
+    /// names it (`MemberRank::waits_for_prefix`). A name no class has gets
+    /// none: callers read an empty list as no receiver they know.
+    fn collect_root_methods(
+        &self,
+        class_name: &str,
+        module_index: Option<&dyn CrossFileLookup>,
+        candidates: &mut Vec<CompletionCandidate>,
+        seen_names: &mut HashSet<String>,
+    ) {
+        let root = &crate::model::conventions::conventions_of(&self.language).root;
+        if candidates.is_empty() && !super::ancestry::class_declared(class_name, self.symbols(), module_index) {
+            return;
+        }
+        if let Some(class) = root.class {
+            self.collect_class_methods(class_name, class, crate::model::graph::WalkBound::ISA.max_visits, module_index, candidates, seen_names, &NamingSite::outside(), None, false);
+        }
+        for member in root.members.iter().filter(|m| m.is_named()) {
+            if !seen_names.insert(member.name.to_string()) {
+                continue;
+            }
+            candidates.push(CompletionCandidate {
+                label: member.name.to_string(),
+                kind: SymKind::Method,
+                is_static: false,
+                detail: Some(root.class.map_or_else(|| class_name.to_string(), |from| format!("{class_name} (from {from})")).into()),
+                insert_text: None,
+                sort_priority: PRIORITY_LESS_RELEVANT,
+                additional_edits: vec![],
+                import_fact: None,
+                display_override: None,
+                member_rank: Some(MemberRank::of_root()),
+            });
+        }
     }
 
     /// Whether `sym` is a member of namespace `space` (`None`: of any).
@@ -513,6 +550,7 @@ impl FileAnalysis {
         let theirs;
         let (home, sym, index) = match self.resolve_member_in_ancestors(class, field, module_index, want)? {
             MethodResolution::Local { sym_id, .. } => (self, self.symbol(sym_id), module_index),
+            MethodResolution::Root { .. } => return None,
             // The field's type lives in the OWNING file's bag.
             MethodResolution::CrossFile { at, .. } => {
                 let at = at?;
@@ -592,7 +630,7 @@ impl FileAnalysis {
                 // guess is no finding.
                 let flags = match &res {
                     MethodResolution::Local { sym_id, .. } => self.symbol(*sym_id).flags,
-                    MethodResolution::CrossFile { widened: true, .. } => return false,
+                    MethodResolution::CrossFile { widened: true, .. } | MethodResolution::Root { .. } => return false,
                     MethodResolution::CrossFile { flags, .. } => *flags,
                 };
                 let scope = flags.set_scope();
@@ -654,6 +692,7 @@ impl FileAnalysis {
     ) -> Option<String> {
         match self.resolve_member_in_ancestors(class, field, module_index, want)? {
             MethodResolution::Local { sym_id, .. } => self.type_name_edge_of(sym_id),
+            MethodResolution::Root { .. } => None,
             MethodResolution::CrossFile { at, .. } => {
                 let at = at.filter(|at| !at.is_callable())?;
                 let full = module_index?.whole_present(&at.module);
@@ -724,7 +763,7 @@ impl FileAnalysis {
         let owner = match self.resolve_method_in_ancestors(class, name, module_index) {
             Some(MethodResolution::Local { class, .. })
             | Some(MethodResolution::CrossFile { class, .. }) => class,
-            None => class.to_string(),
+            Some(MethodResolution::Root { .. }) | None => class.to_string(),
         };
         crate::model::witnesses::WitnessAttachment::holds_of(owner, self.member_spaces().values, name.to_string())
     }

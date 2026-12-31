@@ -220,6 +220,9 @@ $cart = new Cart(1);
         assert_eq!(lit("Cart::open(^);"), "open([$code])");
         assert_eq!(lit("new Cart(1, ^);"), "Cart($price, [$name])");
         assert_eq!(lit("total($cart->add(^), 2);"), "add([$count], $gift)");
+        // A class with no constructor still constructs, and takes nothing.
+        assert_eq!(lit("class Bag {} new Bag(^);"), "Bag()");
+        assert_eq!(lit("class Bag extends Cart {} new Bag(^);"), "Bag([$price], $name)");
     }
 
     /// The label says what each parameter takes and how it binds.

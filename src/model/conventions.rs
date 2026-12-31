@@ -15,6 +15,7 @@
 //! whose name they handle: nothing in the model assumes a separator or a
 //! sigil (CLAUDE.md rule #12).
 
+use super::roots::{RootMember, RootReach, RootSurface};
 use crate::model::file_analysis::{ClassSpelling, ConstructionKey, FamilyReach, LatticeRules, MemberSpaces, NameSpellings, Subsumption};
 
 /// Perl's namespace separator. Source-side Perl code (the builder, the CST
@@ -108,6 +109,8 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+    /// What every class has without anyone declaring it.
+    pub root: RootSurface,
 }
 
 /// What one pass of a loop over a class value binds, read from the
@@ -269,6 +272,7 @@ impl LanguageConventions {
         family_reach: FamilyReach,
         file_identity: FileIdentity,
         iteration: IterationProtocol,
+        root: RootSurface,
     ) -> Self {
         LanguageConventions {
             lattice,
@@ -285,6 +289,7 @@ impl LanguageConventions {
             family_reach,
             file_identity,
             iteration,
+            root,
         }
     }
 
@@ -425,6 +430,26 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
     iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
+    root: PERL_ROOT,
+};
+
+/// Every class inherits from `UNIVERSAL`, searched after all of `@ISA`.
+const PERL_ROOT: RootSurface = {
+    const fn method(name: &'static str, params: &'static [&'static str], doc: &'static str) -> RootMember {
+        RootMember { name, reach: RootReach::Name, params, doc }
+    }
+    RootSurface {
+        class: Some("UNIVERSAL"),
+        members: &[
+            method("can", &["$method"], "The code reference a call of `$method` runs, or undef."),
+            method("isa", &["$class"], "Whether this is a `$class`, or a class that inherits from it."),
+            method("DOES", &["$role"], "Whether this takes the role `$role`. The same as `isa` unless the class says otherwise."),
+            method("VERSION", &["$at_least"], "The package's `$VERSION`. Dies when it is below `$at_least`."),
+            // `use` and `no` call these on every module, and skip a missing one.
+            method("import", &["@names"], "Called by `use`. Does nothing in a class that declares none."),
+            method("unimport", &["@names"], "Called by `no`. Does nothing in a class that declares none."),
+        ],
+    }
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -473,6 +498,7 @@ static UNREGISTERED: LanguageConventions =
         family_reach: FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
         iteration: IterationProtocol::NONE,
+        root: RootSurface::NONE,
     };
 
 fn registered_conventions(language: &str) -> Option<&'static LanguageConventions> {

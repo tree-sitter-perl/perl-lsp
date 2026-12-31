@@ -165,7 +165,7 @@ impl FileAnalysis {
                             let named = MethodResolution::Local { class: invocant_class.to_string(), sym_id };
                             return match self.method_run_by(named, module_index) {
                                 MethodResolution::Local { sym_id, .. } => Some(self.symbol(sym_id).selection_span),
-                                MethodResolution::CrossFile { .. } => None,
+                                MethodResolution::CrossFile { .. } | MethodResolution::Root { .. } => None,
                             };
                         }
                         Some(MethodTarget::CrossFile { .. }) | None => {
@@ -1213,7 +1213,7 @@ impl FileAnalysis {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).
                             // A construction names its class's constructor.
-                            if let Some(name) = self.called_member(r, &class, module_index) {
+                            if let Some(name) = self.called_member(r, &class, module_index).and_then(CalledMember::name) {
                                 return Some(RenameKind::Method {
                                     name: name.into_owned(),
                                     class,

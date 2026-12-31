@@ -163,6 +163,27 @@ fn a_constructor_known_in_part_raises_no_guess() {
     assert_eq!(lacking, ["'nowhere' is not defined in Meta2, which $two may be"]);
 }
 
+/// What Perl gives every class is found after the whole line of parents,
+/// and what source adds to `UNIVERSAL` with it. `AUTOLOAD` and `DESTROY` are
+/// no such methods: a class has one only where it is written.
+#[test]
+fn every_class_has_the_methods_of_universal() {
+    let source = "package UNIVERSAL;\nsub dump { 1 }\npackage Dog;\nsub new { return bless {}, shift }\npackage main;\nmy $d = Dog->new;\n\
+        $d->can('bark');\n$d->isa('Cat');\n$d->DOES('Pet');\nDog->VERSION(2);\nDog->import;\n$d->dump;\n$d->DESTROY;\n$d->bark;\n";
+    let analysis = parse_analysis(source);
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let lacking: Vec<String> = collect_diagnostics(&analysis, &idx, DiagnosticOptions::default())
+        .into_iter()
+        .filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into())))
+        .map(|d| d.message)
+        .collect();
+    assert_eq!(lacking, ["'DESTROY' is not defined in Dog", "'bark' is not defined in Dog"]);
+
+    let offered: Vec<String> = analysis.complete_methods_for_class("Dog", Some(&idx)).into_iter().map(|c| c.label).collect();
+    assert_eq!(offered, ["new", "dump", "can", "isa", "DOES", "VERSION", "import", "unimport"]);
+    assert!(analysis.complete_methods_for_class("Nowhere", Some(&idx)).is_empty(), "a name no class has gets nothing");
+}
+
 #[test]
 fn test_diagnostics_skips_local_sub() {
     let source = "sub helper { 1 }\nhelper();\n";

@@ -13,6 +13,7 @@ pub fn cmake_pack() -> LangPack {
         member_spaces: crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
+        root: crate::model::roots::RootSurface::NONE,
         iteration_source: "",
         comments_source: include_str!("../../../queries/cmake/comments.scm"),
         paths_source: "",

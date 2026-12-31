@@ -1,5 +1,6 @@
 //! Hover rendering for Perl and pack languages.
 
+use crate::model::file_analysis::CalledMember;
 use crate::model::file_analysis::{declaration_of, Declared, Shown};
 use super::*;
 
@@ -51,7 +52,10 @@ pub fn pack_hover_markdown(
                 .anywhere()
                 .filter_map(|cn| {
                     // A construction names each class's constructor.
-                    let field = analysis.called_member(r, cn, Some(midx))?;
+                    let field = match analysis.called_member(r, cn, Some(midx))? {
+                        CalledMember::Named(name) => name,
+                        CalledMember::Root(member) => return Some(member.hover(cn, language)),
+                    };
                     member_hover_on(analysis, cn, &field, want, receiver_in(cn).as_ref(), source, language, midx, &declaration)
                 })
                 .collect();
@@ -69,7 +73,10 @@ pub fn pack_hover_markdown(
             .receiver_classes(r, Some(midx), ReceiverPolicy::Navigate)
             .anywhere()
             .filter_map(|cn| {
-                let ctor = analysis.called_member(r, cn, Some(midx))?;
+                let ctor = match analysis.called_member(r, cn, Some(midx))? {
+                    CalledMember::Named(name) => name,
+                    CalledMember::Root(member) => return Some(member.hover(cn, language)),
+                };
                 // No projection candidate names the constructor: a
                 // cross-file one renders from the file declaring it.
                 let declaration = |via: &CallView<'_>, defining: &Declared| cross_file_member_hover(defining, via, language, midx);
@@ -524,6 +531,9 @@ fn member_hover_on(
                 sym, source, language, analysis, sym.span.start, Some(midx), Some(&via),
             ));
         }
+    }
+    if let Some(crate::model::file_analysis::MethodResolution::Root { member, .. }) = resolution {
+        return Some(member.hover(cn, language));
     }
     if want.mode == crate::model::file_analysis::MemberMode::Callable {
         // A cross-file method shows its declaration, rendered from its own

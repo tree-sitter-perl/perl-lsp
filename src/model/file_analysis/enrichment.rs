@@ -940,7 +940,7 @@ impl FileAnalysis {
         classes.anywhere().any(|c| {
             crate::model::conventions::INSTANCE_TESTS
                 .iter()
-                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some())
+                .any(|m| self.resolve_method_in_ancestors(c, m, module_index).is_some_and(|found| !matches!(found, MethodResolution::Root { .. })))
         })
     }
 

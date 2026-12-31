@@ -722,6 +722,38 @@ fn a_function_with_an_attribute_hovers_by_its_own_line() {
     assert!(hover("two(1)").starts_with("```php\npublic function two(int $a): int {}\n```"), "{}", hover("two(1)"));
 }
 
+/// A class whose line declares no constructor still constructs: the hover
+/// says what it takes, a jump goes to the class, and nothing is there under
+/// the name `__construct`. A constructor a parent declares is the one it runs.
+#[cfg(feature = "php")]
+#[test]
+fn a_class_with_no_constructor_has_the_one_php_gives_it() {
+    const SRC: &str = "<?php
+class Plain { function up() { parent::__construct(); } }
+class Kid extends Plain { function make() { parent::__construct(); } }
+class Made { function __construct(int $n) {} }
+class Child extends Made {}
+$p = new Plain();
+$k = new Kid();
+$c = new Child(1);
+$p->__construct();
+";
+    let ws = Workspace::new(&[("/w/a.php", SRC)]);
+    let hover = |needle: &str| ws.ask("a.php", needle, 4, |cs| crate::lsp::symbols::pack_hover_markdown(cs, "php")).unwrap();
+    let given = |class: &str| format!("```php\n{class}()\n```\n\n*class {class}*\n\nNo class here declares a constructor, so this one takes nothing.");
+    assert!(hover("new Plain").ends_with(&given("Plain")), "{}", hover("new Plain"));
+    assert!(hover("new Kid").ends_with(&given("Kid")), "{}", hover("new Kid"));
+    assert!(hover("new Child").contains("function __construct(int $n)"), "{}", hover("new Child"));
+    assert_eq!(ws.defs("a.php", "new Plain", 4), [("a.php".to_string(), 1, 6)]);
+    assert_eq!(
+        unknown_names(&[], SRC),
+        [
+            "2: Warning: '__construct' is not defined in Plain",
+            "8: Warning: '__construct' is not defined in Plain",
+        ]
+    );
+}
+
 /// A property's hover names it as it is listed, `$` and all.
 #[cfg(feature = "php")]
 #[test]
@@ -6146,9 +6178,10 @@ fn a_construction_hovers_its_class_and_constructor() {
     assert!(class.starts_with("```php\nclass Foo\n```\n\n*class*") && class.ends_with("A box of things."), "{class}");
     assert!(ctor.contains("public function __construct(int $n)"), "{ctor}");
     assert!(ctor.contains("*class App\\Foo*") && ctor.ends_with("Make a Foo."), "{ctor}");
-    // a class with no constructor is the class alone
+    // a class with no constructor has the one PHP gives it
     let bar = php_hover(&idx, path, HOVERS, "Bar()", 0);
-    assert!(!bar.contains("---"), "{bar}");
+    let (_, given) = bar.split_once("\n\n---\n\n").unwrap_or_else(|| panic!("{bar}"));
+    assert_eq!(given, "```php\nBar()\n```\n\n*class App\\Bar*\n\nNo class here declares a constructor, so this one takes nothing.");
 
     let lib = "<?php\nnamespace Lib;\n\nclass Handler {\n    /** Wrap a level. */\n    public function __construct(int $level) {}\n}\n";
     let app = "<?php\nnamespace App;\n\nuse Lib\\Handler;\n\nfunction go() { return new Handler(1); }\n";

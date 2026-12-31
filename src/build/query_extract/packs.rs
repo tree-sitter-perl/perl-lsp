@@ -46,6 +46,9 @@ pub struct LangPack {
     /// What a file is loaded as, registered by id with the lattice: the
     /// index reads it when it registers a project file, no file carries it.
     pub file_identity: crate::model::conventions::FileIdentity,
+    /// What the language gives every class unsaid (`model::roots`),
+    /// registered by id with the lattice: resolution reads it, no file.
+    pub root: crate::model::roots::RootSurface,
     /// The language's iteration document (`queries/<lang>/iteration`):
     /// what a loop over a class value binds. Empty for none.
     pub iteration_source: &'static str,
@@ -159,6 +162,7 @@ impl LangPack {
             self.file_identity,
             // A bundled document is checked by `bundled_iteration_documents_read`.
             crate::model::conventions::IterationProtocol::parse(self.iteration_source).unwrap_or_default(),
+            self.root,
         )
     }
 
@@ -187,6 +191,8 @@ impl LangPack {
             member_spaces: _,
             family_reach: _,
             file_identity: _,
+            // Members no source declares, so no grammar has a word for them.
+            root: _,
             // A document, read by its own reader.
             iteration_source: _,
             comments_source: _,

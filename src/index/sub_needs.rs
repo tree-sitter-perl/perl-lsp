@@ -211,7 +211,7 @@ impl<'a> Pass<'a> {
                 let row = at.module.analysis.needs_row(at.decl_span.start)?;
                 (Some(Arc::new(at.module.path.to_path_buf())), row, File::Held(at.module))
             }
-            CalleeAt::Installed { .. } => return None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => return None,
         };
         let asks = theirs.sub_needs[row as usize].hands.iter().any(|h| matches!(h.on, HandedTo::OnArgument { slot: 0, .. }));
         Some((Body { file, row, on: on.filter(|_| asks).cloned() }, theirs))

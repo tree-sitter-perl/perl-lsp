@@ -188,7 +188,7 @@ impl FileAnalysis {
                 Some((sub.package.as_deref()?, &sub.name))
             }
             CalleeAt::There(at) => Some((at.package.as_deref()?, &at.name)),
-            CalleeAt::Installed { .. } => None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => None,
         }
     }
 

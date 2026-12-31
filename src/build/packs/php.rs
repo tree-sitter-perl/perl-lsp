@@ -4,9 +4,22 @@ mod doc;
 mod spelling;
 pub use spelling::php_string;
 
+use crate::model::roots::{RootMember, RootReach, RootSurface};
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{ClassCall, ClassSpelling, ConstructionKey, LatticeRules, MemberSpaces, Subsumption, NameSpellings, NamespaceId, SpaceSet};
 use std::borrow::Cow;
+
+/// `new C(…)` works where no class of C's line declares `__construct`; a
+/// call of `__construct` by name does not.
+const PHP_ROOT: RootSurface = RootSurface {
+    class: None,
+    members: &[RootMember {
+        name: "__construct",
+        reach: RootReach::Construction,
+        params: &[],
+        doc: "No class here declares a constructor, so this one takes nothing.",
+    }],
+};
 
 /// PHP's subsumption rules: a list is a map (one `array`). `bool` is not
 /// an `int`, so `bool|int` is a union a signature spells.
@@ -49,6 +62,7 @@ pub fn php_pack() -> LangPack {
         // Composer's autoloader loads a file for the class it declares; a
         // namespace, function or constant lives inside one.
         file_identity: FileIdentity::Classes,
+        root: PHP_ROOT,
         iteration_source: include_str!("../../../queries/php/iteration"),
         comments_source: include_str!("../../../queries/php/comments.scm"),
         paths_source: include_str!("../../../queries/php/paths.scm"),
