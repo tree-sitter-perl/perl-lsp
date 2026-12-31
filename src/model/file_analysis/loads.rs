@@ -41,6 +41,19 @@ impl StringPattern {
         StringPattern(vec![Piece::Here])
     }
 
+    /// `path` from the folder of the file that names it, a `*` in it any part of one name.
+    pub fn beside(path: &str) -> Self {
+        let mut out = StringPattern::here();
+        out.push(Piece::Text("/".to_string()));
+        for (nth, text) in path.split('*').enumerate() {
+            if nth > 0 {
+                out.push(Piece::Gap);
+            }
+            out.push(Piece::Text(text.to_string()));
+        }
+        out
+    }
+
     /// The file it is the path of, written in a file of `dir`: `None` where
     /// the source leaves any of it open, or starts it anywhere else.
     pub fn file_from(&self, dir: &std::path::Path) -> Option<std::path::PathBuf> {

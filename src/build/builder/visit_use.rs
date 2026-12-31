@@ -945,6 +945,7 @@ impl<'a> Builder<'a> {
         let of_files: Vec<LoadRuns> = self.file_loads.iter().map(|l| runs(l.span)).collect();
         self.imports.set_runs(of_imports);
         self.file_loads.iter_mut().zip(of_files).for_each(|(l, runs)| l.runs = runs);
+        self.file_loads.append(&mut self.may_loads);
     }
 
     /// Flatten a DSL call's args to `(name, span)` for the `list` projection.

@@ -168,6 +168,10 @@ not how a load is sorted into the table above.
 - A path with only its directory left open (`"$dir/web-lib.pl"`) counts as the
   files it matches. So `"$ENV{SITE}/hooks.pl"` counts as sure of the one
   `hooks.pl` the project holds, which is too strong for a site's own.
+- A plugin's `MayLoad` is a maybe wherever it is written, and is looked for
+  only in the folder of the file it is written in: a written `./x.pl` nothing
+  has there may be any `x.pl` of the project, since a script is started from a
+  folder nobody names, and a plugin's pattern must not reach that far.
 - `surely` says the file is in the same run, not that it was loaded before the
   line that asks.
 - `last` out of a bare block isn't followed, so a load after one still counts

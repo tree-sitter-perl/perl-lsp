@@ -2392,6 +2392,7 @@ fn rendered_strings_are_not_reparsed() {
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 10, "source text: the class and the method in a string that is called, a pattern's classes and comments, a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
+        ("model/file_analysis/loads.rs", 1, "the path a plugin's `MayLoad` was written with, at its `*`"),
         ("model/file_analysis/path_shape.rs", 1, "a `do` path or a `use lib` folder as the source wrote it, by component"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),

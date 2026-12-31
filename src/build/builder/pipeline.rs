@@ -537,6 +537,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
         file_loads: Vec::new(),
+        may_loads: Vec::new(),
         computed_subs: Vec::new(),
         unread_exports: Default::default(),
         name_guards: Vec::new(),
