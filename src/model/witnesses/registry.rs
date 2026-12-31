@@ -859,7 +859,7 @@ pub(super) struct ChaseTrace {
 /// fresh question of the subtree's key walks that frame's question as a
 /// child of its own. What the frame recorded is known when it closes
 /// (`QueryState::closed`); until then the trace carries the debt.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct CutRead {
     /// The frame's serial (`EffectFrame::serial`).
     frame: u32,
@@ -2933,32 +2933,41 @@ impl QueryState {
     }
 
     /// Where this query holds an answer to `key`'s question asked with other
-    /// binders, none of which it read (`ReadKeyed`). One cut at a frame still
-    /// open is no other question's: that walk may yet look at all it was
-    /// handed (`looked_at`).
+    /// binders, none of which it read (`ReadKeyed`), nor may yet: one cut at
+    /// a frame still open owes that frame's reads (`CutRead`). One that rests
+    /// on what a walk gives other calls (`takes_anothers_answer`) is no other
+    /// question's either. Asked again as it was, it is what the pass holds.
     fn answered_by_reads(&self, key: &VisitedKey, q: &ReducerQuery) -> Option<PathMemoKey> {
         if self.memo_by_reads.is_empty() || super::read_audit::enabled() {
             return None;
         }
         let find = |key: VisitedKey| {
             let fk = fold_memo_key(key, q);
-            self.memo_by_reads.get(&audit_base(&fk))?.iter().find_map(|(read, by)| by.get(&bound_to(&fk, *read)).filter(|at| self.memo.get(*at).is_some_and(|(_, effect, ..)| !self.owes_an_open_frame(&effect.cuts))))
+            self.memo_by_reads.get(&audit_base(&fk))?.iter().find_map(|(read, by)| by.get(&bound_to(&fk, *read)).filter(|at| self.memo.get(*at).is_some_and(|(_, effect, ..)| !self.takes_anothers_answer(&effect.cuts))))
         };
         find(key.clone()).or_else(|| find(at_its_point(key, q)?)).cloned()
     }
 
-    /// Whether a frame `cuts` name, or one that frame was cut at, is open.
-    fn owes_an_open_frame(&self, cuts: &[CutRead]) -> bool {
-        let mut seen: super::QuerySet<u32> = Default::default();
-        let mut left: Vec<u32> = cuts.iter().map(|c| c.frame).collect();
-        while let Some(frame) = left.pop() {
-            if !seen.insert(frame) {
+    /// Whether an answer cut at `cuts`, or at what the frames they name were
+    /// cut at, holds what a walk gives other calls and is not known to give
+    /// this one (`Assumed`): the walk is open, or came out otherwise.
+    fn takes_anothers_answer(&self, cuts: &[CutRead]) -> bool {
+        let mut seen: super::QuerySet<CutRead> = Default::default();
+        let mut left = cuts.to_vec();
+        while let Some(cut) = left.pop() {
+            if !seen.insert(cut) {
                 continue;
             }
-            match self.closed.get(&frame) {
-                None => return true,
-                Some(closed) => left.extend(closed.cuts.iter().map(|c| c.frame)),
+            let closed = self.closed.get(&cut.frame);
+            let own = match cut.assumed {
+                Assumed::Nothing => true,
+                Assumed::OfWalk => closed.is_some() && matches!(self.read_of_walks.get(&cut.frame), Some(WalksRead::Known(true))),
+                Assumed::Outright => false,
+            };
+            if !own {
+                return true;
             }
+            left.extend(closed.into_iter().flat_map(|c| c.cuts.iter().copied()));
         }
         false
     }
