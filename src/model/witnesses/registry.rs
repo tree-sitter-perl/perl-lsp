@@ -151,8 +151,8 @@ impl FreeAsk {
 /// fan-out is point-free).
 type FanOutKey = (FanOut, Option<String>, ArgCount, Option<super::CallDemand>);
 /// What a fan-out's answer is remembered under: its identity, the types it
-/// passes, and the programs that ask, where the answer can turn on them
-/// (the index's `programs_of`).
+/// passes, and what of the file that asks the answer can turn on
+/// (`ClassLadder::heard_by`).
 type FanOutAsk = (FanOutKey, Option<super::reducers::ArgTypes>, Option<u64>);
 
 /// Which files a class ladder asks (`class_candidates`).
@@ -210,6 +210,27 @@ struct ClassLadder<'a> {
 }
 
 impl<'a> ClassLadder<'a> {
+    /// What the answer of the files that only open the class turns on of
+    /// `asker`, as one number: the programs it runs in, and whether it is
+    /// sure to run with one of those that hold the member.
+    fn heard_by(&self, idx: &dyn crate::model::file_analysis::CrossFileLookup, asker: &std::path::Path) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        idx.programs_of(asker).hash(&mut h);
+        match self.callable {
+            Some(name) => {
+                let mut holding = idx.declaring_files(self.owner, name);
+                holding.retain(|f| !f.loads_as(self.owner));
+                for group in idx.by_program(holding) {
+                    idx.always_runs_one_of(asker, &group, crate::model::file_analysis::Unseen::MayRun).hash(&mut h);
+                }
+            }
+            // Which files hold a slot, only their text says.
+            None => asker.hash(&mut h),
+        }
+        h.finish()
+    }
+
     fn of(att: &'a WitnessAttachment) -> Option<ClassLadder<'a>> {
         Some(match att {
             // Which callables run in a method's place is told apart per class
@@ -364,7 +385,7 @@ impl<'q> CandidateAnswers<'q> {
             return std::ops::ControlFlow::Continue(());
         }
         self.group = group;
-        let v = self.group_answer(q);
+        let v = self.group_answer(ladder, q);
         self.rungs.offer(ladder, state, v)
     }
 
@@ -395,7 +416,7 @@ impl<'q> CandidateAnswers<'q> {
     }
 
     /// The open group's answer, taken: none where no file of it types one.
-    fn group_answer(&mut self, q: &ReducerQuery) -> ReducedValue {
+    fn group_answer(&mut self, ladder: &ClassLadder, q: &ReducerQuery) -> ReducedValue {
         let mut said = std::mem::take(&mut self.said);
         let untold = std::mem::take(&mut self.untold);
         let holding = std::mem::take(&mut self.holding);
@@ -403,7 +424,15 @@ impl<'q> CandidateAnswers<'q> {
         if said.is_empty() {
             return ReducedValue::None;
         }
-        let sure = |ctx: &BagContext| ctx.asked_in.zip(ctx.index.lookup()).is_none_or(|(asker, idx)| idx.always_runs_one_of(asker, &holding));
+        let sure = |ctx: &BagContext| {
+            let Some((asker, idx)) = ctx.asked_in.zip(ctx.index.lookup()) else { return true };
+            // A file that types a sub it doesn't declare passes on what a
+            // plugin says of the class, and that holds in every run. So the
+            // answer turns on the files `ClassLadder::heard_by` keys it by.
+            let declaring = ladder.callable.map(|name| idx.declaring_files(ladder.owner, name));
+            let declared = |f: &crate::model::file_analysis::CachedModule| declaring.as_ref().is_none_or(|d| d.iter().any(|d| d.path == f.path));
+            !holding.iter().all(|f| declared(f)) || idx.always_runs_one_of(asker, &holding, crate::model::file_analysis::Unseen::MayRun)
+        };
         if untold || !given && !q.context.is_none_or(sure) {
             said.push(InferredType::Unknown);
         }
@@ -411,7 +440,7 @@ impl<'q> CandidateAnswers<'q> {
     }
 
     fn rest(mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
-        let v = self.group_answer(q);
+        let v = self.group_answer(ladder, q);
         match self.rungs.offer(ladder, state, v) {
             std::ops::ControlFlow::Break(v) => v,
             std::ops::ControlFlow::Continue(()) => self.rungs.rest(),
@@ -7539,7 +7568,7 @@ impl ReducerRegistry {
         );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
         let asker = q.context.and_then(|c| c.asked_in).filter(|_| super::session::visible_declarers(idx, ladder.owner).turn_on_programs());
-        let programs = asker.and_then(|asker| idx.programs_of(asker));
+        let programs = asker.map(|asker| ladder.heard_by(idx, asker));
         state.fan_out_node(Some(q), key, q.keyed().args_types_key(), programs, returns, Some((self, bag, q)), |state, pos| {
             self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Declarers, Some(pos))
         })

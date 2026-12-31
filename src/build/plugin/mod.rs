@@ -732,6 +732,13 @@ pub enum EmitAction {
     /// resolves like any `our`.
     PackageVariable { name: String, span: Span },
 
+    /// The files a run may load at `span`, where only the framework knows
+    /// which: Webmin's `do "$m.pl"` runs `./mod_*.pl`. `path` starts from the
+    /// folder of the file it is written in and is looked for nowhere else; a
+    /// `*` is any part of one name. It lands as the `do` it stands for,
+    /// one that may be passed over (`docs/adr/program-boundaries.md`).
+    MayLoad { path: String, span: Span },
+
     /// From the end of `span` to the end of its enclosing scope, every
     /// variable must (`required`) or need not be declared: `use strict`,
     /// `no strict 'vars'`, and the modules that turn strict on for their
@@ -854,6 +861,7 @@ impl EmitAction {
             | EmitAction::PluginNamespace { .. }
             | EmitAction::Import { .. }
             | EmitAction::PackageVariable { .. }
+            | EmitAction::MayLoad { .. }
             | EmitAction::RequireDeclaration { .. }
             | EmitAction::Hint { .. }
             | EmitAction::CleanImports { .. }
@@ -1287,11 +1295,25 @@ pub struct FillOptions {
     /// they make of it (`coerce`).
     #[serde(default)]
     pub unkept: Vec<String>,
-    /// Options that give a method changing the slot of an object already
-    /// made: it stores its argument (`writer`) or empties the slot
-    /// (`clearer`).
+    /// Options past `accessors` that give a method changing the slot of an
+    /// object already made (`clearer`).
     #[serde(default)]
     pub set_by: Vec<String>,
+    /// Options that name a method on the slot (`reader`, `writer`). The
+    /// methods are core's to make: a plugin that lists one emits none.
+    #[serde(default)]
+    pub accessors: Vec<AccessorOption>,
+}
+
+/// A `has` option whose value names a method that reads the attribute's slot,
+/// stores its argument there, or does either by how it is called.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessorOption {
+    pub option: String,
+    #[serde(default)]
+    pub reads: bool,
+    #[serde(default)]
+    pub writes: bool,
 }
 
 /// In a package a framework makes, the input of callable `from` at `slot`
