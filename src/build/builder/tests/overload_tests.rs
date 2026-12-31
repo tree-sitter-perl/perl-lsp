@@ -179,3 +179,19 @@ fn an_object_of_two_classes_runs_the_overload_either_has() {
     assert_eq!(both("$x->isa('Plain') && $x->isa('Num')"), Some(object("Diff")));
     assert_eq!(both("$x->isa('Plain') && $x->isa('Diff')"), Some(InferredType::Numeric));
 }
+
+/// A handler is a method of the class nobody lists: every way to write the
+/// list declares it.
+#[test]
+fn every_spelling_of_the_line_declares_the_handler() {
+    let declared = |line: &str| {
+        let fa = build_fa(&format!("package P; {line}; sub less {{ Diff->new }} sub new {{ bless {{}}, shift }}\npackage Diff; sub new {{ bless {{}}, shift }}\npackage main; sub probe {{ return P->new - 1 }}\n1;\n"));
+        let hidden: Vec<_> = fa.symbols().named("(-").map(|s| (s.package.clone(), s.presentation.hide_in_outline)).collect();
+        (hidden, fa.sub_return_type_at_arity("probe", None))
+    };
+    let one = vec![(Some("P".into()), true)];
+    for line in ["use overload '-' => sub { Diff->new }", "use overload '-', \\&less", "use overload qw(- less)", "use overload ('-' => 'less')", "use if $] > 5, overload => '-' => 'less'"] {
+        assert_eq!(declared(line), (one.clone(), Some(object("Diff"))), "{line}");
+    }
+    assert_eq!(declared("no overload '-'"), (vec![], Some(InferredType::Numeric)));
+}

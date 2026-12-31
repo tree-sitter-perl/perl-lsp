@@ -42,6 +42,13 @@ pub const IMPORT_SUB: &str = "import";
 pub const EXPORTER_EXPORT: &str = "Exporter::export";
 pub const EXPORT_TO_LEVEL: &str = "export_to_level";
 
+/// The pragma a class overloads its operators with.
+pub const OVERLOAD: &str = "overload";
+
+/// The key of a `use overload` line that names no operator: what Perl does
+/// where the class has no overload.
+pub const OVERLOAD_FALLBACK: &str = "fallback";
+
 /// The key of the overload that runs for any operator a class has none for.
 pub const NOMETHOD: &str = "nomethod";
 
@@ -149,7 +156,7 @@ pub fn overload_steps(op: &str, asked: crate::model::witnesses::OverloadAsk) -> 
 /// The method `use overload` declares for the key `op`: Perl keeps an
 /// overload as a method named `(` and the operator, a name no program can
 /// spell in a call.
-fn overload_method(op: &str) -> String {
+pub fn overload_method(op: &str) -> String {
     format!("({op}")
 }
 

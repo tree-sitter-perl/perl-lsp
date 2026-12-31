@@ -322,9 +322,10 @@ passed. Nothing about the value is typed at build. The same
 span says whose keys the method's named inputs are: where the value is an
 anonymous sub as written, its keys become the method's.
 
-A method named by a string (`use overload '-' => 'minus'`) is a call in Perl,
+A method a string names (`handles => 'minus'` in some framework) is a call in Perl,
 `return_type: "my $object = shift; $object->minus(@_)"`: looked up on the
-object the call got, so a child class's own runs.
+object the call got, so a child class's own runs. Core states a `use overload
+'-' => 'minus'` handler the same way (`build/builder/overloads.rs`).
 
 `returns_value: <span>` is the other question, the value itself rather than
 what calling it gives (type-tiny's `declare X, as PARENT`: calling `X` yields

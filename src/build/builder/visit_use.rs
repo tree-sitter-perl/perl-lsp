@@ -23,11 +23,8 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A `use` line's list as plugins see it. Only a plugin reads it.
+    /// A `use` line's list, a `qw`'s words an argument each.
     fn use_args(&mut self, list: Vec<Node<'a>>) -> Vec<plugin::ArgInfo> {
-        if self.plugins.is_empty() {
-            return Vec::new();
-        }
         let mut args = Vec::new();
         for arg in self.flat_call_args(list) {
             if !arg.is(Kind::QuotedWordList) {
@@ -416,6 +413,10 @@ impl<'a> Builder<'a> {
                 module_name.clone(),
                 AccessKind::Read,
             );
+        }
+
+        if module_name == crate::model::conventions::OVERLOAD && !negated {
+            self.record_overloads(&args);
         }
 
         // Track uses per-package so `Trigger::UsesModule` matches.
