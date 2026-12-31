@@ -48,7 +48,7 @@ const MN: Option<HeldKind> = Some(HeldKind::One(OneValueKind::NumericOrUndef));
 const MS: Option<HeldKind> = Some(HeldKind::One(OneValueKind::StringOrUndef));
 // A list of strings (`split`, the lines `readline` reads); what one value of
 // it is stands in the last column.
-const LS: Option<HeldKind> = Some(HeldKind::ListOf(OneValueKind::String));
+const LT: Option<HeldKind> = Some(HeldKind::ListOf(OneValueKind::String));
 const X: Option<HeldKind> = None;
 // What passing a value as the first argument reveals about it.
 const NU: Option<ScalarUse> = Some(ScalarUse::Numeric);
@@ -73,6 +73,7 @@ const GMN: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::NumericOr
 const GMS: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::StringOrUndef));
 const GB: Option<ScalarReads> = Some(ScalarReads::Gives(OneValueKind::Bool));
 const UK: Option<ScalarReads> = Some(ScalarReads::Unknown);
+const LS: Option<ScalarReads> = Some(ScalarReads::Last);
 const XS: Option<ScalarReads> = None;
 
 /// What a builtin does with what it is handed, where that is more than a
@@ -254,7 +255,7 @@ static BUILTINS: &[(&str, BuiltinKind, Option<HeldKind>, Option<ScalarUse>, Opti
     ("getsockname", K::Function, MS, XU, XE, XH, XS),
     ("getsockopt", K::Function, X, XU, XE, XH, XS),
     ("given", K::Keyword, X, XU, XE, XH, XS),
-    ("glob", K::Function, LS, XU, XE, XH, GMS),
+    ("glob", K::Function, LT, XU, XE, XH, GMS),
     ("gmtime", K::Function, X, XU, XE, XH, GS),
     ("goto", K::Keyword, X, XU, XE, XH, XS),
     ("grep", K::Function, X, XU, XE, XH, CT),
@@ -313,10 +314,10 @@ static BUILTINS: &[(&str, BuiltinKind, Option<HeldKind>, Option<ScalarUse>, Opti
     ("quotemeta", K::Function, S, SU, XE, XH, XS),
     ("rand", K::Function, N, XU, XE, XH, XS),
     ("read", K::Function, MN, XU, XE, Some(Handles::Fills(&[1])), XS),
-    ("readdir", K::Function, LS, XU, XE, XH, GMS),
-    ("readline", K::Function, LS, XU, XE, XH, GMS),
+    ("readdir", K::Function, LT, XU, XE, XH, GMS),
+    ("readline", K::Function, LT, XU, XE, XH, GMS),
     ("readlink", K::Function, MS, XU, XE, XH, XS),
-    ("readpipe", K::Function, LS, XU, XE, XH, GMS),
+    ("readpipe", K::Function, LT, XU, XE, XH, GMS),
     ("recv", K::Function, MS, XU, XE, Some(Handles::Fills(&[1])), XS),
     ("redo", K::Keyword, X, XU, XE, XH, XS),
     ("ref", K::Function, S, XU, XE, XH, XS),
@@ -358,8 +359,8 @@ static BUILTINS: &[(&str, BuiltinKind, Option<HeldKind>, Option<ScalarUse>, Opti
     ("socket", K::Function, X, XU, XE, Some(Handles::Assigns(&[0])), XS),
     ("socketpair", K::Function, X, XU, XE, Some(Handles::Assigns(&[0, 1])), XS),
     ("sort", K::Function, X, XU, XE, XH, UK),
-    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), UK),
-    ("split", K::Function, LS, XU, XE, Some(Handles::CutsBy), CT),
+    ("splice", K::Function, X, XU, XE, Some(Handles::Edits(WriteKey::Insert(0))), LS),
+    ("split", K::Function, LT, XU, XE, Some(Handles::CutsBy), CT),
     ("sprintf", K::Function, S, XU, XE, XH, XS),
     ("sqrt", K::Function, N, NU, XE, XH, XS),
     ("srand", K::Function, X, XU, XE, XH, XS),
@@ -608,10 +609,16 @@ pub fn takes_list_end(name: &str) -> Option<i32> {
     }
 }
 
-/// Whether an edit of the array it is handed gives back the value it takes
-/// out (`shift`, `pop`), not a count (`push`, `unshift`).
+/// Whether an edit of the array it is handed gives back the values it takes
+/// out (`shift`, `pop`, `splice`), not a count (`push`, `unshift`).
 pub fn gives_what_it_takes_out(name: &str) -> bool {
-    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop)))
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Shift | WriteKey::Pop | WriteKey::Insert(_))))
+}
+
+/// Whether a builtin takes a run of values out of the middle of the array it
+/// is handed and gives them (`splice @a, 1, 2`).
+pub fn takes_a_run(name: &str) -> bool {
+    matches!(handles(name), Some(Handles::Edits(WriteKey::Insert(_))))
 }
 
 /// The builtins whose value is their operand read as one value
@@ -737,6 +744,75 @@ pub const BUILTIN_NAMESPACE_FUNCTIONS: &[&str] = &[
     "export_lexically", "load_module",
 ];
 
+/// The features `use feature` turns on and the bundles of them, as
+/// `feature.pm` documents them; `array_base`, unavailable since perl 5.30, is
+/// left out. Like the lists below, checked against the vendored POD
+/// (`builtins_pod_tests.rs`).
+const FEATURES: &[&str] = &[
+    "apostrophe_as_package_separator", "bareword_filehandles", "bitwise", "class", "current_sub", "declared_refs",
+    "defer", "enhanced_xx", "evalbytes", "extra_paired_delimiters", "fc", "indirect", "isa", "keyword_all",
+    "keyword_any", "lexical_subs", "module_true", "multidimensional", "postderef", "postderef_qq", "refaliasing",
+    "say", "signatures", "smartmatch", "state", "switch", "try", "unicode_eval", "unicode_strings", ":default",
+    ":5.10", ":5.12", ":5.14", ":5.16", ":5.18", ":5.20", ":5.22", ":5.24", ":5.26", ":5.28", ":5.30", ":5.32",
+    ":5.34", ":5.36", ":5.38", ":5.40", ":5.42", ":5.44",
+];
+
+/// `warnings.pm`'s category hierarchy.
+const WARNING_CATEGORIES: &[&str] = &[
+    "all", "closure", "deprecated", "deprecated::delimiter_will_be_paired", "deprecated::dot_in_inc",
+    "deprecated::subsequent_use_version", "deprecated::unicode_property_name", "deprecated::version_downgrade",
+    "exiting", "experimental", "experimental::args_array_with_signatures", "experimental::builtin",
+    "experimental::class", "experimental::declared_refs", "experimental::defer", "experimental::enhanced_xx",
+    "experimental::extra_paired_delimiters", "experimental::keyword_all", "experimental::keyword_any",
+    "experimental::private_use", "experimental::re_strict", "experimental::refaliasing", "experimental::regex_sets",
+    "experimental::signature_named_parameters", "experimental::try", "experimental::uniprop_wildcards",
+    "experimental::vlb", "glob", "imprecision", "io", "closed", "exec", "layer", "newline", "pipe", "syscalls",
+    "unopened", "locale", "misc", "missing", "missing_import", "numeric", "once", "overflow", "pack", "portable",
+    "recursion", "redefine", "redundant", "regexp", "scalar", "severe", "debugging", "inplace", "internal",
+    "malloc", "shadow", "signal", "substr", "syntax", "ambiguous", "bareword", "digit", "illegalproto",
+    "parenthesis", "precedence", "printf", "prototype", "qw", "reserved", "semicolon", "taint", "threads",
+    "uninitialized", "unpack", "untie", "utf8", "non_unicode", "nonchar", "surrogate", "void",
+];
+
+/// The features `experimental.pm` turns on without their warning, but those
+/// perl has since removed.
+const EXPERIMENTS: &[&str] = &[
+    "args_array_with_signatures", "bitwise", "builtin", "class", "const_attr", "declared_refs", "defer",
+    "extra_paired_delimiters", "for_list", "isa", "keyword_all", "keyword_any", "lexical_subs", "postderef",
+    "postderef_qq", "re_strict", "refaliasing", "regex_sets", "signatures", "smartmatch", "switch", "try",
+    "win32_perlio",
+];
+
+/// What `strict.pm` restricts.
+const STRICTURES: &[&str] = &["refs", "vars", "subs"];
+
+/// The perls `use VERSION` loads a feature bundle for (`feature.pm`), as a
+/// v-string spells them.
+pub const PERL_VERSIONS: &[&str] = &[
+    "v5.10", "v5.12", "v5.14", "v5.16", "v5.18", "v5.20", "v5.22", "v5.24", "v5.26", "v5.28", "v5.30", "v5.32",
+    "v5.34", "v5.36", "v5.38", "v5.40", "v5.42", "v5.44",
+];
+
+/// The command paragraphs of POD (`perlpod`).
+pub const POD_COMMANDS: &[&str] = &[
+    "=pod", "=cut", "=head1", "=head2", "=head3", "=head4", "=head5", "=head6", "=over", "=item", "=back",
+    "=begin", "=end", "=for", "=encoding",
+];
+
+/// The words the pragma `module` takes in its import list; empty for a module
+/// that is not one of the interpreter's own closed vocabularies. None of them
+/// is a sub, so the pragma's export surface cannot answer.
+pub fn pragma_words(module: &str) -> &'static [&'static str] {
+    match module {
+        "feature" => FEATURES,
+        "warnings" => WARNING_CATEGORIES,
+        "strict" => STRICTURES,
+        "experimental" => EXPERIMENTS,
+        "builtin" => BUILTIN_NAMESPACE_FUNCTIONS,
+        _ => &[],
+    }
+}
+
 /// The BUILTIN resolution tier's completion source: callable builtins only
 /// (keywords would be noise in an identifier slot; filehandles are
 /// suppression-side membership, not completion candidates).
@@ -778,6 +854,16 @@ pub const LOOPS_INTO_THE_TOPIC: &[&str] = &["each", "glob", "readdir", "readline
 /// Whether the builtin `name` cuts text by a pattern (`Handles::CutsBy`).
 pub fn cuts_by_a_pattern(name: &str) -> bool {
     handles(name) == Some(&Handles::CutsBy)
+}
+
+/// What a call to builtin `name` gives, read as one value (`one`) or not.
+pub fn builtin_gives(name: &str, one: bool) -> Option<HeldKind> {
+    match builtin_scalar_reads(name).filter(|_| one) {
+        Some(ScalarReads::Count) => Some(HeldKind::One(OneValueKind::Numeric)),
+        Some(ScalarReads::Gives(kind)) => Some(HeldKind::One(kind)),
+        Some(_) => None,
+        None => builtin_returns(name),
+    }
 }
 
 /// What a Perl builtin's use of its first argument reveals about it.

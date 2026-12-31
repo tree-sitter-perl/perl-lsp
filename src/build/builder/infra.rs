@@ -330,6 +330,21 @@ impl<'a> Builder<'a> {
         self.add_symbol_in_scope(scope, name, kind, span, selection_span, detail, namespace, package)
     }
 
+    /// Mint the bodiless declarations as symbols: all the Perl text an XS or
+    /// AUTOLOADed sub has. Run past every pass that asks what this file
+    /// defines, because a declaration defines nothing: a call it stood for
+    /// would never be asked of the file that has the body.
+    pub(super) fn mint_forward_declarations(&mut self) {
+        if self.forward_declarations.is_empty() {
+            return;
+        }
+        for d in std::mem::take(&mut self.forward_declarations) {
+            let id = self.add_symbol_in_scope(d.scope, d.name, d.kind, d.span, d.selection, d.detail, Namespace::Language, d.package);
+            self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::BODILESS);
+        }
+        self.symbols.settle_declarations(&self.scopes);
+    }
+
     /// `add_symbol_in_package` into an explicit scope — for post-walk
     /// minting, after the scope stack has unwound.
     #[allow(clippy::too_many_arguments)]
@@ -655,6 +670,17 @@ impl<'a> Builder<'a> {
         }
         out
     }
+}
+
+/// A `sub NAME;` / `method NAME;` the walk passed: the symbol it states.
+pub(super) struct ForwardDeclaration {
+    pub scope: ScopeId,
+    pub name: String,
+    pub kind: SymKind,
+    pub span: Span,
+    pub selection: Span,
+    pub detail: SymbolDetail,
+    pub package: Option<String>,
 }
 
 /// `value`, under `guess` only where the sub reads as a method, else

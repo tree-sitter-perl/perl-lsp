@@ -2008,8 +2008,10 @@ pub enum Callee {
     /// arrow, `mk->go`, by the package it is written in): what that package
     /// has under `name`, its own or imported, called with the arguments as
     /// written and no receiver. No other package's sub of the name answers.
+    /// `over`: the name is also that of Perl's own function, which is what
+    /// runs where a module a `use` line names turns out to have no such sub.
     /// Kept at the END for bincode variant-index stability.
-    Package { package: String, name: String },
+    Package { package: String, name: String, over: Option<Box<str>> },
     /// A bare call (`foo(…)`) this file declares no sub for, written in
     /// `package`: what that package's `name` is, by its `use` lines or by
     /// another file that fills it. Kept at the END for bincode variant-index

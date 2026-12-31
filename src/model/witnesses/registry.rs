@@ -10584,7 +10584,7 @@ impl ReducerRegistry {
                     ReducedValue::Effects(_) | ReducedValue::None => None,
                 };
             }
-            Callee::Package { package, name } => {
+            Callee::Package { package, name, over } => {
                 let ctx = q.context?;
                 // An index held for its reader leaves what another file says
                 // to the reader.
@@ -10592,7 +10592,12 @@ impl ReducerRegistry {
                     let question = super::solver::engine::Question::Call(callee.clone());
                     return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                let Some((owner, remote)) = package_sub(bag, ctx, package, name) else {
+                    if demand.forwarded {
+                        q.demand();
+                    }
+                    return perls_own_value(ctx, package, name, over.as_deref()?, demand.demand).map(|kind| BagType::from(super::StatedType::from(kind)).handed_on().clone());
+                };
                 vec![(looked_up(WitnessAttachment::returns_of(owner, remote)), recv.clone())]
             }
             Callee::Runs(_) => unreachable!("answered before a lookup"),
@@ -11162,7 +11167,7 @@ impl ReducerRegistry {
                 }
             }
             // A qualified call runs the package's own sub: no MRO.
-            Callee::Package { package, name } => {
+            Callee::Package { package, name, .. } => {
                 let called = looked_up(WitnessAttachment::returns_of(package.clone(), name.clone()));
                 let att = called.ends()?;
                 let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
@@ -11733,6 +11738,15 @@ pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, nam
         return own();
     }
     ctx.declarer_of(package, name)
+}
+
+/// What a call of Perl's own `builtin` gives where the `use` that lists it
+/// brings no sub `module::name` (`use overload 'int' => …` names an operator).
+fn perls_own_value(ctx: &BagContext, module: &str, name: &str, builtin: &str, demand: Option<super::CallDemand>) -> Option<crate::model::builtins::HeldKind> {
+    if crate::model::file_analysis::module_has_callable(ctx.index.lookup()?, module, name) != Some(false) {
+        return None;
+    }
+    crate::model::builtins::builtin_gives(builtin, demand == Some(super::CallDemand::Scalar))
 }
 
 /// The return of the sub the class `att` asks has by importing it, where the
@@ -13878,7 +13892,7 @@ fn question_of(att: &WitnessAttachment, q: &ReducerQuery) -> super::solver::engi
         WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
             super::solver::engine::Question::Call(match q.receiver() {
                 Some(_) => super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false },
-                None => super::Callee::Package { package: owner.clone(), name: name.clone() },
+                None => super::Callee::Package { package: owner.clone(), name: name.clone(), over: None },
             })
         }
         att => super::solver::engine::Question::Read(att.clone()),
