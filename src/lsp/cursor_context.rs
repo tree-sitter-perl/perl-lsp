@@ -8,6 +8,8 @@ use std::collections::HashSet;
 use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{node_to_span, Field, Kind, KnownText, NodeExt};
+use crate::build::cursor_positions::CursorPosition;
+use crate::model::conventions::{LanguageConventions, RuntimeVocabulary};
 use crate::model::file_analysis::{
     object_of, CrossFileLookup, FileAnalysis, InferredType, ParamInfo, ParamPass, Passed, Span, WrittenReceiver,
 };
@@ -21,7 +23,10 @@ pub enum CursorContext {
     /// A sigil (`$`, `@`, `%`) and the name typed after it, if any (`$|`,
     /// `$va|`): variable completion, narrowed by `prefix`. `declaring` when
     /// the variable is a new lexical's name (`my $|`, `state ($a, $|`).
-    Variable { sigil: char, prefix: String, declaring: bool },
+    /// `replaces` is what an accepted name stands in for, sigil and braces
+    /// included, where it is a caret name (`$^|`, `${^MA|}`): a client's own
+    /// idea of a word stops short of the caret.
+    Variable { sigil: char, prefix: String, declaring: bool, replaces: Option<Span> },
     /// After `->` — method completion. Type is resolved when available.
     Method { invocant_type: Option<InferredType>, receiver: WrittenReceiver },
     /// After `$var->{` or `$hash{` — hash key completion. Type is resolved when available.
@@ -43,6 +48,14 @@ pub enum CursorContext {
         /// The fully typed module name (only set when in_import_list is true)
         module_name: Option<String>,
     },
+    /// Where only a word of the runtime's own closed vocabulary can stand.
+    RuntimeWord(RuntimeWordAt),
+    /// Where a word names a class: in the import list of `use parent` or
+    /// `use base`.
+    Class(ClassAt),
+    /// After `next`, `last`, `redo` or `goto`, where it has labels to name,
+    /// the nearest first.
+    Jump { labels: Vec<String> },
     /// After a `Package::` qualifier outside a `use`/`require` line —
     /// completion offers subs from that package (and inherited from
     /// its parents), not the global workspace symbol flood.
@@ -53,6 +66,31 @@ pub enum CursorContext {
     },
     /// No specific trigger — general completion.
     General,
+}
+
+/// A position one of the runtime's own words fills.
+#[derive(Debug, PartialEq)]
+pub struct RuntimeWordAt {
+    pub vocabulary: RuntimeVocabulary,
+    /// The word under the cursor, which an accepted one replaces. The words
+    /// hold `:` and `.`, where a client's own idea of a word stops short.
+    pub typed: Span,
+    /// The word has to be written as a string here: `use feature |`.
+    pub unquoted: bool,
+}
+
+/// A class being named in a slot that takes one.
+#[derive(Debug, PartialEq)]
+pub struct ClassAt {
+    pub prefix: String,
+    /// What an accepted name replaces, and whether it needs quotes, as in
+    /// `RuntimeWordAt`.
+    pub typed: Span,
+    pub unquoted: bool,
+    /// A package this file declares can be the class, too.
+    pub declared_here: bool,
+    /// The slot's flag, where it can still be written.
+    pub flag: Option<&'static str>,
 }
 
 /// Context about a function/method call enclosing the cursor.
@@ -292,22 +330,25 @@ pub fn detect_cursor_context(
     let brace = if word.is_empty() && head.ends_with('{') { "{" } else { "" };
     let head = &head[..head.len() - brace.len()];
     if let Some(last_char) = head.chars().last() {
-        let after_term = || head[..head.len() - last_char.len_utf8()]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | ']' | '}'));
-        if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !after_term()) {
+        let glued = || ends_a_term(&head[..head.len() - last_char.len_utf8()]);
+        if matches!(last_char, '$' | '@' | '%') && (word.is_empty() || !glued()) {
             let cursor = crate::build::cursor_sentinel::point_to_byte(source, point).min(source.len());
             let sigil_at = cursor - word.len() - brace.len() - last_char.len_utf8();
             return CursorContext::Variable {
                 sigil: last_char,
                 prefix: word.to_string(),
                 declaring: declares_a_name(&source[..sigil_at]),
+                replaces: None,
             };
         }
     }
 
     CursorContext::General
+}
+
+/// Whether `text` ends a term, so that a sigil glued to it is an operator.
+fn ends_a_term(text: &str) -> bool {
+    text.ends_with(|c: char| is_perl_word_char(c) || matches!(c, ')' | ']' | '}'))
 }
 
 /// Walk back through the prefix to find a `Word(::Word)*` package
@@ -428,42 +469,46 @@ fn outward(node: Node) -> impl Iterator<Item = Node> {
     })
 }
 
-/// A module-name or import-list slot: the cursor inside a `use` or `require`
-/// statement whose keyword is on the cursor's line. The statement is the
-/// tree's, so `use strict; my $z = Shop::‸` is not one; a half-typed
-/// `use Shop::‸` swallows the next line into its statement, so the slot is
-/// read only from the keyword's line, never across it.
-pub fn use_context_at(tree: &Tree, source: &[u8], point: Point) -> Option<CursorContext> {
-    let check_point = if point.column > 0 { Point::new(point.row, point.column - 1) } else { point };
-    let node = tree.root_node().descendant_for_point_range(check_point, check_point)?;
-    let (stmt, is_require) = outward(node).find_map(|node| {
-        let keyword = match node.kind_of() {
-            Kind::UseStatement => Some(false),
-            Kind::RequireExpression => Some(true),
-            // `use ‸` with nothing after it yet parses as an ERROR holding
-            // the bare keyword token.
-            Kind::Error => match node.child(0).filter(|k| !k.is_named()).and_then(|k| k.utf8_text(source).ok()) {
-                Some("use") => Some(false),
-                Some("require") => Some(true),
-                _ => None,
-            },
-            _ => None,
-        };
-        keyword.map(|is_require| (node, is_require))
-    })?;
-    let start = stmt.start_position();
-    if start.row != point.row || point.column < start.column {
-        return None;
+/// The context of a position the language's document marks. `conventions`
+/// say which modules' import lists are a closed vocabulary, and which name
+/// classes. Whether another module's list has anything to offer is the index's
+/// to say (`exports_nothing`).
+pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> CursorContext {
+    let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
+    match position {
+        CursorPosition::Module { prefix } => {
+            CursorContext::UseStatement { module_prefix: prefix, in_import_list: false, module_name: None }
+        }
+        CursorPosition::Import { module, first, prefix, typed, unquoted } => {
+            if let Some(slot) = conventions.class_slot(&module) {
+                return CursorContext::Class(ClassAt {
+                    prefix,
+                    typed,
+                    unquoted,
+                    declared_here: slot.finds_declared(first.as_deref()),
+                    flag: slot.loads_nothing.filter(|_| first.is_none()),
+                });
+            }
+            let vocabulary = RuntimeVocabulary::PragmaWords(module);
+            if !conventions.runtime_words(&vocabulary).is_empty() {
+                return word(vocabulary, typed, unquoted);
+            }
+            let RuntimeVocabulary::PragmaWords(module) = vocabulary else { unreachable!("made above") };
+            CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
+        }
+        CursorPosition::Version { typed } => word(RuntimeVocabulary::Versions, typed, false),
+        CursorPosition::DocCommand { typed } => word(RuntimeVocabulary::DocCommands, typed, false),
+        CursorPosition::Jump { labels } => CursorContext::Jump { labels },
+        CursorPosition::Caret { written, typed } => {
+            let mut name = written.chars();
+            CursorContext::Variable {
+                sigil: name.next().unwrap_or_default(),
+                prefix: name.as_str().to_string(),
+                declaring: false,
+                replaces: Some(typed),
+            }
+        }
     }
-    let line = std::str::from_utf8(source).ok()?.lines().nth(point.row)?;
-    let typed = line.get(start.column..point.column.min(line.len()))?;
-    let keyword = if is_require { "require" } else { "use" };
-    let after = typed.strip_prefix(keyword)?;
-    // `use‸` is still the keyword.
-    if !after.starts_with(char::is_whitespace) {
-        return None;
-    }
-    Some(detect_use_context(after.trim_start(), is_require))
 }
 
 /// Whether a class named at the cursor is code the file has to have loaded,
@@ -501,44 +546,6 @@ pub fn takes_use_line(tree: &Tree, point: Point) -> bool {
 }
 
 /// Extract the invocant token from the text before `->` or `{`.
-/// Detect whether we're completing a module name or an import list on a use/require line.
-/// `text` is the content after "use " / "require ", up to the cursor position.
-fn detect_use_context(text: &str, is_require: bool) -> CursorContext {
-    // Skip special pragmas that don't take module-style arguments
-    if text.starts_with("strict") || text.starts_with("warnings") || text.starts_with("utf8")
-        || text.starts_with("feature") || text.starts_with("constant ")
-        || text.starts_with("lib ") || text.starts_with("v5")
-    {
-        return CursorContext::General;
-    }
-
-    // Find the module name: sequence of word chars and :: up to whitespace/paren/quote/semicolon
-    let module_end = text.find(|c: char| c.is_whitespace() || c == '(' || c == '\'' || c == '"' || c == ';')
-        .unwrap_or(text.len());
-    let module_prefix = &text[..module_end];
-
-    // If there's content after the module name, we're in the import list
-    let rest = text[module_end..].trim_start();
-    if !rest.is_empty() && !module_prefix.is_empty() && !is_require {
-        // Skip use parent/base — those take class names, handled elsewhere
-        if module_prefix == "parent" || module_prefix == "base" {
-            return CursorContext::General;
-        }
-        return CursorContext::UseStatement {
-            module_prefix: String::new(),
-            in_import_list: true,
-            module_name: Some(module_prefix.to_string()),
-        };
-    }
-
-    // Still typing the module name
-    CursorContext::UseStatement {
-        module_prefix: module_prefix.to_string(),
-        in_import_list: false,
-        module_name: None,
-    }
-}
-
 fn extract_invocant_from_prefix(prefix: &str) -> &str {
     let bytes = prefix.as_bytes();
     let end = bytes.len();

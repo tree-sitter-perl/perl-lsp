@@ -1432,6 +1432,7 @@ impl<'a> Builder<'a> {
             lexical: false,
             returns_own_keys: false,
             installs: None,
+            prototype: None,
         };
         let sub = self.add_symbol_in_package(name, SymKind::Sub, node_to_span(assign), node_to_span(glob), detail, Namespace::Language, package);
         self.glob_installs.insert(sub);

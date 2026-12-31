@@ -430,6 +430,14 @@ impl ModuleIndex {
     }
 }
 
+impl ModuleIndex {
+    /// The held files at `paths`, in that order.
+    fn files_at(&self, paths: Vec<std::path::PathBuf>) -> Vec<Arc<CachedModule>> {
+        let held = |path| self.core.all_files.get(&crate::util::canonical_path::CanonicalPath::from_stored(path)).map(|f| f.clone());
+        paths.into_iter().filter_map(held).collect()
+    }
+}
+
 impl CrossFileLookup for ModuleIndex {
     crate::model::file_analysis::lookup_defaults!(
         identity,
@@ -769,14 +777,15 @@ impl CrossFileLookup for ModuleIndex {
     }
 
     fn declaring_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
-        let mut out = Vec::new();
-        for path in self.core.edges.declaring(package, name) {
-            let path = crate::util::canonical_path::CanonicalPath::from_stored(path);
-            if let Some(file) = self.core.all_files.get(&path).map(|f| f.clone()) {
-                out.push(file);
-            }
-        }
-        out
+        self.files_at(self.core.edges.declaring(package, name))
+    }
+
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<Arc<CachedModule>> {
+        self.files_at(self.core.edges.declaring_bodiless(package, name))
+    }
+
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.core.looked_for_in_vain(module)
     }
 
     fn files_computing_subs(&self, package: &str) -> Vec<Arc<CachedModule>> {

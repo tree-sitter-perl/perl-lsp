@@ -211,6 +211,28 @@ impl Callee {
     }
 }
 
+/// Whether `module` has a callable `name` to bring, its own or one it hands
+/// on. `None` where nothing read says: no file of the module is held, or it
+/// lists names the source does not fix.
+pub(crate) fn module_has_callable(index: &dyn CrossFileLookup, module: &str, name: &str) -> Option<bool> {
+    if declared_in_package(index, module, name).is_some() || declaring_package(index, module, name).is_some() {
+        return Some(true);
+    }
+    let exports = index.exports_of(module)?;
+    match exports.exports(name) {
+        true => Some(true),
+        false => (!exports.has_unread()).then_some(false),
+    }
+}
+
+/// Whether `import` lists the name of one of Perl's own functions as a word
+/// for its `import` to read (`use overload 'int' => …`), so a call of it is
+/// still Perl's.
+pub(super) fn lists_no_sub(import: &ScopedImport<'_>, name: &str, index: &dyn CrossFileLookup) -> bool {
+    crate::model::builtins::is_builtin(name)
+        && import.explicit(name).is_some_and(|s| !s.keyword && module_has_callable(index, &import.module_name, s.remote()) == Some(false))
+}
+
 impl FileAnalysis {
     /// The callable `call` runs, and the owner of the keys it passes by
     /// name. A call of a name that constructs a class runs its
@@ -279,7 +301,7 @@ impl FileAnalysis {
         if let (true, Some(package)) = (qualified, call.resolved_package()) {
             return Some(self.packaged_callee(package, name, index));
         }
-        if let Some(sym) = self.bare_callables(name, call.span.start).next().filter(|_| !call.runs_builtin()) {
+        if let Some(sym) = self.run_here(self.bare_callables(name, call.span.start).filter(|_| !call.runs_builtin()), index) {
             return Some(self.callee_here(sym));
         }
         Some(
@@ -495,7 +517,7 @@ impl FileAnalysis {
 
     /// `package`'s `name`: declared here, else where the index says it is.
     pub(super) fn packaged_callee(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Callee {
-        if let Some(sym) = self.symbols.callables_in(name, Some(package)).next() {
+        if let Some(sym) = self.run_here(self.symbols.callables_in(name, Some(package)), index) {
             return self.callee_here(sym);
         }
         let there = index.and_then(|idx| {
@@ -539,7 +561,7 @@ impl FileAnalysis {
     /// keyword the `use` installed is declared nowhere, so it answers none.
     pub(crate) fn imported_callable(&self, name: &str, scope: ImportScope<'_>, index: &dyn CrossFileLookup) -> Option<(String, String)> {
         self.imports.in_scope(scope).rev().find_map(|import| {
-            if import.explicit(name).is_some_and(|s| s.keyword) {
+            if import.explicit(name).is_some_and(|s| s.keyword) || lists_no_sub(&import, name, index) {
                 return None;
             }
             import.binds_through(name, index).map(|remote| (import.module_name.clone(), remote))
@@ -570,6 +592,9 @@ impl FileAnalysis {
     pub fn import_of(&self, name: &str, at: Point, index: &dyn CrossFileLookup) -> Option<(ScopedImport<'_>, String, ImportResolution)> {
         let mut listed = None;
         for import in self.imports.in_scope(self.import_scope_at(at)).rev() {
+            if lists_no_sub(&import, name, index) {
+                continue;
+            }
             let exports = index.exports_of(&import.module_name);
             match import.resolve(name, exports.as_deref()) {
                 Some((ImportResolution::Brought, remote)) => return Some((import, remote.to_string(), ImportResolution::Brought)),
