@@ -889,7 +889,7 @@ impl<'a> CandidateSet<'a> {
             // The name is the class the token names as its file spells it
             // (`\Lib\Clock` is `Lib\Clock`). A widened answer is a stand-in,
             // not a declaration of it: the labeled widening lane lands those.
-            let named_class = matches!(r.kind, RefKind::PackageRef)
+            let named_class = matches!(analysis.resolved_kind(r, Some(idx)), RefKind::PackageRef)
                 .then(|| analysis.spelled_identity(r))
                 .and_then(|name| match idx.visible_def_candidates_widening(&name, Acquire::Land) {
                     (_, crate::model::file_analysis::CandidateVerdict::Widened) => None,

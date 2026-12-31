@@ -356,8 +356,11 @@ fn detect_slot_tree_native(
     let conventions = crate::model::conventions::conventions_of(&analysis.language);
     let exports_nothing =
         |module: &str| module_index.is_some_and(|index| crate::model::file_analysis::exports_nothing(module, index));
+    let classes = crate::build::plugin::plugin_registry(driver.id());
+    let classes = classes.class_table();
+    let takes_a_class = |called: &_, place: &_| analysis.takes_a_class(classes, called, place, point, module_index);
     let ctx = position
-        .map(|position| cursor_context::context_of_position(position, conventions))
+        .and_then(|position| cursor_context::context_of_position(position, conventions, classes, takes_a_class))
         // The list of a module nobody has a name for completes as any code.
         .filter(|ctx| !matches!(ctx, CursorContext::UseStatement { module_name: Some(m), .. } if exports_nothing(m)))
         .or_else(|| cursor_context::detect_cursor_context_tree_with_index(tree, bytes, point, analysis, module_index))

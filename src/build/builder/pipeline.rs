@@ -717,7 +717,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     }
     for (plugin_id, contract) in b.plugins.callback_contracts() {
         let (plugin::OverrideTarget::Method { name, .. } | plugin::OverrideTarget::Sub { name, .. }) = &contract.slot.target;
-        b.callback_contracts.entry(name.clone()).or_default().push((plugin_id.to_string(), contract.clone()));
+        b.callback_contracts.entry(name.to_string()).or_default().push((plugin_id.to_string(), contract.clone()));
     }
     b.any_requires_action_attr = b
         .param_type_manifest
@@ -1534,7 +1534,7 @@ impl<'a> Builder<'a> {
 /// may each have a verb of one name.
 fn by_method<'v, V: Clone + 'v>(
     verbs: impl Iterator<Item = &'v V>,
-    slot: impl Fn(&V) -> &crate::build::plugin::Slot,
+    slot: impl Fn(&V) -> &crate::build::plugin::ArgSlot,
 ) -> std::collections::HashMap<String, Vec<V>> {
     let mut out: std::collections::HashMap<String, Vec<V>> = Default::default();
     for v in verbs {

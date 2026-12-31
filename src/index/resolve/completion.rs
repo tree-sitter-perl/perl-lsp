@@ -225,9 +225,10 @@ impl<'a> CandidateSet<'a> {
             .collect()
     }
 
-    /// The classes the package at the cursor can inherit from: the loadable
-    /// modules and, where `declared_here`, the origin file's own packages.
-    pub fn complete_parent_candidates(&self, prefix: &str, declared_here: bool) -> Vec<CompletionCandidate> {
+    /// The classes a place that takes one can name: the loadable modules and,
+    /// where `declared_here`, the origin file's own packages. The package at
+    /// the cursor is one of them only where it `may_be_own`.
+    pub fn complete_class_names(&self, prefix: &str, declared_here: bool, may_be_own: bool) -> Vec<CompletionCandidate> {
         let mut out = Vec::new();
         if declared_here {
             out.extend(
@@ -235,7 +236,7 @@ impl<'a> CandidateSet<'a> {
             );
         }
         out.extend(self.complete_module_candidates(prefix));
-        let child = self.origin.package_at(self.point);
+        let child = self.origin.package_at(self.point).filter(|_| !may_be_own);
         let mut seen = std::collections::HashSet::new();
         out.retain(|c| Some(c.label.as_str()) != child && seen.insert(c.label.clone()));
         out

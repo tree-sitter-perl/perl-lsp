@@ -458,12 +458,12 @@ impl<'a> Builder<'a> {
                         self.visit_has_call(node, mode);
                     }
                 }
-                // Moose/Moo `extends 'Parent'` — register parent classes
+                // Moose/Moo `extends 'Parent'` takes the place of the
+                // framework's own base class.
                 if name == "extends" {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
-                            self.extended_packages.insert(pkg.clone());
-                            self.visit_extends_call(node, &pkg);
+                            self.extended_packages.insert(pkg);
                         }
                     }
                 }
@@ -476,14 +476,6 @@ impl<'a> Builder<'a> {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
                             self.visit_requires_call(node, &pkg);
-                        }
-                    }
-                }
-                // Moose/Moo `with 'Role'` — register roles as parents for method resolution
-                if name == "with" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.visit_extends_call(node, &pkg);
                         }
                     }
                 }

@@ -9,9 +9,10 @@ use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{node_to_span, Field, Kind, KnownText, NodeExt};
 use crate::build::cursor_positions::CursorPosition;
+use crate::model::class_names::{Called, ClassTable};
 use crate::model::conventions::{LanguageConventions, RuntimeVocabulary};
 use crate::model::file_analysis::{
-    object_of, CrossFileLookup, FileAnalysis, InferredType, ParamInfo, ParamPass, Passed, Span, WrittenReceiver,
+    object_of, ArgPlace, CrossFileLookup, FileAnalysis, InferredType, ParamInfo, ParamPass, Passed, Span, WrittenReceiver,
 };
 
 // ---- Types ----
@@ -89,8 +90,11 @@ pub struct ClassAt {
     pub unquoted: bool,
     /// A package this file declares can be the class, too.
     pub declared_here: bool,
+    /// The package at the cursor will inherit from the class, so it is not
+    /// itself the one.
+    pub inherits: bool,
     /// The slot's flag, where it can still be written.
-    pub flag: Option<&'static str>,
+    pub flag: Option<String>,
 }
 
 /// Context about a function/method call enclosing the cursor.
@@ -404,12 +408,6 @@ fn is_perl_package_name(s: &str) -> bool {
     true
 }
 
-/// The receiver at `node`, as the build records one.
-fn written_receiver(node: Node, source: &[u8]) -> WrittenReceiver {
-    let invocant = crate::cst::written_invocant(node, source).unwrap_or(crate::model::conventions::Invocant::Expr);
-    WrittenReceiver { invocant, span: node_to_span(node) }
-}
-
 /// Without an analysis there is no sub table or use-map to consult, so a
 /// bareword is its own spelling and nothing else has an answer.
 fn resolve_text_invocant(
@@ -470,31 +468,43 @@ fn outward(node: Node) -> impl Iterator<Item = Node> {
 }
 
 /// The context of a position the language's document marks. `conventions`
-/// say which modules' import lists are a closed vocabulary, and which name
-/// classes. Whether another module's list has anything to offer is the index's
-/// to say (`exports_nothing`).
-pub fn context_of_position(position: CursorPosition, conventions: &LanguageConventions) -> CursorContext {
+/// say which modules' import lists are a closed vocabulary, `classes` which
+/// name classes, and `takes_a_class` whether what a call runs does at an
+/// argument (`FileAnalysis::takes_a_class`): `None` where it does not, which
+/// is code like any other. Whether another module's list has anything to offer
+/// is the index's to say (`exports_nothing`).
+pub fn context_of_position(
+    position: CursorPosition,
+    conventions: &LanguageConventions,
+    classes: &ClassTable,
+    takes_a_class: impl Fn(&Called, &ArgPlace) -> Option<bool>,
+) -> Option<CursorContext> {
     let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
-    match position {
+    Some(match position {
         CursorPosition::Module { prefix } => {
             CursorContext::UseStatement { module_prefix: prefix, in_import_list: false, module_name: None }
         }
         CursorPosition::Import { module, first, prefix, typed, unquoted } => {
-            if let Some(slot) = conventions.class_slot(&module) {
-                return CursorContext::Class(ClassAt {
+            if let Some(row) = classes.import_list(&module) {
+                return Some(CursorContext::Class(ClassAt {
                     prefix,
                     typed,
                     unquoted,
-                    declared_here: slot.finds_declared(first.as_deref()),
-                    flag: slot.loads_nothing.filter(|_| first.is_none()),
-                });
+                    declared_here: row.finds_declared(first.as_deref()),
+                    inherits: row.inherits,
+                    flag: row.flag().filter(|_| first.is_none()).map(str::to_string),
+                }));
             }
             let vocabulary = RuntimeVocabulary::PragmaWords(module);
             if !conventions.runtime_words(&vocabulary).is_empty() {
-                return word(vocabulary, typed, unquoted);
+                return Some(word(vocabulary, typed, unquoted));
             }
             let RuntimeVocabulary::PragmaWords(module) = vocabulary else { unreachable!("made above") };
             CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
+        }
+        CursorPosition::Argument { called, place, prefix, typed } => {
+            let inherits = takes_a_class(&called, &place)?;
+            CursorContext::Class(ClassAt { prefix, typed, unquoted: false, declared_here: true, inherits, flag: None })
         }
         CursorPosition::Version { typed } => word(RuntimeVocabulary::Versions, typed, false),
         CursorPosition::DocCommand { typed } => word(RuntimeVocabulary::DocCommands, typed, false),
@@ -508,7 +518,7 @@ pub fn context_of_position(position: CursorPosition, conventions: &LanguageConve
                 replaces: Some(typed),
             }
         }
-    }
+    })
 }
 
 /// Whether a class named at the cursor is code the file has to have loaded,
@@ -781,7 +791,7 @@ fn method_context_on(
     analysis: &FileAnalysis,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> CursorContext {
-    let receiver = written_receiver(node, source);
+    let receiver = crate::cst::written_receiver(node, source);
     CursorContext::Method { invocant_type: analysis.written_receiver_type(&receiver, module_index), receiver }
 }
 
@@ -1239,7 +1249,7 @@ fn find_call_at_cursor_from<'a>(
                 let mname = node.field(Field::Method)?;
                 let name = mname.utf8_text(source).ok()?;
                 let name_start = Some(mname.start_position());
-                let receiver = node.field(Field::Invocant).map(|n| written_receiver(n, source));
+                let receiver = node.field(Field::Invocant).map(|n| crate::cst::written_receiver(n, source));
                 let args = node.field(Field::Arguments);
                 if args.is_some() {
                     return Some(CallParts::method(name, receiver, args, name_start));
@@ -1304,7 +1314,7 @@ fn find_call_from_error_sibling<'a>(
         Kind::MethodCallExpression => {
             let mname = call_node.field(Field::Method)?;
             let name = mname.utf8_text(source).ok()?;
-            let receiver = call_node.field(Field::Invocant).map(|n| written_receiver(n, source));
+            let receiver = call_node.field(Field::Invocant).map(|n| crate::cst::written_receiver(n, source));
             let args = call_node.field(Field::Arguments).or(args_node);
             Some(CallParts::method(name, receiver, args, Some(mname.start_position())))
         }
@@ -1361,7 +1371,7 @@ fn parse_call_from_error<'a>(
     }
 
     if let Some(name) = method_name.and_then(text) {
-        Some(CallParts::method(&name, receiver.map(|n| written_receiver(n, source)), args_node, None))
+        Some(CallParts::method(&name, receiver.map(|n| crate::cst::written_receiver(n, source)), args_node, None))
     } else if let Some(name) = func_name.and_then(text) {
         Some(CallParts::function(name, args_node, None))
     } else {

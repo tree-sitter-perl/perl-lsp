@@ -45,27 +45,6 @@ impl<'a> Builder<'a> {
             .extend(names.into_iter().map(|(n, _)| n.into()));
     }
 
-    pub(super) fn visit_extends_call(&mut self, node: Node<'a>, pkg: &str) {
-        let args = match node.field(Field::Arguments) {
-            Some(a) => a,
-            None => return,
-        };
-        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
-        // A parent we couldn't fold (`with ReportProxy(type => ...)` —
-        // a runtime-generated role) makes this package's ancestry
-        // incomplete: record the fact so `class_has_unresolved_ancestor`
-        // keeps inheritance-dependent consumers honest-silent.
-        if residue {
-            self.package_parents.mark_dynamic(pkg.to_string());
-        }
-        let parents: Vec<String> = named.into_iter().map(|(s, _)| s.into()).collect();
-        if !parents.is_empty() {
-            let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
-            self.package_parents.extend(pkg.to_string(), parents);
-        }
-    }
-
     /// Wire each framework base (`Moo::Object`, …) as its package's last
     /// parent, so `->new` resolves to the base's real constructor — or, with
     /// the base uninstalled, `class_has_unresolved_ancestor` keeps the
@@ -947,24 +926,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Extract arguments from `use Mojo::Base ...` including barewords like -strict, -base.
-    /// Put `pkg` into Mojo::Base mode (accessor synthesis via `has`) and wire
-    /// `parents` into `package_parents` so the universal Mojo::Base methods
-    /// (`tap`/`attr`/`new`) resolve through inheritance. Shared by the literal
-    /// `use Mojo::Base ...` arm and the generic `use X -base` arm. Answers
-    /// the keywords it installs: `(module, package, keywords)`.
-    pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, parents: Vec<String>, node: Option<Node<'a>>) -> (String, String, Vec<String>) {
+    /// Put `pkg` into Mojo::Base mode (accessor synthesis via `has`), under
+    /// `base` where the `use` makes it a class of its own. Answers the
+    /// keywords it installs: `(module, package, keywords)`.
+    pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, base: Option<String>) -> (String, String, Vec<String>) {
         self.framework_modes.insert(pkg.clone(), FrameworkMode::MojoBase);
         self.constructor_runners.insert(pkg.clone(), "Mojo::Base".to_string());
-        let installed = ("Mojo::Base".to_string(), pkg.clone(), vec!["has".to_string()]);
-        if parents.is_empty() { return installed; }
-        if let Some(node) = node {
-            let parent_set: std::collections::HashSet<&str> =
-                parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+        if let Some(base) = base {
+            self.package_parents.push(pkg.clone(), base);
         }
-        self.package_parents.extend(pkg, parents);
-        installed
+        ("Mojo::Base".to_string(), pkg, vec!["has".to_string()])
     }
 
     /// The `use Mojo::Base ...` args as strings: `-base`/`-strict` flags

@@ -541,6 +541,8 @@ impl FileAnalysis {
                 }
                 // A bare word that calls nothing: a filehandle, a class, a string.
                 RefKind::Bareword => {}
+                // A string another class's method takes.
+                RefKind::ClassArg => {}
             }
         }
 
