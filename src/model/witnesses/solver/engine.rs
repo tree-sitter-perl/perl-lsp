@@ -224,7 +224,25 @@ pub struct AskCall {
     pub otherwise: Option<InferredType>,
 }
 
+impl Question {
+    /// What the first of two values leaves out, read off the second
+    /// (`ReturnExpr::Filled`).
+    pub fn fills() -> Question {
+        use crate::model::witnesses::ReturnExpr;
+        Question::Stated(Box::new(ReturnExpr::Filled { says: Box::new(ReturnExpr::Arg(0)), body: Box::new(ReturnExpr::Arg(1)) }))
+    }
+}
+
 impl AskCall {
+    /// The type that alone may answer, where it leaves nothing out for the
+    /// value it is filled in from ([`Question::fills`]).
+    pub fn filled(&self) -> Option<&InferredType> {
+        use crate::model::witnesses::ReturnExpr;
+        let Question::Stated(re) = &self.question else { return None };
+        let ReturnExpr::Filled { says, body } = &**re else { return None };
+        matches!((&**says, &**body), (ReturnExpr::Arg(0), ReturnExpr::Arg(1))).then(|| self.args.get(0)).flatten()
+    }
+
     /// The question with every list it is asked with that `measure` tells the
     /// values of giving them in its places, and their count.
     pub fn measured(&self, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> std::borrow::Cow<'_, AskCall> {
@@ -1087,7 +1105,8 @@ impl AnothersOwn {
     /// wanted once that is closed and `keeps` it (a blessed object takes no
     /// writes, whatever its slots are given). What a made object holds is
     /// wanted once its class is known, by which some of it may go
-    /// (`AuxOp::Blessed`). Neither `known` nor what only they reach is looked
+    /// (`AuxOp::Blessed`), and what fills in a stated type, once that is known
+    /// to leave something out (`AskCall::filled`). Neither `known` nor what only they reach is looked
     /// at again, and one of them that `closed` has a value for reads as it: a
     /// chain of guards on one value is wanted whole, not each once the one
     /// before it is stepped.
@@ -1119,11 +1138,12 @@ impl AnothersOwn {
                 continue;
             }
             out.push(k);
-            enum By { Write, Guard, Class, All }
-            let only_base = match with_aux(k, |a| match a.op {
+            enum By { Write, Guard, Class, Filled(InferredType), All }
+            let only_base = match with_aux(k, |a| match &a.op {
                 AuxOp::Extend { value: Some(_), .. } => By::Write,
                 AuxOp::When { .. } => By::Guard,
                 AuxOp::Blessed(_) => By::Class,
+                AuxOp::Ask(ask) => ask.filled().map_or(By::All, |says| By::Filled(says.clone())),
                 _ => By::All,
             }) {
                 Some(by @ (By::Write | By::Guard)) => {
@@ -1132,6 +1152,15 @@ impl AnothersOwn {
                     !base.passes_named().is_empty() || with_aux(k, |a| keeps(&a.op, &base)) != Some(true)
                 }
                 Some(By::Class) => true,
+                Some(By::Filled(says)) => {
+                    let says = as_closed(says);
+                    let open = says.passes_named();
+                    if !open.is_empty() || with_aux(k, |a| keeps(&a.op, &says)) != Some(true) {
+                        stack.extend(open);
+                        continue;
+                    }
+                    false
+                }
                 Some(By::All) | None => false,
             };
             match only_base {
