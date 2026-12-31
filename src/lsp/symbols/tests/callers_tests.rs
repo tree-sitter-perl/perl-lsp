@@ -316,3 +316,13 @@ fn a_wrapper_hears_the_calls_of_the_method() {
     let around = desk("around take => sub { my ($orig, $self, ^$bug) = @_; return $self->$orig };");
     assert_eq!(shown("Desk.pm", &around, &files).as_deref(), Some("Bug|…"));
 }
+
+/// A route's action is passed a controller, whether or not the project has a
+/// class below it.
+#[test]
+fn an_action_hears_the_controller_where_the_project_has_one_of_its_own() {
+    let base = ("Mojolicious/Controller.pm", "package Mojolicious::Controller;\nsub new { my $class = shift; return bless @_ ? {@_} : {}, ref $class || $class }\nsub render { }\n1;\n");
+    let own = ("Own.pm", "package Own;\nour @ISA = ('Mojolicious::Controller');\n1;\n");
+    let app = "use Mojolicious::Lite;\nget '/' => sub { my (^$c) = @_; $c->render };\n";
+    assert_eq!(shown("a.pl", app, &[base, own]).as_deref(), Some("Mojolicious::Controller"));
+}

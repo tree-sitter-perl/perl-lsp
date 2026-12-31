@@ -1819,7 +1819,11 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     // The latest value stands: what a use shows of a value is
                     // no value (`registry::meet_uses`), and a declared type
                     // bounds what this fold answers
-                    // (`ReducerRegistry::cap_by_bound`).
+                    // (`ReducerRegistry::cap_by_bound`). What a stronger
+                    // source says stands until something later is said, as on
+                    // the class axis: the `@_` a parameter is read off knows
+                    // less than the framework that passes it.
+                    Said::Known(_) | Said::Waits(_) if prio < plain_said && plain_type_at.is_some_and(|at| w.span.start <= at) => {}
                     Said::Known(other) | Said::Waits(other) => {
                         plain_type = Some(other.clone());
                         plain_type_at = Some(w.span.start);
