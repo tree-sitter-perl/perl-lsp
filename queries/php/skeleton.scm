@@ -1075,12 +1075,15 @@
  (#any-of? @_true "true" "TRUE" "True"))
 ((match_expression
    condition: (parenthesized_expression (boolean) @_true)
-   body: (match_block (_) . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later))
+   body: (match_block (_) @tag.tested_clause))
  (#any-of? @_true "true" "TRUE" "True"))
-((match_expression
-   condition: (parenthesized_expression (boolean) @_true)
-   body: (match_block (match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later))
- (#any-of? @_true "true" "TRUE" "True"))
+(match_block . (_) @tag.first_case)
+((match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later
+ (#tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
+((match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later
+ (#tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
 ; TODO(php-match-branches): `match ($x)` is no branch yet, so what an arm writes
 ; reads as if it always ran. Rule: a `match` runs one arm, or throws where
 ; none matches and there is no `default`.

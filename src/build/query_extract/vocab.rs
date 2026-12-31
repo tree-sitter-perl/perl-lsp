@@ -102,6 +102,9 @@ spelled! {
         Defaulted = "defaulted",
         /// The case a `match` tries first.
         FirstCase = "first_case",
+        /// A clause of a `match` that runs where its own condition holds
+        /// (php's `match (true)`), or where no other's does.
+        TestedClause = "tested_clause",
     }
 }
 

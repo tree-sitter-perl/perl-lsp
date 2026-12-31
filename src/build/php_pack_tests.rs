@@ -8895,6 +8895,10 @@ fn a_class_test_is_read_however_it_is_written() {
     assert_eq!(read("return match (true) { $y => 1, $x instanceof A, $x instanceof B => $x->run(), default => 1 };"), "N\\A|N\\B");
     assert_eq!(read("return match (true) { !$x instanceof A => 1, default => $x->run() };"), "N\\A");
     assert_eq!(read("return match ($y) { $x instanceof A => $x->run(), default => 1 };"), "unknown");
+    // What an arm stores is nothing the arms after it see.
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => $x = new B, $y > 1 => $x->run() };"), "N\\A");
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => $x = new B, $y > 1 => 1, default => $x->run() };"), "N\\A");
+    assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => 1, $y > 1 => $x = new B, default => 1 }; $x->run();"), "N\\A|N\\B");
 }
 
 /// A class's own type parameters are what the object asked is given for
