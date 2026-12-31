@@ -94,7 +94,7 @@ impl FileAnalysis {
         let at = |class: &str| self.member_at(class, name, Some(index)).filter(|_| !self.is_wrapped(class, name, index));
         let runs = at(&on.class)?;
         if !on.exact {
-            if index.installs_unplaced(name) {
+            if may_run_unseen_version(&on.class, name, &self.packages, index, |c| self.symbols().qualified_callables(name, c).next().is_some()) {
                 return None;
             }
             let same = |below: &String| {

@@ -10993,7 +10993,7 @@ impl ReducerRegistry {
         }
         let (versions, open) = match (callee, q.context, or_below(&recv)) {
             (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => {
-                (versions_below(bag, ctx, class, name), may_run_unseen_version(ctx, name))
+                (versions_below(bag, ctx, class, name), may_run_unseen_version(bag, ctx, class, name))
             }
             _ => (Versions::One, false),
         };
@@ -11906,7 +11906,7 @@ impl ReducerRegistry {
             let class = arm.dispatch_class(ctx)?;
             let family = match arm.object_of().is_some_and(|of| of.exact) {
                 true => vec![class.to_string()],
-                false if may_run_unseen_version(ctx, name) => return None,
+                false if may_run_unseen_version(bag, ctx, &class, name) => return None,
                 false => class_family(ctx, &class)?,
             };
             for d in &family {
@@ -12312,11 +12312,14 @@ fn children_of(ctx: &BagContext, class: &str) -> Vec<String> {
     children
 }
 
-/// Whether a class below the one an object is known by may have a `name` no
-/// class shows: code puts one into a package it computes
-/// (`*{"${into}::name"} = sub {…}`), and which class that is only a run says.
-fn may_run_unseen_version(ctx: &BagContext, name: &str) -> bool {
-    ctx.index.lookup().is_some_and(|idx| idx.installs_unplaced(name))
+/// `model/file_analysis/openness.rs::may_run_unseen_version`, as the asker
+/// sees the classes.
+fn may_run_unseen_version(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
+    ctx.index.lookup().is_some_and(|idx| {
+        crate::model::file_analysis::may_run_unseen_version(class, name, ctx.package_parents, idx, |c| {
+            defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+        })
+    })
 }
 
 /// `class` and every class the file or the index knows below it, `class`

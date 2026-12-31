@@ -3392,7 +3392,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/invocants.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/lifecycle.rs", 9, "once per file, as its tables are indexed and sealed"),
             ("model/file_analysis/mod.rs", 2, "once per file, for a pass or a listing"),
-            ("model/file_analysis/openness.rs", 1, "once per file whose class lacks a called method"),
+            ("model/file_analysis/openness.rs", 2, "once per file whose class lacks a called method, and per file that puts a sub into a computed package"),
             ("model/file_analysis/outline.rs", 4, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),

@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
-use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, Importer, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, Importer, LibFolder, LoadRuns, NamedClasses, PathShape, SharedImport, StringPattern, Unseen};
 use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -164,12 +164,14 @@ impl HeldFiles {
 }
 
 /// Whether two analyses of one file load the same things, import the same
-/// names, compute the same sub names and name `main` alike.
+/// names, compute the same sub names, name `main` alike and, where they put a
+/// sub into a computed package, name the same classes.
 fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
     std::ptr::eq(a, b)
         || a.lib_roots == b.lib_roots
         && is_packageless(a) == is_packageless(b)
         && a.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())))
+        && (!a.computed_subs.iter().any(|s| s.is_unplaced()) || a.named_classes() == b.named_classes())
         && a.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
@@ -236,29 +238,37 @@ pub(crate) struct LoadGraph {
     unplaced: Arc<Unplaced>,
 }
 
-/// The names of the subs the files put into packages the source computes
-/// (`ComputedSub::is_unplaced`).
+/// The subs the files put into packages the source computes
+/// (`ComputedSub::is_unplaced`): by name, the classes each such file names.
 #[derive(Default)]
 struct Unplaced {
-    whole: HashSet<String>,
-    /// Those spelled in part.
-    in_part: HashSet<StringPattern>,
+    whole: HashMap<String, Vec<NamedClasses>>,
+    /// Those whose name is spelled in part.
+    in_part: Vec<(StringPattern, NamedClasses)>,
 }
 
 impl Unplaced {
     fn of(files: &[Arc<CachedModule>]) -> Self {
         let mut out = Unplaced::default();
-        for sub in files.iter().flat_map(|f| &f.analysis.computed_subs).filter(|s| s.is_unplaced()) {
-            match sub.name.complete() {
-                Some(name) => _ = out.whole.insert(name.to_string()),
-                None => _ = out.in_part.insert(sub.name.clone()),
+        for file in files {
+            let mut subs = file.analysis.computed_subs.iter().filter(|s| s.is_unplaced()).peekable();
+            if subs.peek().is_none() {
+                continue;
+            }
+            let classes = file.analysis.named_classes();
+            for sub in subs {
+                match sub.name.complete() {
+                    Some(name) => out.whole.entry(name.to_string()).or_default().push(classes.clone()),
+                    None => out.in_part.push((sub.name.clone(), classes.clone())),
+                }
             }
         }
         out
     }
 
-    fn may_be(&self, name: &str) -> bool {
-        self.whole.contains(name) || self.in_part.iter().any(|p| p.may_spell(name))
+    fn installs(&self, name: &str) -> Vec<NamedClasses> {
+        let in_part = self.in_part.iter().filter(|(p, _)| p.may_spell(name)).map(|(_, classes)| classes);
+        self.whole.get(name).into_iter().flatten().chain(in_part).cloned().collect()
     }
 }
 
@@ -308,10 +318,10 @@ impl LoadGraph {
         self.computing.get(package).into_iter().flatten().map(|&id| &self.files[id as usize])
     }
 
-    /// Whether a project file puts a sub `name` into a package the source
-    /// computes.
-    pub(super) fn installs_unplaced(&self, name: &str) -> bool {
-        self.unplaced.may_be(name)
+    /// The classes named by each file that puts a sub `name` into a package
+    /// the source computes.
+    pub(super) fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses> {
+        self.unplaced.installs(name)
     }
 
     fn build(mut files: Vec<Arc<CachedModule>>, roots: LoadRoots) -> LoadGraph {

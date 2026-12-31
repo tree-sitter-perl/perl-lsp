@@ -502,9 +502,9 @@ The most common emissions:
   one per pattern.
 - **`UnplacedSub`** — `#{ name, span }`: the code at `span` puts a sub
   `name` into a package it computes (`install_sub({ into => $class, … })`,
-  `frameworks/sub-install.rhai`). Any class may be the one that gets it, so a
-  method call of `name` on an object that may be of a class below also may
-  run a version nobody can read. Where the package is named, emit a `Method`
+  `frameworks/sub-install.rhai`). It may be the version a class below one
+  this file names runs, so a method call of `name` on what may be of such a
+  class also gives an unknown value. Where the package is named, emit a `Method`
   with that `owner`.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are

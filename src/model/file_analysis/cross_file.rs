@@ -692,10 +692,9 @@ pub trait CrossFileLookup {
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
-    /// Whether a project file puts a sub `name` into a package the source
-    /// computes (`ComputedSub::is_unplaced`): any class of the project may
-    /// have it, over the one it inherits.
-    fn installs_unplaced(&self, name: &str) -> bool;
+    /// The project files that put a sub `name` into a package the source
+    /// computes (`ComputedSub::is_unplaced`), each as the classes it names.
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses>;
     /// Whether `module` was looked for wherever a load would find it and is
     /// nowhere: `false` while nobody has answered.
     fn looked_for_in_vain(&self, module: &str) -> bool;
@@ -1187,9 +1186,9 @@ macro_rules! lookup_defaults {
             files
         }
     };
-    (@one installs_unplaced) => {
-        fn installs_unplaced(&self, _name: &str) -> bool {
-            false
+    (@one unplaced_installs) => {
+        fn unplaced_installs(&self, _name: &str) -> Vec<$crate::model::file_analysis::NamedClasses> {
+            Vec::new()
         }
     };
     (@one project_file_at) => {
@@ -2198,8 +2197,8 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
         files
     }
-    fn installs_unplaced(&self, name: &str) -> bool {
-        self.inner.installs_unplaced(name)
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses> {
+        self.inner.unplaced_installs(name)
     }
     fn project_file_at(&self, module: &str) -> bool {
         self.inner.project_file_at(module)

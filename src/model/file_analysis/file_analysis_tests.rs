@@ -4285,7 +4285,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
         declaring_files,
         bodiless_files,
         files_computing_subs,
-        installs_unplaced,
+        unplaced_installs,
         looked_for_in_vain,
         project_file_at,
         exports_of,
