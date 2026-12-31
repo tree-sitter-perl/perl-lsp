@@ -127,3 +127,13 @@ void g(S* p) { p->field_f; }
         Some(InferredType::Numeric),
     );
 }
+
+/// `c ? a : b` is one of its arms, and GNU's `a ?: b` is `a` or `b`.
+#[test]
+fn a_choice_gives_one_of_its_arms() {
+    let fa = fa("struct B {};\nvoid f(bool c, B* p, B* q) { auto x = c ? p : q; auto y = p ?: q; int z; }\n");
+    let at = Point { row: 1, column: 70 };
+    let x = fa.inferred_type_via_bag("x", at);
+    assert_eq!(x.as_ref().and_then(|t| t.class_name()), Some("B"));
+    assert_eq!(fa.inferred_type_via_bag("y", at), x);
+}

@@ -787,6 +787,14 @@ impl<'de> Deserialize<'de> for WitnessBag {
     }
 }
 
+/// Where the body a code value runs is (`WitnessBag::called`).
+pub(crate) enum CalledAt {
+    /// This bag answers for it, under this attachment.
+    Here(WitnessAttachment),
+    /// In the file of this source, which wrote it.
+    In(SourceMark),
+}
+
 impl WitnessBag {
     pub fn new() -> Self {
         Self::default()
@@ -830,14 +838,27 @@ impl WitnessBag {
     }
 
     /// Where to ask what calling a code value returns, given its return
-    /// edge: `None` for a sub another file wrote, whose body is not here.
-    // TODO(held-sub-elsewhere): the index could hand back the file that
-    // wrote it, as it does for a lazy right side (`force_one`).
-    pub(crate) fn called(&self, edge: &WitnessAttachment) -> Option<WitnessAttachment> {
+    /// edge.
+    pub(crate) fn called(&self, edge: &WitnessAttachment) -> CalledAt {
         match edge {
-            WitnessAttachment::HeldSub(held) => self.here(*held).map(WitnessAttachment::Symbol),
-            edge => Some(edge.clone()),
+            WitnessAttachment::HeldSub(held) => match self.here(*held) {
+                Some(sub) => CalledAt::Here(WitnessAttachment::Symbol(sub)),
+                None => CalledAt::In(held.file()),
+            },
+            edge => CalledAt::Here(edge.clone()),
         }
+    }
+
+    /// The source this bag's facts were read from.
+    pub fn source(&self) -> Option<SourceMark> {
+        self.source
+    }
+
+    /// The bag taken out, leaving an empty one of the same source: the file
+    /// is still found by the values it wrote.
+    pub fn take_facts(&mut self) -> WitnessBag {
+        let empty = WitnessBag { source: self.source, ..Default::default() };
+        std::mem::replace(self, empty)
     }
 
     /// This bag, its witnesses naming the texts of `code`.
@@ -1142,6 +1163,18 @@ impl WitnessBag {
             writers
         });
         writers.get(name).is_some_and(|bodies| bodies.contains(&sid))
+    }
+
+    /// Where the variable `sid` first takes a value or has a part written:
+    /// not where it is only declared, nor where two ways it was written meet,
+    /// nor where it is handed to what may write to it (`[$x]`), which says no
+    /// value.
+    pub(super) fn first_filled(&self, sid: crate::model::file_analysis::SymbolId) -> Option<Span> {
+        let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(sid)));
+        let writes = WitnessAttachment::PlaceWrites(place.clone());
+        let given = |w: &&Witness| matches!(&w.payload, WitnessPayload::Edge(from) if !matches!(from, WitnessAttachment::Join { .. }));
+        let part = |w: &&Witness| matches!(&w.payload, WitnessPayload::Extend(x) if x.value.is_some());
+        self.iter_attachment(&WitnessAttachment::Place(place)).filter(given).chain(self.iter_attachment(&writes).filter(part)).map(|w| w.span).min_by_key(|s| s.start)
     }
 
     /// The names every callable of comes back from, by what this file states
@@ -1788,3 +1821,9 @@ mod force_top_tests;
 mod lazy_tests;
 #[cfg(test)]
 mod wrapped_method_tests;
+#[cfg(test)]
+#[path = "closures_across_files_tests.rs"]
+mod closures_across_files_tests;
+#[cfg(test)]
+#[path = "spread_start_tests.rs"]
+mod spread_start_tests;

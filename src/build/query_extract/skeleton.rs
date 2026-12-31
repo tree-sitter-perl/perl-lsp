@@ -62,6 +62,9 @@ pub struct SkelSymbol {
     pub flags: SymbolFlags,
     /// The member namespace a `@space.<name>` on the name token states.
     pub member_space: Option<crate::model::file_analysis::NamespaceId>,
+    /// The member the def only gives another name to (`@def.<kind>.of`),
+    /// with the class it is named on, as written and where.
+    pub gives_name_to: Option<(String, Option<(String, Point)>)>,
     /// The declaration says a call never comes back (`@ends.never` on the
     /// name token).
     pub never_returns: bool,
@@ -84,6 +87,36 @@ pub struct SkelParam {
     pub binds: String,
     /// The default value written for it.
     pub default: Option<Span>,
+    /// It is the caller's own variable (`@arity.by_ref`).
+    pub by_reference: bool,
+    /// What its documentation says it holds past the call.
+    pub leaves: Option<crate::model::witnesses::StatedReturn>,
+}
+
+impl SkelSymbol {
+    /// A callable that stands beside this one under a name no call spells,
+    /// giving what a caller asks of it by that name.
+    pub fn beside(&self, name: String, at: Span, gives: Option<crate::model::witnesses::StatedReturn>) -> SkelSymbol {
+        let declared = if gives.is_some() { SymbolFlags::DECLARED_RETURN } else { SymbolFlags::empty() };
+        SkelSymbol {
+            name,
+            start: at.start,
+            end: at.end,
+            name_start: at.start,
+            name_end: at.end,
+            return_type: gives,
+            attributes: Vec::new(),
+            arity: None,
+            params: None,
+            flags: SymbolFlags::UNSPELLED | SymbolFlags::ANONYMOUS | declared | (self.flags & SymbolFlags::STATIC),
+            doc: None,
+            pair: None,
+            never_returns: false,
+            gives_name_to: None,
+            body: None,
+            ..self.clone()
+        }
+    }
 }
 
 impl crate::model::file_analysis::ScopeClasses for Vec<SkelSymbol> {
@@ -155,6 +188,14 @@ pub struct SkelRef {
 #[derive(Debug, Clone)]
 pub struct WrittenArg {
     pub span: Span,
+    /// The node of the value passed, inside the name it may be passed by.
+    pub value: ExprId,
+    /// Where it is a variable the call may write, the span the value the call
+    /// leaves in it stands at: from the argument to the call's end, which is
+    /// no expression's own.
+    pub comes_back: Option<Span>,
+    /// The value is a callable written there.
+    pub callback: bool,
     pub spread: Option<crate::model::witnesses::Unpacked>,
     pub label: Option<String>,
 }
@@ -163,6 +204,11 @@ pub struct WrittenArg {
 #[derive(Debug, Clone)]
 pub struct CallSite {
     pub span: Span,
+    /// The call's node.
+    pub expr: ExprId,
+    /// The callee token's node, which is a variable read too where the
+    /// language has one name table for functions and variables.
+    pub callee_expr: Option<ExprId>,
     /// The callee as written: a member's name, a free call's name as its
     /// match spells it (`@ref.spelled`, a qualified `\Lib\f`).
     pub callee: String,
@@ -180,12 +226,23 @@ pub struct CallSite {
     /// (`@arity.spread`); `None` when the call's match captured no argument
     /// list.
     pub args: Option<Vec<WrittenArg>>,
-    /// The call constructs an instance of its receiver's class
-    /// (`@expr.construct`).
-    pub constructs: bool,
-    /// The call runs on its method's own receiver, its receiver token
-    /// naming only the class its lookup starts at (`@member.forward`).
-    pub forwards: bool,
+    pub calls: Calls,
+}
+
+/// What a call site calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Calls {
+    /// The function or member its callee token names.
+    Named,
+    /// The constructor of its receiver's class (`@expr.construct`).
+    Constructor,
+    /// A member run on the calling method's own receiver, the receiver
+    /// token naming only the class its lookup starts at (`@member.forward`).
+    Forward,
+    /// The callable the expression here holds (`@expr.callee`: `$f()`,
+    /// `($o->cb)()`), or on a receiver the method it holds the name of
+    /// (`$o->$m()`); the site has no callee token.
+    Held(Span),
 }
 
 /// A receiver token that names a class (`@receiver.*`). The class is
@@ -226,6 +283,8 @@ pub struct SkeletonAnalysis {
     pub symbols: Vec<SkelSymbol>,
     pub refs: Vec<SkelRef>,
     pub imports: Vec<String>,
+    /// The files it runs by path (`@import.file`).
+    pub file_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// `#include`/`import` path tokens with spans: (raw path text, path-token
     /// span). Goto-def on the token resolves the header; the span is what the
     /// bare `imports` list drops. Carried onto `FileAnalysis.pack.include_directives`.
@@ -244,10 +303,8 @@ pub struct SkeletonAnalysis {
     pub scope_count: usize,
     pub scopes: crate::model::file_analysis::Nested<crate::model::file_analysis::Scope>,
     pub witnesses: Vec<crate::model::witnesses::Witness>,
-    /// (child class, parent class) inheritance edges — `@parent` captures.
-    pub parents: Vec<(String, String)>,
-    /// The `parents` edges the document marks `@parent.super`, by index.
-    pub super_parents: Vec<usize>,
+    /// Inheritance edges, as written: the `@parent` captures.
+    pub parents: Vec<SkelParent>,
     /// (specialization, primary) family edges — a `@spec.primary` capture in
     /// a class-def match whose name is a template spelling. Rides onto
     /// `FileAnalysis.pack.specializes`; the graph's `Specializes` edge derives from
@@ -255,13 +312,19 @@ pub struct SkeletonAnalysis {
     pub specializations: Vec<(String, String)>,
     /// (owner class, param name, param position) triples from
     /// `@tmpl.owner`/`@tmpl.param` — one per template parameter, joined per
-    /// match. Sorted by position into `FileAnalysis.pack.template_params`
+    /// match — or a class's documentation (`@template`). Sorted by position into `FileAnalysis.pack.template_params`
     /// (declaration order is the `ParamOf` index axis).
     pub template_params: Vec<(String, String, usize)>,
     /// A data member's declared type, keyed by its (name, scope), for the
     /// slot's value edge: a type that mentions its class's template
     /// parameters substitutes the receiver's arguments.
     pub field_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
+    /// What a data member documented over them holds, by the object it is
+    /// read on; keyed as `field_types`.
+    pub field_gives: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::witnesses::ReturnExpr)>,
+    /// The type a call's argument must be of, by the name and scope of the
+    /// parameter it fills, where the language refuses any other.
+    pub taken_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
     /// A data member's, enumerator's or free constant's declaration facts
     /// (its annotation, its initializer, its enum), each with the scope, token and name
     /// that declare it, until `into_file_analysis` lowers it to the place of
@@ -275,17 +338,19 @@ pub struct SkeletonAnalysis {
     pub var_reads: Vec<VarRead>,
     /// Writes to a part of a variable (a subscript write, an append, an
     /// escape), by the variable's name and the scope it is read in: each a
-    /// delta on the place the variable is, once bindings are known.
-    pub key_writes: Vec<crate::model::file_analysis::KeyWrite>,
+    /// delta on the place the variable is, once bindings are known. Each
+    /// with the token that names the variable: the write lands past the value
+    /// it stores, and what the value holds is not around the write.
+    pub key_writes: Vec<(Span, crate::model::file_analysis::KeyWrite)>,
     /// Writes of a variable a def the write can see already declares (a
     /// `@def.assigned` that is not its name's first): (name, scope, name
     /// token span). Each resolves like a read and is minted as a write.
     pub var_writes: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
-    /// `goto LABEL` refs (`@ref.label`): (name, scope, span). Resolve to the
-    /// `LABEL:` def (a Variable symbol from `@def.label`) function-wide —
-    /// scope-chain walk WITHOUT the declared-before constraint (a forward
-    /// goto is valid C).
-    pub label_refs: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
+    /// References to what their scope declares, wherever in it: (name, scope,
+    /// span). A `goto LABEL` (`@ref.label`, C allows a forward one), and a
+    /// parameter a callable's documentation names above it. The scope-chain
+    /// walk has no declared-before constraint.
+    pub unordered_refs: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::file_analysis::Span)>,
     /// Member-access field uses recovered from inside `#define` macro bodies:
     /// `(field name, span)`. A macro body is one opaque `preproc_arg` token, so
     /// a `->op_next` buried in a def has no query capture. `into_file_analysis`
@@ -344,6 +409,8 @@ pub struct SkeletonAnalysis {
     /// across files at query time (no name-case guess —
     /// `docs/adr/macro-handling.md`).
     pub call_sites: Vec<CallSite>,
+    /// The callables written as values: each one's node and `symbols` row.
+    pub closures: Vec<(ExprId, usize)>,
     /// Receiver tokens that name a class (`@receiver.*`).
     pub receiver_sites: Vec<ReceiverSite>,
     /// `return EXPR;` sites (`@expr.return.value`): (enclosing scope, the
@@ -392,8 +459,9 @@ pub struct SkeletonAnalysis {
     /// Per branch, the end of the statements it runs among: how far past
     /// it a test's join can hold.
     pub control_bounds: std::collections::HashMap<crate::model::file_analysis::Span, tree_sitter::Point>,
-    /// The scope each class declared in this file opened as its own, by
-    /// the class's identity: where a slot of it is filed.
+    /// Every scope a class declared in this file opened as its own, by the
+    /// class's identity, in the order opened: a slot of the class is filed
+    /// in its first, and code written directly in one is the class's.
     pub class_scopes: Vec<(String, crate::model::file_analysis::ScopeId)>,
 }
 
@@ -415,9 +483,8 @@ pub struct MemberWrite {
     /// token), resolved like a read of it.
     pub spaces: crate::model::file_analysis::SpaceAsk,
     pub value: crate::model::file_analysis::Span,
-    /// The value's node: two patterns stating one write name one value.
-    pub value_expr: ExprId,
-    /// The access written, one of `place_writes`.
+    /// The access written, one of `place_writes`: two patterns stating one
+    /// write name one place.
     pub place: ExprId,
 }
 
@@ -628,19 +695,50 @@ fn brace_body_extent(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// `child` inherits from `parent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkelParent {
+    pub child: String,
+    pub parent: String,
+    pub edge: ParentEdge,
+}
+
+/// What the document says of an inheritance edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParentEdge {
+    /// `@parent`: looked in where it is written among the others.
+    Base,
+    /// `@parent.super`: a base the parent keyword names.
+    Super,
+    /// `@parent.mixin`: its members are the class's own unless the class
+    /// writes them, so it is looked in before every base.
+    Mixin,
+    /// A class its members are looked for in last, which it is no object of
+    /// (php's `@mixin`).
+    #[cfg(any(test, feature = "php"))]
+    Forward,
+}
+
 impl SkeletonAnalysis {
     /// The class `rel` names written in `class`: the class itself, or the
     /// one its `@parent.super` edge names.
     pub fn relative_class(&self, rel: super::vocab::RelativeClass, class: &str) -> Option<String> {
         match rel {
             super::vocab::RelativeClass::Enclosing | super::vocab::RelativeClass::Called => Some(class.to_string()),
+            #[cfg(feature = "php")]
+            super::vocab::RelativeClass::Object => Some(class.to_string()),
             super::vocab::RelativeClass::Super => self
-                .super_parents
+                .parents
                 .iter()
-                .map(|&i| &self.parents[i])
-                .find(|(child, _)| child == class)
-                .map(|(_, parent)| parent.clone()),
+                .find(|p| p.edge == ParentEdge::Super && p.child == class)
+                .map(|p| p.parent.clone()),
         }
+    }
+
+    /// The classes whose members stand in `class` as its own
+    /// (`@parent.mixin`), in the order they are looked in.
+    pub fn mixins_of(&self, class: &str) -> Vec<String> {
+        self.parents.iter().filter(|p| p.edge == ParentEdge::Mixin && p.child == class).map(|p| p.parent.clone()).collect()
     }
 
     /// An empty skeleton of `pack`'s language: what extraction fills, and
@@ -653,6 +751,13 @@ impl SkeletonAnalysis {
             crate::model::conventions::register_conventions(pack.id, || pack.conventions());
         }
         SkeletonAnalysis { language: pack.id, names: pack.names.clone(), free_names: pack.free_names, ..Default::default() }
+    }
+
+    /// The type parameters `class` declares, in order; `None` where it has none.
+    #[cfg(any(test, feature = "php"))]
+    pub fn params_of(&self, class: &str) -> Option<Vec<String>> {
+        let params: Vec<String> = self.template_params.iter().filter(|(c, ..)| c == class).map(|(_, p, _)| p.clone()).collect();
+        (!params.is_empty()).then_some(params)
     }
 
     /// A fresh node id, for a node no row has named yet.
@@ -788,6 +893,7 @@ impl SkeletonAnalysis {
         for w in std::mem::take(&mut self.witnesses) {
             bag.push(w);
         }
+        let left = self.declare_left();
         let mut symbols: Vec<Symbol> = self
             .symbols
             .iter()
@@ -908,7 +1014,10 @@ impl SkeletonAnalysis {
                 };
             }
         }
-        // The class whose method each scope is the body of, or sits inside:
+        // The class each scope's code is written in. A class body's own
+        // scope names it (a constant's value and a property's default are
+        // written there); past one, it is the class whose method the scope
+        // is the body of, or sits inside:
         // the nearest callable that declares one names it, in-class and
         // out-of-line alike (a `void Buf<T>::reserve(…)` body is lexically at
         // file scope, and only the method symbol carries `Buf`), so a closure
@@ -919,16 +1028,20 @@ impl SkeletonAnalysis {
         // class rather than the method around it. Scopes are pushed in id
         // order, so a parent's answer is in hand before its children's.
         let mut symbols = SymbolTable::from(symbols);
-        let method_class: Vec<Option<String>> = {
+        let class_around: Vec<Option<String>> = {
+            let body_of: std::collections::HashMap<crate::model::file_analysis::ScopeId, &str> =
+                class_scopes.iter().map(|(class, id)| (*id, class.as_str())).collect();
             let mut out: Vec<Option<String>> = Vec::with_capacity(self.scopes.len());
             for sc in &self.scopes {
                 // A closure is transparent too: it runs on the object of
                 // the method it is written in.
                 let named_owner = sc.owner.filter(|sid| self.symbols.get(sid.0 as usize).is_some_and(|k| k.kind != DefCap::Anon));
-                let class = match named_owner.and_then(|sid| symbols.get(sid.0 as usize)) {
-                    Some(owner) => owner.package.clone().filter(|_| matches!(owner.kind, SymKind::Method)),
-                    None if sc.implicit_receiver => None,
-                    None => sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten()),
+                let owner = named_owner.and_then(|sid| symbols.get(sid.0 as usize));
+                let class = match (body_of.get(&sc.id), owner) {
+                    (Some(class), _) => Some(class.to_string()),
+                    (None, Some(owner)) => owner.package.clone().filter(|_| matches!(owner.kind, SymKind::Method)),
+                    (None, None) if sc.implicit_receiver => None,
+                    (None, None) => sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten()),
                 };
                 out.push(class);
             }
@@ -947,7 +1060,7 @@ impl SkeletonAnalysis {
                 symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::RECEIVER);
                 let sym = &symbols[id.0 as usize];
                 let span = sym.selection_span;
-                let Some(class) = method_class.get(sym.scope.0 as usize).cloned().flatten() else { continue };
+                let Some(class) = class_around.get(sym.scope.0 as usize).cloned().flatten() else { continue };
                 receiver_witnesses.push(Witness {
                     attachment: WA::Variable { name: sym.name.clone(), scope: sym.scope },
                     source: WitnessSource::Builder("receiver".into()),
@@ -962,7 +1075,7 @@ impl SkeletonAnalysis {
             let mut out: Vec<Option<String>> = Vec::with_capacity(self.scopes.len());
             for (i, sc) in self.scopes.iter().enumerate() {
                 let class = if sc.implicit_receiver {
-                    method_class[i].clone()
+                    class_around[i].clone()
                 } else {
                     sc.parent.and_then(|p| out.get(p.0 as usize).cloned().flatten())
                 };
@@ -988,7 +1101,7 @@ impl SkeletonAnalysis {
         // ref, value and place; a bare instance member). A class-level
         // method runs on none, and nor does a closure inside one; the sites
         // that name its class (`self::`, `static::`, a static member) read
-        // `method_class`.
+        // `class_around`.
         //
         // TODO(cpp-out-of-line-static): `static` is on the in-class
         // declaration only, and nothing pairs a declaration with its
@@ -1018,12 +1131,14 @@ impl SkeletonAnalysis {
         // constant (`FreeCall`); the earliest declaration of a name wins, as
         // in `callee_sid`.
         let mut free_names: FreeNames = Default::default();
+        // The defs that only give another callable a name, with which one.
+        let mut renames: Vec<(SymbolId, crate::model::file_analysis::Installs)> = Vec::new();
         {
             use crate::model::file_analysis::NameTable;
             for s in symbols.every() {
                 let table = match s.kind {
                     SymKind::Sub => NameTable::Function,
-                    _ if NameTable::Constant.holds(s) => NameTable::Constant,
+                    _ if s.is_free_constant() => NameTable::Constant,
                     _ => continue,
                 };
                 free_names.entry((table, s.package.as_deref().unwrap_or(""), s.name.as_str())).or_insert(s.id);
@@ -1054,11 +1169,27 @@ impl SkeletonAnalysis {
             }
             map
         };
+        // The binders' one rule (`variable_use`); a use it finds no
+        // declaration for is unresolved.
+        let resolve_var = |name: &String, chain: crate::model::file_analysis::LookupChain, span: &Span| {
+            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, &symbols, crate::model::file_analysis::FieldsSeen::AsDeclared) {
+                crate::model::file_analysis::VariableUse::Declared(id) => Some(id),
+                crate::model::file_analysis::VariableUse::Global { .. } | crate::model::file_analysis::VariableUse::GatedOur => None,
+            }
+        };
         // The class each `@receiver.*` token names, by its node: its value's
         // class where no call says otherwise.
         let mut receiver_class: Vec<Option<String>> = vec![None; self.exprs as usize];
         // Of those, the receivers whose token can be nothing but that class.
         let mut names_class = vec![false; self.exprs as usize];
+        // The callables whose `return`s say what they give: a body that yields
+        // gives its generator, whatever it returns.
+        let returning: std::collections::HashSet<SymbolId> = {
+            let owner = |scope: &crate::model::file_analysis::ScopeId| owning_callable(&self.scopes, *scope);
+            let yields: std::collections::HashSet<SymbolId> = self.class_returns.iter().filter_map(|(scope, ..)| owner(scope)).collect();
+            self.return_sites.iter().filter_map(|(scope, _)| owner(scope)).filter(|sid| !yields.contains(sid)).collect()
+        };
+        let mut filled: std::collections::HashSet<SymbolId> = Default::default();
         // Writeback-lite: route method returns through Member so
         // `box.getInner().` chains, inherited returns, and cross-file all
         // resolve via the SAME chase Perl uses — no bypass. Declared
@@ -1106,7 +1237,10 @@ impl SkeletonAnalysis {
                         .package
                         .as_deref()
                         .and_then(|p| template_params.get(p));
-                    let pay = ret.clone().declared(class_params.map_or(&[], Vec::as_slice));
+                    let pay = ret.clone().declared(class_params.map_or(&[], Vec::as_slice), returning.contains(&sym.id).then_some(WA::SymbolReturnArm(sym.id)));
+                    if matches!(pay, WP::ReturnExpr(crate::model::witnesses::ReturnExpr::Filled { .. })) {
+                        filled.insert(sym.id);
+                    }
                     bag.push(mk(WA::Symbol(sym.id), pay, sym.span));
                 }
                 if matches!(sym.kind, SymKind::Method) {
@@ -1127,6 +1261,7 @@ impl SkeletonAnalysis {
             // `Box<int>` is `int`).
             let field_types: std::collections::HashMap<(&str, crate::model::file_analysis::ScopeId), &StatedType> =
                 self.field_types.iter().map(|(n, sc, t)| ((n.as_str(), *sc), t)).collect();
+            let field_gives: std::collections::HashMap<_, _> = self.field_gives.iter().map(|(n, sc, re)| ((n.as_str(), *sc), re)).collect();
             // The place a member's facts bind to: the declaring symbol's,
             // or its twin's when one token declared both (python's class
             // body), the same choice a read of the name binds.
@@ -1146,7 +1281,7 @@ impl SkeletonAnalysis {
                 .every()
                 .filter(|s| {
                     matches!(s.kind, SymKind::Field | SymKind::Enumerator)
-                        || crate::model::file_analysis::NameTable::Constant.holds(s)
+                        || s.is_free_constant()
                 })
                 .map(|s| ((s.scope, s.selection_span.start, s.name.as_str()), s))
                 .collect();
@@ -1163,7 +1298,8 @@ impl SkeletonAnalysis {
                 let deferred = field_types
                     .get(&(sym.name.as_str(), sym.scope))
                     .zip(template_params.get(class))
-                    .and_then(|(t, ps)| crate::model::witnesses::ReturnExpr::over_params(t, ps));
+                    .and_then(|(t, ps)| crate::model::witnesses::ReturnExpr::over_params(t, ps))
+                    .or_else(|| field_gives.get(&(sym.name.as_str(), sym.scope)).map(|re| (*re).clone()));
                 let pay = match deferred {
                     Some(re) => WP::ReturnExpr(re),
                     None => WP::Edge(place_of(sym)),
@@ -1177,6 +1313,10 @@ impl SkeletonAnalysis {
             for w in receiver_witnesses.drain(..) {
                 bag.push(w);
             }
+            // Each parameter by the scope of its callable's body, and the ones
+            // of each callable written as a value, by the callable.
+            let mut entered: Vec<(crate::model::file_analysis::ScopeId, EnteredBy)> = Vec::new();
+            let mut entered_of: std::collections::HashMap<SymbolId, std::ops::Range<usize>> = Default::default();
             for (sym, skel) in symbols.every().zip(&self.symbols) {
                 // A callable written as a value (a closure, a lambda) is the
                 // value: a call through whatever holds it reaches the callable.
@@ -1195,14 +1335,44 @@ impl SkeletonAnalysis {
                 if self.scopes[scope.0 as usize].owner != Some(sym.id) {
                     continue;
                 }
-                for (binds, at, parameter) in parameters(sym.id, params) {
-                    bag.push(Witness {
-                        attachment: WA::Variable { name: binds, scope },
-                        source: WitnessSource::Builder("parameter".into()),
-                        payload: WP::Parameter(Box::new(parameter)),
-                        span: Span { start: at, end: at },
-                    });
+                let of = entered.len();
+                entered.extend(parameters(sym.id, params).into_iter().map(|p| (scope, p)));
+                if skel.kind == DefCap::Anon {
+                    entered_of.insert(sym.id, of..entered.len());
                 }
+            }
+            // A by-reference parameter leaves its caller what it holds at
+            // each way out of the body, which the call runs as it runs the
+            // callable itself.
+            for &Left { says, of, param } in &left {
+                let skel = &self.symbols[of];
+                let params = skel.params.as_deref().unwrap_or_default();
+                if params[param].leaves.is_some() {
+                    continue;
+                }
+                let at = Span { start: skel.name_start, end: skel.name_end };
+                let written = skel.body.filter(|b| self.scopes[b.0 as usize].owner == Some(SymbolId(of as u32))).and_then(|body| {
+                    let end = self.scopes[body.0 as usize].span.end;
+                    self.control.bodies.iter().find(|b| b.span.end == end && b.readable)?;
+                    let name = &params[param].binds;
+                    let chain = crate::model::file_analysis::variable_lookup_chain(&self.scopes, body, name);
+                    Some((body, end, resolve_var(name, chain, &Span { start: end, end })?))
+                });
+                // One with no body to read says only that it may be written.
+                let Some((body, end, var)) = written else {
+                    bag.push(mk(WA::Symbol(says), StatedType::unknown().into(), at));
+                    continue;
+                };
+                entered.extend(parameters(says, params).into_iter().map(|p| (body, p)));
+                let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(var)));
+                let join = WA::Join { place: place.clone(), of: self.scopes[body.0 as usize].span, role: crate::model::witnesses::JoinRole::Left };
+                let returns = self.control.returns.iter().map(|r| r.end).filter(|&at| {
+                    self.scopes.at(at).and_then(|s| owning_callable(&self.scopes, s.id)) == Some(SymbolId(of as u32))
+                });
+                for out in returns.chain([end]) {
+                    bag.push(mk(join.clone(), WP::Edge(WA::Place(place.clone())), Span { start: out, end: out }));
+                }
+                bag.push(mk(WA::Symbol(says), WP::Edge(join), at));
             }
             // A class VIEWED AS A CALLABLE (a functional cast / constructor,
             // `Widget(x)`) produces an instance of itself. Its `Symbol` answers
@@ -1277,28 +1447,78 @@ impl SkeletonAnalysis {
             // value (a late-bound one, the receiver of the call that runs the
             // code); a call on it dispatches on that value like on any
             // receiver's.
+            // A def that gives another member a name returns what that one
+            // does and ends as it ends. Which mixin has it is the reader's
+            // to say; the last is taken unasked, for the class must have it.
+            for (i, s) in self.symbols.iter().enumerate() {
+                let (Some((name, on)), Some(class)) = (&s.gives_name_to, &s.package) else { continue };
+                let of = match on {
+                    Some((written, site)) => vec![class_identity_at(written, *site).unwrap_or_else(|| written.clone())],
+                    None => self.mixins_of(class),
+                };
+                let id = SymbolId(i as u32);
+                let handed = |att: &dyn Fn(&str) -> WA| {
+                    of.iter().rev().fold(None, |after: Option<WP>, c| {
+                        let edge = WP::Edge(att(c));
+                        Some(match after {
+                            None => edge,
+                            Some(after) => WP::Where {
+                                question: Box::new(crate::model::file_analysis::Question::HasMethod { class: c.clone(), name: name.clone() }),
+                                then: Box::new(edge),
+                                otherwise: Some(Box::new(after)),
+                            },
+                        })
+                    })
+                };
+                let facts = [
+                    (WA::Symbol(id), handed(&|c| WA::returns_of(c, name.as_str()))),
+                    (WA::SymbolEffects(id), handed(&|c| WA::effects_of(c, name.as_str()))),
+                    (WA::effects_of(class.as_str(), s.name.as_str()), Some(WP::Edge(WA::SymbolEffects(id)))),
+                ];
+                for (attachment, payload) in facts {
+                    let Some(payload) = payload else { continue };
+                    bag.push(Witness {
+                        attachment,
+                        source: WitnessSource::Builder("other_name".into()),
+                        payload,
+                        span: Span { start: s.start, end: s.end },
+                    });
+                }
+                let run = crate::model::file_analysis::MemberRun { name: name.clone(), of };
+                renames.push((id, crate::model::file_analysis::Installs::Member(run)));
+            }
             for r in &self.receiver_sites {
                 // A token that refers to the object has a value only where
                 // the body runs on one.
                 if r.object && object_of.get(r.scope.0 as usize).copied().flatten().is_none() {
                     continue;
                 }
+                let around = || class_around.get(r.scope.0 as usize).cloned().flatten();
+                let relative = |rel| around().and_then(|class| self.relative_class(rel, &class));
                 let class = match r.names {
-                    super::vocab::ReceiverCap::Enclosing | super::vocab::ReceiverCap::Called => {
-                        method_class.get(r.scope.0 as usize).cloned().flatten()
-                    }
+                    super::vocab::ReceiverCap::Enclosing => relative(super::vocab::RelativeClass::Enclosing),
+                    super::vocab::ReceiverCap::Called => relative(super::vocab::RelativeClass::Called),
+                    super::vocab::ReceiverCap::Super => relative(super::vocab::RelativeClass::Super),
                     super::vocab::ReceiverCap::Class => {
                         Some(class_identity_at(&r.text, r.span.start).unwrap_or_else(|| r.text.clone()))
                     }
-                    super::vocab::ReceiverCap::Super => method_class
-                        .get(r.scope.0 as usize)
-                        .cloned()
-                        .flatten()
-                        .and_then(|class| self.relative_class(super::vocab::RelativeClass::Super, &class)),
                     super::vocab::ReceiverCap::Declared => symbols
                         .declared_at(r.span.start)
                         .find(|s| s.kind == SymKind::Class && s.selection_span == r.span)
                         .map(|s| s.name.clone()),
+                    // One class per mixin, each an arm of the value.
+                    super::vocab::ReceiverCap::Mixins => {
+                        let mixins = around().map(|c| self.mixins_of(&c)).unwrap_or_default();
+                        for mixin in mixins {
+                            bag.push(Witness {
+                                attachment: WA::Expr(r.span),
+                                source: WitnessSource::Builder("branch_arm".into()),
+                                payload: WP::Edge(WA::TypeName(mixin)),
+                                span: r.span,
+                            });
+                        }
+                        None
+                    }
                 };
                 let Some(class) = class else { continue };
                 receiver_class[r.expr.index()] = Some(class.clone());
@@ -1334,6 +1554,40 @@ impl SkeletonAnalysis {
             // The methods whose receiver place a forwarding call reads, each
             // given its value once.
             let mut forwarded: std::collections::HashSet<SymbolId> = std::collections::HashSet::new();
+            let mut closure_at: Vec<Option<SymbolId>> = vec![None; self.exprs as usize];
+            for &(expr, row) in &self.closures {
+                closure_at[expr.index()] = Some(SymbolId(row as u32));
+            }
+            // Where one name table holds functions and variables, a callee token
+            // is a variable read too (python's `f()`): the call runs what the
+            // variable holds, unless a function of the name is declared and
+            // the variable is the file's own.
+            let mut read_at: Vec<Option<&super::VarRead>> = vec![None; self.exprs as usize];
+            for r in self.var_reads.iter().filter(|r| !r.written) {
+                read_at[r.expr.index()] = Some(r);
+            }
+            let held_callee = |callee: ExprId| {
+                let r = read_at[callee.index()]?;
+                let chain = crate::model::file_analysis::variable_lookup_chain(&self.scopes, r.scope, &r.name);
+                let var = resolve_var(&r.name, chain, &r.token)?;
+                let of_the_file = symbols[var.0 as usize].scope == crate::model::file_analysis::ScopeId(0);
+                (!of_the_file || !callee_sid.contains_key(r.name.as_str())).then_some(r.span)
+            };
+            // What the call at `site` leaves in each variable it is passed: what
+            // its callee says it leaves there, else what the call was given,
+            // the value said before it (`ExprReturn`).
+            let come_back = |site: &CallSite, callee: &crate::model::witnesses::Callee, receiver: &Option<WA>, args: &Option<Vec<crate::model::witnesses::CallArg>>| {
+                let mut said = Vec::new();
+                for (place, arg) in site.args.iter().flatten().enumerate() {
+                    let Some(at) = arg.comes_back else { continue };
+                    let argument = arg.label.clone().unwrap_or_else(|| place.to_string());
+                    let left = |name: &str| crate::model::conventions::left_name(Some(name), &argument);
+                    let Some(callee) = callee.asking(&names, &left, &crate::model::conventions::left_name(None, &argument), &symbols) else { continue };
+                    said.push(mk(WA::Expr(at), WP::Edge(WA::Expr(arg.span)), at));
+                    said.push(mk(WA::Expr(at), WP::Invoke { callee, receiver: receiver.clone(), args: args.clone(), demand: None }, at));
+                }
+                said
+            };
             for site in &self.call_sites {
                 let (span, name) = (&site.span, &site.callee);
                 // Identity/projection macro: the call's value IS its n-th
@@ -1347,7 +1601,7 @@ impl SkeletonAnalysis {
                         continue;
                     }
                 }
-                let args = site.args.as_ref().map(|args| {
+                let args: Option<Vec<crate::model::witnesses::CallArg>> = site.args.as_ref().map(|args| {
                     args.iter()
                         .map(|a| match (&a.label, a.spread) {
                             (Some(key), _) => crate::model::witnesses::CallArg::Named { key: key.clone(), value: WA::Expr(a.span) },
@@ -1356,13 +1610,46 @@ impl SkeletonAnalysis {
                         })
                         .collect()
                 });
+                // A call taken as a callable (`f(...)`) is a closure that
+                // makes the call: the node's value is the closure, and the
+                // call is what it returns.
+                let value = match closure_at[site.expr.index()] {
+                    None => WA::Expr(*span),
+                    Some(closure) => {
+                        let given = crate::model::witnesses::Parameter {
+                            callable: closure,
+                            takes: crate::model::witnesses::Takes::Places { from: 0, beside: Some(Vec::new()) },
+                            default: None,
+                            handed: None,
+                        };
+                        for a in site.args.iter().flatten() {
+                            bag.push(mk(WA::Expr(a.span), WP::Parameter(Box::new(given.clone())), a.span));
+                        }
+                        bag.push(mk(WA::Symbol(closure), WP::Edge(WA::SymbolReturnArm(closure)), *span));
+                        WA::SymbolReturnArm(closure)
+                    }
+                };
+                let held = match site.calls {
+                    Calls::Held(callable) => Some(callable),
+                    Calls::Named if site.receiver.is_none() => site.callee_expr.and_then(held_callee),
+                    Calls::Named | Calls::Constructor | Calls::Forward => None,
+                };
+                if let Some(callable) = held {
+                    let callable = WA::Expr(callable);
+                    let (callee, receiver) = match site.receiver {
+                        Some(on) => (crate::model::witnesses::Callee::Held { method: callable, writer: None }, Some(WA::Expr(on))),
+                        None => (crate::model::witnesses::Callee::Value(callable), None),
+                    };
+                    bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
+                    continue;
+                }
                 // A forwarding call (`@member.forward`) looks its method up
                 // from the class its token names and runs it on the calling
                 // method's own receiver: the object the call running that
                 // method was made on, its class where no call says.
                 let forward = site
                     .receiver_expr
-                    .filter(|_| site.forwards)
+                    .filter(|_| site.calls == Calls::Forward)
                     .and_then(|recv| receiver_class[recv.index()].clone())
                     .zip(owning_method.get(site.scope.0 as usize).copied().flatten())
                     .and_then(|(class, m)| Some((class, m, symbols[m.0 as usize].package.clone()?)));
@@ -1381,8 +1668,12 @@ impl SkeletonAnalysis {
                         name: name.clone(),
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
+                        beside: false,
                     };
-                    bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
+                    for w in come_back(site, &callee, &Some(place.clone()), &args) {
+                        bag.push(w);
+                    }
+                    bag.push(mk(value, WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
                     continue;
                 }
                 // A member call dispatches on its receiver's type at query
@@ -1391,9 +1682,9 @@ impl SkeletonAnalysis {
                 let (callee, receiver) = match site.receiver {
                     Some(recv) => {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
-                        let callee = match site.constructs {
-                            true => crate::model::witnesses::Callee::Construct { lookup },
-                            false => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
+                        let callee = match site.calls {
+                            Calls::Constructor => crate::model::witnesses::Callee::Construct { lookup },
+                            Calls::Named | Calls::Forward | Calls::Held(_) => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false, beside: false },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }
@@ -1410,9 +1701,10 @@ impl SkeletonAnalysis {
                                 crate::model::witnesses::Callee::Function {
                                     name: named.callee().identity(sep),
                                     local,
-                                    member_of: elided_class.get(site.scope.0 as usize).cloned().flatten(),
+                                    member_of: elided_class.get(site.scope.0 as usize).and_then(|c| c.as_deref().map(Into::into)),
                                     constructs: calls_construct.then(|| identity.clone()),
                                     fallback: named.fallback().map(|q| q.identity(sep).into()),
+                                    beside: false,
                                 },
                                 None,
                             )
@@ -1421,15 +1713,41 @@ impl SkeletonAnalysis {
                             crate::model::witnesses::Callee::Function {
                                 name: name.clone(),
                                 local: callee_sid.get(name.as_str()).copied(),
-                                member_of: elided_class.get(site.scope.0 as usize).cloned().flatten(),
+                                member_of: elided_class.get(site.scope.0 as usize).and_then(|c| c.as_deref().map(Into::into)),
                                 constructs: calls_construct.then(|| name.clone()),
                                 fallback: None,
+                                beside: false,
                             },
                             None,
                         ),
                     },
                 };
-                bag.push(mk(WA::Expr(*span), WP::Invoke { callee, receiver, args, demand: None }, *span));
+                // A callback written as an argument is given what the callee
+                // says it passes one there.
+                for (place, arg) in site.args.iter().flatten().enumerate() {
+                    let Some(of) = closure_at[arg.value.index()].filter(|_| arg.callback).and_then(|c| entered_of.get(&c)) else { continue };
+                    let argument = arg.label.clone().unwrap_or_else(|| place.to_string());
+                    for (nth, (_, (_, _, parameter))) in entered[of.clone()].iter_mut().enumerate() {
+                        if !matches!(parameter.takes, crate::model::witnesses::Takes::One { .. }) {
+                            continue;
+                        }
+                        let hands = |name: &str| crate::model::conventions::handed_name(Some(name), &argument, nth);
+                        let Some(callee) = callee.asking(&names, &hands, &crate::model::conventions::handed_name(None, &argument, nth), &symbols) else { continue };
+                        parameter.handed = Some(Box::new(WP::Invoke { callee, receiver: receiver.clone(), args: args.clone(), demand: None }));
+                    }
+                }
+                for w in come_back(site, &callee, &receiver, &args) {
+                    bag.push(w);
+                }
+                bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
+            }
+            for (scope, (binds, at, parameter)) in entered {
+                bag.push(Witness {
+                    attachment: WA::Variable { name: binds, scope },
+                    source: WitnessSource::Builder("parameter".into()),
+                    payload: WP::Parameter(Box::new(parameter)),
+                    span: Span { start: at, end: at },
+                });
             }
         }
         // ---- Local/param vars: a variable READ resolves to the nearest
@@ -1457,14 +1775,6 @@ impl SkeletonAnalysis {
         // A read a call calls, by its row in `local_refs`, and the keys the
         // call passes by name: bound to the read once its index is final.
         let mut value_call_keys: Vec<(usize, &[(String, Span)])> = Vec::new();
-        // The binders' one rule (`variable_use`); a use it finds no
-        // declaration for is unresolved.
-        let resolve_var = |name: &String, chain: crate::model::file_analysis::LookupChain, span: &Span| {
-            match crate::model::file_analysis::variable_use(name, span.start, chain, None, &names, &symbols, crate::model::file_analysis::FieldsSeen::AsDeclared) {
-                crate::model::file_analysis::VariableUse::Declared(id) => Some(id),
-                crate::model::file_analysis::VariableUse::Global { .. } | crate::model::file_analysis::VariableUse::GatedOur => None,
-            }
-        };
         for (name, write_scope, write_span) in &self.var_writes {
             local_refs.push(crate::model::file_analysis::Ref {
                 kind: crate::model::file_analysis::RefKind::Variable,
@@ -1555,10 +1865,9 @@ impl SkeletonAnalysis {
                 var_at[r.expr.index()].get_or_insert_with(|| receiver_place(m, r.span));
             }
         }
-        // `goto LABEL` → the `LABEL:` def, function-wide: first matching
-        // Variable on the lookup chain, NO declared-before constraint (a
-        // forward goto is valid).
-        for (name, ref_scope, ref_span) in &self.label_refs {
+        // First matching Variable on the lookup chain, NO declared-before
+        // constraint.
+        for (name, ref_scope, ref_span) in &self.unordered_refs {
             let resolved: Option<SymbolId> = crate::model::file_analysis::lookup_chain(&self.scopes, *ref_scope)
                 .scopes()
                 .find_map(|sc| symbols.first_variable(name, sc));
@@ -1669,7 +1978,7 @@ impl SkeletonAnalysis {
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
                 let attachment = WA::Place(Box::new(place.clone()));
-                for held in crate::model::file_analysis::proved_region(n.region, &[n.since], &paths, disturbed) {
+                for held in crate::model::file_analysis::proved_region(place.is_variable(), n.region, &[n.since], &paths, disturbed) {
                     for payload in [n.refined.clone(), n.refined.proof()] {
                         bag.push(Witness {
                             attachment: attachment.clone(),
@@ -1680,6 +1989,18 @@ impl SkeletonAnalysis {
                     }
                 }
             }
+        }
+        // A member read is the member of its receiver's class, and where a
+        // test of its place holds, what the test left: said after, so it
+        // speaks first and the member answers where the place says nothing.
+        for read in member_reads.iter().filter(|r| !r.written) {
+            let Some(place) = places.at(read.expr).filter(|p| valued.contains(p)) else { continue };
+            bag.push(crate::model::witnesses::Witness {
+                attachment: crate::model::witnesses::WitnessAttachment::Expr(read.span),
+                source: crate::model::witnesses::WitnessSource::Builder("skeleton-member".into()),
+                payload: crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Place(Box::new(place))),
+                span: read.span,
+            });
         }
         // A constant read's value is the constant's own binding, the one its
         // declaration's facts land on; a read of a constant another file
@@ -1718,7 +2039,8 @@ impl SkeletonAnalysis {
                             _ => (RefKind::FunctionCall, crate::model::file_analysis::NameTable::Function),
                         };
                         let named = free_name(table, &r.name, span);
-                        if let (RefKind::Constant, Some((named, _))) = (&kind, named.as_ref()) {
+                        let read = r.access != crate::model::file_analysis::AccessKind::Test;
+                        if let (RefKind::Constant, Some((named, _)), true) = (&kind, named.as_ref(), read) {
                             use crate::model::witnesses::{WitnessAttachment as WA, WitnessPayload as WP};
                             let value = r.spelled.unwrap_or(span);
                             let payload = match named.local {
@@ -1781,7 +2103,7 @@ impl SkeletonAnalysis {
                             invocant_span: Some(recv.span),
                             method_name_span: Span { start: r.start, end: r.end },
                             member_op: r.member_op,
-                            named_by_string: false,
+                            named_by_string: r.access == crate::model::file_analysis::AccessKind::Test,
                             constructs: r.constructs,
                         }
                     }
@@ -1797,7 +2119,7 @@ impl SkeletonAnalysis {
                         binding = Some(RefBinding::Receiver(object_of.get(r.scope.0 as usize).copied().flatten()?));
                         RefKind::Variable
                     }
-                    // A `goto` label resolves through `label_refs`; the
+                    // A `goto` label resolves through `unordered_refs`; the
                     // remaining kinds stay skeleton-only rows.
                     RefCap::Label
                     | RefCap::Method
@@ -2096,7 +2418,9 @@ impl SkeletonAnalysis {
         // Implicit return: a callable whose syntax declares no return takes
         // its type from what it returns. `return_sites` is the extractor's
         // language-blind record (enclosing scope, returned expression); each
-        // site becomes an arm of the nearest owning callable.
+        // site becomes an arm of the nearest owning callable. One whose
+        // declaration may leave something out has arms too, which only that
+        // declaration reads.
         {
             use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
             // Decided once per callable, from the bag as the declarations left
@@ -2122,23 +2446,34 @@ impl SkeletonAnalysis {
                     undeclared.insert(sid, false);
                 }
             }
+            let tested = crate::model::file_analysis::TestedRegions::of(&self.control, &self.control_bounds);
+            let mut linked: std::collections::HashSet<WA> = Default::default();
             for (ret_scope, ret_span) in &self.return_sites {
                 let Some(sid) = owning_callable(&self.scopes, *ret_scope) else { continue };
                 let first = !undeclared.contains_key(&sid);
                 let open = *undeclared
                     .entry(sid)
                     .or_insert_with(|| bag.for_attachment(&WA::Symbol(sid)).is_empty());
-                if !open {
+                if !open && !filled.contains(&sid) {
                     continue;
                 }
-                bag.push(Witness {
-                    attachment: WA::SymbolReturnArm(sid),
-                    source: WitnessSource::Builder("return_arm".into()),
-                    payload: WP::Edge(WA::Expr(*ret_span)),
-                    span: *ret_span,
-                });
+                // A way out goes with the others under the nearest test, and
+                // those are together one way out under the test around it, so
+                // it states no test but its own (`docs/adr/return-expr.md`
+                // §Tests).
+                let body = crate::model::file_analysis::callable_reach(&self.scopes, *ret_scope).last().map(|b| self.scopes[b.0 as usize].span);
+                let around: Vec<_> = body.into_iter().flat_map(|body| tested.around(*ret_span, body)).collect();
+                let set = |i: usize| match around.get(i) {
+                    Some(o) => WA::ReturnArmsUnder { sub: sid, cond: o.cond, holds: o.holds },
+                    None => WA::SymbolReturnArm(sid),
+                };
+                let mut way = |into, payload, span| bag.push(Witness { attachment: into, source: WitnessSource::Builder("return_arm".into()), payload, span });
+                way(set(0), WP::Edge(WA::Expr(*ret_span)), *ret_span);
+                for (i, o) in around.iter().enumerate().take_while(|&(i, _)| linked.insert(set(i))) {
+                    way(set(i + 1), WP::Edge(set(i)).under(o.tests.clone()), o.cond);
+                }
                 // One chain edge per callable; its arms accumulate under it.
-                if first {
+                if first && open {
                     bag.push(Witness {
                         attachment: WA::Symbol(sid),
                         source: WitnessSource::Builder("return_arm_chain".into()),
@@ -2152,8 +2487,22 @@ impl SkeletonAnalysis {
             String,
             crate::model::file_analysis::PackageFacts,
         > = std::collections::HashMap::new();
-        for (child, parent) in &self.parents {
-            packages.entry(child.clone()).or_default().parents.push(parent.clone());
+        // The order members are looked up in: a mixin's stand in place of
+        // what the class inherits, wherever each is written.
+        #[cfg(any(test, feature = "php"))]
+        for p in self.parents.extract_if(.., |p| p.edge == ParentEdge::Forward) {
+            packages.entry(p.child).or_default().forwards.push(p.parent);
+        }
+        let (mixins, inherited): (Vec<_>, Vec<_>) = self.parents.iter().partition(|p| p.edge == ParentEdge::Mixin);
+        for p in mixins.into_iter().chain(inherited) {
+            packages.entry(p.child.clone()).or_default().parents.push(p.parent.clone());
+        }
+        for (id, source) in renames {
+            symbols.edit(id, |sym| {
+                if let crate::model::file_analysis::SymbolDetail::Sub { installs, .. } = sym.detail {
+                    *installs = Some(Box::new(source));
+                }
+            });
         }
         // A class that defers its obligations to a composer (an interface, a
         // trait, an abstract class) is a role, and each contract it declares
@@ -2205,6 +2554,7 @@ impl SkeletonAnalysis {
             param_regions: std::mem::take(&mut self.param_regions).into(),
             ..Default::default()
         };
+        let sub_needs = declared_needs(&self.symbols, &symbols, std::mem::take(&mut self.taken_types));
         let fold_ranges = fold_ranges_of(&self.scopes);
         let ref_delegates = stamp_delegates(&refs, &names);
         let mut fa = FileAnalysis::new(FileAnalysisParts {
@@ -2220,6 +2570,8 @@ impl SkeletonAnalysis {
             namespace_ranges: std::mem::take(&mut self.namespace_ranges),
             unreadable: std::mem::take(&mut self.unreadable),
             ignores: std::mem::take(&mut self.ignores),
+            file_loads: std::mem::take(&mut self.file_loads),
+            sub_needs,
             ..Default::default()
         });
         fa.language = self.language.to_string();
@@ -2232,7 +2584,7 @@ impl SkeletonAnalysis {
         fa.bind_variable_regions(std::mem::take(&mut self.variable_regions), &self.control, &untraced);
         // A write to a part of a variable is a delta on the place it binds,
         // and a construct holding it joins the variable past it.
-        let key_writes = std::mem::take(&mut self.key_writes);
+        let (tokens, key_writes): (Vec<Span>, Vec<_>) = std::mem::take(&mut self.key_writes).into_iter().unzip();
         let bindings: Vec<_> = key_writes.iter().map(|w| fa.variable_binding_of(&w.var_text, w.span.start, w.scope)).collect();
         crate::model::witnesses::emit_mutation_extension_witnesses(
             &mut fa.witnesses,
@@ -2245,8 +2597,9 @@ impl SkeletonAnalysis {
         );
         let parts: Vec<crate::model::file_analysis::PartWrite> = key_writes
             .iter()
-            .filter(|w| !w.escapes())
-            .map(|w| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token: w.span })
+            .zip(tokens)
+            .filter(|(w, _)| !w.escapes())
+            .map(|(w, token)| crate::model::file_analysis::PartWrite { name: w.var_text.clone(), scope: w.scope, at: w.span.start, token })
             .collect();
         let guards = guard_facts(&fa, guards, guard_places, std::mem::take(&mut self.control_bounds), disturbances.as_ref(), &untraced);
         let handed_on = crate::model::file_analysis::handed_on(key_writes.iter().zip(bindings.iter().map(|(b, _)| b)));
@@ -2512,7 +2865,7 @@ fn settle_rounds(
                     class_scopes.iter().find(|(c, _)| *c == class).map(|&(_, scope)| scope),
                 ),
             };
-            if !stated.insert((attachment.clone(), w.value_expr)) {
+            if !stated.insert((attachment.clone(), w.place)) {
                 continue;
             }
             values.push(Witness {
@@ -2532,27 +2885,122 @@ fn settle_rounds(
 
 const MEMBER_WRITE: &str = "member_write";
 
-/// Which of a call's arguments each parameter of `callable` holds, with the
-/// variable it binds and where. The receiver's is no argument.
-fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<(String, Point, crate::model::witnesses::Parameter)> {
+/// Each parameter with which of a call's arguments it takes. The receiver's
+/// is no argument.
+pub(super) fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, crate::model::witnesses::Takes)> {
     use crate::model::file_analysis::ParamPass;
-    use crate::model::witnesses::{Parameter, Takes, WitnessAttachment};
-    let names = || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
+    use crate::model::witnesses::Takes;
+    let names = move || params.iter().filter_map(|p| p.info.label().map(str::to_string)).collect::<Vec<_>>();
     let written = params.iter().filter(|p| !p.info.is_invocant());
     let places = crate::model::file_analysis::arguments_of(params.iter().map(|p| &p.info));
-    written
-        .zip(places)
-        .filter_map(|(p, (info, place))| {
-            let from = place.unwrap_or(0);
-            let takes = match info.pass {
-                ParamPass::RestPositional => Takes::Places { from, beside: None },
-                ParamPass::Rest => Takes::Places { from, beside: Some(names()) },
-                ParamPass::RestNamed => Takes::Names { but: names() },
-                ParamPass::Positional | ParamPass::Either | ParamPass::Named => Takes::One { place, name: info.label().map(str::to_string) },
-            };
-            Some((p.binds.clone(), info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr) }))
-        })
-        .collect()
+    written.zip(places).map(move |(p, (info, place))| {
+        let from = place.unwrap_or(0);
+        let takes = match info.pass {
+            ParamPass::RestPositional => Takes::Places { from, beside: None },
+            ParamPass::Rest => Takes::Places { from, beside: Some(names()) },
+            ParamPass::RestNamed => Takes::Names { but: names() },
+            ParamPass::Positional | ParamPass::Either | ParamPass::Named => Takes::One { place, name: info.label().map(str::to_string) },
+        };
+        (p, takes)
+    })
+}
+
+/// A parameter: the variable it binds, where, and what it holds.
+type EnteredBy = (String, Point, crate::model::witnesses::Parameter);
+
+/// The callable `says`, which says what the symbol `of` leaves in the
+/// variable it takes by reference as its parameter `param`.
+struct Left {
+    says: crate::model::file_analysis::SymbolId,
+    of: usize,
+    param: usize,
+}
+
+impl SkeletonAnalysis {
+    /// Declare, beside each callable that takes the caller's own variables,
+    /// what it leaves in them (`conventions::left_name`): once by the place a
+    /// call passes one at and once by the name.
+    fn declare_left(&mut self) -> Vec<Left> {
+        use crate::model::file_analysis::SymbolId;
+        use crate::model::witnesses::Takes;
+        let mut left = Vec::new();
+        let mut beside = Vec::new();
+        for (of, skel) in self.symbols.iter().enumerate() {
+            let params = skel.params.as_deref().unwrap_or_default();
+            if !matches!(skel.kind, DefCap::Sub | DefCap::Method) || !params.iter().any(|p| p.by_reference) {
+                continue;
+            }
+            let callable = (!skel.flags.contains(SymbolFlags::CONSTRUCTOR)).then_some(skel.name.as_str());
+            let at = Span { start: skel.name_start, end: skel.name_end };
+            for (param, (p, takes)) in taken(params).enumerate() {
+                let Takes::One { place, name } = takes else { continue };
+                for argument in place.map(|p| p.to_string()).into_iter().chain(name).filter(|_| p.by_reference) {
+                    left.push(Left { says: SymbolId((self.symbols.len() + beside.len()) as u32), of, param });
+                    beside.push(skel.beside(crate::model::conventions::left_name(callable, &argument), at, p.leaves.clone()));
+                }
+            }
+        }
+        self.symbols.extend(beside);
+        left
+    }
+}
+
+/// Each parameter of `callable`.
+fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<EnteredBy> {
+    use crate::model::witnesses::{Parameter, WitnessAttachment};
+    let parameter = |(p, takes): (&SkelParam, _)| {
+        Some((p.binds.clone(), p.info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr), handed: None }))
+    };
+    taken(params).filter_map(parameter).collect()
+}
+
+/// What each function and method that types its parameters needs of the
+/// arguments they take (`docs/adr/argument-needs.md`), in source order.
+fn declared_needs(
+    skels: &[SkelSymbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
+    taken_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
+) -> Vec<crate::model::file_analysis::SubNeeds> {
+    use crate::model::file_analysis::{ArgumentUse, SubNeeds};
+    use crate::model::witnesses::Takes;
+    let mut types: std::collections::HashMap<_, _> = taken_types.into_iter().map(|(name, scope, t)| ((scope, name), t)).collect();
+    if types.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<SubNeeds> = Vec::new();
+    // A call of a name declared twice may run either.
+    let declared_once = |sym: &crate::model::file_analysis::Symbol| symbols.callables_in(&sym.name, sym.package.as_deref()).nth(1).is_none();
+    for (sym, skel) in symbols.every().zip(skels).filter(|(sym, _)| declared_once(sym)) {
+        let (DefCap::Sub | DefCap::Method, Some(params), Some(scope)) = (&skel.kind, &skel.params, skel.body) else { continue };
+        let receiver = u32::from(skel.kind == DefCap::Method);
+        let uses: Box<[_]> = taken(params)
+            .filter_map(|(p, takes)| {
+                let Takes::One { place: Some(place), .. } = takes else { return None };
+                let t = types.remove(&(scope, p.binds.clone()))?;
+                Some((u16::try_from(place + receiver).ok()?, ArgumentUse::Declared(Box::new(t.into()))))
+            })
+            .collect();
+        if !uses.is_empty() {
+            rows.push(SubNeeds { at: sym.span.start, names: Box::new([sym.name.as_str().into()]), uses, hands: Box::new([]) });
+        }
+    }
+    rows.sort_by_key(|row| row.at);
+    rows.dedup_by_key(|row| row.at);
+    rows
+}
+
+/// What a call gives the parameter that binds `name`: one value of those a
+/// rest parameter takes, as its declared type is.
+#[cfg(any(test, feature = "php"))]
+pub(super) fn given(params: &[SkelParam], name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+    use crate::model::witnesses::{ReturnExpr, ValueRead, WitnessAttachment};
+    let (p, takes) = taken(params).find(|(p, _)| p.binds == name)?;
+    let default = p.default.map(|d| Box::new(ReturnExpr::Of(WitnessAttachment::Expr(d))));
+    let given = ReturnExpr::Given { takes, default };
+    Some(match p.info.pass.is_rest() {
+        true => ReturnExpr::Read(ValueRead::Element, Box::new(given)),
+        false => given,
+    })
 }
 
 /// The model symbol a skeleton def mints, as the `i`-th symbol.
@@ -2573,7 +3021,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 is_dynamic: false,
             },
             // A callable whose parameter list the document states.
-            (DefCap::Sub | DefCap::Method | DefCap::Anon, _) if s.params.is_some() => SymbolDetail::Sub {
+            (DefCap::Sub | DefCap::Method | DefCap::Anon, _) if s.params.is_some() || s.gives_name_to.is_some() => SymbolDetail::Sub {
                 params: s.params.iter().flatten().map(|p| p.info.clone()).collect(),
                 is_method: s.kind == DefCap::Method,
                 doc: None,
@@ -2582,6 +3030,7 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
             _ => SymbolDetail::None,
         },
@@ -2589,10 +3038,11 @@ fn skel_symbol(i: usize, s: &SkelSymbol) -> crate::model::file_analysis::Symbol 
         presentation: crate::model::file_analysis::Presentation {
             // An include-guard `#define` is compilation plumbing,
             // not a program entity — folded from listing views but
-            // still resolvable (rule #7). The listing verdict is
-            // stamped here so warm stub rebuilds mint it identically.
-            hide_in_outline: symbol_flags_of(s.kind, &s.attributes)
-                .contains(SymbolFlags::INCLUDE_GUARD),
+            // still resolvable (rule #7), as is a callable only the engine
+            // asks for. The listing verdict is stamped here so warm stub
+            // rebuilds mint it identically.
+            hide_in_outline: (symbol_flags_of(s.kind, &s.attributes) | s.flags)
+                .intersects(SymbolFlags::INCLUDE_GUARD | SymbolFlags::UNSPELLED),
             deprecation: None,
             doc: s.doc.clone(),
             display: None,

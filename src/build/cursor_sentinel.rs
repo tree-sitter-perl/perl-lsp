@@ -300,7 +300,7 @@ pub fn sentinel_parse<'w>(
 /// Reparse `src` with `insert` spliced at `cursor`, reusing `old`: the
 /// splice is a pure insertion on one row, so the edit is exact and only the
 /// damaged region reparses. Every byte before `cursor` keeps its offset.
-fn reparse_with(parser: &mut Parser, src: &str, old: &Tree, cursor: usize, insert: &str) -> Option<(String, Tree)> {
+pub(crate) fn reparse_with(parser: &mut Parser, src: &str, old: &Tree, cursor: usize, insert: &str) -> Option<(String, Tree)> {
     let mut patched = String::with_capacity(src.len() + insert.len());
     patched.push_str(&src[..cursor]);
     patched.push_str(insert);
@@ -454,6 +454,34 @@ fn pair_held(tree: &Tree, open_at: usize, open: u16, close_at: usize, close: u16
 /// the capture it will be (`CursorDocument::identity_prefix_at`).
 pub fn identity_prefix(sp: &SentinelParse<'_>, cfg: &crate::build::query_extract::LangPack) -> Option<String> {
     crate::build::query_extract::CursorDocument::new(&sp.tree, sp.patched.as_bytes(), cfg)?.identity_prefix_at(sp.cursor, cfg)
+}
+
+/// A name being typed that another file may declare.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameSite {
+    /// What is written of it up to the cursor, qualifier and all.
+    pub written: String,
+    /// The tables its place looks it up in.
+    pub tables: &'static [crate::model::file_analysis::NameTable],
+    /// Where an import of it would go.
+    pub import: Option<crate::build::import_site::ImportSite>,
+}
+
+/// The name typed at the cursor, in a language that says how to import one
+/// (`LangPack::imports_source`). It is read in the finished buffer; where
+/// the import goes lies before the cursor, so it is the same in the written
+/// one.
+pub fn name_site(sp: &SentinelParse<'_>, cfg: &crate::build::query_extract::LangPack) -> Option<NameSite> {
+    if cfg.imports_source.is_empty() {
+        return None;
+    }
+    use crate::build::import_site::{import_site, unfinished_name};
+    let root = sp.tree.root_node();
+    let (written, tables) = crate::build::query_extract::CursorDocument::new(&sp.tree, sp.patched.as_bytes(), cfg)?
+        .name_at(sp.cursor)
+        .or_else(|| unfinished_name(root, &sp.patched, cfg.imports_source, sp.cursor))?;
+    let import = import_site(root, &sp.patched, cfg.imports_source, sp.cursor);
+    Some(NameSite { written, tables, import })
 }
 
 /// The call argument being written at the cursor as a bare word, where a
@@ -931,7 +959,7 @@ fn resolve_node_type<'t>(
     analysis.expr_type_whole(span, module_index)
 }
 
-fn byte_to_point(src: &str, byte: usize) -> Point {
+pub(crate) fn byte_to_point(src: &str, byte: usize) -> Point {
     let mut row = 0;
     let mut col = 0;
     for (i, ch) in src.char_indices() {

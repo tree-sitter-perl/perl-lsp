@@ -190,7 +190,7 @@ trust the answers, and it is not allowed to run ahead of the evidence.
 - Runtime-loadable packs (`{grammar, skeleton.scm, predicates.rhai,
   pack.toml}` installable like `.perl-lsp/` plugins). Compiled-in
   first; dynamic loading is the step after.
-- Rewriting `symbols.rs`' verb/intelligence split. That disentanglement
+- Rewriting `src/lsp/symbols/`'s verb/intelligence split. That disentanglement
   is named as the biggest single line item of the crate cut, and it
   belongs with it.
 

@@ -50,7 +50,7 @@ pointers back to it; read the ADR before acting on them.
 
 ## The slate
 
-Status as of the 2026-12-27 audit (see "Audit at every release" below).
+Status as of the 2026-12-30 audit (see "Audit at every release" below).
 
 | # | Epic | Size | Depends on | Status |
 |---|---|---|---|---|
@@ -66,12 +66,13 @@ Status as of the 2026-12-27 audit (see "Audit at every release" below).
 | 15 | [Query paths at scale — Tier 1 residual](15-query-paths-at-scale.md) | L | 1 interlocks (candidate sets) | open; its 138k board dates from 2026-08-17 |
 | 16 | [The CFG tier — path sensitivity on the bag](16-cfg-tier.md) | L | **4 and 7 carry pointers to it** — see above | A–C landed (`adr/cfg-tier.md`); D open, with one slice of D9 there (`never-runs`) |
 | 17 | [Builder decomposition](17-builder-decomposition.md) | S–M | — | not started |
-| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | B done; A and D planned for 0.11.2, C for 0.12 |
+| 18 | [Editor features](18-editor-features.md) | L | D shares its codes with 7; E's extract sub reads 16's flow facts | B and A's completion half for Perl done; the rest of A, and D, come after 0.11.2; C planned for 0.12 |
 
 **Suggested order.** The release plan comes first, and most of it is not an
 epic: `docs/ROADMAP.md` §"Work with no epic file" lists it. 0.11 ships array
-types, named arguments, one solver for every type and plugin API 2; 0.12 leads
-with inferred bounds, then callables. Between releases: 14 and 15 first,
+types, named arguments, one solver for every type and plugin API 2; 0.11.2 ships
+inferred bounds for direct calls, and 0.12 leads with the rest of them, then
+callables. Between releases: 14 and 15 first,
 because they are the two places the product is currently *unusable* rather than
 merely incomplete; then 3 and 4, which finish the standing type-intelligence commitments; then the rest
 pull-driven, Epic 7 ahead of the others.
@@ -89,7 +90,7 @@ residuals, or (d) explicitly out of scope. Nothing is unaccounted for.
 | `open-problems.md` §"Duplicate-package resolution" | **Landed** (Epic 1, retired 2026-12-29): a name is answered from the file and the package that declare it, never from one file picked by the package's name (`adr/program-boundaries.md` §A symbol, not a file; `layering_tests::a_file_is_never_picked_by_its_package_name`). Open, in the design doc: which of two project copies comes first when no `use lib` says |
 | DBIC out of core | **Landed** (Epic 2, retired 2026-12-27): dbic.rhai says what DBIC's methods return in Perl, over objects that hold their row (`adr/plugin-system.md` §A container and what it holds). Left: `prefetch` / `join` keys name relationships and link to nothing |
 | `prompt-graph-walking.md` — Scope nodes / Openness | **Epic 3** |
-| `prompt-catch-all-surface.md` — what an `AUTOLOAD` / `__call` answers | **Queued**, unscheduled, once main carries the catch-all flag and forward-declaration stubs (the brief's prerequisite). It narrows the `Autoload` cause of the one verdict Epic 3 landed (`method_may_exist` takes the member's name for it) |
+| `prompt-catch-all-surface.md` — what an `AUTOLOAD` / `__call` answers | **Queued**, unscheduled, once main carries the catch-all flag and forward-declaration stubs (the brief's prerequisite). It narrows the `CatchAll` cause of the one verdict Epic 3 landed (`method_may_exist` takes the member's name for it) |
 | `prompt-graph-walking.md` — instance brands | **Parked**: unblocks after Epic 4 + constructor/field flow; rebuild ONLY per its birth-site rule, never the syntactic spike |
 | `prompt-type-inference-residual.md` Parts 1, 2, 5a | **Epic 4** |
 | `prompt-type-inference-residual.md` Parts 3, 4 | Queued after Epic 4 (same engine, QA pulls decide) |

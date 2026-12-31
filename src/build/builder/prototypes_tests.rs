@@ -260,6 +260,7 @@ fn a_glob_given_a_sub_gives_its_name_the_prototype() {
     read("BEGIN { *info = sub :prototype(&) { 1 } }", "info { 'a' };\n", "info sub { 'a' };\n");
     read("BEGIN { if ($x) { *info = sub { 1 } } else { *info = sub (&) { 2 } } }", "info { 'a' };\n", "info sub { 'a' };\n");
     read("BEGIN { *info = $x ? sub (&) { 1 } : sub (&) { 2 } }", "info { 'a' };\n", "info sub { 'a' };\n");
+    read("BEGIN { (*warned, *info) = (sub { 1 }, sub (&) { 2 }) }", "info { 'a' };\n", "info sub { 'a' };\n");
     read("sub body (&) { 1 }\nBEGIN { *info = \\&body }", "info { 'a' };\n", "info sub { 'a' };\n");
     read("sub body (&) { 1 }\nBEGIN { *mid = \\&body; *info = *mid }", "info { 'a' };\n", "info sub { 'a' };\n");
     read("package P; sub body (&) { 1 }\npackage main;\nBEGIN { *info = \\&P::body }", "info { 'a' };\n", "info sub { 'a' };\n");

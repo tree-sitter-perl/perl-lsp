@@ -167,13 +167,21 @@ impl<'a> Builder<'a> {
                     Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
                     _ => &crate::model::conventions::SORT_OPERANDS,
                 };
-                if let Some(pass) = node.field(Field::Callback) {
-                    self.topic_rebinds.push((node, pass.start_position(), names));
-                    if let (Kind::MapGrepExpression, Some(list)) = (node.kind_of(), node.field(Field::List)) {
-                        self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
-                    }
+                let Some(pass) = node.field(Field::Callback) else { return self.queue_children(node) };
+                self.topic_rebinds.push((node, pass.start_position(), names));
+                let list = node.field(Field::List).filter(|_| node.is(Kind::MapGrepExpression));
+                if let Some(list) = list {
+                    self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
                 }
-                self.queue_children(node);
+                match list.filter(|_| !pass.is(Kind::Block)) {
+                    Some(list) => self.queue_pass(node, pass, move |b| {
+                        b.bind_element(crate::model::conventions::TOPIC_VARIABLE, list, pass.start_position());
+                        if let Some(value) = crate::cst::map_pass_value(node) {
+                            b.emit_expr_witness(value);
+                        }
+                    }),
+                    None => self.queue_children(node),
+                }
             }
             Kind::EvalExpression => {
                 match crate::cst::do_file_path(node) {
@@ -519,6 +527,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
         }
@@ -758,14 +767,22 @@ impl<'a> Builder<'a> {
         };
         let name = leaf.to_string();
         let selection = crate::cst::fq_tail_span(name_node, spelled);
+        let prototype = super::prototypes::stated_prototype(node, self.source).map(Box::from);
 
-        // A bodyless `sub NAME;` / `method NAME;` is a forward declaration, not
-        // a definition (ts-parser-perl 1.1.1 parses these as real decl
-        // statements). Emitting a symbol would duplicate the real definition in
-        // the outline and shadow it in goto-def with a body-less target. Skip
-        // it — the navigable symbol is the actual definition (in this file,
-        // cross-file, or installed via AUTOLOAD/XS).
+        // Nothing of a bodiless declaration runs, so it opens no scope.
         if node.field(Field::Body).is_none() {
+            let params = self.extract_params(node);
+            let doc = self.extract_preceding_doc(node, &name);
+            let lexical = node.field(Field::Lexical).is_some();
+            self.forward_declarations.push(ForwardDeclaration {
+                scope: self.current_scope(),
+                name,
+                kind: if is_method { SymKind::Method } else { SymKind::Sub },
+                span: node_to_span(node),
+                selection,
+                detail: SymbolDetail::Sub { params, is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
+                package,
+            });
             return;
         }
 
@@ -799,7 +816,7 @@ impl<'a> Builder<'a> {
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
             Namespace::Language,
             package.clone(),
         );
@@ -1042,6 +1059,7 @@ impl<'a> Builder<'a> {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1915,7 +1933,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         reader_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None, prototype: None },
                     );
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Symbol(reader),
@@ -1945,6 +1963,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                 }
@@ -2030,6 +2049,28 @@ impl<'a> Builder<'a> {
             }
         }
         steps.push(Box::new(|b| { b.pop_scope(); }));
+        self.queue_sequence(steps);
+    }
+
+    /// Walk `node`, which runs the expression `pass` once per element of a
+    /// list. `opened` binds the topic in the pass's scope, before its walk.
+    fn queue_pass(&mut self, node: Node<'a>, pass: Node<'a>, opened: impl FnOnce(&mut Builder<'a>) + 'a) {
+        let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
+            Box::new(move |b| {
+                let scope = b.push_scope(ScopeKind::Pass, pass, None);
+                let end = crate::cst::pass_end(b.syntax, pass).end;
+                b.scopes.edit(scope.0 as usize, |s| s.span.end = end);
+                opened(b);
+            }),
+            Box::new(move |b| b.queue_node(pass)),
+            Box::new(move |b| {
+                b.keep_passed_element(pass);
+                b.pop_scope();
+            }),
+        ];
+        for child in (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| *c != pass) {
+            steps.push(Box::new(move |b| b.queue_node(child)));
+        }
         self.queue_sequence(steps);
     }
 
@@ -2143,8 +2184,8 @@ impl<'a> Builder<'a> {
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
-    /// an element of the list the call is given. (`map EXPR, LIST` opens no
-    /// scope to bind them in.)
+    /// an element of the list the call is given. (`map EXPR, LIST` binds its
+    /// own, `queue_pass`.)
     fn bind_callback_topics(&mut self, block: Node<'a>) {
         let Some(call) = self.syntax.parent(block) else { return };
         if call.field(Field::Callback) != Some(block) {
@@ -2292,6 +2333,7 @@ impl<'a> Builder<'a> {
         self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
         if let (Some(region), Some(list)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
             self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region });
+            return self.queue_pass(node, region, move |b| b.bind_looped(&[crate::model::conventions::TOPIC_VARIABLE], list, region.start_position()));
         }
         self.queue_children(node);
     }

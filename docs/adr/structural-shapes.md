@@ -113,9 +113,8 @@ hash variable's own attachment directly.
 
 ### Reads by a key's value
 
-`$h{$k}` and `$x->{$k}` are a `Composite::Lookup` of the container and the
-key, each its own `Expr`. An index in a variable is not yet one
-(`TODO(lookup-by-index)`). The
+`$h{$k}`, `$x->{$k}` and `$a[$i]` are a `Composite::Lookup` of the container
+and the key or index, each its own `Expr`. The
 read is the join of the parts the key names: one part per text the key may
 be, asked exactly as the written key is, and any part, or a missing one,
 where its text is not known. So `$class_for{$mode}->new` is `Reader|Writer`,
@@ -471,15 +470,33 @@ for a sub returning its own calls. The name is minted where the cycle
 closes (`close_pass`'s `Naming`): the registry names the frame the pass
 closes at and every remembered answer that held the pass by the attachment
 each answers (`WitnessAttachment::recursion_name` — a variable, a place's
-root variable, a loop's join on one, a callable's return), the settlement
-gives each class of the graph the one name its nodes were given, and none
-where they were given none or several, and the recursion carries the names
-beside its defs (`Recursion::names`). They are presentation only: they take
-no part in `==`, ordering or hashing, so a memo entry or a union never
-splits on them, and two equal recursions reached from `$n` and `$m` are one
-value whose name is whichever was kept. A shape with no one name (one that
-joins recursions closed on different variables) keeps its binder
-(`μT1. { s: T1, x: Numeric, y: Numeric, … }`). The spelling is the
+root variable, a loop's join on one, a callable's return). Which of them an
+answer goes by must not turn on what was asked before, and which unknowns a
+system has does, so the rule (`solver/value/named.rs`) rests on what does
+not:
+
+- Only what *builds* the recursion names it: a cycle of the equations runs
+  through it, and through a part of a container on the way. `$was = $tree`
+  reads one and is on no such cycle.
+- Of two subs that call each other only the one asked first is an unknown,
+  and the other stands written out in its equation, so an answer made on the
+  way counts as a step too (`GoesBy::inlined`).
+- Of the steps that may be a container of the shape's kind, the shape goes by
+  the least in one order read off the source (`DefName`'s own): a sub before a
+  variable, then by where each is first filled (`my ($was, $tree)` says
+  nothing of which matters).
+- What came in finished brings its least name along, and the least of those is
+  the least of all. Counting steps, or taking a name once per system, is not
+  safe (Lean: Solver/ShownName.lean).
+- The names are the asker's: two subs that return one shape each name their
+  own, though the shape is one value.
+
+The recursion carries the names beside its defs (`Recursion::names`). They are
+presentation only: they take no part in `==`, ordering or hashing, so a memo
+entry or a union never splits on them. A label may stand for a shape inside
+what the variable holds, where that is the same kind of container. Two shapes
+of one text that go by one name, or a shape nothing names, are told apart by a
+binder (`μT1. { s: T1, x: Numeric, y: Numeric, … }`). The spelling is the
 language's (`LanguageConventions::back_reference`); a label writes the
 back-reference with no binder, hover adds the formal form on a line of its
 own (`*recursive: μT1. …*`), and the whole rendering is always formal.
@@ -488,10 +505,9 @@ A name carries where it is declared (`DefName::site`, a `DeclSite`) when the
 attachment names one declaration — a lexical, a callable — in a bag whose
 analysis knows its file (`FileAnalysis::origin`, set where the analysis is
 built from a file, read through `BagContext::file`). The site is the file the
-recursion closed in, so a value read in another file still points home. Two
-sites for one name keep the name and drop the site: the text never depends
-on which site was seen first. A name minted with no file, no symbol, or by a
-fan-out over files (`Member`, a free callable's candidates) has no site.
+recursion closed in, so a value read in another file still points home. A name
+minted with no file, no symbol, or by a fan-out over files (`Member`, a free
+callable's candidates) has no site.
 
 ### Whose keys a held value carries
 

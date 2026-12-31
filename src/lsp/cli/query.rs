@@ -779,63 +779,19 @@ fn run_one(
             Ok(outline_json(&analysis, idx))
         }
         "workspace-symbol" => {
-            let q = req.query.clone().unwrap_or_default().to_lowercase();
-            let mut results = Vec::new();
-            // Same identity-tuple dedup as the LSP handler's
-            // `dedup_workspace_symbols`: twin accessor synthesis (getter +
-            // fluent-writer) mints two symbols at one span, and a path can be
-            // seen by both the resident sweep and the rows pass.
-            let mut seen: std::collections::HashSet<(String, String, String, usize, usize)> =
-                std::collections::HashSet::new();
-            let mut push = |name: &str, kind: &file_analysis::SymKind, file: String, span: file_analysis::Span| {
-                if name.to_lowercase().contains(&q) {
-                    let key = (
-                        name.to_string(), format!("{:?}", kind), file.clone(),
-                        span.start.row, span.start.column,
-                    );
-                    if !seen.insert(key) {
-                        return;
-                    }
-                    results.push(serde_json::json!({
-                        "name": name, "kind": format!("{:?}", kind),
-                        "file": file,
-                        "line": span.start.row, "col": span.start.column,
-                    }));
-                }
-            };
-            // Same resident + rows composition as the LSP handler: a
-            // symbols-present copy answers residently; evicted copies are
-            // rows-guaranteed and answer from the store.
-            let mut covered: std::collections::HashSet<std::path::PathBuf> =
-                std::collections::HashSet::new();
-            idx.for_each_registered_file(&mut |cached| {
-                let (path, analysis) = (cached.path.as_path(), &cached.analysis);
-                let file = path.display().to_string();
-                if !analysis.symbols_are_evicted() {
-                    covered.insert(path.to_path_buf());
-                }
-                for sym in analysis.symbols().every().chain(&idx.shown_gated_symbols(cached, &q)) {
-                    if sym.hidden_in_outline() {
-                        continue;
-                    }
-                    push(&sym.name, &sym.kind, file.clone(), sym.selection_span);
-                }
-            });
-            for hit in idx.sym_search(&q) {
-                let path = std::path::PathBuf::from(&hit.path);
-                if covered.contains(&path) {
-                    continue;
-                }
-                if hit.flags & file_analysis::SymRowSeed::FLAG_HIDDEN_IN_OUTLINE != 0 {
-                    continue;
-                }
-                let Some(kind) = file_analysis::sym_kind_from_code(hit.kind) else { continue };
-                let span = file_analysis::Span {
-                    start: tree_sitter::Point::new(hit.start_row, hit.start_col),
-                    end: tree_sitter::Point::new(hit.end_row, hit.end_col),
-                };
-                push(&hit.name, &kind, hit.path.clone(), span);
-            }
+            let query = req.query.as_deref().unwrap_or_default();
+            let found = crate::index::symbol_search::search(query, ws, idx, |_| true);
+            let results: Vec<serde_json::Value> = found
+                .symbols
+                .iter()
+                .map(|hit| {
+                    serde_json::json!({
+                        "name": hit.name, "kind": format!("{:?}", hit.kind),
+                        "file": key_display(&hit.file),
+                        "line": hit.span.start.row, "col": hit.span.start.column,
+                    })
+                })
+                .collect();
             Ok(serde_json::to_string_pretty(&results).unwrap())
         }
         "rename" => {
@@ -1528,7 +1484,7 @@ pub(crate) fn cli_dump_package(root: &str, package_name: &str) {
             .iter()
             .map(|p| {
                 let inferred = analysis
-                    .variable_type_whole(&p.name, crate::model::witnesses::ReadPoint::position(probe), Some(&module_index))
+                    .param_type_by(p, probe, Some(&module_index))
                     .as_ref()
                     .map(file_analysis::format_inferred_type);
                 serde_json::json!({

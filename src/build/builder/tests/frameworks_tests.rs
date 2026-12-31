@@ -444,17 +444,10 @@ has max_redirects   => sub { $ENV{MOJO_MAX_REDIRECTS} // 5 };
 has ioloop          => sub { My::IOLoop->new };
 ",
     );
-    // `$ENV{X} || 10` → the literal floor beside a left nothing types.
-    assert_eq!(
-        fa.sub_return_type_at_arity("connect_timeout", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric))),
-        "|| fallback getter types to the literal floor"
-    );
-    assert_eq!(
-        fa.sub_return_type_at_arity("max_redirects", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric))),
-        "// fallback getter types to the literal floor"
-    );
+    // `$ENV{X} || 10` → the text the environment holds, or the literal floor.
+    let shown = |name: &str| fa.sub_return_type_at_arity(name, Some(0)).map(|t| crate::model::file_analysis::format_type_shape(&t));
+    assert_eq!(shown("connect_timeout").as_deref(), Some("Numeric|String|…"), "|| fallback");
+    assert_eq!(shown("max_redirects").as_deref(), Some("Numeric|String|…"), "// fallback");
     // A non-`||` default (a class constructor) still types to the class —
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
@@ -1578,10 +1571,13 @@ sub import {
     *{"${to}::run"} = \&go;
     *{'Other::X'} = \%X;
     *{"${to}::ASKED"} = \%ASKED if @_;
+    (*{"${to}::one"}, *{"${to}::Two"}) = (\&one, \%two);
+    (*{"${to}::three"}) = @subs{three};
+    local *{"${to}::gone"} = \&gone;
 }
 "#,
     );
-    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run"]);
+    assert_eq!(fa.export, ["%Config", "@LIST", "$NAME", "*ALL", "run", "one", "%Two", "three"]);
     assert_eq!(fa.export_ok, ["%ASKED"]);
 }
 

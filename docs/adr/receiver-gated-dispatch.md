@@ -32,7 +32,7 @@ structural: the type carries the rule, the consumer can't re-decide it.
 
 `resolve_for` walks the single isa seam — the free `class_isa(class,
 target, local, module_index)` over local `PackageFacts::parents` ∪
-cross-file `parents_cached`. That is real ancestry only — a strict
+cross-file `above_cached`. That is real ancestry only — a strict
 subset of what `parents_of` enumerates, which also appends the
 rails (see "Still deferred," below). No second ancestry walk
 exists.

@@ -187,9 +187,8 @@ fn compile(language: &Language, pack: &LangPack) -> Result<CompiledPack, String>
         }
     })?;
     let label_written = (0..query.pattern_count())
-        .flat_map(|p| query.property_settings(p).iter())
-        .find(|s| *s.key == *vocab::SettingKey::LabelWritten.spelling())
-        .and_then(|s| s.value.as_deref().map(str::to_string));
+        .find_map(|p| vocab::setting(&query, p, vocab::SettingKey::LabelWritten))
+        .map(str::to_string);
     let recovery = Recovery::read(&query, language).map_err(|e| format!("query: {e}"))?;
     Ok(CompiledPack { query, captures, tag_asks, label_written, recovery })
 }
@@ -251,11 +250,15 @@ mod packs;
 mod places;
 mod skeleton;
 mod vocab;
+mod doc;
+mod written;
 pub use cursor::*;
 pub use extract::*;
 pub use packs::*;
 pub use skeleton::*;
 pub use vocab::*;
+pub use doc::*;
+pub use written::*;
 
 #[cfg(test)]
 #[path = "../query_extract_tests.rs"]

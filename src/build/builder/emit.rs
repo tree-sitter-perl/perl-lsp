@@ -162,6 +162,12 @@ impl<'a> Builder<'a> {
             .map(|f| f.tag)
     }
 
+    /// Whether a call to `name` asks if its operand reads as a number
+    /// (`number_tests()`), gated as [`Self::ref_tag_fn`]'s are.
+    pub(super) fn is_number_test(&self, name: &str, at: Point) -> bool {
+        self.library_callee(name, at).is_some_and(|(module, remote)| self.plugins.number_tests().any(|t| t.module == module && t.name == remote))
+    }
+
     /// The type check a call spelled `name` at `at` makes, read off the
     /// library function it names.
     pub(super) fn type_check_fn(&self, name: &str, at: Point) -> Option<plugin::TypeCheck> {
@@ -224,7 +230,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The part of `of`, what `access` subscripts, at the value of a key the
-    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`).
+    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`, `$a[$i]`).
     #[inline(never)]
     fn lookup_payload(
         &mut self,
@@ -311,11 +317,11 @@ impl<'a> Builder<'a> {
             // `$_[N]` reads `@_`'s argument window as the shifts before it
             // left it.
             Kind::ArrayElementExpression => {
-                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
-                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
-                // key is; it waits on `Math::BigInt::objectify`, whose loop
-                // over `$a[$i]` then takes three times as long to answer.
-                let index = crate::cst::constant_index(node.field(Field::Index)?, self.source)?;
+                let index_node = node.field(Field::Index)?;
+                let Some(index) = crate::cst::constant_index(index_node, self.source) else {
+                    let of = self.subscripted(node)?;
+                    return self.lookup_payload(node, of, index_node, LookupBy::Index);
+                };
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }
             // `@a[0, 1]`, `@h{qw(a b)}`, `%h{'a'}`, `(LIST)[1]`.
@@ -389,8 +395,8 @@ impl<'a> Builder<'a> {
                 self.ensure_anon_sub_symbol(node, &params);
                 Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
-            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
-            // A bare `shift` or `pop` gives the end of `@_` it takes off.
+            // A bare `shift` or `pop` gives the end of `@_` it takes off, a
+            // `use` that lists the word (`use fields 'shift'`) or not.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
@@ -398,6 +404,7 @@ impl<'a> Builder<'a> {
                 },
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(crate::cst::bare_list_end_taken(node, self.source)?),
             }),
+            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
 
             // `shift @q` / `pop @q` gives the slot it takes off.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -409,6 +416,12 @@ impl<'a> Builder<'a> {
                     base: WitnessAttachment::Expr(node_to_span(array)),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(index),
                 })
+            }
+            // `splice @q, 0, 2` gives the slots it takes out.
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func1opCallExpression
+                if crate::cst::callee_word(node, self.source).is_some_and(crate::model::builtins::takes_a_run) =>
+            {
+                self.taken_run_payload(node)
             }
             // `delete $h{k}`, `delete @h{qw(a b)}`: what it takes out.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -453,6 +466,13 @@ impl<'a> Builder<'a> {
             | Kind::UnaryExpression
             | Kind::PostincExpression
             | Kind::PreincExpression
+            | Kind::ReadlineExpression
+            | Kind::CommandString
+            | Kind::CommandHeredocToken
+            | Kind::FileglobExpression
+            | Kind::MatchRegexp
+            | Kind::SubstitutionRegexp
+            | Kind::TransliterationExpression
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
                 .infer_expression_result_type(node)
@@ -972,8 +992,8 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(call) = self.syntax.parent(block).filter(|c| c.field(Field::Callback) == Some(block)) else { return };
         let Some(test) = crate::cst::grep_test(call) else { return };
-        let kept = kept_element(block);
-        self.narrow_kept(test, Span { start: test.end_position(), end: block.end_position() });
+        let kept = crate::cst::pass_end(self.syntax, block);
+        self.narrow_kept(test, Span { start: test.end_position(), end: kept.end });
         let topic = self.binding_key_in(crate::model::conventions::TOPIC_VARIABLE, kept.start, self.current_scope());
         let element = Span { start: kept.start, end: kept.start };
         for (at, payload) in [
@@ -1006,18 +1026,15 @@ impl<'a> Builder<'a> {
         let pass = match op {
             ListOp::Map => {
                 let pass = crate::cst::map_pass_value(node)?;
-                // A block's value is typed inside the block, where `$_` is
-                // bound (`bind_callback_topics`).
-                if !node.field(Field::Callback).is_some_and(|c| c.is(Kind::Block)) {
-                    self.emit_expr_witness(pass);
-                }
+                // The value is typed inside the pass, where `$_` is bound
+                // (`bind_callback_topics`, `queue_pass`).
                 Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
             }
             // A `grep` is the `map` that gives its element where the block
             // holds, and nothing where it does not.
             ListOp::Grep if crate::cst::grep_test(node).is_some() => {
                 op = ListOp::Map;
-                let kept = kept_element(node.field(Field::Callback)?);
+                let kept = crate::cst::pass_end(self.syntax, node.field(Field::Callback)?);
                 Some(ListEntry { value: WitnessAttachment::Expr(kept), gives: crate::model::file_analysis::EntryGives::List })
             }
             _ => None,
@@ -1296,8 +1313,7 @@ impl<'a> Builder<'a> {
             },
             SliceSlots::Array(at) => match at.into_iter().next()? {
                 SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
-                // TODO(lookup-by-index)
-                SliceKey::Computed(_) => return None,
+                SliceKey::Computed(at) => return self.lookup_payload(slice, of, at, LookupBy::Index),
             },
         };
         Some(crate::model::witnesses::WitnessPayload::Projected { base: of, step })
@@ -1314,12 +1330,12 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{ListEntry, ProjectionStep, WitnessAttachment, WitnessPayload};
         let mut entries = Vec::new();
         let named = |b: &mut Self, step, at| ListEntry::one(b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step }));
-        let computed = |b: &mut Self, key: Node<'a>, by: Option<LookupBy>| {
+        let computed = |b: &mut Self, key: Node<'a>, by: LookupBy| {
             if !b.entry_gives(key).is_one() {
                 return ListEntry { value: b.picked_run(slice, &of, key), gives: crate::model::file_analysis::EntryGives::List };
             }
             let at = node_to_span(key);
-            ListEntry::one(match by.and_then(|by| b.lookup_payload(slice, of.clone(), key, by)) {
+            ListEntry::one(match b.lookup_payload(slice, of.clone(), key, by) {
                 Some(read) => b.picked_part(slice, at, read),
                 None => WitnessAttachment::Expr(Span { start: at.start, end: at.start }),
             })
@@ -1327,12 +1343,11 @@ impl<'a> Builder<'a> {
         match slots {
             SliceSlots::Hash(keys) => entries.extend(keys.into_iter().map(|k| match k {
                 SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
-                SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
+                SliceKey::Computed(key) => computed(self, key, LookupBy::Key),
             })),
-            // TODO(lookup-by-index)
             SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
                 SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
-                SliceKey::Computed(key) => computed(self, key, None),
+                SliceKey::Computed(key) => computed(self, key, LookupBy::Index),
             })),
         }
         entries
@@ -1361,6 +1376,23 @@ impl<'a> Builder<'a> {
         let source = self.container_read(slice, of.clone()).unwrap_or_else(|| of.clone());
         let run = Composite::Transform { source: ListEntry { value: source, gives: EntryGives::List }, op, pass: None };
         self.picked_part(slice, node_to_span(key), WitnessPayload::Composite(Box::new(run)))
+    }
+
+    /// `splice @a, AT, LEN, …`: the values it takes out, those of the array
+    /// as it stood. A position or length no number spells takes any of them.
+    #[inline(never)]
+    fn taken_run_payload(&mut self, call: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::file_analysis::ListOp;
+        use crate::model::witnesses::{Composite, WitnessPayload};
+        let source = self.list_entry(crate::cst::call_arg(call, 0)?);
+        let number = |n: usize| crate::cst::call_arg(call, n).map(|a| crate::cst::constant_index(a, self.source));
+        let op = match (number(1), number(2)) {
+            (None, _) => ListOp::Cut { at: 0, len: None },
+            (Some(Some(at)), None) => ListOp::Cut { at, len: None },
+            (Some(Some(at)), Some(Some(len))) => ListOp::Cut { at, len: Some(len) },
+            _ => ListOp::Grep,
+        };
+        Some(WitnessPayload::Composite(Box::new(Composite::Transform { source, op, pass: None })))
     }
 
     /// The element or slice `call` takes out of its container and gives
@@ -1771,7 +1803,7 @@ impl<'a> Builder<'a> {
             None => Vec::new(),
         };
         Some(WitnessPayload::Invoke {
-            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false },
+            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false, beside: false },
             receiver: None,
             args: Some(self.call_operands(&args)),
             demand: self.call_demand(node),
@@ -1803,7 +1835,7 @@ impl<'a> Builder<'a> {
     ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::Callee;
         let callee = match local {
-            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None, beside: false },
             None => Callee::Bare { package: self.import_scope_at(node.start_position()).package().to_string(), name },
         };
         crate::model::witnesses::WitnessPayload::Invoke {
@@ -1871,8 +1903,7 @@ impl<'a> Builder<'a> {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
             _ if self.runs_builtin(&written, node) => {
-                return crate::model::builtins::builtin_returns(&written)
-                    .map(|kind| StatedType::from(kind).into());
+                return self.builtin_value(&written, node).map(Into::into);
             }
             Some(package) => Some((super::visit_use::qualifier_package(package).to_string(), leaf.to_string())),
             // A word before an arrow is a sub its package has or a class,
@@ -1884,8 +1915,12 @@ impl<'a> Builder<'a> {
         };
         match package {
             Some((package, name)) => {
+                // A keyword a `use` installs has no sub for a reader to miss.
+                let imported = self.imports.binding(self.import_scope_at(node.start_position()), &written);
+                let listed = imported.is_some_and(|(_, sym)| !sym.keyword) && crate::model::builtins::is_builtin(&written);
+                let over = listed.then(|| written.as_str().into());
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Package { package, name },
+                    callee: crate::model::witnesses::Callee::Package { package, name, over },
                     receiver: None,
                     args: Some(self.passed_to_sub(node)),
                     demand: self.call_demand(node),
@@ -2063,6 +2098,26 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What the builtin `name` gives, called at `node`.
+    fn builtin_value(&self, name: &str, node: Node<'a>) -> Option<StatedType> {
+        use crate::cst::Groups;
+        let held = crate::model::builtins::builtin_returns(name)?;
+        if crate::model::builtins::READS_RECORDS.contains(&name) && self.reads_whole(node) {
+            // Nothing left to read gives no value.
+            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values));
+        }
+        let undef_among_parts = crate::model::builtins::cuts_by_a_pattern(name)
+            && crate::cst::call_arg(node, 0).is_some_and(|by| match by.kind_of() {
+                Kind::MatchRegexp => crate::cst::groups_of(by, self.source) != Groups::None,
+                Kind::StringLiteral => by.text(self.source).is_some_and(crate::model::conventions::pattern_captures),
+                _ => true,
+            });
+        Some(match undef_among_parts {
+            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
+            false => held.into(),
+        })
+    }
+
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
     pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
@@ -2072,7 +2127,7 @@ impl<'a> Builder<'a> {
                 match op.as_deref() {
                     Some("+" | "-" | "*" | "/" | "%" | "**") => Some(StatedType::number()),
                     Some("." | "x") => Some(StatedType::string()),
-                    _ => None,
+                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value),
                 }
             }
             // A comparison yields a boolean, EXCEPT the ordering operators
@@ -2095,6 +2150,12 @@ impl<'a> Builder<'a> {
                 _ => None,
             },
             Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
+            Kind::ReadlineExpression | Kind::CommandString | Kind::CommandHeredocToken | Kind::FileglobExpression => {
+                self.builtin_value(crate::cst::builtin_written_as_operator(node)?, node)
+            }
+            Kind::MatchRegexp | Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
+                Some(pattern_value(crate::cst::pattern_op(node, self.source)?))
+            }
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
                 use crate::model::conventions::CompileTimeToken;
@@ -2112,7 +2173,7 @@ impl<'a> Builder<'a> {
                     Some(CompileTimeToken::Line) => return Some(StatedType::number()),
                     None => {}
                 }
-                crate::model::builtins::builtin_returns(name).map(StatedType::from)
+                self.builtin_value(name, node)
             }
             _ => None,
         }
@@ -2234,9 +2295,26 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Where what a `grep` block hands on is laid: its closing brace, which no
-/// expression spans, past everything the block runs.
-fn kept_element(block: Node<'_>) -> Span {
-    let end = block.end_position();
-    Span { start: Point { row: end.row, column: end.column.saturating_sub(1) }, end }
+/// What a pattern operator gives: in a list, for a match.
+fn pattern_value(op: crate::cst::PatternOp) -> StatedType {
+    use crate::cst::{Groups, PatternOp};
+    let list = |of| StatedType::list_of(of, crate::model::file_analysis::ListForm::Values);
+    match op {
+        PatternOp::Refuses => StatedType::boolean(),
+        PatternOp::Counts => StatedType::number(),
+        PatternOp::Copies => StatedType::string(),
+        // The text of each match.
+        PatternOp::Match { every: true, groups: Groups::None } => list(StatedType::string()),
+        // A single `1`.
+        PatternOp::Match { every: false, groups: Groups::None } => list(StatedType::number()),
+        // A group that took no part is undef.
+        PatternOp::Match { every: _, groups: Groups::Some } | PatternOp::Match { every: true, groups: Groups::Unsure } => {
+            list(StatedType::string().maybe_undef())
+        }
+        PatternOp::Match { every: false, groups: Groups::Unsure } => {
+            let either = [Some(StatedType::string()), Some(StatedType::number())];
+            let either = StatedType::any_of(either, &crate::model::file_analysis::Unordered).unwrap_or_else(StatedType::unknown);
+            list(either.maybe_undef())
+        }
+    }
 }

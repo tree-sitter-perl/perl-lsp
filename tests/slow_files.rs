@@ -7,10 +7,18 @@ mod nextest_only;
 use std::path::Path;
 use std::process::Command;
 
-/// What `verb`, given `files` of the project, lists as slow in a project of
-/// one script that uses one installed module: the lines after the heading, without their times and
-/// with the project's directory left out, sorted.
+/// The files `verb`, given `files` of the project, lists as slow in a project
+/// of one script that uses one installed module, without their times and the
+/// project's directory, sorted.
 fn listed(name: &str, verb: &str, files: &[&str]) -> Vec<String> {
+    let mut lines: Vec<String> =
+        lines(name, verb, files).iter().map(|l| l.split([':', '(', ';']).next().unwrap().trim_end().to_string()).collect();
+    lines.sort();
+    lines
+}
+
+/// The same lines whole, as they come.
+fn lines(name: &str, verb: &str, files: &[&str]) -> Vec<String> {
     let dir = std::env::temp_dir().join(format!("perl-lsp-slow-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (root, inc) = (dir.join("project"), dir.join("inc"));
@@ -29,16 +37,14 @@ fn listed(name: &str, verb: &str, files: &[&str]) -> Vec<String> {
     let err = String::from_utf8(out.stderr).expect("utf8 stderr");
     let at = Path::new(&dir).canonicalize().unwrap().display().to_string();
     let list = err.split_once("Slow files:\n").unwrap_or_else(|| panic!("no list in {err}")).1;
-    let mut lines: Vec<String> = list
+    let lines = list
         .lines()
         .take_while(|l| l.starts_with("  "))
         .map(|l| {
             let (_, what) = l.trim_start().split_once("s ").expect("a time first");
-            let what = what.split([':', '(']).next().unwrap().trim_end();
             what.replace(&format!("{at}/"), "")
         })
         .collect();
-    lines.sort();
     let _ = std::fs::remove_dir_all(&dir);
     lines
 }
@@ -56,4 +62,13 @@ fn heatmap_names_the_files_whose_uses_it_counts() {
 #[test]
 fn a_request_names_the_file_it_is_about() {
     assert_eq!(listed("outline", "--outline", &["app.pl"]), ["answering outline in project/app.pl", "reading inc/Dep.pm", "reading project/app.pl"]);
+}
+
+/// `Dep->new` calls a `Dep` of the script if there is one, so that is asked;
+/// what `new` gives, no check reads.
+#[test]
+fn a_file_is_listed_with_the_calls_it_asked() {
+    let lines = lines("calls", "--check", &[]);
+    let checked = lines.iter().find(|l| l.starts_with("checking project/app.pl")).expect("the script is checked");
+    assert!(checked.ends_with("; 1 call asked: Dep (main) once"), "{checked}");
 }

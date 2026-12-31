@@ -364,7 +364,7 @@ Consequences baked into the design:
   LRU pattern is right for the bag (keyed by file, queried rarely) and wrong
   for refs (queried by name, across everything).
 - **Port the matcher into SQL.** The predicate reads cross-file state SQL
-  can't see (closure gates, receiver isa-walks through `parents_cached`,
+  can't see (closure gates, receiver isa-walks through `above_cached`,
   RoleMask policy) and would become a second implementation of resolution
   semantics that drifts from the Rust one — the exact N-path disease the
   CandidateSet ADR exists to kill. SQL narrows; Rust decides.

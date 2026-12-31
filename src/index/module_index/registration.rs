@@ -576,8 +576,8 @@ impl ModuleIndex {
     fn adopt_workspace_candidate(
         &self,
         cached: Arc<CachedModule>,
-        names: Vec<(String, bool)>,
-        prev: Option<Vec<(String, bool)>>,
+        names: Vec<crate::model::file_analysis::FiledName>,
+        prev: Option<Vec<crate::model::file_analysis::FiledName>>,
     ) {
         let kept: std::collections::HashSet<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
         for (dropped, _) in prev.iter().flatten().filter(|(n, _)| !kept.contains(n.as_str())) {
@@ -1351,7 +1351,7 @@ impl ModuleIndex {
         path: &std::path::Path,
         fa: &FileAnalysis,
         surface: &crate::model::surface::Surface,
-    ) -> Vec<(String, bool)> {
+    ) -> Vec<crate::model::file_analysis::FiledName> {
         let canon = crate::util::canonical_path::CanonicalPath::resolve(path).into_path_buf();
         self.core.edges.record_names(&canon, fa, surface);
         package_names(fa)
@@ -1823,7 +1823,7 @@ impl ModuleIndex {
     /// edges, in the exact shape `register_symbols_inner` consumes.
     pub(crate) fn prepare_pack_feed(
         fa: &FileAnalysis,
-    ) -> (Vec<(String, bool)>, Vec<(String, String)>) {
+    ) -> (Vec<crate::model::file_analysis::FiledName>, Vec<(String, String)>) {
         let feed = collect_linkage_feed(fa);
         let specs: Vec<(String, String)> =
             fa.pack.specializes.every().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -1912,9 +1912,9 @@ impl ModuleIndex {
         // Unconditional: even a file declaring nothing registrable (an
         // include-only shim) must be reachable by whole-project sweeps.
         self.core.all_files.insert(cached.clone(), crate::model::file_analysis::FileRole::Workspace);
-        for (name, is_class) in feed {
+        for (name, table) in feed {
             let sym_name = name;
-            let incoming_is_class = *is_class;
+            let incoming_is_class = *table == Some(crate::model::file_analysis::NameTable::Class);
             self.core.workspace_modules.insert(sym_name.clone(), ());
             // Keep EVERY candidate for `name` (not just the winner below), so a
             // scoped query can pick the one reachable from its include closure.

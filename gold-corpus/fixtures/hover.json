@@ -301,7 +301,7 @@
         "all": [
           "sub path",
           "package Mojo::URL",
-          "returns: Mojo::Path|Mojo::URL"
+          "Mojo::Path|Mojo::URL"
         ],
         "none": []
       },

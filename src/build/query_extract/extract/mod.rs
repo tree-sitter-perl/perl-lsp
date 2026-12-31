@@ -8,9 +8,12 @@
 
 use super::*;
 use crate::model::file_analysis::{Scope, ScopeId, ScopeKind};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 mod commands;
 mod defs;
+mod docs;
 mod flow;
 mod imports;
 mod links;
@@ -51,6 +54,10 @@ enum Payload {
     /// The name an anchored def is declared under, as its pattern's
     /// `#set! def.name` writes it.
     Named(String),
+    /// An `@import.file`'s path, as far as the source fixes it.
+    Spelled(crate::model::file_analysis::StringPattern),
+    /// The kinds of value a `@narrow.kind` test holds of.
+    Kinds(crate::solver::graph::KindTest),
 }
 
 /// A capture before it is placed: the live node it tags, and the event.
@@ -250,6 +257,9 @@ struct Minted {
     def_row: Option<usize>,
     /// On a def node: the event of the token that names it.
     def_name: Option<usize>,
+    /// On a documentation comment, what it says; on the name token of the
+    /// def it documents, the same.
+    doc: Option<Rc<Doc>>,
     /// The name token of a def whose row is kept: a type reference on it
     /// is the declaration.
     names_symbol: bool,
@@ -267,9 +277,6 @@ struct Minted {
     /// The name token of a `@def.assigned` that writes a variable an
     /// earlier def declares: a value flowing in replaces the one it held.
     reassigns: bool,
-    /// On a def node whose written return names a class by where it is
-    /// written (`@type.<relative>`): the class body the def is written in.
-    return_home: Option<String>,
 }
 
 /// The id of `e`'s node, minted the first time a row names it.
@@ -302,6 +309,7 @@ enum Family {
     Flow,
     Narrowing,
     Commands,
+    Docs,
     Imports,
     /// Read while flattening; a link never becomes an event.
     Links,
@@ -310,7 +318,7 @@ enum Family {
 fn family(cap: Capture) -> Family {
     use Capture as C;
     match cap {
-        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper => Family::Scopes,
+        C::Scope(_) | C::ClosureCapture(..) | C::Context(_) | C::Parent | C::ParentSuper | C::ParentMixin | C::ParentClass => Family::Scopes,
         C::Def { .. }
         | C::DefPair
         | C::DefGlobal
@@ -319,19 +327,21 @@ fn family(cap: Capture) -> Family {
         | C::NestedTarget
         | C::RetType
         | C::EndsNever
-        | C::TypeRelative(_)
+        | C::TypeNullable
         | C::SymAttr
         | C::SpecPrimary
         | C::NsInline
-        | C::Doc
         | C::DocOf
+        | C::DocParam(_)
+        | C::DocVar
+        | C::DocWritten
         | C::Alias(_)
         | C::MacroAlias(_)
         | C::Tmpl(_)
         | C::Mark(_)
         | C::Tag(_)
         | C::Space { .. } => Family::Defs,
-        C::Ref(_) | C::RefSpelled => Family::Refs,
+        C::Ref(_) | C::RefSpelled | C::Asked(_) | C::AskedMethod => Family::Refs,
         C::Member(_) | C::MemberOp(_) | C::Arity(_) => Family::Members,
         C::Flow(FlowCap::Block) => Family::Narrowing,
         C::Flow(_)
@@ -348,6 +358,7 @@ fn family(cap: Capture) -> Family {
         C::Narrow(_) | C::Ctl(_) | C::Move(_) | C::Unevaluated | C::ParamRegion => {
             Family::Narrowing
         }
+        C::Doc => Family::Docs,
         C::Cmd(_) => Family::Commands,
         C::Import(_) => Family::Imports,
         C::LinkFrom(_) | C::Link(_) | C::Deref(_) | C::DerefLeaf(_) => Family::Links,
@@ -359,6 +370,9 @@ fn family(cap: Capture) -> Family {
 /// per-match joins.
 struct ExtractState<'p, 't> {
     pack: &'p LangPack,
+    /// The document says which parameters are the caller's own variables
+    /// (`@arity.by_ref`).
+    by_reference: bool,
     adorned: &'p Adorned<'p, 't>,
     out: SkeletonAnalysis,
     /// (end_byte, ScopeId) — real Scope rows are minted as we go so the
@@ -376,6 +390,26 @@ struct ExtractState<'p, 't> {
     scopes: scopes::State,
     flow: flow::State,
     narrowing: narrowing::State,
+    /// Each declared return, with the `symbols` row it is of.
+    returns: Vec<(usize, Declared, Point)>,
+    /// What the documentation of a callable or a class says, by the scope it
+    /// opens.
+    docs: HashMap<ScopeId, Rc<Doc>>,
+    /// The members comments declare, until every written one is in.
+    documented: Vec<docs::Documented>,
+    /// What comments say of the classes above the ones they document.
+    #[cfg(any(test, feature = "php"))]
+    above: Vec<docs::Above>,
+    /// The classes whose documentation declares type parameters, by body.
+    #[cfg(any(test, feature = "php"))]
+    generic: HashMap<ScopeId, String>,
+    /// Each documented constructor, by its `symbols` row.
+    #[cfg(any(test, feature = "php"))]
+    constructors: Vec<(usize, Rc<Doc>)>,
+    /// Each callable whose documentation, written there, says what it passes
+    /// to a callback, by its `symbols` row.
+    #[cfg(any(test, feature = "php"))]
+    hands_on: Vec<(usize, Rc<Doc>, Span)>,
     commands: commands::State,
     /// The module the file IS, when its language names it by path and the
     /// driver had one: its dotted name is the section every declaration
@@ -440,6 +474,12 @@ impl ExtractState<'_, '_> {
         self.out.symbols.retain(|_| *it.next().unwrap());
     }
 
+    /// The documentation in force at the current event: the innermost
+    /// documented callable's or class's around it.
+    fn doc_around(&self) -> Option<&Rc<Doc>> {
+        self.scope_stack.iter().rev().find_map(|(_, id)| self.docs.get(id))
+    }
+
     fn bind_scope(&self) -> ScopeId {
         self.scopes.headed.get(&self.cur_scope).copied().unwrap_or(self.cur_scope)
     }
@@ -459,6 +499,7 @@ impl ExtractState<'_, '_> {
             | DefCap::Local
             | DefCap::Input
             | DefCap::Assigned
+            | DefCap::Passed
             | DefCap::Constant
             | DefCap::Enumerator
             | DefCap::Label
@@ -477,14 +518,207 @@ impl ExtractState<'_, '_> {
     }
 }
 
-/// A written type as the identities it names at `site`: under a use-map
-/// every class spelling it carries resolves through the rows that reach
-/// the site and the namespace in force there. Runs once every row,
-/// section and class is in.
-fn written_type_at(out: &SkeletonAnalysis, names: &crate::model::file_analysis::NameSpellings, t: StatedType, site: Point) -> StatedType {
-    match crate::model::file_analysis::UseMap::at(&out.use_rows, &out.namespace_ranges, &out.scopes, names, site, &out.symbols) {
-        Some(map) => t.map_class_names(&mut |c| map.resolve(c).identity(map.sep)),
-        None => t,
+/// A written type's site: every class spelling resolves through the rows
+/// that reach it and the namespace in force there. Read once every row, section and class
+/// is in.
+struct TypeSite<'a> {
+    out: &'a SkeletonAnalysis,
+    names: &'a crate::model::file_analysis::NameSpellings,
+    at: Point,
+    /// The class an object of which decides what its type parameters are.
+    #[cfg(any(test, feature = "php"))]
+    on: Option<&'a str>,
+    /// The callable whose declaration writes it.
+    #[cfg(any(test, feature = "php"))]
+    of: Option<&'a Callable<'a>>,
+}
+
+/// A callable, as its own documentation names its parameters.
+#[cfg(any(test, feature = "php"))]
+struct Callable<'a> {
+    doc: &'a Doc,
+    /// The type parameters a call of it decides.
+    picks: &'a [String],
+    params: &'a [SkelParam],
+    pack: &'a LangPack,
+    /// The type parameters being picked: one is read off a callback's return
+    /// once, and what that callback is passed is read without it.
+    picking: &'a [String],
+}
+
+impl WrittenAt for TypeSite<'_> {
+    fn resolve(&self, t: StatedType) -> StatedType {
+        let out = self.out;
+        match crate::model::file_analysis::UseMap::at(&out.use_rows, &out.namespace_ranges, &out.scopes, self.names, self.at, &out.symbols) {
+            Some(map) => t.map_class_names(&mut |c| map.resolve(c).identity(map.sep)),
+            None => t,
+        }
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn relative(&self, rel: RelativeClass, home: &str) -> Option<String> {
+        self.out.relative_class(rel, home)
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn picks(&self, name: &str) -> Vec<crate::model::witnesses::ReturnExpr> {
+        let mut out = Vec::new();
+        let Some(of) = self.of.filter(|of| of.picks.iter().any(|t| t == name)) else {
+            out.extend(self.of_the_object(name));
+            return out;
+        };
+        let picking = Picking { site: self, of, name };
+        for (param, ty) in &of.doc.params {
+            if let Some(given) = self.given(param) {
+                ty.picks(name, given, &picking, &mut out);
+            }
+        }
+        out
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn on_an_object(&self) -> bool {
+        self.on.is_some()
+    }
+
+    #[cfg(any(test, feature = "php"))]
+    fn given(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+        let of = self.of?;
+        super::skeleton::given(of.params, &(of.pack.shape_name)(name))
+    }
+}
+
+/// A callable's type parameter `name`, being picked at `site`.
+#[cfg(any(test, feature = "php"))]
+struct Picking<'a> {
+    site: &'a TypeSite<'a>,
+    of: &'a Callable<'a>,
+    name: &'a str,
+}
+
+#[cfg(any(test, feature = "php"))]
+impl super::written::PickedAt for Picking<'_> {
+    fn class(&self, named: &WrittenType) -> Option<String> {
+        let read = Written::of(named.clone(), || self.site.on.map(str::to_string)).returned(self.site, self.of.pack)?;
+        match read {
+            StatedReturn::Type(t) | StatedReturn::Receiver(t) | StatedReturn::Called(t) => t.bare_class().map(str::to_string),
+            _ => None,
+        }
+    }
+
+    fn handed(&self, takes: &[WrittenType]) -> Option<Vec<crate::model::witnesses::ReturnExpr>> {
+        let Callable { doc, picks, params, pack, picking } = *self.of;
+        if picking.iter().any(|p| p == self.name) {
+            return None;
+        }
+        let picking: Vec<String> = picking.iter().cloned().chain([self.name.to_string()]).collect();
+        let of = Callable { doc, picks, params, pack, picking: &picking };
+        let site = TypeSite { of: Some(&of), ..*self.site };
+        let home = self.site.on;
+        let read = |t: &WrittenType| Written::of(t.clone(), || home.map(str::to_string)).returned(&site, pack);
+        Some(takes.iter().map(|t| read(t).unwrap_or_else(|| StatedReturn::Type(StatedType::unknown())).of_the_call()).collect())
+    }
+}
+
+#[cfg(any(test, feature = "php"))]
+impl TypeSite<'_> {
+    /// What the object asked is given for its class's type parameter `name`.
+    fn of_the_object(&self, name: &str) -> Option<crate::model::witnesses::ReturnExpr> {
+        use crate::model::witnesses::{ParametricOp, ReturnExpr};
+        let class = self.on?;
+        let index = self.out.params_of(class)?.iter().position(|p| p == name)? as u32;
+        let of = Box::new(ReturnExpr::As { class: class.to_string(), of: Box::new(ReturnExpr::Receiver) });
+        Some(ReturnExpr::Operator(ParametricOp::ParamOf { index, of }))
+    }
+}
+
+/// A written type and, where a word in it needs one, the class body it is
+/// written in, which only the walk knows.
+#[derive(Clone)]
+struct Written {
+    ty: WrittenType,
+    home: Option<String>,
+}
+
+/// What a declaration states of the one thing it declares, in the code
+/// (`under`, which the language holds it to) and in its documentation.
+#[derive(Clone, Default)]
+struct Declared {
+    under: Option<Written>,
+    says: Option<Written>,
+    /// The documentation `says` is in.
+    #[cfg(any(test, feature = "php"))]
+    doc: Option<Rc<Doc>>,
+}
+
+impl Declared {
+    /// What the callable `row`, declaring it at `at`, returns.
+    fn returned(self, out: &SkeletonAnalysis, pack: &LangPack, row: usize, at: Point) -> Option<StatedReturn> {
+        #[cfg(any(test, feature = "php"))]
+        let of = self.doc.as_deref().map(|doc| Callable {
+            doc,
+            picks: &doc.templates,
+            params: out.symbols[row].params.as_deref().unwrap_or_default(),
+            pack,
+            picking: &[],
+        });
+        #[cfg(not(any(test, feature = "php")))]
+        let _ = row;
+        let site = TypeSite {
+            out,
+            names: &pack.names,
+            at,
+            #[cfg(any(test, feature = "php"))]
+            on: out.symbols[row].package.as_deref(),
+            #[cfg(any(test, feature = "php"))]
+            of: of.as_ref(),
+        };
+        let read = |w: Option<Written>| w?.returned(&site, pack);
+        StatedReturn::refined(read(self.says), read(self.under))
+    }
+}
+
+#[cfg(any(test, feature = "php"))]
+impl Declared {
+    /// What a member of `class` declaring it holds, where the object it is
+    /// read on decides that.
+    fn on_the_object(&self, out: &SkeletonAnalysis, pack: &LangPack, class: &str, at: Point) -> Option<crate::model::witnesses::ReturnExpr> {
+        let site = TypeSite { out, names: &pack.names, at, on: Some(class), of: None };
+        let read = |w: &Option<Written>| w.clone()?.returned(&site, pack);
+        let says = read(&self.says)?;
+        let gives = StatedReturn::refined(Some(says), read(&self.under))?.of_the_call();
+        gives.sees_as().then_some(gives)
+    }
+}
+
+impl Written {
+    /// The type `ty`, written where `home` is the class body.
+    fn of(ty: WrittenType, home: impl FnOnce() -> Option<String>) -> Written {
+        let home = ty.is_relative().then(home).flatten();
+        Written { ty, home }
+    }
+
+    fn read(pack: &LangPack, text: &str, home: impl FnOnce() -> Option<String>) -> Option<Written> {
+        Some(Written::of((pack.annot_type)(text)?, home))
+    }
+
+    /// What a callable declaring it at `site` returns.
+    fn returned(self, site: &TypeSite, pack: &LangPack) -> Option<StatedReturn> {
+        self.ty.at(self.home.as_deref(), site, &pack.lattice)
+    }
+
+    /// The value of a name declared with it at `at`.
+    fn value(self, out: &SkeletonAnalysis, pack: &LangPack, at: Point) -> Option<StatedType> {
+        let site = TypeSite {
+            out,
+            names: &pack.names,
+            at,
+            #[cfg(any(test, feature = "php"))]
+            on: None,
+            #[cfg(any(test, feature = "php"))]
+            of: None,
+        };
+        self.returned(&site, pack)?.at_the_site(&pack.lattice)
     }
 }
 
@@ -623,6 +857,10 @@ pub fn extract_in(
                 flat.push(members::flatten_recv(node, cap, source, match_id))
             }
             Capture::Qualifier => flat.push(Event::at(node, cap, links.qualifier_text(node, source), match_id)),
+            Capture::Import(ImportCap::File) => {
+                let path = crate::build::path_spelling::path_spelled(node, source, pack.paths_source);
+                flat.push(with(Event::at(node, cap, "", match_id), Payload::Spelled(path)))
+            }
             Capture::Ctl(CtlCap::Gate) => {
                 let event = Event::at(node, cap, "", match_id);
                 flat.push(match syntax.main().lift(links.gate_statement(node)) {
@@ -635,28 +873,25 @@ pub fn extract_in(
             // writes it.
             Capture::Def { part: DefPart::Anchor, .. } => {
                 let event = Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id);
-                let named = compiled
-                    .query
-                    .property_settings(pattern)
-                    .iter()
-                    .find(|s| *s.key == *SettingKey::DefName.spelling())
-                    .and_then(|s| s.value.as_deref())
-                    .map(str::to_string);
-                flat.push(match named {
-                    Some(n) => with(event, Payload::Named(n)),
+                flat.push(match setting(&compiled.query, pattern, SettingKey::DefName) {
+                    Some(n) => with(event, Payload::Named(n.to_string())),
                     None => event,
                 })
             }
             // The class is the pattern's word, not the node's.
             Capture::Expr(ExprCap::ReturnClass) => {
-                let class = compiled
-                    .query
-                    .property_settings(pattern)
-                    .iter()
-                    .find(|s| *s.key == *SettingKey::ReturnClass.spelling())
-                    .and_then(|s| s.value.as_deref())
-                    .unwrap_or_default()
-                    .to_string();
+                let class = setting(&compiled.query, pattern, SettingKey::ReturnClass).unwrap_or_default().to_string();
+                flat.push(Event::at(node, cap, class, match_id))
+            }
+            Capture::Narrow(NarrowCap::Kind | NarrowCap::Is) => {
+                use crate::solver::graph::{KindTest, Kinds};
+                let kinds = |key| setting(&compiled.query, pattern, key).map(|s| s.split_whitespace().filter_map(Kinds::named).collect::<Kinds>());
+                let passes = kinds(SettingKey::NarrowPasses).unwrap_or(Kinds::all());
+                let surely = kinds(SettingKey::NarrowSurely).unwrap_or(passes);
+                flat.push(with(Event::at(node, cap, "", match_id), Payload::Kinds(KindTest { passes, surely, held: true })))
+            }
+            Capture::ParentClass => {
+                let class = setting(&compiled.query, pattern, SettingKey::ParentClass).unwrap_or_default().to_string();
                 flat.push(Event::at(node, cap, class, match_id))
             }
             _ => flat.push(Event::at(node, cap, node.utf8_text(source).unwrap_or(""), match_id)),
@@ -689,6 +924,7 @@ pub fn extract_in(
 
     let mut st = ExtractState {
         pack,
+        by_reference: compiled.captures.contains(&Some(Capture::Arity(ArityCap::ByRef))),
         adorned: &adorned,
         out,
         scope_stack: vec![(root.end_byte(), ScopeId(0))],
@@ -699,6 +935,17 @@ pub fn extract_in(
         scopes: Default::default(),
         flow: Default::default(),
         narrowing: Default::default(),
+        returns: Vec::new(),
+        docs: HashMap::new(),
+        documented: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        above: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        generic: HashMap::new(),
+        #[cfg(any(test, feature = "php"))]
+        constructors: Vec::new(),
+        #[cfg(any(test, feature = "php"))]
+        hands_on: Vec::new(),
         commands: Default::default(),
         file_module,
     };
@@ -731,6 +978,7 @@ pub fn extract_in(
             Family::Flow => flow::handle(&mut st, ix, e),
             Family::Narrowing => narrowing::handle(&mut st, e),
             Family::Commands => commands::handle(&mut st, e),
+            Family::Docs => docs::handle(&mut st, ix, e),
             Family::Imports => imports::handle(&mut st, e),
             Family::Links => {}
         }
@@ -744,8 +992,14 @@ pub fn extract_in(
     // A parent may be written above the import that names it, so it
     // resolves once every row is in.
     scopes::resolve_parents(&mut st);
-    // A return type likewise.
+    docs::finish(&mut st);
+    members::finish(&mut st);
+    // A return type likewise, over the callable's parameters.
     defs::resolve_returns(&mut st);
+    #[cfg(any(test, feature = "php"))]
+    docs::construct(&mut st);
+    #[cfg(any(test, feature = "php"))]
+    docs::hand_on(&mut st);
     defs::dedup(&mut st);
     // Reads the deduped defs; the flow lane reads the writes it finds.
     defs::unify_assigned(&mut st);
@@ -754,9 +1008,9 @@ pub fn extract_in(
     // Reads the symbol table after dedup and the command defs.
     flow::finish(&mut st);
     st.out.class_scopes = scopes::class_scope_rows(&st);
+    members::closures(&mut st);
     // The narrowing cutoff reads the flow edges.
     narrowing::finish(&mut st);
-    members::finish(&mut st);
     // Reads each ref's row, so no pass after it may.
     refs::drop_declarations(&mut st);
     dump_for_equivalence(source, &language, file_module, &st.out);
@@ -790,10 +1044,10 @@ pub use crate::model::file_analysis::canonical_template_spelling;
 /// gathered-external `#define` alias emission.
 pub(crate) fn type_alias_payload(
     underlying: &str,
-    annot_type: fn(&str) -> Option<StatedType>,
+    annot_type: fn(&str) -> Option<WrittenType>,
 ) -> crate::model::witnesses::WitnessPayload {
     use crate::model::witnesses::WitnessPayload;
-    match annot_type(underlying) {
+    match annot_type(underlying).and_then(WrittenType::stated) {
         Some(t) => WitnessPayload::declared(t),
         None => StatedType::class(underlying).into(),
     }

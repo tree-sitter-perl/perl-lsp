@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::index::module_index::ModuleIndex;
 use crate::model::file_analysis::*;
-use crate::model::witnesses::{CallArg, ListEntry, Callee as Called, RefIdx, WitnessAttachment, WitnessPayload};
+use crate::model::witnesses::{CallArg, ListEntry, Callee as Called, Lookup, RefIdx, WitnessAttachment, WitnessPayload};
 use crate::util::ghost_stats::count;
 
 /// A body as some call runs it.
@@ -112,6 +112,12 @@ impl NamesInNeed {
         }
     }
 
+    /// Whether a member called `name`, or a constructor where none is named,
+    /// may need something of its arguments.
+    fn has_member(&self, name: Option<&str>) -> bool {
+        name.map_or(!self.past_receiver.is_empty(), |name| self.past_receiver.contains(name))
+    }
+
     fn has(&self, call: &Ref, name: &str) -> bool {
         match call.kind {
             RefKind::MethodCall { .. } => self.past_receiver.contains(name),
@@ -131,6 +137,8 @@ pub struct BrokenNeed {
     pub called: String,
     /// What the argument is.
     pub is: Option<Shown>,
+    /// The type it is declared to take, where that is what it breaks.
+    pub takes: Option<Shown>,
     pub by: ArgumentUse,
     /// The sub the called one hands it on to for the use.
     pub handed_on: Option<Box<str>>,
@@ -203,12 +211,12 @@ impl<'a> Pass<'a> {
             CalleeAt::There(at) => {
                 let row = at.module.analysis.needs_row(at.decl_span.start)?;
                 let package = at.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
-                if !surely_declared(scope, fa.origin(), package, &at.name) {
+                if !surely_declared(scope, fa.names(), fa.origin(), package, &at.name) {
                     return None;
                 }
                 (Some(Arc::new(at.module.path.to_path_buf())), row, File::Held(at.module))
             }
-            CalleeAt::Installed { .. } => return None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => return None,
         };
         let asks = theirs.sub_needs[row as usize].hands.iter().any(|h| matches!(h.on, HandedTo::OnArgument { slot: 0, .. }));
         Some((Body { file, row, on: on.filter(|_| asks).cloned() }, theirs))
@@ -364,6 +372,15 @@ impl<'a> Pass<'a> {
     }
 }
 
+/// A call one `Invoke` makes, and the body it runs.
+struct Call {
+    span: Span,
+    /// The sub as the call names it.
+    name: String,
+    /// The arguments the call writes before its first: the receiver.
+    receiver: usize,
+}
+
 /// The ref of the call whose `Invoke` sits on `at`.
 fn call_of<'f>(fa: &'f FileAnalysis, at: &WitnessAttachment, callee: &Called) -> Option<&'f Ref> {
     match (at, callee) {
@@ -382,10 +399,8 @@ fn call_of<'f>(fa: &'f FileAnalysis, at: &WitnessAttachment, callee: &Called) ->
 
 /// One call of a sub that needs something of what it passes.
 struct Held<'c> {
-    call: &'c Ref,
+    call: Call,
     args: &'c [CallArg],
-    /// The arguments the call writes before its first: the receiver.
-    receiver: usize,
     needs: Vec<(u16, ArgumentUse, Option<Box<str>>)>,
 }
 
@@ -416,24 +431,47 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
     let mut seen = HashSet::new();
     let mut names_run = NamesRun::default();
     for w in fa.witnesses.all() {
-        let WitnessPayload::Invoke { args: Some(args), callee, .. } = &w.payload else { continue };
+        let WitnessPayload::Invoke { args: Some(args), callee, receiver, .. } = &w.payload else { continue };
         if args.is_empty() {
             continue;
         }
-        let Some(call) = call_of(fa, &w.attachment, callee) else { continue };
-        if !matches!(call.kind, RefKind::FunctionCall | RefKind::MethodCall { .. }) || call.runs_builtin() || !seen.insert(call.span) {
-            continue;
-        }
-        let name = call.unqualified_target_name(fa.names());
-        if !own_names.has(call, name) && !pass.memo.names(idx).has(call, name) {
-            continue;
-        }
-        count("needs.calls_resolved");
         let asker = File::Asker(fa);
-        let Some((at, class)) = fa.body_run(call, idx, scope, &mut names_run) else { continue };
+        let (call, runs) = if let (WitnessAttachment::Expr(span), Called::Method { lookup, .. } | Called::Construct { lookup }) = (&w.attachment, callee) {
+            // The call itself says what it is made on and which member it runs.
+            let named = match callee {
+                Called::Method { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
+            if !own_names.has_member(named) && !pass.memo.names(idx).has_member(named) || !seen.insert(*span) {
+                continue;
+            }
+            count("needs.calls_resolved");
+            let on = match (lookup, receiver) {
+                (Lookup::Named(class), _) => Some(OnClass { class: class.as_str().into(), exact: true }),
+                (Lookup::Receiver, Some(WitnessAttachment::Expr(on))) => fa.class_written_at(*on, idx),
+                _ => None,
+            };
+            let Some(on) = on else { continue };
+            let Some(at) = fa.member_run(&on, named, idx) else { continue };
+            (Call { span: *span, name: named.unwrap_or(&on.class).to_string(), receiver: 1 }, (at, Some(on)))
+        } else {
+            let Some(call) = call_of(fa, &w.attachment, callee) else { continue };
+            if !matches!(call.kind, RefKind::FunctionCall | RefKind::MethodCall { .. }) || call.runs_builtin() || !seen.insert(call.span) {
+                continue;
+            }
+            let name = call.unqualified_target_name(fa.names());
+            if !own_names.has(call, name) && !pass.memo.names(idx).has(call, name) {
+                continue;
+            }
+            count("needs.calls_resolved");
+            let Some(runs) = fa.body_run(call, idx, scope, &mut names_run) else { continue };
+            let receiver = usize::from(matches!(call.kind, RefKind::MethodCall { .. }));
+            (Call { span: call.span, name: call.target_name.clone(), receiver }, runs)
+        };
+        let (at, class) = runs;
+        let receiver = call.receiver;
         let Some((body, theirs)) = pass.body(at, class.as_ref(), &None, &asker, scope) else { continue };
         let solved = pass.solve(body, theirs);
-        let receiver = usize::from(matches!(call.kind, RefKind::MethodCall { .. }));
         let class_of = |slot: u16| {
             if usize::from(slot) < receiver {
                 return class.clone();
@@ -442,7 +480,7 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
         };
         let needs = pass.met(&solved, &asker, class_of);
         if !needs.is_empty() {
-            out.push(Held { call, args, receiver, needs });
+            out.push(Held { call, args, needs });
         }
     }
     out.sort_by_key(|held| held.call.span.start);
@@ -468,24 +506,26 @@ fn digest(calls: &[Held<'_>]) -> u64 {
 /// types are asked under `idx`, whose answers the caller's pass keeps.
 pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'_>) -> (Vec<BrokenNeed>, u64) {
     let calls = held_calls(fa, idx, scope);
-    let order = fa.type_order(Some(idx));
+    let order = fa.bag_context(Some(idx));
+    let apart = |a: &str, b: &str| fa.classes_apart(a, b, Some(idx));
     let mut out = Vec::new();
-    for Held { call, args, receiver, needs } in &calls {
+    for Held { call, args, needs } in &calls {
         for nth in 0..args.len() {
-            let slot = (nth + receiver) as u16;
+            let slot = (nth + call.receiver) as u16;
             let asked: Vec<_> = needs.iter().filter(|(at, ..)| *at == slot).collect();
             if asked.is_empty() {
                 continue;
             }
-            let Some(at) = written(fa, idx, args, *receiver, slot) else { break };
+            let Some(at) = written(fa, idx, args, call.receiver, slot) else { break };
             count("needs.arguments_typed");
             let Some(top) = fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))) else { continue };
-            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| top.dies_used(by, &order)) {
+            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| top.dies_used(by, &order, &apart)) {
                 out.push(BrokenNeed {
                     at,
                     nth: nth + 1,
-                    called: call.target_name.clone(),
+                    called: call.name.clone(),
                     is: fa.expr_type_whole(at, Some(idx)).and_then(|t| fa.shown(t, Some(idx))),
+                    takes: fa.shown_need(by, Some(idx)),
                     by: by.clone(),
                     handed_on: handed_on.clone(),
                 });
