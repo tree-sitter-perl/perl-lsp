@@ -184,4 +184,5 @@ for the other.
   (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
-- Callbacks, and subs named by a string.
+- A call through a value (`TODO(needs-through-values)`), so callbacks too, and
+  subs named by a string.

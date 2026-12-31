@@ -1,0 +1,502 @@
+--- a/lib/src/query.c
++++ b/lib/src/query.c
+@@ -262,6 +262,11 @@
+  * in constructing nodes with a certain symbol. Each state is accompanied by
+  * some information about the possible node that could be produced in
+  * downstream states.
++ *
++ * The analysis asks for the successors of the same few states over and over, once
++ * for each step of each pattern. So the `successors` of a given state and child index
++ * are only looked up in the parse table once. They are sorted by state and child
++ * index, and each refers to a range of `edges`, in the order of the parse table.
+  */
+ typedef struct {
+   TSStateId state;
+@@ -271,9 +276,22 @@
+ } AnalysisSubgraphNode;
+ 
+ typedef struct {
++  uint32_t node_index;
++  TSSymbol symbol;
++} AnalysisSubgraphEdge;
++
++typedef struct {
++  TSStateId state;
++  uint16_t child_index;
++  Slice edges;
++} AnalysisSubgraphSuccessors;
++
++typedef struct {
+   TSSymbol symbol;
+   Array(TSStateId) start_states;
+   Array(AnalysisSubgraphNode) nodes;
++  Array(AnalysisSubgraphSuccessors) successors;
++  Array(AnalysisSubgraphEdge) edges;
+ } AnalysisSubgraph;
+ 
+ typedef Array(AnalysisSubgraph) AnalysisSubgraphArray;
+@@ -1077,6 +1095,94 @@
+   return 0;
+ }
+ 
++/*******************
++ * AnalysisSubgraph
++ *******************/
++
++static inline int32_t analysis_subgraph_successors__compare(
++  const AnalysisSubgraphSuccessors *self,
++  const AnalysisSubgraphSuccessors *other
++) {
++  if (self->state < other->state) return -1;
++  if (self->state > other->state) return 1;
++  if (self->child_index < other->child_index) return -1;
++  if (self->child_index > other->child_index) return 1;
++  return 0;
++}
++
++// Get every way to advance past one child from the given parse state, only
++// including the states that are part of the subgraph.
++static Slice analysis_subgraph__successors(
++  AnalysisSubgraph *self,
++  const TSLanguage *language,
++  TSStateId parse_state,
++  uint16_t child_index
++) {
++  AnalysisSubgraphSuccessors successors = {
++    .state = parse_state,
++    .child_index = child_index,
++    .edges = { .offset = self->edges.size, .length = 0 },
++  };
++  uint32_t index, exists;
++  array_search_sorted_with(
++    &self->successors,
++    analysis_subgraph_successors__compare, &successors,
++    &index, &exists
++  );
++  if (exists) return array_get(&self->successors, index)->edges;
++
++  LookaheadIterator lookahead_iterator = ts_language_lookaheads(language, parse_state);
++  while (ts_lookahead_iterator__next(&lookahead_iterator)) {
++    AnalysisSubgraphNode successor = {
++      .state = parse_state,
++      .child_index = child_index,
++    };
++    if (lookahead_iterator.action_count) {
++      const TSParseAction *action = &lookahead_iterator.actions[lookahead_iterator.action_count - 1];
++      if (action->type == TSParseActionTypeShift) {
++        if (!action->shift.extra) {
++          successor.state = action->shift.state;
++          successor.child_index++;
++        }
++      } else {
++        continue;
++      }
++    } else if (lookahead_iterator.next_state != 0) {
++      successor.state = lookahead_iterator.next_state;
++      successor.child_index++;
++    } else {
++      continue;
++    }
++
++    uint32_t node_index;
++    array_search_sorted_with(
++      &self->nodes,
++      analysis_subgraph_node__compare, &successor,
++      &node_index, &exists
++    );
++    while (node_index < self->nodes.size) {
++      AnalysisSubgraphNode *node = array_get(&self->nodes, node_index);
++      if (node->state != successor.state || node->child_index != successor.child_index) break;
++      array_push(&self->edges, ((AnalysisSubgraphEdge) {
++        .node_index = node_index,
++        .symbol = lookahead_iterator.symbol,
++      }));
++      node_index++;
++    }
++  }
++
++  successors.edges.length = self->edges.size - successors.edges.offset;
++  array_insert(&self->successors, index, successors);
++  return successors.edges;
++}
++
++static inline void analysis_subgraph__delete(AnalysisSubgraph *self) {
++  array_delete(&self->start_states);
++  array_delete(&self->nodes);
++  array_delete(&self->successors);
++  array_delete(&self->edges);
++}
++
+ /*********
+  * Query
+  *********/
+@@ -1166,7 +1272,7 @@
+ // sequences of progress within the pattern.
+ static void ts_query__perform_analysis(
+   TSQuery *self,
+-  const AnalysisSubgraphArray *subgraphs,
++  AnalysisSubgraphArray *subgraphs,
+   QueryAnalysis *analysis
+ ) {
+   unsigned recursion_depth_limit = 0;
+@@ -1267,201 +1373,175 @@
+       const unsigned child_index = analysis_state__top(state)->child_index;
+       const QueryStep * const step = array_get(&self->steps, state->step_index);
+ 
+-      unsigned subgraph_index, exists;
++      uint32_t subgraph_index, exists;
+       array_search_sorted_by(subgraphs, .symbol, parent_symbol, &subgraph_index, &exists);
+       if (!exists) continue;
+-      const AnalysisSubgraph *subgraph = array_get(subgraphs, subgraph_index);
++      AnalysisSubgraph *subgraph = array_get(subgraphs, subgraph_index);
+ 
+       // Follow every possible path in the parse table, but only visit states that
+       // are part of the subgraph for the current symbol.
+-      LookaheadIterator lookahead_iterator = ts_language_lookaheads(self->language, parse_state);
+-      while (ts_lookahead_iterator__next(&lookahead_iterator)) {
+-        TSSymbol sym = lookahead_iterator.symbol;
+-
+-        AnalysisSubgraphNode successor = {
+-          .state = parse_state,
+-          .child_index = child_index,
+-        };
+-        if (lookahead_iterator.action_count) {
+-          const TSParseAction *action = &lookahead_iterator.actions[lookahead_iterator.action_count - 1];
+-          if (action->type == TSParseActionTypeShift) {
+-            if (!action->shift.extra) {
+-              successor.state = action->shift.state;
+-              successor.child_index++;
++      Slice edges = analysis_subgraph__successors(
++        subgraph,
++        self->language,
++        parse_state,
++        (uint16_t)child_index
++      );
++      for (uint32_t k = 0; k < edges.length; k++) {
++        AnalysisSubgraphEdge edge = *array_get(&subgraph->edges, edges.offset + k);
++        const AnalysisSubgraphNode *node = array_get(&subgraph->nodes, edge.node_index);
++        TSSymbol sym = edge.symbol;
++
++        // Use the subgraph to determine what alias and field will eventually be applied
++        // to this child node.
++        TSSymbol alias = ts_language_alias_at(self->language, node->production_id, child_index);
++        TSSymbol visible_symbol = alias
++          ? alias
++          : self->language->symbol_metadata[sym].visible
++            ? self->language->public_symbol_map[sym]
++            : 0;
++        TSFieldId field_id = parent_field_id;
++        if (!field_id) {
++          const TSFieldMapEntry *field_map, *field_map_end;
++          ts_language_field_map(self->language, node->production_id, &field_map, &field_map_end);
++          for (; field_map != field_map_end; field_map++) {
++            if (!field_map->inherited && field_map->child_index == child_index) {
++              field_id = field_map->field_id;
++              break;
+             }
+-          } else {
+-            continue;
+           }
+-        } else if (lookahead_iterator.next_state != 0) {
+-          successor.state = lookahead_iterator.next_state;
+-          successor.child_index++;
+-        } else {
+-          continue;
+         }
+ 
+-        unsigned node_index;
+-        array_search_sorted_with(
+-          &subgraph->nodes,
+-          analysis_subgraph_node__compare, &successor,
+-          &node_index, &exists
+-        );
+-        while (node_index < subgraph->nodes.size) {
+-          AnalysisSubgraphNode *node = array_get(&subgraph->nodes, node_index);
+-          node_index++;
+-          if (node->state != successor.state || node->child_index != successor.child_index) break;
+-
+-          // Use the subgraph to determine what alias and field will eventually be applied
+-          // to this child node.
+-          TSSymbol alias = ts_language_alias_at(self->language, node->production_id, child_index);
+-          TSSymbol visible_symbol = alias
+-            ? alias
+-            : self->language->symbol_metadata[sym].visible
+-              ? self->language->public_symbol_map[sym]
+-              : 0;
+-          TSFieldId field_id = parent_field_id;
+-          if (!field_id) {
+-            const TSFieldMapEntry *field_map, *field_map_end;
+-            ts_language_field_map(self->language, node->production_id, &field_map, &field_map_end);
+-            for (; field_map != field_map_end; field_map++) {
+-              if (!field_map->inherited && field_map->child_index == child_index) {
+-                field_id = field_map->field_id;
+-                break;
+-              }
+-            }
+-          }
+-
+-          // Create a new state that has advanced past this hypothetical subtree.
+-          AnalysisState next_state = *state;
+-          AnalysisStateEntry *next_state_top = analysis_state__top(&next_state);
+-          next_state_top->child_index = successor.child_index;
+-          next_state_top->parse_state = successor.state;
+-          if (node->done) next_state_top->done = true;
+-
+-          // Determine if this hypothetical child node would match the current step
+-          // of the query pattern.
+-          bool does_match = false;
+-
+-          // ERROR nodes can appear anywhere, so if the step is 
+-          // looking for an ERROR node, consider it potentially matchable.
+-          if (step->symbol == ts_builtin_sym_error) {
+-            does_match = true;
+-          } else if (visible_symbol) {
+-            does_match = true;
+-            if (step->symbol == WILDCARD_SYMBOL) {
+-              if (
+-                step->is_named &&
+-                !self->language->symbol_metadata[visible_symbol].named
+-              ) does_match = false;
+-            } else if (step->symbol != visible_symbol) {
+-              does_match = false;
+-            }
+-            if (step->field && step->field != field_id) {
+-              does_match = false;
+-            }
++        // Create a new state that has advanced past this hypothetical subtree.
++        AnalysisState next_state = *state;
++        AnalysisStateEntry *next_state_top = analysis_state__top(&next_state);
++        next_state_top->child_index = node->child_index;
++        next_state_top->parse_state = node->state;
++        if (node->done) next_state_top->done = true;
++
++        // Determine if this hypothetical child node would match the current step
++        // of the query pattern.
++        bool does_match = false;
++
++        // ERROR nodes can appear anywhere, so if the step is
++        // looking for an ERROR node, consider it potentially matchable.
++        if (step->symbol == ts_builtin_sym_error) {
++          does_match = true;
++        } else if (visible_symbol) {
++          does_match = true;
++          if (step->symbol == WILDCARD_SYMBOL) {
+             if (
+-              step->supertype_symbol &&
+-              !analysis_state__has_supertype(state, step->supertype_symbol)
++              step->is_named &&
++              !self->language->symbol_metadata[visible_symbol].named
+             ) does_match = false;
++          } else if (step->symbol != visible_symbol) {
++            does_match = false;
+           }
++          if (step->field && step->field != field_id) {
++            does_match = false;
++          }
++          if (
++            step->supertype_symbol &&
++            !analysis_state__has_supertype(state, step->supertype_symbol)
++          ) does_match = false;
++        }
+ 
+-          // If this child is hidden, then descend into it and walk through its children.
+-          // If the top entry of the stack is at the end of its rule, then that entry can
+-          // be replaced. Otherwise, push a new entry onto the stack.
+-          else if (sym >= self->language->token_count) {
+-            if (!next_state_top->done) {
+-              if (next_state.depth + 1 >= MAX_ANALYSIS_STATE_DEPTH) {
+-                #ifdef DEBUG_ANALYZE_QUERY
+-                  printf("Exceeded depth limit for state %u\n", j);
+-                #endif
+-
+-                analysis->did_abort = true;
+-                continue;
+-              }
+-
+-              next_state.depth++;
+-              next_state_top = analysis_state__top(&next_state);
+-            }
+-
+-            *next_state_top = (AnalysisStateEntry) {
+-              .parse_state = parse_state,
+-              .parent_symbol = sym,
+-              .child_index = 0,
+-              .field_id = field_id,
+-              .done = false,
+-            };
++        // If this child is hidden, then descend into it and walk through its children.
++        // If the top entry of the stack is at the end of its rule, then that entry can
++        // be replaced. Otherwise, push a new entry onto the stack.
++        else if (sym >= self->language->token_count) {
++          if (!next_state_top->done) {
++            if (next_state.depth + 1 >= MAX_ANALYSIS_STATE_DEPTH) {
++              #ifdef DEBUG_ANALYZE_QUERY
++                printf("Exceeded depth limit for state %u\n", j);
++              #endif
+ 
+-            if (analysis_state__recursion_depth(&next_state) > recursion_depth_limit) {
+-              analysis_state_set__insert_sorted(
+-                &analysis->deeper_states,
+-                &analysis->state_pool,
+-                &next_state
+-              );
++              analysis->did_abort = true;
+               continue;
+             }
+-          }
+ 
+-          // Pop from the stack when this state reached the end of its current syntax node.
+-          while (next_state.depth > 0 && next_state_top->done) {
+-            next_state.depth--;
++            next_state.depth++;
+             next_state_top = analysis_state__top(&next_state);
+           }
+ 
+-          // If this hypothetical child did match the current step of the query pattern,
+-          // then advance to the next step at the current depth. This involves skipping
+-          // over any descendant steps of the current child.
+-          const QueryStep *next_step = step;
+-          if (does_match) {
+-            for (;;) {
+-              next_state.step_index++;
+-              next_step = array_get(&self->steps, next_state.step_index);
+-              if (
+-                next_step->depth == PATTERN_DONE_MARKER ||
+-                next_step->depth <= step->depth
+-              ) break;
+-            }
+-          } else if (successor.state == parse_state) {
++          *next_state_top = (AnalysisStateEntry) {
++            .parse_state = parse_state,
++            .parent_symbol = sym,
++            .child_index = 0,
++            .field_id = field_id,
++            .done = false,
++          };
++
++          if (analysis_state__recursion_depth(&next_state) > recursion_depth_limit) {
++            analysis_state_set__insert_sorted(
++              &analysis->deeper_states,
++              &analysis->state_pool,
++              &next_state
++            );
+             continue;
+           }
++        }
+ 
++        // Pop from the stack when this state reached the end of its current syntax node.
++        while (next_state.depth > 0 && next_state_top->done) {
++          next_state.depth--;
++          next_state_top = analysis_state__top(&next_state);
++        }
++
++        // If this hypothetical child did match the current step of the query pattern,
++        // then advance to the next step at the current depth. This involves skipping
++        // over any descendant steps of the current child.
++        const QueryStep *next_step = step;
++        if (does_match) {
+           for (;;) {
+-            // Skip pass-through states. Although these states have alternatives, they are only
+-            // used to implement repetitions, and query analysis does not need to process
+-            // repetitions in order to determine whether steps are possible and definite.
+-            if (next_step->is_pass_through) {
+-              next_state.step_index++;
+-              next_step++;
+-              continue;
+-            }
++            next_state.step_index++;
++            next_step = array_get(&self->steps, next_state.step_index);
++            if (
++              next_step->depth == PATTERN_DONE_MARKER ||
++              next_step->depth <= step->depth
++            ) break;
++          }
++        } else if (node->state == parse_state) {
++          continue;
++        }
+ 
+-            // If the pattern is finished or hypothetical parent node is complete, then
+-            // record that matching can terminate at this step of the pattern. Otherwise,
+-            // add this state to the list of states to process on the next iteration.
+-            if (!next_step->is_dead_end) {
+-              bool did_finish_pattern = array_get(&self->steps, next_state.step_index)->depth != step->depth;
+-              if (did_finish_pattern) {
+-                array_insert_sorted_by(&analysis->finished_parent_symbols, , state->root_symbol);
+-              } else if (next_state.depth == 0) {
+-                array_insert_sorted_by(&analysis->final_step_indices, , next_state.step_index);
+-              } else {
+-                analysis_state_set__insert_sorted(&analysis->next_states, &analysis->state_pool, &next_state);
+-              }
+-            }
++        for (;;) {
++          // Skip pass-through states. Although these states have alternatives, they are only
++          // used to implement repetitions, and query analysis does not need to process
++          // repetitions in order to determine whether steps are possible and definite.
++          if (next_step->is_pass_through) {
++            next_state.step_index++;
++            next_step++;
++            continue;
++          }
+ 
+-            // If the state has advanced to a step with an alternative step, then add another state
+-            // at that alternative step. This process is simpler than the process of actually matching a
+-            // pattern during query execution, because for the purposes of query analysis, there is no
+-            // need to process repetitions.
+-            if (
+-              does_match &&
+-              next_step->alternative_index != NONE &&
+-              next_step->alternative_index > next_state.step_index
+-            ) {
+-              next_state.step_index = next_step->alternative_index;
+-              next_step = array_get(&self->steps, next_state.step_index);
++          // If the pattern is finished or hypothetical parent node is complete, then
++          // record that matching can terminate at this step of the pattern. Otherwise,
++          // add this state to the list of states to process on the next iteration.
++          if (!next_step->is_dead_end) {
++            bool did_finish_pattern = array_get(&self->steps, next_state.step_index)->depth != step->depth;
++            if (did_finish_pattern) {
++              array_insert_sorted_by(&analysis->finished_parent_symbols, , state->root_symbol);
++            } else if (next_state.depth == 0) {
++              array_insert_sorted_by(&analysis->final_step_indices, , next_state.step_index);
+             } else {
+-              break;
++              analysis_state_set__insert_sorted(&analysis->next_states, &analysis->state_pool, &next_state);
+             }
+           }
++
++          // If the state has advanced to a step with an alternative step, then add another state
++          // at that alternative step. This process is simpler than the process of actually matching a
++          // pattern during query execution, because for the purposes of query analysis, there is no
++          // need to process repetitions.
++          if (
++            does_match &&
++            next_step->alternative_index != NONE &&
++            next_step->alternative_index > next_state.step_index
++          ) {
++            next_state.step_index = next_step->alternative_index;
++            next_step = array_get(&self->steps, next_state.step_index);
++          } else {
++            break;
++          }
+         }
+       }
+     }
+@@ -1629,7 +1709,7 @@
+   for (unsigned i = 0; i < subgraphs.size; i++) {
+     AnalysisSubgraph *subgraph = array_get(&subgraphs, i);
+     if (subgraph->nodes.size == 0) {
+-      array_delete(&subgraph->start_states);
++      analysis_subgraph__delete(subgraph);
+       array_erase(&subgraphs, i);
+       i--;
+       continue;
+@@ -1956,8 +2036,7 @@
+ 
+   // Cleanup
+   for (unsigned i = 0; i < subgraphs.size; i++) {
+-    array_delete(&array_get(&subgraphs, i)->start_states);
+-    array_delete(&array_get(&subgraphs, i)->nodes);
++    analysis_subgraph__delete(array_get(&subgraphs, i));
+   }
+   array_delete(&subgraphs);
+   query_analysis__delete(&analysis);

@@ -175,6 +175,20 @@ fn framework_mode_makers() {
     ]
 }
 
+// `extends 'Base'` assigns the package's parents, and `with 'Role', 'Other'`
+// composes roles into it, which a later `extends` leaves alone. A row holds for
+// every module above of its flavor.
+fn class_names() {
+    let out = [];
+    for flavor in ["Moo", "Moose"] {
+        for row in [["extends", "replaces"], ["with", "composes"]] {
+            out += #{ at: #{ "call": #{ target: #{ Sub: #{ "package": flavor, name: row[0] } }, place: #{ any: true } } },
+                      inherits: row[1] };
+        }
+    }
+    out
+}
+
 // The options `has` takes after the attribute's name. Moo installs `has`
 // from `import`, so no source declares it: the keys sit on the module's
 // package line and a `has` call binds to the module that granted it.

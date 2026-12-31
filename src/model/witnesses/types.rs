@@ -821,6 +821,7 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
+            | WitnessPayload::RunsWith(_)
             | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
@@ -933,6 +934,7 @@ impl WitnessPayload {
                 }
                 p.args.iter_mut().for_each(|a| f(a.value_mut()));
             }
+            WitnessPayload::RunsWith(r) => f(&mut r.value),
             WitnessPayload::Parameter(p) => {
                 if let Some(default) = &mut p.default {
                     f(default);
@@ -1023,7 +1025,8 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
-            WitnessPayload::Receives { .. }
+            WitnessPayload::RunsWith(_)
+            | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
@@ -1476,6 +1479,24 @@ pub enum WitnessPayload {
     /// `has` framework's), on what the class's `new` returns. Kept at the
     /// END for bincode variant-index stability.
     Constructs(Box<Constructs>),
+    /// On a `CallableArgs` bucket: every call of a method runs the callable
+    /// a value holds too (Moose's `before`). No reducer claims it; who asks
+    /// what calls pass the callable does. Kept at the END for bincode
+    /// variant-index stability.
+    RunsWith(Box<RunsWith>),
+}
+
+/// A `WitnessPayload::RunsWith`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunsWith {
+    /// The callable is whatever this value holds.
+    pub value: WitnessAttachment,
+    /// The method whose calls run it, by the package it is looked up from.
+    pub package: String,
+    pub method: String,
+    /// How many values it is passed ahead of those the call passes the
+    /// method.
+    pub ahead: u32,
 }
 
 /// A value a condition tests, and what one outcome of the test leaves it.
@@ -1770,7 +1791,7 @@ impl Composite {
     }
 
     /// Where the values it is built from are.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             Composite::Hash { parts, .. } => parts
                 .iter()
@@ -2083,7 +2104,7 @@ pub enum WrittenValue {
 
 impl WrittenValue {
     /// Where the value written is.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => vec![v],
             WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
@@ -2436,6 +2457,18 @@ pub enum Takes {
 }
 
 impl CallArg {
+    /// Where its value is read.
+    pub fn value(&self) -> &WitnessAttachment {
+        match self {
+            CallArg::One(t)
+            | CallArg::Spread(t)
+            | CallArg::MayGiveList(ListEntry { value: t, .. })
+            | CallArg::Named { value: t, .. }
+            | CallArg::Unpack { value: t, .. }
+            | CallArg::Window { value: t, .. } => t,
+        }
+    }
+
     /// Where its value is read.
     #[cfg(feature = "pack-langs")]
     pub fn value_mut(&mut self) -> &mut WitnessAttachment {

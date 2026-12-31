@@ -93,8 +93,20 @@ impl Top {
     /// The top of the value the file `held` writes at `at`, without that file
     /// being read back (`ReducerRegistry::written_in`).
     pub fn written_in(held: &std::sync::Arc<super::CachedModule>, at: super::Span, index: &dyn super::CrossFileLookup) -> Option<Top> {
-        use crate::model::witnesses::{Reads, ReducedValue, ReducerRegistry};
-        match ReducerRegistry::with_defaults().written_in(held, at, &held.analysis.bag_context(Some(index)), Reads::Top) {
+        use crate::model::witnesses::Reads;
+        Self::written_in_reading(held, at, index, Reads::Top)
+    }
+
+    /// `written_in` as far as what the value is goes (`Reads::Kind`), which
+    /// is what a receiver's classes are read from: none of the writes to its
+    /// parts is followed.
+    pub fn kind_written_in(held: &std::sync::Arc<super::CachedModule>, at: super::Span, index: &dyn super::CrossFileLookup) -> Option<Top> {
+        Self::written_in_reading(held, at, index, crate::model::witnesses::Reads::Kind)
+    }
+
+    fn written_in_reading(held: &std::sync::Arc<super::CachedModule>, at: super::Span, index: &dyn super::CrossFileLookup, reads: crate::model::witnesses::Reads) -> Option<Top> {
+        use crate::model::witnesses::{ReducedValue, ReducerRegistry};
+        match ReducerRegistry::with_defaults().written_in(held, at, &held.analysis.bag_context(Some(index)), reads) {
             ReducedValue::Type(t) => Some(Top::of(t)),
             ReducedValue::Effects(_) | ReducedValue::None => None,
         }
