@@ -10177,7 +10177,7 @@ impl ReducerRegistry {
                             made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
                         }
                         super::Composite::Claimed { says, of } => {
-                            let held = given(part(of)).filter(|t| t.is_known());
+                            let held = of.as_ref().and_then(|of| given(part(of))).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
                             match (says, held) {
                                 (Some(says), Some(held)) => Some(crate::model::file_analysis::claimed(&says, &held, class_order(q))),

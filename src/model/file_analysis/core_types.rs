@@ -1382,6 +1382,11 @@ pub enum Extraction {
     /// NO type witness; it exists for provenance + the narrowing cutoff (an
     /// edge targeting the subject ends a narrowed region).
     Rebind,
+    /// What the target held, or what the site adds to it: a call handed the
+    /// variable, a comment typing a `global`. The source's value is the two
+    /// together; its last witness, the added one alone
+    /// (`WitnessPayload::added`).
+    HeldOr,
 }
 
 /// A VALUE-FLOW EDGE: a value flows from a `source` expression to a `target`
@@ -1418,9 +1423,9 @@ pub struct FlowEdge {
 
 impl FlowEdge {
     /// The expression whose whole value the write stores, where it stores
-    /// one (`Extraction::Whole`).
+    /// one (`Extraction::Whole`, `Extraction::HeldOr`).
     pub fn stored_value(&self) -> Option<Span> {
-        matches!(self.extraction, Extraction::Whole).then_some(self.source)
+        matches!(self.extraction, Extraction::Whole | Extraction::HeldOr).then_some(self.source)
     }
 
     /// Lower to the type-tier witness — the target's type flows from the
@@ -1434,7 +1439,7 @@ impl FlowEdge {
         };
         let payload = match &self.extraction {
             // The whole source value flows in.
-            Extraction::Whole => WitnessPayload::Edge(WitnessAttachment::Expr(self.source)),
+            Extraction::Whole | Extraction::HeldOr => WitnessPayload::Edge(WitnessAttachment::Expr(self.source)),
             // The Nth list element — a projection through `element_at(n)` at
             // query time (`None` for a scalar source, which has no element n).
             Extraction::Positional(n) => WitnessPayload::Projected {

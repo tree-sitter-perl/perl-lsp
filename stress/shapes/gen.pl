@@ -461,3 +461,12 @@ for my $n (16, 64) {
     emit_as("ChecksPhp$n.php", "<?php\nnamespace App;\n"
         . join('', map { "class Point$_ { public readonly int \$x; }\nfunction f$_(Point$_ \$p, \\Other\\Point$_ \$q) { \$p->x = 1; \$q->go(); }\n" } 1 .. $n));
 }
+
+# One global that N functions read, each naming its type in a comment or
+# handing it to a call: neither stores to it, so no function waits on what
+# another says.
+for my $n (32, 128) {
+    my $all = "<?php\nclass Q { public function a() { return 1; } }\nfunction g(\$x) { return \$x; }\n";
+    emit_as("SharedGlobalSaidPhp$n.php", $all . join('', map { "/** \@global Q \$q */\nfunction f$_() {\n    global \$q;\n    return \$q->a();\n}\n" } 1 .. $n));
+    emit_as("SharedGlobalPassedPhp$n.php", $all . join('', map { "function f$_() {\n    global \$q;\n    g(\$q);\n    return \$q->a();\n}\n" } 1 .. $n));
+}

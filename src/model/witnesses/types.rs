@@ -714,6 +714,20 @@ pub enum Proves {
 }
 
 impl WitnessPayload {
+    /// What a site that leaves a variable what it held, or something more,
+    /// adds alone (`Extraction::HeldOr`): what the call it is handed to
+    /// leaves in it, or the type a comment says.
+    pub(crate) fn added(&self) -> Option<WitnessPayload> {
+        match self {
+            WitnessPayload::Invoke { .. } => Some(self.clone()),
+            WitnessPayload::Composite(c) => match &**c {
+                Composite::Claimed { says, .. } => Some(WitnessPayload::Composite(Box::new(Composite::Claimed { says: says.clone(), of: None }))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The proof beside a guard's region that holds this payload.
     pub fn proof(&self) -> WitnessPayload {
         WitnessPayload::Proof(match self {
@@ -1697,8 +1711,9 @@ pub enum Composite {
     /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
     /// read as the sharper of the two, an empty start as what it is for
     /// ([`claimed`](crate::model::file_analysis::claimed)). Kept at the END
-    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Claimed { says: BoundType, of: WitnessAttachment },
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`). With no
+    /// `of`, what the comment says alone.
+    Claimed { says: BoundType, of: Option<WitnessAttachment> },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1771,7 +1786,7 @@ impl Composite {
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
             Composite::Bitwise { left, right } => vec![left, right],
             Composite::Lookup { of, key, .. } => vec![of, key],
-            Composite::Claimed { of, .. } => vec![of],
+            Composite::Claimed { of, .. } => of.iter().collect(),
         }
     }
 
@@ -1807,7 +1822,7 @@ impl Composite {
             }
             Composite::Claimed { says, of } => {
                 says.for_each_attachment_mut(f);
-                f(of);
+                of.iter_mut().for_each(f);
             }
         }
     }

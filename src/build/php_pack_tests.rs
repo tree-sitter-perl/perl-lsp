@@ -8197,6 +8197,31 @@ $it = $x;
     assert_eq!(Workspace::new(&[("/w/calls.php", calls), ("/w/takes.php", takes)]).held("/w/calls.php"), holds);
 }
 
+/// What one function leaves in a `global`, by a call it passes it to or by the
+/// comment that types it, every other function reading that global finds.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_holds_what_other_functions_leave_in_it() {
+    const SRC: &str = "<?php
+class Dog {}
+class Cat {}
+function leaves(&$x) { $x = new Cat; }
+/** @global Dog $pet */
+function says() { global $pet; return $pet; }
+/** @global Dog $pet */
+function says_too() { global $pet; return $pet; }
+function silent() { global $pet; return $pet; }
+function passes() { global $other; leaves($other); return $other; }
+function passes_too() { global $other; leaves($other); }
+function reads() { global $other; return $other; }
+$it = says();
+$it = silent();
+$it = passes();
+$it = reads();
+";
+    assert_eq!(Workspace::new(&[("/w/shared.php", SRC)]).held("/w/shared.php"), ["Dog", "Dog|…", "Cat", "Cat|…"]);
+}
+
 /// What a call leaves in a variable where its declaration says it
 /// (`@param-out`), and where it has no body to say.
 #[cfg(feature = "php")]

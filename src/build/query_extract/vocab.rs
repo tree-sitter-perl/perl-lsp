@@ -585,6 +585,10 @@ spelled! {
         /// A callable's body: its statements run in sequence, and how it
         /// ends is how a call to the callable ends.
         Body = "body",
+        /// … of one that exists before the code around it runs (php's
+        /// functions and methods), so a call may run it anywhere its
+        /// variables are bound (`CallableBody::hoisted`).
+        BodyHoisted = "body.hoisted",
         /// A call a statement runs: control reaches what follows the
         /// statement only if the call comes back. The `gate` walk leads from
         /// the call out to that statement.
@@ -598,7 +602,11 @@ spelled! {
 }
 
 impl CtlCap {
-    /// A statement that leaves its block, whatever it leaves to.
+    /// Whether the node is a callable's body.
+    pub fn is_body(self) -> bool {
+        matches!(self, CtlCap::Body | CtlCap::BodyHoisted)
+    }
+
     /// Whether this captures an arm: code a construct runs as one of its
     /// paths.
     pub fn is_arm(self) -> bool {
@@ -617,6 +625,7 @@ impl CtlCap {
         )
     }
 
+    /// A statement that leaves its block, whatever it leaves to.
     pub fn is_leave(self) -> bool {
         matches!(
             self,

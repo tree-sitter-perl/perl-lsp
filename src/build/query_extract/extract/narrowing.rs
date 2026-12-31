@@ -465,7 +465,7 @@ fn control_view(ad: &Adorned<'_, '_>, chains: &Chains) -> crate::model::file_ana
     let arm_sites: std::collections::HashSet<crate::cst::NodeId> = ad
         .events()
         .iter()
-        .filter(|e| matches!(e.cap, Capture::Ctl(c) if c.is_arm() || c == CtlCap::Body))
+        .filter(|e| matches!(e.cap, Capture::Ctl(c) if c.is_arm() || c.is_body()))
         .map(|e| e.site)
         .collect();
     // A bare block's statements run where it stands, so one is in sequence
@@ -515,7 +515,7 @@ fn control_view(ad: &Adorned<'_, '_>, chains: &Chains) -> crate::model::file_ana
             if c == CtlCap::LeaveReturn {
                 returns.push(e.span());
             }
-            if c == CtlCap::Body && ad.tree.node(e.site).ts().has_error() {
+            if c.is_body() && ad.tree.node(e.site).ts().has_error() {
                 unread.push(e.span());
             }
             // A gate is a call its statement runs: the statement the `gate`
