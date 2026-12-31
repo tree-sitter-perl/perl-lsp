@@ -1353,6 +1353,18 @@ impl HashKeyOwner {
 }
 
 impl SymbolDetail {
+    /// The sub of this file whose body the name runs, where a typeglob hands
+    /// it one.
+    pub fn installed_here(&self) -> Option<SymbolId> {
+        match self {
+            SymbolDetail::Sub { installs: Some(installs), .. } => match **installs {
+                Installs::Here(sub) => Some(sub),
+                Installs::Member(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The handler owner this symbol carries: a handler's own, or that of
     /// a handler input key it defines.
     pub fn owning_handler(&self) -> Option<&HandlerOwner> {

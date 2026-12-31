@@ -1168,13 +1168,10 @@ impl<'a> Builder<'a> {
             };
             let Some(source) = source else { continue };
             // A source that is an install itself hands on what it was handed.
-            let body = match self.symbols[source.0 as usize].detail {
-                SymbolDetail::Sub { installs: Some(Installs::Here(body)), .. } => body,
-                _ => source,
-            };
+            let body = self.symbols[source.0 as usize].detail.installed_here().unwrap_or(source);
             self.symbols.edit(*alias, |s| {
                 if let SymbolDetail::Sub { installs, .. } = s.detail {
-                    *installs = (body != *alias).then_some(Installs::Here(body));
+                    *installs = (body != *alias).then(|| Box::new(Installs::Here(body)));
                 }
             });
             let span = self.symbols[alias.0 as usize].span;

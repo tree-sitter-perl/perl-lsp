@@ -672,6 +672,16 @@ impl NameSpellings {
         }
     }
 
+    /// Whether any file may add to a package another one declares (Perl's
+    /// `package Foo;`), so which of its subs a program has turns on the files
+    /// it loads. Elsewhere a class is all there wherever its name finds it.
+    pub fn packages_are_open(&self) -> bool {
+        match self.enclosing_class {
+            EnclosingClass::NamespaceInForce => true,
+            EnclosingClass::ScopeChain => false,
+        }
+    }
+
     pub fn sep(&self) -> Option<&str> {
         self.namespace_sep.as_deref()
     }
@@ -2133,7 +2143,7 @@ pub enum SymbolDetail {
         /// The callable whose body a call to this name runs, where the
         /// declaration only gives it another name.
         #[serde(default)]
-        installs: Option<Installs>,
+        installs: Option<Box<Installs>>,
         /// The prototype the declaration states (`&@` for `sub first(&@)`,
         /// `$$` for `:prototype($$)`), without its parentheses.
         #[serde(default)]
@@ -2398,7 +2408,7 @@ pub enum Installs {
     Here(SymbolId),
     /// A member any file may declare. Read it through
     /// `FileAnalysis::method_run_by`.
-    Member(Box<MemberRun>),
+    Member(MemberRun),
 }
 
 /// The member `name` of the first class in `of` that has one (php's

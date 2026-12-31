@@ -1316,10 +1316,7 @@ impl FileAnalysis {
     /// The symbol whose body a call to `sym` runs: the sub a typeglob hands
     /// its name, else `sym` itself.
     pub fn body_of<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
-        match sym.detail {
-            SymbolDetail::Sub { installs: Some(Installs::Here(sub)), .. } => self.symbol(sub),
-            _ => sym,
-        }
+        sym.detail.installed_here().map_or(sym, |sub| self.symbol(sub))
     }
 
     /// What `sym` stands for as a value: a key declared with a variable or

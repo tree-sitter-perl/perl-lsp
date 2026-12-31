@@ -211,7 +211,7 @@ impl<'a> Pass<'a> {
             CalleeAt::There(at) => {
                 let row = at.module.analysis.needs_row(at.decl_span.start)?;
                 let package = at.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
-                if !surely_declared(scope, fa.origin(), package, &at.name) {
+                if !surely_declared(scope, fa.names(), fa.origin(), package, &at.name) {
                     return None;
                 }
                 (Some(Arc::new(at.module.path.to_path_buf())), row, File::Held(at.module))

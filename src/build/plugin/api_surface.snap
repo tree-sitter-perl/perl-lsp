@@ -794,7 +794,7 @@ At(u16),
 
 pub enum Installs {
 Here(SymbolId),
-Member(Box<MemberRun>),
+Member(MemberRun),
 }
 
 pub enum Invocant {
@@ -933,7 +933,7 @@ lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
 #[serde(default)]
-installs: Option<Installs>,
+installs: Option<Box<Installs>>,
 #[serde(default)]
 prototype: Option<Box<str>>,
 },

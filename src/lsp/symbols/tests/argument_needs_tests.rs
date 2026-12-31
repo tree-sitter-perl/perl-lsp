@@ -432,7 +432,9 @@ function told($dog) {}
         let idx = ModuleIndex::new_for_test();
         idx.insert_workspace_for_test("/w/Lib.php".into(), driver.analyze(LIB));
         idx.insert_workspace_for_test("/w/Ask.php".into(), driver.analyze(src));
-        shown(&driver.analyze(src), src, &idx)
+        let mut asker = driver.analyze(src);
+        asker.set_origin(Some(std::path::Path::new("/w/Ask.php")));
+        shown(&asker, src, &idx)
     }
 
     /// PHP refuses each of these calls with a TypeError.

@@ -990,7 +990,10 @@ impl FileAnalysis {
         // A trait may rename what it renames from another.
         for _ in 0..crate::model::graph::WalkBound::ISA.max_visits {
             let installs = |sym: &Symbol| match &sym.detail {
-                SymbolDetail::Sub { installs: Some(Installs::Member(run)), .. } => Some(run.clone()),
+                SymbolDetail::Sub { installs: Some(installs), .. } => match &**installs {
+                    Installs::Member(run) => Some(run.clone()),
+                    Installs::Here(_) => None,
+                },
                 _ => None,
             };
             let renames = match &at {

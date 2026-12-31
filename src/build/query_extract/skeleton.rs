@@ -1485,7 +1485,7 @@ impl SkeletonAnalysis {
                     });
                 }
                 let run = crate::model::file_analysis::MemberRun { name: name.clone(), of };
-                renames.push((id, crate::model::file_analysis::Installs::Member(Box::new(run))));
+                renames.push((id, crate::model::file_analysis::Installs::Member(run)));
             }
             for r in &self.receiver_sites {
                 // A token that refers to the object has a value only where
@@ -2500,7 +2500,7 @@ impl SkeletonAnalysis {
         for (id, source) in renames {
             symbols.edit(id, |sym| {
                 if let crate::model::file_analysis::SymbolDetail::Sub { installs, .. } = sym.detail {
-                    *installs = Some(source);
+                    *installs = Some(Box::new(source));
                 }
             });
         }
