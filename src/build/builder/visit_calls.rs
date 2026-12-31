@@ -460,14 +460,6 @@ impl<'a> Builder<'a> {
                         self.visit_has_call(node, mode);
                     }
                 }
-                // Moose/Moo `extends 'Parent'` — register parent classes
-                if name == "extends" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.visit_extends_call(node, &pkg);
-                        }
-                    }
-                }
                 // Moo/Moose role `requires NAMES` — declared method
                 // contracts the composer must fulfill. Gated on the
                 // role sugar actually being in scope (a plain class
@@ -477,14 +469,6 @@ impl<'a> Builder<'a> {
                     if let Some(pkg) = self.current_package.clone() {
                         if self.framework_modes.contains_key(&pkg) {
                             self.visit_requires_call(node, &pkg);
-                        }
-                    }
-                }
-                // Moose/Moo `with 'Role'` — register roles as parents for method resolution
-                if name == "with" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.visit_with_call(node, &pkg);
                         }
                     }
                 }
@@ -963,7 +947,7 @@ impl<'a> Builder<'a> {
         let Some(args) = node.field(Field::Arguments) else { return false };
         for i in 0..args.named_child_count() {
             if let Some(c) = args.named_child(i) {
-                if matches!(c.kind_of(), Kind::AnonymousSubroutineExpression | Kind::RefgenExpression) {
+                if c.is(Kind::RefgenExpression) || crate::cst::is_anonymous_callable(c) {
                     return true;
                 }
             }
@@ -1288,7 +1272,7 @@ impl<'a> Builder<'a> {
             .flatten()
             .collect();
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
-        let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
+        let written = self.passed_callable(right).filter(|c| crate::cst::is_anonymous_callable(*c)).map(|sub| {
             let params = self.extract_params(sub);
             self.ensure_anon_sub_symbol(sub, &params)
         });

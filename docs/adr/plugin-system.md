@@ -275,6 +275,23 @@ Members today:
   keys sit on the module's package line, the keyword records the module that
   granted it and where its names begin, and a call of it binds there
   (`CalleeAt::Installed`).
+- **`class_names()` → `[ClassNames]`** — the places whose words name classes:
+  an import list (`use Mojo::Base 'Shop::Base'`) or a `slot` of a call
+  (`with 'Role'`). Perl's own rows (`parent`, `base`, `UNIVERSAL`'s `isa` and
+  `DOES`) are the same type in `LanguageConventions`, and one table holds both
+  (`PluginRegistry::class_table`), read by three: the walk, which mints the
+  references and, where the row `inherits`, the parent edges; a query, for a
+  `Method` row; and the cursor (`docs/adr/cursor-slots.md`). Parent edges are
+  read with the file, so which sub a free call runs is asked of the `use`s
+  before it (`ImportTable::callees`), and a
+  `Method` row takes only `inherits: "no"`. `extends` assigns `@ISA`
+  (`"replaces"`) where `with` composes a role (`"composes"`), so the order the
+  two are written in decides nothing about the roles.
+  Which class's method a member call runs is the index's to say, so the walk
+  leaves a `RefKind::ClassArg` bound to its call, and
+  `FileAnalysis::resolved_kind` reads it as a `PackageRef` where the receiver
+  is of the row's class; one nothing types names nothing. `UNIVERSAL`'s rows
+  hold of any receiver, so theirs are `PackageRef`s from the start.
 - **`rails()` → `[Rail]`** — the places that are no class, and the classes
   that look there: `#{ name: "mojo-app", reached_from:
   ["Mojolicious::Controller", "Mojolicious"] }`. A Mojo helper belongs to the

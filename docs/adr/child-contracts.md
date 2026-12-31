@@ -35,6 +35,8 @@ to the child's value because they are the same witnesses.
 
 - A use as a reference dies on the arms `InferredType::admitted` turns away;
   an open value claims nothing. Every arm: *returns*; some: *may return*.
+- A method call dies on a reference nothing blessed and on a plain number
+  (`FileAnalysis::method_verdict`, `docs/adr/argument-needs.md`).
 - A method call or a code call dies on undef. An undef finding is a hint,
   since a bare `return` is also how Perl says "no"; the rest are warnings.
 - A parent that calls a method it does not define keeps its own

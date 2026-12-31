@@ -155,10 +155,45 @@ impl FileAnalysis {
 /// which runs in every program the asker does. What an unsure one says holds
 /// for a reader to look at, and proves nothing of the call. A language whose
 /// packages are closed has the whole declaration in the file that was found.
-pub fn surely_declared(index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
+pub fn surely_declared(index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>, package: &str, name: &str, unseen: Unseen) -> bool {
     let Some(asker) = asker.filter(|_| names.packages_are_open()) else { return true };
     let files = index.declaring_files(package, name);
-    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files)
+    files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files, unseen)
+}
+
+/// The declarations one call may run.
+pub struct MayRun {
+    /// None where none of them ever runs in a program with the call.
+    pub all: Vec<Declared>,
+    /// Whether the call is sure to run one of them.
+    pub sure: bool,
+}
+
+impl Declared {
+    /// What a call `asker` makes of this one may run: it alone where it is a
+    /// copy of the module, else those of the files that open the package and
+    /// are there with the asker for sure, else of those that may be.
+    pub fn may_run(self, index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>) -> MayRun {
+        let package = self.package.clone().or_else(|| names.root_package.as_deref().map(str::to_string)).unwrap_or_default();
+        let alone = !names.packages_are_open() || self.module.loads_as(&package);
+        let mut all = if alone { Vec::new() } else { other_declarations(index, &package, &self.name, Some(self.module.path.as_path())) };
+        let sure = alone || surely_declared(index, names, asker, &package, &self.name, Unseen::MayRun);
+        // One no program runs with the asker says nothing of its calls.
+        if sure || index.by_program(vec![Arc::clone(&self.module)]).first().is_some_and(|near| !near.is_empty()) {
+            all.insert(0, self);
+        } else {
+            all.clear();
+        }
+        // One that is there whichever of the project's files run is what the
+        // call was written for. A file that only may be there could put its
+        // own in the place of it, and `main` holds many a sub of one name
+        // that never does.
+        let certain = |d: &Declared| asker.is_none_or(|asker| index.always_runs_one_of(asker, std::slice::from_ref(&d.module), Unseen::LeftOut));
+        if all.iter().any(certain) {
+            all.retain(certain);
+        }
+        MayRun { all, sure }
+    }
 }
 
 /// The callable `package::name` runs, where it is declared: by `package`, by

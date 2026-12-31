@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::index::module_index::ModuleIndex;
@@ -55,9 +55,28 @@ impl Fact {
     }
 }
 
+/// The file a fact is only true with, which a run may do without or have
+/// another in the place of; none for one that holds in every run.
+type OnlyIn = Option<Arc<Path>>;
+
+/// A sub some call may run.
+struct Runs<'a> {
+    body: Body,
+    fa: File<'a>,
+    only_in: OnlyIn,
+}
+
+/// What one call may run.
+struct MayRunBodies<'a> {
+    bodies: Vec<Runs<'a>>,
+    /// Whether it is sure to run one of `bodies`.
+    sure: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Solved {
     fact: Fact,
+    only_in: OnlyIn,
     /// The sub the arguments are handed on to for it, where it is not the
     /// body's own.
     handed_on: Option<Box<str>>,
@@ -142,6 +161,8 @@ pub struct BrokenNeed {
     pub by: ArgumentUse,
     /// The sub the called one hands it on to for the use.
     pub handed_on: Option<Box<str>>,
+    /// The files it dies in, where a run may have none of them: no proof.
+    pub only_in: Vec<Arc<Path>>,
 }
 
 /// The file asked from, or one the index holds.
@@ -181,6 +202,7 @@ struct Edge {
     callee: Body,
     args: Box<[(u16, u16)]>,
     name: Box<str>,
+    only_in: OnlyIn,
 }
 
 /// One pass over one file's calls.
@@ -202,30 +224,40 @@ impl<'a> Pass<'a> {
         self.rows(body).get(body).map(|s| s.clone())
     }
 
-    /// The body at `at`, found from `fa`, which is `from`, on an object of
-    /// class `on`, and the file it is in; none for one that needs nothing, or
-    /// that `scope`, the view of `fa`, may run without.
-    fn body(&self, at: CalleeAt, on: Option<&OnClass>, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> Option<(Body, File<'a>)> {
-        let (file, row, theirs) = match at {
-            CalleeAt::Here(id) => (from.clone(), fa.needs_row(fa.body_of(fa.symbol(id)).span.start)?, fa.clone()),
-            CalleeAt::There(at) => {
-                let row = at.module.analysis.needs_row(at.decl_span.start)?;
-                let package = at.package.as_deref().unwrap_or(crate::model::conventions::PERL_ROOT_PACKAGE);
-                if !surely_declared(scope, fa.names(), fa.origin(), package, &at.name) {
-                    return None;
-                }
-                (Some(Arc::new(at.module.path.to_path_buf())), row, File::Held(at.module))
-            }
-            CalleeAt::Installed { .. } | CalleeAt::Root(_) => return None,
+    /// The bodies a call of `at` may run, found from `fa`, which is `from`, on
+    /// an object of class `on`: those that need anything.
+    fn bodies(&self, at: CalleeAt, on: Option<&OnClass>, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> MayRunBodies<'a> {
+        let body = |file: Option<Arc<PathBuf>>, row: u32, theirs: &File<'a>| {
+            let asks = theirs.sub_needs[row as usize].hands.iter().any(|h| matches!(h.on, HandedTo::OnArgument { slot: 0, .. }));
+            Body { file, row, on: on.filter(|_| asks).cloned() }
         };
-        let asks = theirs.sub_needs[row as usize].hands.iter().any(|h| matches!(h.on, HandedTo::OnArgument { slot: 0, .. }));
-        Some((Body { file, row, on: on.filter(|_| asks).cloned() }, theirs))
+        let (at, asker) = match at {
+            CalleeAt::Here(id) => {
+                let row = fa.needs_row(fa.body_of(fa.symbol(id)).span.start);
+                let bodies = row.map(|row| Runs { body: body(from.clone(), row, fa), fa: fa.clone(), only_in: None });
+                return MayRunBodies { bodies: bodies.into_iter().collect(), sure: true };
+            }
+            CalleeAt::There(at) if at.module.analysis.needs_row(at.decl_span.start).is_some() || !at.module.loads_as(at.package.as_deref().unwrap_or_default()) => (at, fa.origin()),
+            _ => return MayRunBodies { bodies: Vec::new(), sure: false },
+        };
+        let runs = at.may_run(scope, fa.names(), asker);
+        let several = runs.all.len() > 1;
+        let mut bodies = Vec::new();
+        for at in &runs.all {
+            if let Some(row) = at.module.analysis.needs_row(at.decl_span.start) {
+                let theirs = File::Held(Arc::clone(&at.module));
+                let only_in = (several || !runs.sure).then(|| Arc::from(at.module.path.as_path()));
+                bodies.push(Runs { body: body(Some(Arc::new(at.module.path.to_path_buf())), row, &theirs), fa: theirs, only_in });
+            }
+        }
+        let sure = runs.sure && bodies.len() == runs.all.len();
+        MayRunBodies { bodies, sure }
     }
 
-    /// The body that `name` runs on an object of `class` for sure.
-    fn method(&self, class: &OnClass, name: &str, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> Option<(Body, File<'a>)> {
+    /// The bodies that `name` may run on an object of `class`.
+    fn method(&self, class: &OnClass, name: &str, from: &Option<Arc<PathBuf>>, fa: &File<'a>, scope: &ScopedLookup<'_>) -> Option<MayRunBodies<'a>> {
         let at = fa.method_run(class, name, scope)?;
-        self.body(at, Some(class), from, fa, scope)
+        Some(self.bodies(at, Some(class), from, fa, scope))
     }
 
     /// What `body` makes of its arguments itself, in source order, and the
@@ -240,7 +272,10 @@ impl<'a> Pass<'a> {
         for hand in &row.hands {
             let next = match &hand.on {
                 HandedTo::Here(row) if fa.row_is_wrapped(&fa.sub_needs[*row as usize], scope()) => None,
-                HandedTo::Here(row) => Some((Body { file: body.file.clone(), row: *row, on: None }, fa.clone())),
+                HandedTo::Here(row) => {
+                    let body = Body { file: body.file.clone(), row: *row, on: None };
+                    Some(MayRunBodies { bodies: vec![Runs { body, fa: fa.clone(), only_in: None }], sure: true })
+                }
                 HandedTo::OnArgument { slot, name } => match body.on.as_ref().filter(|_| *slot == 0) {
                     Some(class) => self.method(class, name, &body.file, fa, scope()),
                     None => {
@@ -253,11 +288,11 @@ impl<'a> Pass<'a> {
                     fa.class_at(*at, self.idx).and_then(|class| self.method(&class, name, &body.file, fa, scope()))
                 }
                 HandedTo::Method { class, name } => self.method(&OnClass { class: class.clone(), exact: true }, name, &body.file, fa, scope()),
-                there @ HandedTo::Function { .. } => fa.handed_to(there, scope()).and_then(|at| self.body(at, None, &body.file, fa, scope())),
+                there @ HandedTo::Function { .. } => fa.handed_to(there, scope()).map(|at| self.bodies(at, None, &body.file, fa, scope())),
             };
-            if let Some((callee, theirs)) = next {
+            for Runs { body: callee, fa: theirs, only_in } in next.into_iter().flat_map(|next| next.bodies) {
                 let name = theirs.row(&callee).names[0].clone();
-                out.push((Edge { callee, args: hand.args.clone(), name }, theirs));
+                out.push((Edge { callee, args: hand.args.clone(), name, only_in }, theirs));
             }
         }
         (own, out)
@@ -271,11 +306,12 @@ impl<'a> Pass<'a> {
         }
         let mut edges: HashMap<Body, Vec<Edge>> = HashMap::new();
         let mut own: HashMap<Body, Vec<Fact>> = HashMap::new();
-        let mut facts: HashMap<Body, HashSet<Fact>> = HashMap::new();
+        // One that holds in every run hides the same with a file it needs.
+        let mut facts: HashMap<Body, HashSet<(Fact, OnlyIn)>> = HashMap::new();
         let mut settled: HashSet<Body> = HashSet::new();
         // The calls that run each body: whose, and which of its edges.
         let mut handers: HashMap<Body, Vec<(Body, usize)>> = HashMap::new();
-        let mut news: VecDeque<(Body, Fact)> = VecDeque::new();
+        let mut news: VecDeque<(Body, Fact, OnlyIn)> = VecDeque::new();
 
         let mut todo = vec![(root.clone(), fa)];
         while let Some((body, fa)) = todo.pop() {
@@ -283,13 +319,13 @@ impl<'a> Pass<'a> {
                 continue;
             }
             if let Some(known) = self.held(&body) {
-                news.extend(known.iter().map(|s| (body.clone(), s.fact.clone())));
+                news.extend(known.iter().map(|s| (body.clone(), s.fact.clone(), s.only_in.clone())));
                 settled.insert(body);
                 continue;
             }
             count("needs.bodies_solved");
             let (made, hands) = self.read(&body, &fa);
-            news.extend(made.iter().map(|fact| (body.clone(), fact.clone())));
+            news.extend(made.iter().map(|fact| (body.clone(), fact.clone(), None)));
             own.insert(body.clone(), made);
             let mut out = Vec::new();
             for (edge, theirs) in hands {
@@ -299,25 +335,27 @@ impl<'a> Pass<'a> {
             }
             edges.insert(body, out);
         }
-        while let Some((body, fact)) = news.pop_front() {
+        while let Some((body, fact, only_in)) = news.pop_front() {
             let known = facts.entry(body.clone()).or_default();
-            let full = || known.iter().filter(|f| matches!(f, Fact::Waits(_))).count() >= MOST_WAITING;
-            if known.contains(&fact) || matches!(fact, Fact::Waits(_)) && full() {
+            let full = || known.iter().filter(|(f, _)| matches!(f, Fact::Waits(_))).count() >= MOST_WAITING;
+            let fact = (fact, only_in);
+            if known.contains(&fact) || known.contains(&(fact.0.clone(), None)) || matches!(fact.0, Fact::Waits(_)) && full() {
                 continue;
             }
             for (hander, nth) in handers.get(&body).into_iter().flatten() {
-                if let Some(theirs) = fact.handed(&edges[hander][*nth].args) {
-                    news.push_back((hander.clone(), theirs));
+                let edge = &edges[hander][*nth];
+                if let Some(theirs) = fact.0.handed(&edge.args) {
+                    news.push_back((hander.clone(), theirs, fact.1.clone().or_else(|| edge.only_in.clone())));
                 }
             }
             known.insert(fact);
         }
         // Said of the first edge that leads to the use, so it reads the same
         // whichever body was asked first.
-        let sorted: HashMap<&Body, Vec<&Fact>> = facts
+        let sorted: HashMap<&Body, Vec<&(Fact, OnlyIn)>> = facts
             .iter()
             .map(|(body, of)| {
-                let mut of: Vec<&Fact> = of.iter().collect();
+                let mut of: Vec<&(Fact, OnlyIn)> = of.iter().collect();
                 of.sort_unstable();
                 (body, of)
             })
@@ -327,13 +365,18 @@ impl<'a> Pass<'a> {
             let mut solved: Vec<Solved> = Vec::new();
             for fact in &own[body] {
                 if seen.insert(fact.clone()) {
-                    solved.push(Solved { fact: fact.clone(), handed_on: None });
+                    solved.push(Solved { fact: fact.clone(), only_in: None, handed_on: None });
                 }
             }
-            for edge in edges {
-                for fact in sorted.get(&edge.callee).into_iter().flatten().filter_map(|f| f.handed(&edge.args)) {
-                    if seen.insert(fact.clone()) {
-                        solved.push(Solved { fact, handed_on: Some(edge.name.clone()) });
+            // What holds in every run is said before what may not.
+            for certain in [true, false] {
+                for edge in edges {
+                    for (fact, only_in) in sorted.get(&edge.callee).into_iter().flatten() {
+                        let only_in = only_in.as_ref().or(edge.only_in.as_ref());
+                        let Some(fact) = fact.handed(&edge.args).filter(|_| only_in.is_none() == certain) else { continue };
+                        if seen.insert(fact.clone()) {
+                            solved.push(Solved { fact, only_in: only_in.cloned(), handed_on: Some(edge.name.clone()) });
+                        }
                     }
                 }
             }
@@ -345,14 +388,14 @@ impl<'a> Pass<'a> {
     /// The uses one call's arguments meet: `solved`, with each method that
     /// waits on an argument followed to the class `class_of` says the call
     /// passes there.
-    fn met(&self, solved: &[Solved], fa: &File<'a>, class_of: impl Fn(u16) -> Option<OnClass>) -> Vec<(u16, ArgumentUse, Option<Box<str>>)> {
+    fn met(&self, solved: &[Solved], fa: &File<'a>, class_of: impl Fn(u16) -> Option<OnClass>) -> Vec<Need> {
         let mut out = Vec::new();
         let mut seen: HashSet<Waiting> = HashSet::new();
         let mut todo: VecDeque<Solved> = solved.iter().cloned().collect();
-        while let Some(Solved { fact, handed_on }) = todo.pop_front() {
+        while let Some(Solved { fact, only_in, handed_on }) = todo.pop_front() {
             let waiting = match fact {
                 Fact::Uses { slot, by } => {
-                    out.push((slot, by, handed_on));
+                    out.push(Need { slot, by, handed_on, only_in });
                     continue;
                 }
                 Fact::Waits(w) => w,
@@ -361,10 +404,13 @@ impl<'a> Pass<'a> {
                 continue;
             }
             let Some(class) = class_of(waiting.on) else { continue };
-            let Some((body, theirs)) = self.method(&class, &waiting.name, &None, fa, self.scope) else { continue };
-            for s in self.solve(body, theirs).iter() {
-                if let Some(fact) = s.fact.handed(&waiting.args) {
-                    todo.push_back(Solved { fact, handed_on: handed_on.clone().or_else(|| Some(waiting.name.clone())) });
+            let Some(runs) = self.method(&class, &waiting.name, &None, fa, self.scope) else { continue };
+            for run in runs.bodies {
+                for s in self.solve(run.body, run.fa).iter() {
+                    if let Some(fact) = s.fact.handed(&waiting.args) {
+                        let only_in = only_in.clone().or_else(|| s.only_in.clone()).or_else(|| run.only_in.clone());
+                        todo.push_back(Solved { fact, only_in, handed_on: handed_on.clone().or_else(|| Some(waiting.name.clone())) });
+                    }
                 }
             }
         }
@@ -397,11 +443,23 @@ fn call_of<'f>(fa: &'f FileAnalysis, at: &WitnessAttachment, callee: &Called) ->
     }
 }
 
+/// A use the sub a call runs makes of one of its arguments.
+#[derive(Hash)]
+struct Need {
+    slot: u16,
+    by: ArgumentUse,
+    handed_on: Option<Box<str>>,
+    only_in: OnlyIn,
+}
+
 /// One call of a sub that needs something of what it passes.
 struct Held<'c> {
     call: Call,
     args: &'c [CallArg],
-    needs: Vec<(u16, ArgumentUse, Option<Box<str>>)>,
+    /// What each body it may run needs, and the file of one it may not run.
+    bodies: Vec<(OnlyIn, Vec<Need>)>,
+    /// Whether it is sure to run one of them.
+    sure: bool,
 }
 
 /// Where the argument that fills the callee's place `slot` is written, in a
@@ -470,17 +528,17 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
         };
         let (at, class) = runs;
         let receiver = call.receiver;
-        let Some((body, theirs)) = pass.body(at, class.as_ref(), &None, &asker, scope) else { continue };
-        let solved = pass.solve(body, theirs);
         let class_of = |slot: u16| {
             if usize::from(slot) < receiver {
                 return class.clone();
             }
             asker.class_at(written(fa, idx, args, receiver, slot)?, idx)
         };
-        let needs = pass.met(&solved, &asker, class_of);
-        if !needs.is_empty() {
-            out.push(Held { call, args, needs });
+        let runs = pass.bodies(at, class.as_ref(), &None, &asker, scope);
+        let needs = |run: Runs<'_>| (run.only_in, pass.met(&pass.solve(run.body, run.fa), &asker, class_of));
+        let bodies: Vec<_> = runs.bodies.into_iter().map(needs).collect();
+        if bodies.iter().any(|(_, needs)| !needs.is_empty()) {
+            out.push(Held { call, args, bodies, sure: runs.sure });
         }
     }
     out.sort_by_key(|held| held.call.span.start);
@@ -496,7 +554,7 @@ pub fn needs_read(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'_>
 fn digest(calls: &[Held<'_>]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for held in calls {
-        (held.call.span, &held.needs).hash(&mut h);
+        (held.call.span, &held.bodies, held.sure).hash(&mut h);
     }
     h.finish()
 }
@@ -509,27 +567,44 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
     let order = fa.bag_context(Some(idx));
     let apart = |a: &str, b: &str| fa.classes_apart(a, b, Some(idx));
     let mut out = Vec::new();
-    for Held { call, args, needs } in &calls {
+    for Held { call, args, bodies, sure } in &calls {
         for nth in 0..args.len() {
             let slot = (nth + call.receiver) as u16;
-            let asked: Vec<_> = needs.iter().filter(|(at, ..)| *at == slot).collect();
-            if asked.is_empty() {
+            if !bodies.iter().flat_map(|(_, needs)| needs).any(|n| n.slot == slot) {
                 continue;
             }
             let Some(at) = written(fa, idx, args, call.receiver, slot) else { break };
             count("needs.arguments_typed");
-            let Some(top) = fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))) else { continue };
-            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| top.dies_used(by, &order, &apart)) {
-                out.push(BrokenNeed {
-                    at,
-                    nth: nth + 1,
-                    called: call.name.clone(),
-                    is: fa.expr_type_whole(at, Some(idx)).and_then(|t| fa.shown(t, Some(idx))),
-                    takes: fa.shown_need(by, Some(idx)),
-                    by: by.clone(),
-                    handed_on: handed_on.clone(),
-                });
+            let top = std::cell::LazyCell::new(|| fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))));
+            let dies = |by: &ArgumentUse| match by {
+                ArgumentUse::Method(name) => fa.method_dies_on(at, name, Some(idx)),
+                ArgumentUse::Reference(needs) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Reference(*needs), &order, &apart)),
+                ArgumentUse::Declared(bound) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Declared(bound), &order, &apart)),
+            };
+            // The use each body dies on, one that holds in every run first.
+            let first = |needs: &'_ Vec<Need>| {
+                let among = |sure: bool| needs.iter().position(|n| n.slot == slot && n.only_in.is_none() == sure && dies(&n.by));
+                among(true).or_else(|| among(false))
+            };
+            let died: Vec<(&OnlyIn, &Need)> = bodies.iter().filter_map(|(file, needs)| Some((file, &needs[first(needs)?]))).collect();
+            let Some((_, need)) = died.first() else { continue };
+            let proved = *sure && died.len() == bodies.len() && died.iter().all(|(_, n)| n.only_in.is_none());
+            let mut only_in: Vec<Arc<Path>> = Vec::new();
+            for file in died.iter().filter(|_| !proved).filter_map(|(file, n)| n.only_in.as_ref().or(file.as_ref())) {
+                if !only_in.contains(file) {
+                    only_in.push(Arc::clone(file));
+                }
             }
+            out.push(BrokenNeed {
+                at,
+                nth: nth + 1,
+                called: call.name.clone(),
+                is: fa.expr_type_whole(at, Some(idx)).and_then(|t| fa.shown(t, Some(idx))),
+                takes: fa.shown_need(&need.by, Some(idx)),
+                by: need.by.clone(),
+                handed_on: need.handed_on.clone(),
+                only_in,
+            });
         }
     }
     let read = digest(&calls);

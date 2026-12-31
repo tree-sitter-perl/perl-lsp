@@ -351,3 +351,11 @@ cart = Cart(1)
         );
     }
 }
+
+/// A `method` lists the parameters it writes; the object it is called on is
+/// none of them.
+#[test]
+fn a_native_method_shows_every_parameter_it_writes() {
+    let text = "use v5.38; use experimental 'class';\nclass C { method add ($other, $by = 2) { } }\nC->new->add(^);\n";
+    assert_eq!(shown_in(text, "perl").map(|(shown, _)| shown), Some("add([$other], $by)".into()));
+}

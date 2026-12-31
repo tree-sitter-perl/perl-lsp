@@ -88,6 +88,6 @@ fn every_example_is_a_known_failure_in_gold() {
 #[test]
 fn what_shipped_unanswered_only_shrinks() {
     let count = |of: fn(&Seen) -> bool| ALL.iter().filter(|r| of(&r.seen)).count();
-    assert_eq!(count(|s| matches!(s, Seen::ShippedUnread)), 113);
+    assert_eq!(count(|s| matches!(s, Seen::ShippedUnread)), 112);
     assert_eq!(count(|s| matches!(s, Seen::Loses { veesh: Veesh::ShippedFirst, .. })), 4);
 }
