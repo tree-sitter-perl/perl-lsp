@@ -1,10 +1,12 @@
 # Callers' types: what the project's calls pass a sub
 
 `sub show { my ($bug) = @_; $bug->| }` says nothing of `$bug`. The calls of
-`show` do: with `View::show(Bug->new(1))` in the project, hover shows `Bug|…`.
+`show` do: with `View::show(Bug->new(1))` in the project, hover shows `Bug|…`
+and completion offers a bug's methods. A hash the callers pass completes its
+keys the same way.
 
-It is a question for a person reading the body, asked by hover alone,
-and only where the body itself leaves the value open
+It is a question for a person reading the body, asked by hover and completion
+alone, and only where the body itself leaves the value open
 (`callers_may_say_more`).
 
 ## Always open, and out of a check's reach
@@ -12,7 +14,7 @@ and only where the body itself leaves the value open
 Other code may call the sub too, so what callers pass is joined with
 "anything": the answer always carries `…`. `$bug->nope` is no finding on the
 strength of one caller, so no check may read these types. That is the
-compiler's to hold: `FromCallers` hands out a shown label
+compiler's to hold: `FromCallers` hands out a shown label or completion items
 and has no way to a type or a class, and `EnteredBy`, which carries the types
 into a read of the body, is made by it alone.
 

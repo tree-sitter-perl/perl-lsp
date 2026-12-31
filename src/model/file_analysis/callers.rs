@@ -9,7 +9,7 @@ use super::*;
 use crate::model::witnesses::{stated_arguments, EnteredBy, ReadPoint, Reads, ReducedValue, ReducerRegistry};
 
 /// A sub's body as the project's calls enter it. It answers with what a
-/// person is shown (a label) and has no way to a type or a
+/// person is shown (a label, completion items) and has no way to a type or a
 /// class, so nothing that reports a problem can rest on what callers pass.
 pub struct FromCallers<'a> {
     asker: &'a FileAnalysis,
@@ -22,6 +22,21 @@ impl FromCallers<'_> {
     pub fn shown(&self, name: &str, at: ReadPoint) -> Option<Shown> {
         let t = self.asker.variable_type_entered(name, at, Some(self.index), Some(&self.entered), Reads::Whole)?;
         self.asker.shown(t, Some(self.index))
+    }
+
+    /// The members of the object written at `receiver`.
+    pub fn members(&self, receiver: &WrittenReceiver) -> Vec<CompletionCandidate> {
+        let classes = self.written(receiver).map(|t| self.asker.dispatch_classes_of(&t, Some(self.index))).filter(|classes| !classes.is_empty());
+        classes.map(|classes| self.asker.complete_methods(Some(&classes), Some(self.index))).unwrap_or_default()
+    }
+
+    /// The keys of the hash written at `hash`, or of the one it refers to.
+    pub fn keys(&self, hash: &WrittenReceiver) -> Vec<CompletionCandidate> {
+        self.written(hash).map(|t| self.asker.complete_keys_of(&t, Some(self.index))).unwrap_or_default()
+    }
+
+    fn written(&self, value: &WrittenReceiver) -> Option<InferredType> {
+        self.asker.written_receiver_entered(value, Some(self.index), Some(&self.entered))
     }
 }
 

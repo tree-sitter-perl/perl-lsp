@@ -1,6 +1,6 @@
 //! Completion items: candidate conversion, in-scope + native paths, auto-import edits.
 
-use crate::model::file_analysis::Acquire;
+use crate::model::file_analysis::{add_unnamed, callers_may_say_more, Acquire};
 use super::*;
 
 pub(crate) fn fa_completion_kind(kind: &FaSymKind) -> CompletionItemKind {
@@ -582,6 +582,11 @@ fn completion_items_native(
             // Ref types get deref snippet completions (handled below).
             let classes = receiver.receiver_type.as_ref().map(|t| analysis.dispatch_classes_of(t, Some(module_index)));
             member_cands.extend(analysis.complete_methods(classes.as_ref(), Some(module_index)));
+            // An object the sub's own body does not name, its callers may.
+            if let Some(written) = receiver.written.as_ref().filter(|_| callers_may_say_more(receiver.receiver_type.as_ref())) {
+                let theirs = analysis.from_callers(point, module_index).map(|callers| callers.members(written)).unwrap_or_default();
+                add_unnamed(&mut member_cands, theirs);
+            }
             if receiver.written.as_ref().is_some_and(|r| analysis.written_receiver_names_class(r, Some(module_index))) {
                 for rank in member_cands.iter_mut().filter_map(|c| c.member_rank.as_mut()) {
                     rank.on_class_receiver();
@@ -624,8 +629,13 @@ fn completion_items_native(
             // Keys an owner declares come first, with where they are declared;
             // the value's type names the rest.
             let stated = owner.owner_type.as_ref().map(|t| FileAnalysis::complete_stated_keys(t.stated_keys())).unwrap_or_default();
-            let named: std::collections::HashSet<String> = candidates.iter().map(|c| c.label.clone()).collect();
-            candidates.extend(stated.into_iter().filter(|c| !named.contains(&c.label)));
+            add_unnamed(&mut candidates, stated);
+            // A hash the sub's own body does not say the keys of, its callers
+            // may: the body's own reads of it are all it lists.
+            if let Some(written) = owner.written.as_ref().filter(|_| callers_may_say_more(owner.owner_type.as_ref())) {
+                let theirs = analysis.from_callers(point, module_index).map(|callers| callers.keys(written)).unwrap_or_default();
+                add_unnamed(&mut candidates, theirs);
+            }
             candidates.into_iter().filter(|c| !used.contains(&c.label)).collect()
             }
         }

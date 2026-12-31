@@ -670,10 +670,21 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         reads: Reads,
     ) -> Option<InferredType> {
+        self.expr_type_entered(span, module_index, None, reads)
+    }
+
+    /// `expr_type_reading` inside a sub that `entered` entered.
+    pub(super) fn expr_type_entered(
+        &self,
+        span: Span,
+        module_index: Option<&dyn CrossFileLookup>,
+        entered: Option<&crate::model::witnesses::EnteredBy>,
+        reads: Reads,
+    ) -> Option<InferredType> {
         use crate::model::witnesses::{ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
         let att = WitnessAttachment::Expr(span);
         let ctx = self.bag_context(module_index);
-        let q = ReducerQuery::new(&att, Some(&ctx));
+        let q = ReducerQuery::new(&att, Some(&ctx)).entered_by(&self.witnesses, entered);
         match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, reads) {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::Effects(_) | ReducedValue::None => None,
