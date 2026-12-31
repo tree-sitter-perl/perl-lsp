@@ -51,7 +51,19 @@ use operand::{Operand, Read};
 // its questions were asked (the ADR's `cursor` probe). Rule: the closing position is a
 // read of every binder the key compares. docs/adr/answer-memo.md, "What an
 // answer read".
-type VisitedKey = (super::BagId, WitnessAttachment, Option<String>, ArgCount, Option<ReadPoint>, (super::reducers::Part, bool), (Option<super::CallDemand>, Option<u32>));
+type VisitedKey = (super::BagId, WitnessAttachment, Option<String>, ArgCount, Option<ReadPoint>, (super::reducers::Part, bool), (Option<super::CallDemand>, Option<AskedFor>));
+
+/// Which walk of a callable a question belongs to, where it is not the one its
+/// name and receiver say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum AskedFor {
+    /// The round call it asks (`RoundCall`).
+    Call(u32),
+    /// The frame at this place on the path, opened beside one of the same name
+    /// that was asked with other arguments (`QueryState::path_key`).
+    Beside(u32),
+}
+
 /// A remembered answer's key: the visited key, and the arguments the
 /// question was asked under. The cycle guard leaves the arguments out, so a
 /// callable that calls itself on ever-new argument types still meets itself,
@@ -521,8 +533,17 @@ fn visited_key(bag: &WitnessBag, q: &ReducerQuery) -> VisitedKey {
         b.arity_hint,
         point,
         (q.part().clone(), q.forcing()),
-        (b.demand, b.args.round()),
+        (b.demand, b.args.round().map(AskedFor::Call)),
     )
+}
+
+/// Whether `v`, remembered for `key`, is short of what `key` asks: every right
+/// side typed (`ReducerQuery::forcing`). Its frame typed them, and the system
+/// it waited for put in one more since. It is asked again rather than typed
+/// where it is met: a right side that comes back round to `key` has to find
+/// it open.
+fn owes_a_type(key: &VisitedKey, v: &ReducedValue) -> bool {
+    key.5 .1 && matches!(v, ReducedValue::Type(t) if t.holds_lazy())
 }
 
 /// The position of a run's first frame: the question it was asked.
@@ -859,11 +880,23 @@ struct CutRead {
     /// binder set afresh on the way is the same whatever the subtree was
     /// asked under, so the frame's read of it is no read of the subtree's.
     binders: super::Binders,
-    /// The subtree went on from what was assumed of the frame (a callable on
-    /// the path has no way of ending), not from its name: its answer holds
-    /// only while the frame is open, where one holding the name is solved
-    /// when the frame closes.
-    assumed: bool,
+    assumed: Assumed,
+}
+
+/// What a subtree took from an open frame that is not that frame's own
+/// answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Assumed {
+    /// Nothing: it holds the frame's name, and is solved when the frame closes.
+    Nothing,
+    /// What a walk of the callee gives that was made for other calls too:
+    /// whether it is this one's own answer is known once what they pass is
+    /// solved (`QueryState::own_answers`).
+    OfWalk,
+    /// What the frame is assumed to be (a callable on the path has no way of
+    /// ending), or gives for other arguments: it holds only while the frame is
+    /// open.
+    Outright,
 }
 
 /// What a frame a cycle closed at had recorded when it closed, and the
@@ -895,17 +928,25 @@ impl ChaseTrace {
         match self.cuts.iter_mut().find(|x| x.frame == c.frame) {
             Some(x) => {
                 x.binders = x.binders.union(c.binders);
-                x.assumed |= c.assumed;
+                x.assumed = x.assumed.max(c.assumed);
             }
             None => self.cuts.push(c),
         }
     }
 
-    /// The innermost open frame this answer assumed something of: the first
-    /// to close, and with it the answer goes. Serials count up as frames
-    /// open, so the innermost frame's is the highest.
-    fn assumes(&self) -> Option<u32> {
-        self.cuts.iter().filter(|c| c.assumed).map(|c| c.frame).max()
+    /// Whether this answer assumed something of an open frame that holds only
+    /// while the frame is open, whatever it turns out to be.
+    fn assumes_outright(&self) -> bool {
+        self.cuts.iter().any(|c| c.assumed == Assumed::Outright)
+    }
+
+    /// The open frames whose closing may end this answer: the innermost it
+    /// assumed something of outright, and within that each it read a round
+    /// call beneath. Serials count up as frames open, so the innermost
+    /// frame's is the highest.
+    fn ends_with(&self) -> impl Iterator<Item = (u32, Assumed)> + '_ {
+        let outright = self.cuts.iter().filter(|c| c.assumed == Assumed::Outright).map(|c| c.frame).max();
+        self.cuts.iter().filter(move |c| c.assumed != Assumed::Nothing && Some(c.frame) >= outright).map(|c| (c.frame, c.assumed))
     }
 
     /// A rough charge for what the trace holds. Every field is named, so one
@@ -973,7 +1014,7 @@ impl EffectFrame {
     /// through the frames between, as many paths as subsets of a chain:
     /// folding one in is idempotent, so each cut is folded
     /// once (Excel::Writer::XLSX::Chart: 38 s on paths).
-    fn absorb_cut_once(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames, seen: &mut super::QuerySet<(u32, super::Binders, bool)>) {
+    fn absorb_cut_once(&mut self, c: CutRead, passed: super::Binders, closed: &ClosedFrames, seen: &mut super::QuerySet<(u32, super::Binders, Assumed)>) {
         if !seen.insert((c.frame, c.binders, c.assumed)) {
             return;
         }
@@ -2236,6 +2277,8 @@ pub(crate) fn key_owners_remember(
 /// A frame's computed subtree (`QueryState::frame`).
 struct Framed<T> {
     value: T,
+    /// Which frame it was (`EffectFrame::serial`).
+    serial: u32,
     effect: std::sync::Arc<ChaseTrace>,
     /// The taint the answer carries (`QueryState::leave_frame`).
     taint: u32,
@@ -2532,9 +2575,18 @@ pub(super) struct QueryState {
     /// it (`body_key`): that frame, by its path position and serial. A call of
     /// one is a call of the recursion though its body is not on the path.
     came_back: super::QueryMap<VisitedKey, (u32, u32)>,
+    /// The frame each closed frame of a callable came back to, by its serial.
+    closed_into: super::QueryMap<u32, (u32, u32)>,
+    /// The open frames asked for no call: what is asked beneath one is asked
+    /// as if nothing were open above it.
+    asked_afresh: Vec<u32>,
+    /// What each open frame asked for a call was passed.
+    asked_with: super::QueryMap<u32, super::reducers::ArgTypes>,
+    /// The open frames beside each question of their name (`path_key`).
+    beside: super::QueryMap<VisitedKey, Vec<u32>>,
     /// The round calls each question on the path has had, by the names of
     /// their answers.
-    rounds_met: super::QueryMap<VisitedKey, Vec<(usize, InferredType, std::sync::Arc<ChaseTrace>)>>,
+    rounds_met: super::QueryMap<VisitedKey, Vec<RoundMet>>,
     /// The round calls each callee and receiver has among the calls the
     /// solver dispatches: the call that asked it, whose value is its answer.
     rounds_sent: super::QueryMap<RoundSent, Vec<(u32, usize)>>,
@@ -2577,8 +2629,12 @@ pub(super) struct QueryState {
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
     /// Remembered answers made on an assumption about a frame on the path,
-    /// with that frame's serial (`ChaseTrace::assumes`, `forget_assumed`).
-    assumed: Vec<(u32, CutEntry)>,
+    /// with that frame's serial (`ChaseTrace::ends_with`, `forget_assumed`).
+    assumed: Vec<AssumedBy>,
+    /// The walks read beneath each frame that were cut at it, by its serial,
+    /// and once it has closed whether what they gave is each reader's own
+    /// answer.
+    read_of_walks: super::QueryMap<u32, WalksRead>,
     /// How each callable the effect walk met on its own path ends, as far as
     /// the rounds so far say (`ends_rounds`).
     ends_so_far: EndsSoFar,
@@ -3013,9 +3069,7 @@ impl QueryState {
         if let Some(v) = &v {
             self.note_holder(v, || Holder::FanOut(memo_key.clone()), || fan_out_name(&memo_key.0));
         }
-        if let Some(frame) = effect.assumes() {
-            self.assumed.push((frame, CutEntry::FanOut(memo_key.clone())));
-        }
+        self.assumed.extend(effect.ends_with().map(|(of, how)| AssumedBy { until: of, of, how, entry: CutEntry::FanOut(memo_key.clone()) }));
         let stored = self.remembered_taint(taint, cut, CutEntry::FanOut(memo_key.clone()));
         self.fan_out_memo
             .insert(memo_key, (std::sync::Arc::new(v.clone().unwrap_or(ReducedValue::None)), effect, stored));
@@ -3073,12 +3127,13 @@ impl QueryState {
         }
         let effect = self.pop_effect(q);
         path(self).remove(key);
+        let serial = self.path_frames[pos as usize];
         let (taint, cut) = self.leave_frame(pos, outer_low, truncations_before);
-        self.forget_assumed(pos);
+        self.forget_assumed(pos, q.map(class_order));
         let short = self.short;
         self.refile_cut_at(pos, taint, cut, short);
         self.short |= outer_short;
-        Ok(Framed { value: v, effect, taint, cut, short })
+        Ok(Framed { value: v, serial, effect, taint, cut, short })
     }
 
     /// A memoized subtree reached again: its taint joins the open mark, and
@@ -3221,7 +3276,7 @@ impl QueryState {
 
     /// Ask a round call for `passed` beneath the frame named `with`: its
     /// arguments, held.
-    fn round_call(&mut self, passed: &super::reducers::PassedArgs, whole: bool, with: u32) -> super::reducers::PassedArgs {
+    fn round_call(&mut self, passed: &super::reducers::PassedArgs, whole: bool, plain: bool, with: u32) -> super::reducers::PassedArgs {
         let names: Vec<u32> = passed.iter().map(|t| {
             let name = self.name_pass();
             // What the calls still to come pass joins it: it is no value
@@ -3239,7 +3294,7 @@ impl QueryState {
             }
         }
         self.round_named.insert(round, self.rounds.0.len());
-        self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, with, at: 0 });
+        self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, plain, read_with: Default::default(), with, at: 0 });
         held
     }
 
@@ -3350,8 +3405,12 @@ impl QueryState {
             crate::util::ghost_stats::count("session.memo_refused_walk");
             return;
         }
-        // So is an answer that assumed something of a frame still open.
-        if self.open_effect().effect.assumes().is_some() {
+        // So is an answer that assumed something for good of a frame still
+        // open.
+        // TODO(assumed-across-files): one that read a walk made for other
+        // calls too (`Assumed::OfWalk`) is kept, though within a file such an
+        // answer goes unless the walk gave it its own (`forget_assumed`).
+        if self.open_effect().effect.assumes_outright() {
             crate::util::ghost_stats::count("session.memo_assumed_walk");
             return;
         }
@@ -3923,7 +3982,7 @@ impl QueryState {
                     return by(*outer);
                 }
             }
-            RoundTo::Frame(Walked { name: Some(_), round: Some(_), .. }) => {}
+            RoundTo::Frame(Walked { name: Some(_), round: Some(_), .. } | Walked { args: None, .. }) => {}
             RoundTo::Frame(Walked { name, args, .. }) => {
                 let (with, whole) = args.clone().unwrap_or_else(|| (call.args.clone(), call.whole()));
                 if takes_in(&with, whole, &call.args, call.whole(), order) {
@@ -3959,7 +4018,7 @@ impl QueryState {
             true => call.passes,
             false => ArgCount::of_call(passed.places(), whole),
         };
-        let held = self.round_call(&passed, whole, name);
+        let held = self.round_call(&passed, whole, receiver.class_name().is_none(), name);
         self.rounds_sent.entry(of).or_default().push((send, self.rounds.0.len() - 1));
         reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), held, passes, call.demand)
     }
@@ -4212,6 +4271,7 @@ impl QueryState {
             }
         }
         self.settled.extend(closed.iter().cloned());
+        super::solver::engine::have_values(closed.iter().map(|(k, _)| *k));
         close_live(closed, order);
     }
 
@@ -4361,12 +4421,38 @@ impl QueryState {
         }
     }
 
-    /// Whether the cycle guard meets `key` on the path. The guard keys
-    /// coarser than the memos (no arguments), so a memo can hold a whole
-    /// answer for a question that is, here, the recurrence of an open frame
-    /// asked under other arguments. Served from the memo, the frame's answer would turn on
-    /// what the memo happened to hold; the guard answers it instead, as it
-    /// does when the memo holds nothing.
+    /// Whether the frame at `at` is open beneath the innermost question asked
+    /// for no call.
+    fn beneath_afresh(&self, at: u32) -> bool {
+        self.asked_afresh.last().is_none_or(|&f| at > f)
+    }
+
+    /// The key `q` opens a frame under: `key`, or one beside it where the
+    /// frame open under `key` is above the innermost question asked for no
+    /// call and was asked with other arguments, all of them known.
+    fn path_key(&self, key: &VisitedKey, q: &ReducerQuery) -> VisitedKey {
+        let args = q.keyed().args;
+        let Some(&at) = self.visited.get(key) else { return key.clone() };
+        if self.beneath_afresh(at) || args.round().is_some() || args.of_a_call().is_none() || args.passed_values().being_solved() || self.asked_the_same(at, q) {
+            return key.clone();
+        }
+        let beside = self.beside.get(key).into_iter().flatten().copied().find(|at| self.asked_the_same(*at, q));
+        let mut apart = key.clone();
+        apart.6 .1 = Some(AskedFor::Beside(beside.unwrap_or(self.path_len)));
+        apart
+    }
+
+    /// Whether the open frame at `at` was asked with the arguments of `q`.
+    fn asked_the_same(&self, at: u32, q: &ReducerQuery) -> bool {
+        self.asked_with.get(&at) == q.keyed().args.types_key(true).as_ref()
+    }
+
+    /// The open frame that answers `q`, one beside its name's own first.
+    fn frame_of(&self, key: &VisitedKey, q: &ReducerQuery) -> Option<u32> {
+        let beside = self.beside.get(key).into_iter().flatten().copied().find(|at| self.asked_the_same(*at, q));
+        beside.or_else(|| self.visited.get(key).copied())
+    }
+
     fn on_path(&self, key: &VisitedKey) -> bool {
         self.visited.contains_key(key)
     }
@@ -4379,7 +4465,18 @@ impl QueryState {
     /// The frame still open that a walk of the callable of `body` came back to.
     fn came_back_to(&self, body: &VisitedKey) -> Option<u32> {
         let &(at, serial) = self.came_back.get(body)?;
-        (at < self.path_len && self.path_frames[at as usize] == serial).then_some(at)
+        self.still_open((at, serial)).then_some(at)
+    }
+
+    /// Whether the recursion of the frame that opened at `at`, as the
+    /// `serial`th, goes on: it is open, or came back to one that does.
+    fn goes_on(&self, frame: (u32, u32)) -> bool {
+        std::iter::successors(Some(frame), |(_, serial)| self.closed_into.get(serial).copied()).any(|f| self.still_open(f))
+    }
+
+    /// Whether the frame that opened at `at`, as the `serial`th, is open.
+    fn still_open(&self, (at, serial): (u32, u32)) -> bool {
+        at < self.path_len && self.path_frames[at as usize] == serial
     }
 
     /// Whether `t` is an invocant of `class` or may come to hold one. A body
@@ -4424,7 +4521,10 @@ impl QueryState {
             }
             None => super::Binders::NONE,
         };
-        let assumed = q.is_some_and(|q| q.attachment.asks_effects());
+        let assumed = match q.is_some_and(|q| q.attachment.asks_effects()) {
+            true => Assumed::Outright,
+            false => Assumed::Nothing,
+        };
         self.open_effect().effect.add_cut(CutRead { frame: serial, binders, assumed });
     }
 
@@ -4470,10 +4570,15 @@ impl QueryState {
     /// its key computes, and the fold memo shares it. Without this, every
     /// question entering a recursion at another member solves it again.
     /// An answer computed beneath a pass that ended short is left out.
-    fn promote_solved(&mut self, taint: u32, mark: usize, closed: &Paid, short: bool) {
+    fn promote_solved(&mut self, taint: u32, mark: usize, closed: &Paid, short: bool, order: &dyn crate::model::file_analysis::TypeOrder) {
         let system_waits = !short && self.system_waits(taint, self.path_len);
         // The frame's position is the cut a whole answer reports at it.
         for mut solved in self.solved_inside.take_closed(self.path_len, mark) {
+            let read = solved.effect.cuts.iter().filter(|c| c.assumed == Assumed::OfWalk).map(|c| self.own_answers(c.frame, Some(order)));
+            let own = read.fold(Some(true), |own, of| if own == Some(false) || of == Some(false) { Some(false) } else { own.and(of) });
+            if own == Some(false) {
+                continue;
+            }
             // A held answer is a member of a system some read entered
             // elsewhere: once the solver has settled every name it held, its
             // value is that member's least fixed point, the same from any
@@ -4491,7 +4596,7 @@ impl QueryState {
                 let Some((settled, ..)) = self.memo.get(key) else { continue };
                 // A right side nobody has read is typed by whoever reads it, on
                 // a path of its own: not what this system settled.
-                if solved.kept && matches!(&**settled, ReducedValue::Type(t) if t.holds_lazy()) {
+                if (solved.kept && matches!(&**settled, ReducedValue::Type(t) if t.holds_lazy())) || owes_a_type(&key.0, settled) {
                     continue;
                 }
                 solved.value = std::sync::Arc::clone(settled);
@@ -4499,7 +4604,7 @@ impl QueryState {
                 // of the frame closing here, and its askers pay for that.
                 solved.paid = closed.clone();
             }
-            if taint != Taint::CLEAN || matches!(&*solved.value, ReducedValue::Type(t) if t.names_a_pass()) {
+            if own.is_none() || taint != Taint::CLEAN || matches!(&*solved.value, ReducedValue::Type(t) if t.names_a_pass()) {
                 continue;
             }
             crate::util::ghost_stats::count(if solved.held.is_some() { "fold_memo.settled_shared" } else { "fold_memo.solved_shared" });
@@ -4526,14 +4631,34 @@ impl QueryState {
     }
 
     /// The frame at `pos` has closed: an answer made on what was assumed of
-    /// it while it was open leaves the memo.
-    fn forget_assumed(&mut self, pos: u32) {
+    /// it while it was open leaves the memo. One that read a walk made for
+    /// other calls too stays while what they pass is unsolved, and after that
+    /// if the walk gave it its own answer.
+    fn forget_assumed(&mut self, pos: u32, order: Option<&dyn crate::model::file_analysis::TypeOrder>) {
         if self.assumed.is_empty() {
             return;
         }
         let closed = self.path_frames[pos as usize];
-        for (_, entry) in self.assumed.extract_if(.., |(frame, _)| *frame >= closed) {
-            match entry {
+        let above = pos.checked_sub(1).map(|p| self.path_frames[p as usize]);
+        let mut unsolved = super::QuerySet::default();
+        for mut by in self.assumed.extract_if(.., |by| by.until >= closed).collect::<Vec<_>>() {
+            if by.how == Assumed::OfWalk {
+                let own = match unsolved.contains(&by.of) {
+                    true => None,
+                    false => self.own_answers(by.of, order),
+                };
+                match (own, above) {
+                    (Some(true), _) => continue,
+                    (None, Some(above)) => {
+                        unsolved.insert(by.of);
+                        by.until = above;
+                        self.assumed.push(by);
+                        continue;
+                    }
+                    (Some(false), _) | (None, None) => {}
+                }
+            }
+            match by.entry {
                 CutEntry::Memo(key) => drop(self.memo.remove(&key)),
                 CutEntry::FanOut(key) => drop(self.fan_out_memo.remove(&key)),
                 CutEntry::SlotOwners(key) => drop(self.slot_indices.remove(&key)),
@@ -4545,14 +4670,139 @@ impl QueryState {
     fn stands_on_open_ends(&mut self) -> bool {
         let Some((_, above)) = self.ends_so_far.open.split_last() else { return false };
         let above: std::collections::HashSet<u32, super::FixedState> = above.iter().copied().collect();
-        self.open_effect().effect.cuts.iter().any(|c| c.assumed && above.contains(&c.frame))
+        self.open_effect().effect.cuts.iter().any(|c| c.assumed == Assumed::Outright && above.contains(&c.frame))
+    }
+
+    /// What the open frame read of the frame at `at`, it read as asked with
+    /// other arguments than its own.
+    fn assume_cut_at(&mut self, at: u32) {
+        let Some(&frame) = self.path_frames.get(at as usize) else { return };
+        self.open_effect().effect.cuts.iter_mut().filter(|c| c.frame == frame).for_each(|c| c.assumed = Assumed::Outright);
+    }
+
+    /// The open frame reads what a walk of the callee gives that was made for
+    /// other calls too, cut at the frame at `at`.
+    fn reads_walk(&mut self, at: u32, walk: WalkRead) {
+        let Some(&frame) = self.path_frames.get(at as usize) else { return };
+        for c in self.open_effect().effect.cuts.iter_mut().filter(|c| c.frame == frame) {
+            c.assumed = c.assumed.max(Assumed::OfWalk);
+        }
+        if let WalksRead::Unsolved(read) = self.read_of_walks.entry(frame).or_insert_with(|| WalksRead::Unsolved(Vec::new())) {
+            if !read.contains(&walk) {
+                read.push(walk);
+            }
+        }
+    }
+
+    /// `reads_walk` of round call `round`, by a call that passes `args`.
+    fn reads_round(&mut self, at: u32, round: usize, args: &super::reducers::PassedArgs) {
+        self.rounds.0[round].read_with.insert(args.clone());
+        self.reads_walk(at, WalkRead::Round(round));
+    }
+
+    /// Whether the walks read beneath the frame `of` gave each reader its own
+    /// answer; `None` while what the calls pass is unsolved.
+    fn own_answers(&mut self, of: u32, order: Option<&dyn crate::model::file_analysis::TypeOrder>) -> Option<bool> {
+        let read = match self.read_of_walks.get(&of)? {
+            WalksRead::Known(own) => return Some(*own),
+            WalksRead::Unsolved(read) => read,
+        };
+        let order = order?;
+        let mut own = Some(true);
+        for walk in read {
+            match self.own_answer_of(walk, order) {
+                Some(true) => {}
+                Some(false) => {
+                    own = Some(false);
+                    break;
+                }
+                None => own = None,
+            }
+        }
+        if let Some(own) = own {
+            self.read_of_walks.insert(of, WalksRead::Known(own));
+        }
+        own
+    }
+
+    fn own_answer_of(&self, walk: &WalkRead, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+        match walk {
+            WalkRead::Round(round) => self.stands_for_one(&self.rounds.0[*round], order),
+            WalkRead::Frame { walked, passed } => {
+                let (walked, passed) = (self.solved_args(walked, order), self.solved_args(passed, order));
+                (!walked.being_solved() && !passed.being_solved()).then(|| walked == passed)
+            }
+        }
+    }
+
+    /// `args` as far as they are solved.
+    fn solved_args(&self, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) -> super::reducers::PassedArgs {
+        let mut args = args.clone();
+        args.iter_mut().for_each(|t| self.settle_in_hand(t, order));
+        args
+    }
+
+    /// Whether what `round` gives is what each call that read it gets by itself.
+    /// Place by place, as far as they are solved: they all pass what it was
+    /// walked for, or one of them passes anything. The body makes those calls
+    /// whichever of them it is walked for, so each meets the one that passes
+    /// anything, and what that one gives takes in the rest. Not so in the
+    /// place of the object a body runs on, which reads as its class where
+    /// nothing is known of it (`make("Kid")` beside `make($any)`).
+    fn stands_for_one(&self, round: &RoundCall, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+        self.gives_own(round, &round.read_with, order)
+    }
+
+    /// `stands_for_one` of the calls that pass `readers`.
+    fn gives_own<'r>(&self, round: &RoundCall, readers: impl IntoIterator<Item = &'r super::reducers::PassedArgs>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+        if !round.whole {
+            return Some(false);
+        }
+        let walked = self.solved_args(&round.passed, order);
+        let takes_anything = |i: usize| matches!(walked[i].without_hope(), InferredType::Unknown) && !(i == 0 && round.plain);
+        if (0..walked.len()).all(takes_anything) {
+            return Some(true);
+        }
+        if walked.being_solved() {
+            return None;
+        }
+        let mut own = Some(true);
+        for args in readers {
+            let args = self.solved_args(args, order);
+            let alike = args.passed_as() == walked.passed_as() && args.len() == walked.len();
+            if !alike || (0..walked.len()).any(|i| args[i] != walked[i] && !takes_anything(i) && !(args[i].names_a_pass() || args[i].holds_lazy())) {
+                return Some(false);
+            }
+            if (0..walked.len()).any(|i| args[i] != walked[i] && !takes_anything(i)) {
+                own = None;
+            }
+        }
+        own
+    }
+
+    /// The round calls of the question `asked` that may answer a call passing
+    /// `args`, by their place among those met. Each was walked for what its
+    /// recursion passes: that recursion's calls read it, and while the circle
+    /// it is part of goes on so does one whose arguments are unsolved. Any
+    /// other call reads it only where it was walked for what that call passes.
+    fn rounds_met_for(&self, asked: &VisitedKey, args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Vec<(u32, usize)> {
+        let met = self.rounds_met.get(asked).map_or(&[][..], |met| met);
+        let solving = args.being_solved();
+        let answers = |met: &RoundMet| {
+            self.still_open(met.of)
+                || (solving && self.goes_on(met.of))
+                || (whole
+                    && self.gives_own(&self.rounds.0[met.round], [args], order) == Some(true)
+                    && met.effect.cuts.iter().all(|c| c.assumed != Assumed::Outright))
+        };
+        met.iter().enumerate().filter(|(_, met)| answers(met)).map(|(i, met)| (i as u32, met.round)).collect()
     }
 
     /// What the open frame read of the frames it was cut at, it read by
     /// guessing: a name it could not look into stood for anything.
     fn assume_open_cuts(&mut self) {
         for c in &mut self.open_effect().effect.cuts {
-            c.assumed = true;
+            c.assumed = Assumed::Outright;
         }
     }
 
@@ -4596,6 +4846,10 @@ impl QueryState {
             rounds_open: Default::default(),
             bodies_open: Default::default(),
             came_back: Default::default(),
+            closed_into: Default::default(),
+            asked_afresh: Default::default(),
+            asked_with: Default::default(),
+            beside: Default::default(),
             rounds_met: Default::default(),
             rounds_sent: Default::default(),
             beneath: Vec::new(),
@@ -4611,6 +4865,7 @@ impl QueryState {
             holder_ids: Default::default(),
             unsettled_candidates: Vec::new(),
             assumed: Vec::new(),
+            read_of_walks: Default::default(),
             ends_so_far: EndsSoFar::default(),
             solved_inside: FiledByCut::default(),
             kept_inside: Default::default(),
@@ -5916,6 +6171,7 @@ impl ReducerRegistry {
         if let Some(v) = self.answer_round(bag, q, &key, state) {
             return v;
         }
+        let path_key = state.path_key(&key, q);
         let memo_key = (key.clone(), q.keyed().args_key());
         // Memo hit: this key was fully resolved earlier in THIS query. A
         // question the cycle guard meets on the path is that frame's
@@ -5927,7 +6183,7 @@ impl ReducerRegistry {
         });
         let by_reads = if held.is_none() { state.answered_by_reads(&key, q) } else { None };
         let held = held.or_else(|| by_reads.as_ref().and_then(|k| state.remembered(k).map(|e| (e, k))));
-        if let Some(((cached, effect, taint, node), held_at)) = held.filter(|_| !state.on_path(&key)) {
+        if let Some(((cached, effect, taint, node), held_at)) = held.filter(|((v, ..), _)| !state.on_path(&path_key) && !owes_a_type(&key, v)) {
             let (cached, effect, taint) = (std::sync::Arc::clone(cached), std::sync::Arc::clone(effect), *taint);
             let short_hit = state.short_keys.contains(held_at);
             // Kept past the frame it was made in, and read by one above: an
@@ -5965,7 +6221,17 @@ impl ReducerRegistry {
         // (`docs/adr/cfg-tier.md` §Loops).
         let joined = matches!(q.attachment, WitnessAttachment::Join { .. });
         let solved_mark = state.solved_inside.mark();
-        let framed = state.frame(Some(q), |s| &mut s.visited, &key.clone(), |state, pos| {
+        let framed = state.frame(Some(q), |s| &mut s.visited, &path_key, |state, pos| {
+            let afresh = q.keyed().args.of_a_call().is_none();
+            match q.keyed().args.types_key(true).filter(|_| !afresh) {
+                Some(t) => drop(state.asked_with.insert(pos, t)),
+                None => state.asked_afresh.push(pos),
+            }
+            let beside = path_key != key;
+            if beside {
+                state.beside.entry(key.clone()).or_default().push(pos);
+            }
+            let marked = (afresh && !q.attachment.answers_a_return()).then(|| state.dispatches.afresh()).flatten();
             let beneath_mark = state.beneath.len();
             state.beneath.push(Vec::new());
             state.solved_marks.insert(pos, solved_mark);
@@ -6022,7 +6288,7 @@ impl ReducerRegistry {
             // One that answers an unknown as it stands is that unknown's: a
             // second name for it is an equation more, and what is hoped of
             // the first is lost on the way (a hint is no part of a value).
-            let name = state.frame_names.get(&pos).copied().or_else(|| match &result {
+            let mut name = state.frame_names.get(&pos).copied().or_else(|| match &result {
                 ReducedValue::Type(InferredType::Pending { pass }) if super::solver::engine::is_unknown(*pass) => None,
                 // The unknowns a round call's arguments are held by are of its
                 // system, so its frame is named whatever it answers.
@@ -6031,35 +6297,45 @@ impl ReducerRegistry {
                 .then(|| state.frame_name(pos)),
                 ReducedValue::Effects(_) | ReducedValue::None => None,
             });
-            let result = match name {
-                Some(name) => {
-                    if let Some(made) = walked {
-                        state.dispatches.name(made, name);
+            let mut result = result;
+            let result = loop {
+                result = match name.take() {
+                    Some(name) => {
+                        if let Some(made) = walked {
+                            state.dispatches.name(made, name);
+                        }
+                        let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
+                        state.unname_frame(pos);
+                        // A frame set aside for an outer system answers its own
+                        // name, which that system closes.
+                        let closed = state.close_named(name, &Closing::of(q), |state| Some(match super::solver::engine::is_deferred(name) {
+                            true => result,
+                            false => state.close_pass(bag, name, result, q),
+                        }));
+                        closed.unwrap_or_else(|| no_answer(q))
                     }
-                    let result = state.solve_frame_system(self, bag, name, result, q, false, frame_name(bag, q)).unwrap_or_else(|v| v);
-                    state.unname_frame(pos);
-                    // A frame set aside for an outer system answers its own
-                    // name, which that system closes.
-                    let closed = state.close_named(name, &Closing::of(q), |state| Some(match super::solver::engine::is_deferred(name) {
-                        true => result,
-                        false => state.close_pass(bag, name, result, q),
-                    }));
-                    closed.unwrap_or_else(|| no_answer(q))
+                    None => result,
+                };
+                // A solved system carries lazy right sides as terms, so its
+                // answer, or a hold it settled, may be one at its top: typed here,
+                // once every frame it named is closed, as any slot read is.
+                result = match result {
+                    ReducedValue::Type(t) if q.forcing() => ReducedValue::Type(self.force_all(bag, q.context, state, t)),
+                    ReducedValue::Type(t) => ReducedValue::Type(self.force_top(bag, q.context, state, t)),
+                    v => v,
+                };
+                // The frame's cycle closing is what shows a member nobody wrote.
+                result = match never_written(q, &result) {
+                    true => self.unstated_value(bag, q, pos, state, ReducedValue::None),
+                    false => result,
+                };
+                // Typing what was left may come back round to this frame, still
+                // on the path: its answer is a system again, solved like the
+                // first, or the name it was handed leaves with it.
+                name = state.frame_names.get(&pos).copied();
+                if name.is_none() {
+                    break result;
                 }
-                None => result,
-            };
-            // A solved system carries lazy right sides as terms, so its
-            // answer, or a hold it settled, may be one at its top: typed here,
-            // once every frame it named is closed, as any slot read is.
-            let result = match result {
-                ReducedValue::Type(t) if q.forcing() => ReducedValue::Type(self.force_all(bag, q.context, state, t)),
-                ReducedValue::Type(t) => ReducedValue::Type(self.force_top(bag, q.context, state, t)),
-                v => v,
-            };
-            // The frame's cycle closing is what shows a member nobody wrote.
-            let result = match never_written(q, &result) {
-                true => self.unstated_value(bag, q, pos, state, ReducedValue::None),
-                false => result,
             };
             state.settle_invocant_read(q, &result);
             state.beneath.truncate(beneath_mark + 1);
@@ -6071,12 +6347,23 @@ impl ReducerRegistry {
             state.open_heads -= u32::from(head);
             state.solved_marks.remove(&pos);
             state.leave_callable(entered);
+            if beside {
+                state.beside.get_mut(&key).expect("filed on entry").pop();
+            }
+            if afresh {
+                state.asked_afresh.pop();
+            } else {
+                state.asked_with.remove(&pos);
+            }
+            if let Some(made) = marked {
+                state.dispatches.leave(made);
+            }
             if let Some(made) = walked {
                 state.dispatches.leave(made);
             }
             std::sync::Arc::new(result)
         });
-        let Framed { value: result, effect, taint, cut, short } = match framed {
+        let Framed { value: result, serial, effect, taint, cut, short } = match framed {
             Ok(framed) => framed,
             Err(at) => {
                 // The question is its own recurrence here: no answer of
@@ -6104,12 +6391,21 @@ impl ReducerRegistry {
                 // it reads nothing, as from any value not yet known (a loop
                 // head's equation then says what a read adds,
                 // `close_recurring`).
+                let args = q.keyed().args;
+                if args.of_a_call().is_some() && !state.asked_the_same(at, q) {
+                    match state.entered_with.get(&at).and_then(|e| e.passed.clone()) {
+                        Some((walked, true)) if args.whole() => state.reads_walk(at, WalkRead::Frame { walked, passed: args.passed_values() }),
+                        _ => state.assume_cut_at(at),
+                    }
+                }
                 let name = state.frame_name(at);
                 return std::sync::Arc::new(ReducedValue::Type(InferredType::pending(name)));
             }
         };
         if taint == Taint::PATH && q.attachment.answers_a_return() {
-            state.came_back.insert(body_key(bag, q, &key), (cut, state.path_frames[cut as usize]));
+            let into = (cut, state.path_frames[cut as usize]);
+            state.came_back.insert(body_key(bag, q, &key), into);
+            state.closed_into.insert(serial, into);
         }
         // A frame a budget cut in what its asker had left stopped where
         // that leftover ran out, which turns on what the asker asked first:
@@ -6122,9 +6418,12 @@ impl ReducerRegistry {
         // on the path, and so would the answers.
         let lane_owner = state.whole_query && state.meter_root && state.path_len == 1;
         let cut_here = crate::util::query_budget::cuts() != cuts_before;
+        // What it is passed is an unknown of this query: no question a lane,
+        // a query of its own, could answer.
+        let passes_unsolved = cut_here && (q.keyed().args.iter().any(InferredType::names_a_pass) || q.keyed().receiver.as_ref().is_some_and(InferredType::names_a_pass));
         let mut re_asked = false;
         let (result, effect) = match fold_key.as_ref() {
-            Some(pending) if cut_here && !lane_owner => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
+            Some(pending) if cut_here && !lane_owner && !passes_unsolved => match self.answer_on_own_lane(bag, q, &pending.stamp, cost_key(&("own_lane", &memo_key))) {
                 Some((fresh, fresh_effect)) => {
                     state.replay(Some(q), &fresh_effect);
                     re_asked = true;
@@ -6148,7 +6447,7 @@ impl ReducerRegistry {
         let fold_key = fold_key.filter(|_| !re_asked);
         // A cycle closed at this frame or beneath it is part of this key's
         // own answer: a fresh query of the key cuts in the same place.
-        state.promote_solved(taint, solved_mark, &paid, short);
+        state.promote_solved(taint, solved_mark, &paid, short, class_order(q));
         if let Some(pending) = fold_key.as_ref().filter(|pending| pending.audited.is_some()) {
             pending.audit(q, &result, &state.settled(&effect), taint == Taint::CLEAN);
         }
@@ -6169,7 +6468,7 @@ impl ReducerRegistry {
         });
         // An answer made on an assumption is no one's once the frame it
         // assumed of closes (`forget_assumed`).
-        match (fold_key.filter(|_| effect.assumes().is_none()), taint) {
+        match (fold_key.filter(|_| !effect.assumes_outright()), taint) {
             // An answer that names a pass is the pass's until it closes:
             // nothing outlives the query holding a name.
             (Some(fold_key), Taint::PATH) if cut != Taint::TRUNCATED && !short && matches!(&*result, ReducedValue::Type(t) if t.names_a_pass()) => {
@@ -6193,9 +6492,7 @@ impl ReducerRegistry {
         // Cache the off-path resolution. The query depends only on
         // `(bag, attachment, receiver-class, arity)` (all in `key`) plus
         // the static context, which is fixed for one top-level query.
-        if let Some(frame) = effect.assumes() {
-            state.assumed.push((frame, CutEntry::Memo(memo_key.clone())));
-        }
+        state.assumed.extend(effect.ends_with().map(|(of, how)| AssumedBy { until: of, of, how, entry: CutEntry::Memo(memo_key.clone()) }));
         state.note_holder(&result, || Holder::Answer(memo_key.clone()), || frame_name(bag, q));
         let stored = state.remembered_taint(taint, cut, CutEntry::Memo(memo_key.clone()));
         state.file_by_reads(&memo_key, q, &effect);
@@ -6224,7 +6521,7 @@ impl ReducerRegistry {
                 break answer;
             }
             state.ends_so_far.grew = false;
-            state.forget_assumed(pos);
+            state.forget_assumed(pos, Some(class_order(q)));
             state.forget_solved_since(pos);
         };
         let nested = state.stands_on_open_ends();
@@ -6257,29 +6554,26 @@ impl ReducerRegistry {
         // A round stands for every call that comes back, on any object.
         let passed = on_this.clone().on_any();
         let round_key = round_key(bag, q, key);
-        let open = state.rounds_open.get(&round_key).map_or(&[][..], |open| open);
-        let read = state.rounds.read(open, &passed, args.whole(), order).or_else(|| {
-            // A question asked in the round call's body read its arguments
-            // and closed them. Another round call would meet the same.
-            let (_, round) = *open.iter().rev().find(|(_, r)| state.rounds.0[*r].lines_up(&passed, args.whole()))?;
-            Some((round, InferredType::Unknown))
-        });
-        if let Some((round, v)) = read {
+        let afresh = state.asked_afresh.last().copied();
+        let solving = passed.being_solved();
+        let body = body_key(bag, q, key);
+        let beneath = |at: u32| solving || afresh.is_none_or(|f| at > f);
+        let open: Vec<(u32, usize)> = state.rounds_open.get(&round_key).into_iter().flatten().copied().filter(|(_, r)| beneath(state.rounds.0[*r].at)).collect();
+        let open = &open[..];
+        if let Some((round, v)) = state.rounds.read(open, &passed, args.whole(), order) {
             q.read(super::Binders::ARGS);
             let at = state.rounds.0[round].at;
             state.close_cut_at(at);
             state.owe_cut_at(at, Some(q));
+            state.reads_round(at, round, &on_this);
             return Some(std::sync::Arc::new(ReducedValue::Type(v)));
         }
-        let body = body_key(bag, q, key);
-        let bodies = state.bodies_open.get(&body).map_or(&[][..], |open| open);
-        // What the call passes is still being solved: where its body is part
-        // of the recursion, it is walked once for every such call, not once
-        // for each. Any other call that no open body was entered as is asked
-        // for itself.
-        let solving = passed.iter().any(|t| t.names_a_pass() || t.holds_lazy());
+        let bodies: Vec<u32> = state.bodies_open.get(&body).into_iter().flatten().copied().filter(|&at| beneath(at)).collect();
+        // Where the body of a call still being solved is part of the
+        // recursion, it is walked once for every such call, not once for each.
+        // Any other call that no open body was entered as is asked for itself.
         let mut its_own = bodies.iter().filter_map(|at| Some((*at, state.entered_with.get(at).filter(|e| e.on == key.2)?)));
-        if its_own.clone().any(|(_, e)| e.passed.as_ref().map_or(!solving, |(with, whole)| takes_in(with, *whole, &on_this, args.whole(), order))) {
+        if its_own.clone().any(|(_, e)| e.passed.as_ref().map_or(!solving, |(with, whole)| (*with == on_this && *whole == args.whole()) || (solving && takes_in(with, *whole, &on_this, args.whole(), order)))) {
             return None;
         }
         let of_another = || solving.then(|| bodies.first().copied().or_else(|| state.came_back_to(&body))).flatten();
@@ -6288,36 +6582,39 @@ impl ReducerRegistry {
         let with = state.frame_name(at);
         state.close_cut_at(at);
         state.owe_cut_at(at, Some(q));
-        let met = state.rounds_met.get(&round_key).map_or(&[][..], |met| met);
-        let asked_before: Vec<(u32, usize)> = met.iter().enumerate().map(|(i, (round, ..))| (i as u32, *round)).collect();
-        if let Some((_, v)) = state.rounds.read(&asked_before, &passed, args.whole(), order) {
+        let asked_before = state.rounds_met_for(&round_key, &on_this, args.whole(), order);
+        if let Some((round, v)) = state.rounds.read(&asked_before, &passed, args.whole(), order) {
             let v = match v {
                 InferredType::Pending { pass, .. } => {
-                    let (_, v, effect) = met[pass as usize].clone();
+                    let RoundMet { answer, effect, .. } = state.rounds_met[&round_key][pass as usize].clone();
                     state.replay(Some(q), &effect);
-                    v
+                    answer
                 }
                 v => v,
             };
+            state.reads_round(at, round, &on_this);
             return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(v), q)));
         }
         crate::util::ghost_stats::count("args.round_call.path");
         // One still open above counts too: a body that passes one argument
         // more each time never comes back to be met.
-        let open = state.rounds_open.get(&round_key).map_or(&[][..], |open| open);
         let asked = [open, &asked_before].concat();
         let (passed, whole) = state.rounds.widened(&asked, passed, args.whole(), order);
-        let held = state.round_call(&passed, whole, with);
+        let held = state.round_call(&passed, whole, key.2.is_none(), with);
         // Counted as it passes them, not as the call that came back round
         // counts: a test of `@_` is decided by the count.
         let count = ArgCount::of_call(passed.places(), whole);
         let asked = q.whole().whole_as(q).same_call(held, count);
-        state.push_effect(Some(q));
         let round = state.rounds.0.len() - 1;
+        state.reads_round(at, round, &on_this);
+        state.push_effect(Some(q));
         let v = self.query_rec(bag, &asked, state).filed();
         let effect = state.pop_effect(Some(q));
         match &*v {
-            ReducedValue::Type(t) => state.rounds_met.entry(round_key).or_default().push((round, t.clone(), effect)),
+            ReducedValue::Type(t) => {
+                let met = RoundMet { round, answer: t.clone(), effect, of: (at, state.path_frames[at as usize]) };
+                state.rounds_met.entry(round_key).or_default().push(met);
+            }
             ReducedValue::Effects(_) | ReducedValue::None => {}
         }
         Some(v)
@@ -7240,7 +7537,7 @@ impl ReducerRegistry {
                 // probe has a memo of its own, by file and member: a verdict
                 // per argument list on top of it is one entry for every file
                 // of a package hundreds of files fill.
-                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused && state.open_effect().effect.assumes().is_none()) {
+                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused) {
                     let paid = Paid::of(cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)));
                     super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &ReducedValue::None, state.open_reads_since_aside(q, keyed), None, paid);
                 }
@@ -7735,7 +8032,7 @@ impl ReducerRegistry {
                 }
                 // The write lands on what the slot holds, which is this
                 // frame's own answer.
-                let pos = state.visited.get(&visited_key(bag, q)).copied()?;
+                let pos = state.frame_of(&visited_key(bag, q), q)?;
                 let slot = InferredType::pending(state.frame_name(pos));
                 let value = x.value.as_ref().and_then(|v| self.laid_value(bag, writers, state, &x.hops, Some(&slot), v));
                 let value = held_if(waits, Default::default(), value);
@@ -7828,9 +8125,7 @@ impl ReducerRegistry {
                 let at = low.min(pos - 1);
                 let node = cost_frame.close(cost_key(&path_key), crate::util::query_budget::Walk::Whole);
                 let entry = CutEntry::SlotOwners(path_key.clone());
-                if let Some(frame) = effect.assumes() {
-                    state.assumed.push((frame, entry.clone()));
-                }
+                state.assumed.extend(effect.ends_with().map(|(of, how)| AssumedBy { until: of, of, how, entry: entry.clone() }));
                 state.cut_at.entry(at).or_default().push(entry);
                 state.slot_indices.insert(path_key, PathSlotOwners { index: std::sync::Arc::clone(&index), effect, low, node });
             }
@@ -12205,6 +12500,41 @@ struct EnteredWith {
     passed: Option<(super::reducers::PassedArgs, bool)>,
 }
 
+/// An answer in the query's memos that goes with what it assumed.
+struct AssumedBy {
+    /// The frame whose closing is next to ask.
+    until: u32,
+    /// The frame it assumed something of, and what.
+    of: u32,
+    how: Assumed,
+    entry: CutEntry,
+}
+
+/// The walks read beneath a frame that stand for other calls too.
+enum WalksRead {
+    Unsolved(Vec<WalkRead>),
+    /// Whether what they gave is each reader's own answer.
+    Known(bool),
+}
+
+#[derive(PartialEq)]
+enum WalkRead {
+    /// Of a round call.
+    Round(usize),
+    /// Of the frame itself, asked with `walked`, by a call that passes `passed`.
+    Frame { walked: super::reducers::PassedArgs, passed: super::reducers::PassedArgs },
+}
+
+/// A round call that has answered.
+#[derive(Clone)]
+struct RoundMet {
+    round: usize,
+    answer: InferredType,
+    effect: std::sync::Arc<ChaseTrace>,
+    /// The frame it comes back round to, by path position and serial.
+    of: (u32, u32),
+}
+
 /// What `QueryState::leave_callable` puts back.
 enum CallableEntered {
     Call(u32, VisitedKey),
@@ -12221,6 +12551,11 @@ struct RoundCall {
     /// name (`one_past_few`).
     met: std::collections::HashSet<(usize, InferredType), super::FixedState>,
     whole: bool,
+    /// Asked on no object: the first value it passes may be the one its body
+    /// runs on.
+    plain: bool,
+    /// What each call that read it passes.
+    read_with: std::collections::HashSet<super::reducers::PassedArgs, super::FixedState>,
     /// The path position of its own frame, while that is open.
     at: u32,
     /// The frame it comes back round to, or whose solve dispatched it.
@@ -12242,6 +12577,9 @@ impl Rounds {
     /// would turn on the order.
     fn read(&mut self, asked: &[(u32, usize)], args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(usize, InferredType)> {
         let &(name, round) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order))?;
+        if !self.0[round].read_with.contains(args) {
+            self.0[round].read_with.insert(args.clone());
+        }
         Some((round, InferredType::pending(name)))
     }
 
@@ -12367,6 +12705,9 @@ struct Under {
 }
 
 enum MetUnder {
+    /// A question asked for no call: a call met under it comes back round to
+    /// nothing above.
+    Afresh,
     Call { call: u32, on: super::solver::engine::Receiver },
     Frame(Walked),
 }
@@ -12409,6 +12750,12 @@ impl Dispatches {
         self.all.push(Under { what, under: self.running });
         self.run(Some(made));
         made
+    }
+
+    /// Enters a question asked for no call, unless one was just entered.
+    fn afresh(&mut self) -> Option<usize> {
+        let running = &self.all[self.running?].what;
+        (!matches!(running, MetUnder::Afresh)).then(|| self.enter(MetUnder::Afresh))
     }
 
     fn leave(&mut self, made: usize) {
@@ -12458,6 +12805,10 @@ impl Dispatches {
                     },
                     _ => at = self.minted_under(*outer),
                 },
+                MetUnder::Afresh if !call.args.being_solved() => return otherwise,
+                MetUnder::Afresh => at = made.under,
+                // A body asked for no call stands on its own likewise.
+                MetUnder::Frame(walked) if walked.args.is_none() && walked.round.is_none() && !call.args.being_solved() => return otherwise,
                 MetUnder::Frame(walked) => {
                     if asked.is_some_and(|(att, on)| *att == walked.att && *on == walked.on) {
                         if walked.demand == call.demand.demand {

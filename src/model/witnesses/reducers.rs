@@ -685,6 +685,11 @@ impl PassedArgs {
         matches!(self.passed_as.last(), Some(PassedAs::Object)).then(|| self.values.last()).flatten().filter(|t| t.is_object())
     }
 
+    /// Whether the type of a value passed is still being solved.
+    pub(super) fn being_solved(&self) -> bool {
+        self.iter().any(|t| t.names_a_pass() || t.holds_lazy())
+    }
+
     /// These, passed to any object of the class.
     pub(super) fn on_any(mut self) -> PassedArgs {
         if self.passed_as.last() == Some(&PassedAs::Object) {

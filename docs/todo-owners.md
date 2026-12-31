@@ -38,7 +38,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Solver follow-ups
 
-`begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`assumed-across-files`, `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
 `escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
 `list-of-top`, `magic-increment`, `memo-spelling`,
