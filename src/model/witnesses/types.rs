@@ -2588,7 +2588,7 @@ pub struct Passed {
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
@@ -2665,7 +2665,7 @@ pub enum RefRep {
 /// one after another join (`Self::or`), since the value is none of them. A
 /// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,

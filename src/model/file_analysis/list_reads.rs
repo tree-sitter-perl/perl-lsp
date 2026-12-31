@@ -122,6 +122,9 @@ impl InferredType {
             // the use names the untyped part under it.
             T::Hopefully(inner) => T::hoped(inner.used_in_scalar(s, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.used_in_scalar(s, order, held), order),
+            // Nobody has typed it, so whether it is open is told later.
+            T::Lazy(_) => held(self),
+            T::Union(arms) if arms.iter().any(|a| matches!(a, T::Lazy(_))) => join_all(&arms.iter().map(|a| a.used_in_scalar(s, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
             _ => self.clone(),
         }
     }
@@ -129,8 +132,13 @@ impl InferredType {
 
 impl InferredType {
     /// [`Self::used`], with `held` answering for a value the solver still
-    /// holds by name.
+    /// holds by name. A right side nobody has typed yet notes the use, met
+    /// once it is typed.
     pub fn used_by(&self, by: Use, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        let held = &mut |t: &InferredType| match t {
+            InferredType::Lazy(l) => InferredType::Lazy(l.past(by)),
+            t => held(t),
+        };
         match by {
             Use::Ref(needs) => self.admitted_by(needs, order, held),
             Use::Failed(test) => self.refused_by(test, order, held),
@@ -153,7 +161,8 @@ impl InferredType {
 
 impl InferredType {
     /// [`Self::admitted`], with `held` answering for the value of a pass
-    /// still being solved (an arm the solver meets once it closes).
+    /// still being solved, and for a right side nobody has typed yet (an arm
+    /// met once it closes, or once it is typed).
     pub fn admitted_by(&self, needs: UseNeeds, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         use InferredType as T;
         let bare = || match needs.rep {
@@ -191,10 +200,10 @@ impl InferredType {
             // A compiled pattern is a blessed scalar: no container is in it.
             T::Regexp => T::Never,
             T::Never => T::Never,
-            T::Pending { .. } => held(self),
-            // Held values, lazy sides and marked values say nothing yet of
-            // their arms: they stand.
-            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+            T::Pending { .. } | T::Lazy(_) => held(self),
+            // Held and marked values say nothing yet of their arms: they
+            // stand.
+            T::Rec(_) | T::RecVar(_) | T::Branded { .. } => self.clone(),
         }
     }
 }
@@ -235,12 +244,12 @@ impl InferredType {
             // A class type is its objects and its name alike.
             T::Object { .. } | T::Regexp => drop_if(test.every),
             T::ClassName(_) | T::AllOf(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => self.clone(),
-            T::Pending { .. } => held(self),
+            T::Pending { .. } | T::Lazy(_) => held(self),
             T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => self.clone(),
             // A container by value is no reference; the rest say nothing
             // yet of their arms.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
-            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Branded { .. } => self.clone(),
         }
     }
 
@@ -265,7 +274,7 @@ impl InferredType {
             T::Optional(inner) => join(&T::Undef, &inner.kind_tested(test, order, held), order),
             T::Undef => if test.held { T::Never } else { T::Undef },
             T::Union(arms) => join_all(&arms.iter().map(|a| a.kind_tested(test, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
-            T::Pending { .. } => held(self),
+            T::Pending { .. } | T::Lazy(_) => held(self),
             T::Never => T::Never,
             _ if test.may_stand(self.kinds()) => self.clone(),
             _ => T::Never,
@@ -291,9 +300,9 @@ impl InferredType {
             T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { form: ListForm::Ref, .. } => T::Never,
             T::Sequence(seq) if seq.form == ListForm::Ref => T::Never,
             T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => object(),
-            T::Pending { .. } => held(self),
+            T::Pending { .. } | T::Lazy(_) => held(self),
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
-            T::Regexp | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+            T::Regexp | T::Rec(_) | T::RecVar(_) | T::Branded { .. } => self.clone(),
         }
     }
 
@@ -306,11 +315,11 @@ impl InferredType {
             T::Open(known) => join(&known.referring_by(order, held), &T::Unknown, order),
             T::Hopefully(inner) | T::Optional(inner) => inner.referring_by(order, held),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.referring_by(order, held), order)),
-            T::Pending { .. } => held(self),
+            T::Pending { .. } | T::Lazy(_) => held(self),
             T::Unknown | T::Never => self.clone(),
             T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { .. } | T::Sequence(_) => self.clone(),
             T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
-            T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+            T::Rec(_) | T::RecVar(_) | T::Branded { .. } => self.clone(),
         }
     }
 }

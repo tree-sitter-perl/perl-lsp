@@ -8827,7 +8827,7 @@ impl ReducerRegistry {
             receiver,
             args,
             opened: false,
-            admits: Default::default(),
+            past: Default::default(),
         })))
     }
 
@@ -9048,10 +9048,9 @@ impl ReducerRegistry {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
         let mut t = slot_value(t).stored();
-        for needs in &l.admits {
+        for by in meets_of(l.past.iter().copied()) {
             // As a step, which a value still being solved takes as a term.
-            let step = ProjectionStep::Admits(super::Use::Ref(crate::model::file_analysis::use_needs(*needs)));
-            t = self.read_step(bag, &fq, state, t, &step).unwrap_or(InferredType::Unknown);
+            t = self.read_step(bag, &fq, state, t, &ProjectionStep::Admits(by)).unwrap_or(InferredType::Unknown);
         }
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, Lands::default(), class_order(&fq));
@@ -13469,6 +13468,17 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
     }
 }
 
+/// The meets `uses` make, in the order they are made. A context that says
+/// more of the value says all a lesser one does: of the scalar uses, the
+/// greatest names what the others left untyped.
+fn meets_of(uses: impl Iterator<Item = Use> + Clone) -> impl Iterator<Item = Use> {
+    let scalar = uses.clone().filter_map(|u| match u {
+        Use::Scalar(s) => Some(s),
+        Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. } => None,
+    }).max();
+    uses.filter(|u| !matches!(u, Use::Scalar(_))).chain(scalar.map(Use::Scalar))
+}
+
 /// `v` met with each of `uses` (`meet_uses`).
 fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     let order = class_order(q);
@@ -13499,15 +13509,8 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
         ReducedValue::None => None,
         other => return other,
     };
-    // A context that says more of the value says all a lesser one does:
-    // of the scalar uses holding here, the greatest names the untyped part.
-    let scalar = uses.iter().filter_map(|u| match u {
-        Use::Scalar(s) => Some(*s),
-        Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. } => None,
-    }).max();
-    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. }));
     let silent = t.is_none();
-    for by in refs.chain(scalar.map(Use::Scalar)) {
+    for by in meets_of(uses.iter().copied()) {
         let base = t.take().unwrap_or(InferredType::Unknown);
         t = Some(base.used_by(by, order, &mut held(by)));
     }
