@@ -256,7 +256,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
 fn a_part_stored_over_holds_the_value_stored() {
     for (stored, want) in [
         ("$h->{l}[0]", InferredType::text("a")),
-        ("$h->{l}[0] . 'x'", InferredType::Open(Box::new(InferredType::String))),
+        ("$h->{l}[0] . 'x'", InferredType::Open(Box::new(InferredType::String), Beside::Overload)),
         ("scalar @{ $h->{l} }", InferredType::Numeric),
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
     ] {
@@ -451,12 +451,12 @@ sub bpow {
     // holds it as a string, here the one `unshift` put there.
     let unnamed = serde_json::json!({ "HashWithKeys": {
         "form": 0,
-        "keys": { "Def": [["sign", { "Hopefully": { "Open": "String" } }]] },
+        "keys": { "Def": [["sign", { "Hopefully": { "Open": ["String", "Anything"] } }]] },
         "rest": { "key": "Unknown", "value": "Unknown" },
     } });
     let answer = serde_json::json!({ "Optional": { "Union": [{ "ClassName": "main" }, unnamed] } });
     reads_from_either_end(src, "$x->bpow()", Some(serde_json::from_value(answer).expect("a type")));
-    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String))));
+    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 /// A question waits for the frames it reads, never for a call that reads
@@ -539,7 +539,7 @@ sub remake {
 }
 1;
 "#;
-    let a_meta = InferredType::Open(Box::new(an("Meta")));
+    let a_meta = InferredType::Open(Box::new(an("Meta")), Beside::Anything);
     for call in ["$class->build($options)", "$class->make(package => $class, @_)", "Meta->start($class)->remake(@_)"] {
         reads_from_either_end(src, call, Some(a_meta.clone()));
     }
@@ -614,7 +614,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
 /// would hold over 1,296 arms.
 #[test]
 fn a_sub_reads_every_value_that_many_subs_write() {
-    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|'a'|…".into(), 171));
+    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|'a'".into(), 171));
     assert_eq!(read_past_all_writes("", 36, &["Foo->new", "undef"], true), ("Maybe<Numeric|Foo>".into(), 172));
 }
 
@@ -627,10 +627,10 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
     use crate::model::file_analysis::format_type_shape;
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
     for (first, last, closures, want) in [
-        ("$x + 1", "$x + 1", false, "Numeric|…"),
-        ("Foo->new", "'a'", false, "Numeric|Foo|'a'|…"),
-        ("Foo->new", "'a'", true, "Numeric|Foo|'a'|…"),
-        ("undef", "Foo->new", false, "Numeric|Foo|…"),
+        ("$x + 1", "$x + 1", false, "Numeric"),
+        ("Foo->new", "'a'", false, "Numeric|Foo|'a'"),
+        ("Foo->new", "'a'", true, "Numeric|Foo|'a'"),
+        ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
         // A list that holds the variable holds whatever it held.
         ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
     ] {
@@ -886,7 +886,7 @@ sub new { $class = shift->SUPER::new->{tokens} ||= [] }
 sub get_token { my $self = shift; (@{$self->{tokens}} ? $self->{tokens}[1] : undef) }
 1;
 "#;
-    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)));
 }
 
 /// A `splice` met while the loop round it is solved adds what one met on its
@@ -928,7 +928,7 @@ fn a_dereference_types_the_right_sides_an_open_slot_holds() {
   }
 }
 "#;
-    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)));
 }
 
 /// A recursion that passes its own calls a different number of arguments
@@ -946,7 +946,7 @@ sub bpow {
     $x
 }
 "#;
-    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
+    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")), Beside::Anything)));
 }
 
 /// `Rat->new` builds a Rat and nothing else, also where its answer was still
@@ -1045,10 +1045,10 @@ sub atan {
     $x->{_es} = $pi->{_es};
 }
 "#;
-    let answer = serde_json::json!({ "Open": { "Union": [
+    let answer = serde_json::json!({ "Open": [{ "Union": [
         { "ClassName": "main" },
-        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": "String" }, "value": "Unknown" } } },
-    ] } });
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": ["String", "Anything"] }, "value": "Unknown" } } },
+    ] }, "Anything"] });
     reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
 }
 
@@ -1079,7 +1079,7 @@ sub atan {
     $x->{_es} = $pi->{_es};
 }
 "#;
-    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())))));
+    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())), Beside::Anything)));
 }
 
 /// A key's right side is typed where the key is read, an answer remembered
@@ -1165,7 +1165,7 @@ sub half {
 }
 "#;
     let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::Text("+".into())], &Unordered).expect("a type");
-    reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either))));
+    reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either), Beside::Anything)));
 }
 
 /// Arms that all leave beside one that gives `undef`: `undef` comes back,
@@ -1302,5 +1302,5 @@ sub find {
     return $table->[0]->[1];
 }
 "#;
-    reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
 }

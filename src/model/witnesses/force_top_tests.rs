@@ -3,6 +3,7 @@
 //! container's lazy right sides must never move that, so forcing the top
 //! alone (and dropping the rest) reads what forcing everything reads.
 
+use crate::solver::graph::Beside;
 use super::lazy::{spelling_closes, spelling_opens};
 use super::registry::{drop_slot_lazies, force_each_with, force_top_with, slot_value};
 use super::{CallArgs, LazyRhs, Parts, RefRep, RightSides, UndefAtUse, UseNeeds, WitnessAttachment};
@@ -92,7 +93,7 @@ fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
             join_all(&arms, &Unordered).expect("some arm")
         }
         7 => join(&value(rng, depth - 1, lazies), &T::Undef, &Unordered),
-        8 => T::Open(Box::new(value(rng, depth - 1, lazies))),
+        8 => T::Open(Box::new(value(rng, depth - 1, lazies)), Beside::Anything),
         _ => lazy(rng.below(lazies)),
     }
 }

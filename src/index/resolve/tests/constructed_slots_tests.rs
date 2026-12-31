@@ -2,6 +2,7 @@
 //! nobody wrote its constructor (`docs/adr/object-insides.md` §A constructor
 //! nobody wrote).
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{InferredType, ObjectOf};
 
 const BOX: (&str, &str) = (
@@ -58,7 +59,7 @@ fn an_attribute_the_childs_file_replaces_is_the_classes() {
     let kid = ("/p/lib/Case.pm", "package Case;\nuse Moo;\nextends 'Crate';\nsub empty { my ($self) = @_; $self->{thing} = 'none' }\n1;\n");
     assert_eq!(
         x_in(&[("/p/a.pl", "my $x = Case->new(thing => Row->new)->thing;\n1;\n"), kid, CRATE, ROWS]),
-        Some(InferredType::Open(Box::new(InferredType::text("none")))),
+        Some(InferredType::Open(Box::new(InferredType::text("none")), Beside::Anything)),
     );
 }
 

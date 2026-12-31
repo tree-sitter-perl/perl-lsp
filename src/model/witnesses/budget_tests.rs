@@ -88,10 +88,10 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3408, bytes: 94165 };
+const PARSE_COST: Cost = Cost { work: 3404, bytes: 94165 };
 
 fn is_open(v: &ReducedValue) -> bool {
-    matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_)))
+    matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_, _)))
 }
 
 #[test]
@@ -404,7 +404,7 @@ fn a_side_question_cut_in_the_leftover_is_not_filed_as_whole() {
     let under = |t: &InferredType, key: &str| t.without_hope().key_value(key).flatten().unwrap_or_else(|| panic!("no `{key}` in {t:?}"));
     let i = under(&under(&heavy, "g"), "i");
     let at = |k| match i.without_hope().element(k, &crate::model::file_analysis::Unordered) {
-        Some(InferredType::Open(t)) => *t,
+        Some(InferredType::Open(t, _)) => *t,
         t => t.unwrap_or(InferredType::Unknown),
     };
     assert!(at(0).is_hash_shaped() && at(1).is_array_shaped(), "{i:?}");

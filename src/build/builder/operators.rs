@@ -7,14 +7,14 @@ use crate::model::witnesses::StatedType;
 
 impl<'a> Builder<'a> {
     /// What the operator at `node` gives, `plain` being what Perl's own
-    /// makes: that, or anything where an operand may be an object. Told from
-    /// the text alone. An operand's type may still be being solved, and an
+    /// makes: that, or what an overload gives where an operand may be an
+    /// object. Told from the text alone. An operand's type may still be being solved, and an
     /// operator that waited for it would hold up every call its value is
     /// passed to.
     pub(super) fn operator_value(&self, node: Node<'a>, plain: StatedType) -> StatedType {
         let guess = self.operands(node).is_some_and(|of| !of.into_iter().all(|o| self.is_plain(o)));
         match guess {
-            true => plain.or_anything(),
+            true => plain.or_overloaded(),
             false => plain,
         }
     }

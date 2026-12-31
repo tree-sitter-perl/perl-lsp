@@ -1,6 +1,7 @@
 //! A read past a join folds what the place holds at the end of every arm,
 //! each arm read at its own site.
 
+use crate::solver::graph::Beside;
 use super::*;
 use crate::model::file_analysis::{Binding, Place, Scope, ScopeId, ScopeKind};
 
@@ -106,7 +107,7 @@ fn an_arm_nothing_types_leaves_the_typed_arm_open() {
     // The bypass still holds `Foo`; the taken arm holds what nothing names.
     let bag = bag_with_join(None);
     let foo = InferredType::ClassName("Foo".into());
-    assert_eq!(read(&bag, at(5, 0)), ReducedValue::Type(InferredType::Open(Box::new(foo))));
+    assert_eq!(read(&bag, at(5, 0)), ReducedValue::Type(InferredType::Open(Box::new(foo), Beside::Anything)));
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::format_type_shape;
@@ -3993,7 +3994,7 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         for _ in 0..2 {
             let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("XB"))))), "rows {rows}");
+            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("XB"))), Beside::Anything)), "rows {rows}");
         }
     }
 }
@@ -4141,7 +4142,7 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
         "U",
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
-    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")))));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything)));
 }
 
 /// A call runs before the store around it, so what it is passed does not hold
@@ -4209,7 +4210,7 @@ fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
     let (t, _) = read_through_rows(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
     // `Prod|…`: the open arm already takes in an element that is missing.
-    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))));
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))), Beside::Anything)));
 }
 
 /// The same loop when the exit is itself another file's row, which asks on
@@ -4231,7 +4232,7 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let (t, _) = read_through_rows(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))), "{fetch}");
+        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))), Beside::Anything)), "{fetch}");
     }
 }
 

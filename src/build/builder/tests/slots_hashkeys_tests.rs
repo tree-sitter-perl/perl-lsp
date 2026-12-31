@@ -243,7 +243,7 @@ fn a_blessed_literal_read_from_another_package_types_the_key() {
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$n", Point::new(4, 20)).expect("$n typed off K's slot");
     // Open: a slot takes writes no file in hand makes.
-    assert_eq!(t, InferredType::Open(Box::new(InferredType::text("x"))), "got {t:?}");
+    assert_eq!(t, InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything), "got {t:?}");
 }
 
 #[test]
@@ -1904,7 +1904,7 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
     // An opened node is spelled with and without `|…` round a shape whose
     // rest is already open; both mean the same.
     let peel = |t: &InferredType| match t {
-        InferredType::Open(inner) => (**inner).clone(),
+        InferredType::Open(inner, _) => (**inner).clone(),
         t => t.clone(),
     };
     let first = peel(t.key_value("lhs").flatten().expect("held").without_hope());
@@ -2113,13 +2113,13 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     assert_eq!(format_type_shape(&mk), "{ head?: Numeric|…, tail?: μT1. { head?: Numeric|…, tail?: T1, … }|…, … }");
     // `$n` is stored into itself, so the store escapes it: the hold is the
     // hash itself, hoped and open.
-    assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone())))))));
+    assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone()), Beside::Anything))))));
     let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
     assert_eq!(format_type_shape(&t), "μT1. { head?: Numeric|…, tail?: T1, … }|…");
     // Every level read is the escaped hash, so `head` is open.
     assert_eq!(
         fa.sub_return_type_at_arity("deep", None),
-        Some(InferredType::Open(Box::new(InferredType::Numeric)))
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything))
     );
     // Stored a level down, the hold is a level down.
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
@@ -2402,7 +2402,7 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     );
     let shape = |name| format_type_shape(&fa.sub_return_type_at_arity(name, None).expect("typed"));
     assert_eq!(shape("grow"), "Sequence<Numeric>");
-    assert_eq!(shape("count"), "Numeric|…");
+    assert_eq!(shape("count"), "Numeric");
     assert_eq!(shape("kids"), "μT1. { kids?: Sequence<T1>|…, … }");
 }
 

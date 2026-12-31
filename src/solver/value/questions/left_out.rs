@@ -2,7 +2,7 @@
 //! account of it (`docs/adr/declared-bounds.md` §"Declared returns").
 
 use super::super::fit::{fit, Fit};
-use super::super::join::{join, join_all};
+use super::super::join::join_all;
 use super::super::*;
 use crate::solver::order::TypeOrder;
 
@@ -91,7 +91,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Hopefully(inner) => Value::hoped(inner.with_arms(order, f)),
             Value::Optional(inner) => inner.with_arms(order, f).or_undef(),
-            Value::Open(known) => join(&known.with_arms(order, f), &Value::Unknown, order),
+            Value::Open(known, by) => Value::with_beside(known.with_arms(order, f), by, Value::Unknown, order),
             Value::Union(_) => {
                 let arms: Vec<Value<K>> = self.receiver_arms().iter().map(|d| f(d).unwrap_or_else(|| d.clone())).collect();
                 join_all(&arms, order).unwrap_or(Value::Unknown)

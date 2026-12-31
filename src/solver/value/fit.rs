@@ -87,7 +87,7 @@ pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrde
 pub fn beside<K: Kinds>(own: &Value<K>, found: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
     fn known<K: Kinds>(t: &Value<K>) -> &Value<K> {
         match t {
-            Value::Open(held) => held,
+            Value::Open(held, _) => held,
             t => t,
         }
     }

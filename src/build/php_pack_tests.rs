@@ -1,6 +1,7 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
 #[cfg(feature = "php")]
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, InferredType, ObjectOf};
 use super::*;
 use crate::build::packs::php_pack;
@@ -4594,8 +4595,8 @@ fn a_members_value_is_its_own_namespaces() {
     assert_eq!(ty("c"), Some(T::ClassName("Gizmo".into())), "the method's return");
     assert_eq!(ty("a"), Some(T::Numeric), "the constant holds what it is declared with");
     // A static property is the class's, set past whatever ran before.
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property");
-    assert_eq!(ty("e"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property, reached illegally");
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::ClassName("Gadget".into())), Beside::Anything)), "the static property");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::ClassName("Gadget".into())), Beside::Anything)), "the static property, reached illegally");
 }
 
 const UNTYPED_LEGAL: &str = "<?php
@@ -4679,8 +4680,8 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")))), "the initializer of an untyped property, or what another file writes");
-    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")), Beside::Anything)), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric), Beside::Anything)));
 }
 
 const FLOWING_LITERALS: &str = "<?php
@@ -6919,7 +6920,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     let file_logger = || T::ClassName(ObjectOf::exactly("FileLogger"));
     assert_eq!(
         at("x", 6, 42),
-        Some(T::Open(Box::new(file_logger()))),
+        Some(T::Open(Box::new(file_logger()), Beside::Anything)),
         "a member reads its writes, opened, within its declaration"
     );
     assert_eq!(at("n", 8, 39), Some(T::text("s")), "a write retires an entry bound");
@@ -8084,7 +8085,7 @@ fn a_property_default_is_one_write_among_others() {
     let ret = |member: &str, read: &str| {
         php(&format!("<?php\nclass C {{ {member}\nfunction f() {{ return {read}; }} }}\n")).sub_return_type_at_arity("f", Some(0))
     };
-    let open = |t: T| Some(T::Open(Box::new(t)));
+    let open = |t: T| Some(T::Open(Box::new(t), Beside::Anything));
     assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
     assert_eq!(ret("public $p = '';", "$this->p"), open(T::text("")));
     assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
@@ -8345,7 +8346,7 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     let written = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); return $g; }\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
-    assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
+    assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()), Beside::Anything)), "a call may set it");
 }
 
 /// A subscript whose key is a variable reads what any of the keys holds.

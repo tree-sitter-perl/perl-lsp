@@ -328,7 +328,7 @@ try { $t = Cart->new } catch ($e) { 1 }
         ("the first of a list", 5, 2, "Cart"),
         ("the second of a list", 5, 6, "Numeric"),
         ("//=", 7, 1, "Cart"),
-        ("++", 9, 1, "Numeric|…"),
+        ("++", 9, 1, "Numeric"),
         ("a loop variable", 10, 9, "Cart"),
         ("the second loop variable", 11, 13, "Numeric"),
         ("local", 13, 7, "Numeric"),

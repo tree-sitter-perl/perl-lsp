@@ -60,7 +60,7 @@ sub seen { my @xs = ('a', 'b'); my %s = map { $_ => 1 } @xs; my $v = $s{q}; retu
 sub deref { my $r = [1, 2]; my @m = map { 'x' } @$r; return @m }";
     assert_eq!(returns(src, "ids"), "Sequence<Q, Q>");
     assert_eq!(returns(src, "pairs"), "Sequence<'a', Numeric>");
-    assert_eq!(returns(src, "expr"), "Sequence<Numeric|…, Numeric|…>");
+    assert_eq!(returns(src, "expr"), "Sequence<Numeric, Numeric>");
     assert_eq!(returns(src, "seen"), "Hopefully<Numeric>");
     assert_eq!(returns(src, "deref"), "Sequence<'x', 'x'>");
 }

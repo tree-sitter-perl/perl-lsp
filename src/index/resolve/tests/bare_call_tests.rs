@@ -1,6 +1,7 @@
 //! What a bare call returns is what the sub its package has the name from
 //! returns, whoever else exports a sub of that name.
 
+use crate::solver::graph::Beside;
 use super::*;
 use crate::index::module_index::ModuleIndex;
 use crate::model::file_analysis::InferredType;
@@ -52,7 +53,7 @@ fn a_sub_another_file_of_the_package_declares_is_the_package_s() {
     let more = ("/p/lib/P/More.pm", "package P;\nsub foo { return 'a' }\n1;\n");
     assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nuse P::More;\nmy $x = foo();\n1;\n"), E1, more]), Some(InferredType::text("a")));
     // Nothing loads `More.pm` beside it, so the sub may be another's.
-    let open = InferredType::Open(Box::new(InferredType::text("a")));
+    let open = InferredType::Open(Box::new(InferredType::text("a")), Beside::Anything);
     assert_eq!(x_in(&[("/p/lib/P.pm", "package P;\nmy $x = foo();\n1;\n"), E1, more]), Some(open));
 }
 

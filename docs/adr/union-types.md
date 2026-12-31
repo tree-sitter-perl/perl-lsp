@@ -72,6 +72,14 @@ slot writes) answers the same shape:
   `Hopefully<Numeric|…>`, and the next join drops the mark again
 - past the width cap the known arms widen as a closed union's do, to
   `Unknown`
+- what stands beside the known arms is a fact of the open type (`Beside`).
+  `Overload` is what an operator gives where an operand may be an object whose
+  class overloads it (`$n + 1`, `build/builder/operators.rs`): every check
+  takes it as the guess it is, and a person is shown the known arms alone,
+  since that is what the operator gives everything else. `Anything` is every
+  other `…`, and in a join it wins. `Undef` and a missing key are said beside
+  an `Overload` (`Maybe<Numeric>`), and a use or a test names nothing more of
+  one: `"$n"` makes no `String` of it
 
 A known arm is a real possibility, so what reads ONE possibility reads it:
 completion, navigation, the per-arm unresolved-method hint ("which `$x` may

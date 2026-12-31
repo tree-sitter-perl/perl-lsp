@@ -176,7 +176,7 @@ limits! {
     OneRestPerMap = "one-rest-per-map", Taken(Solver), ShippedUnread;
     OpenIntoBinder = "open-into-binder", Taken(Solver), ShippedUnread;
     OpenStoredRest = "open-stored-rest", Taken(Solver), ShippedUnread;
-    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-operator"), loses: "`$date + 1` reads `Numeric|…` where `$date` overloads `+` to give a date, so nothing knows its methods", veesh: NotAsked };
+    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-operator"), loses: "`$date + 1` shows `Numeric` where `$date` overloads `+` to give a date, so nothing knows its methods", veesh: NotAsked };
     OwnQuestionGuards = "own-question-guards", Taken(FalseWarnings), ShippedUnread;
     PackCollectedKeys = "pack-collected-keys", Taken(PackLanguages), ShippedUnread;
     PackInitializerKind = "pack-initializer-kind", Taken(PackLanguages), ShippedUnread;

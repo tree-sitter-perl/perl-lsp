@@ -29,5 +29,5 @@ fn a_list_written_from_its_own_entries_is_untyped_once_the_call_was_read() {
     assert_eq!(fa.expr_type_at_span(call, None), None);
     let list = fa.inferred_type_via_bag_ctx("@a", ReadPoint::position(Point::new(4, 11)), None);
     let untyped = InferredType::list_of(InferredType::Unknown, crate::model::file_analysis::ListForm::Values);
-    assert_eq!(list, Some(InferredType::Open(Box::new(untyped))));
+    assert_eq!(list, Some(InferredType::Open(Box::new(untyped), Beside::Anything)));
 }

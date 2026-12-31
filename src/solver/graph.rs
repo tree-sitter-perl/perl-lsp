@@ -504,11 +504,25 @@ pub enum Shape<'a> {
     Object(&'a On),
 }
 
+/// What the open part of a value may be, the less said the later: a join
+/// takes the later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Beside {
+    /// What an operator gives where a class overloads it. The known arms are
+    /// what the operator gives anything else, so a person is shown those
+    /// alone; no reader takes them as all the value may be.
+    Overload,
+    /// Anything.
+    Anything,
+}
+
 /// `==` is syntactic: arms are kept sorted by `Arm::key` and a slot names
 /// an interned cell, so a round that changes nothing compares equal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Val {
-    pub open: bool,
+    /// What nothing here types may stand beside the arms; `None` when the
+    /// arms are all there is.
+    pub open: Option<Beside>,
     pub abs: Abs,
     pub arms: Arms,
     /// `Never` reached it: still the join's identity, but an answer that is
@@ -521,11 +535,11 @@ pub struct Val {
 
 impl Val {
     pub fn is_bottom(&self) -> bool {
-        !self.open && self.abs == Abs::Proven && self.arms.is_empty()
+        self.open.is_none() && self.abs == Abs::Proven && self.arms.is_empty()
     }
     /// absent and nothing else (a key that is never there)
     pub fn is_absent_only(&self) -> bool {
-        !self.open && self.abs == Abs::Unproven && self.arms.is_empty()
+        self.open.is_none() && self.abs == Abs::Unproven && self.arms.is_empty()
     }
 }
 
@@ -2750,9 +2764,9 @@ impl Core {
         };
         s.bottom = s.done(Val::default());
         s.never = s.done(Val { never: true, ..Val::default() });
-        s.top = s.done(Val { open: true, top: true, ..Val::default() });
-        s.novalue = s.done(Val { open: true, ..Val::default() });
-        s.unknown = s.done(Val { open: true, ..Val::default() });
+        s.top = s.done(Val { open: Some(Beside::Anything), top: true, ..Val::default() });
+        s.novalue = s.done(Val { open: Some(Beside::Anything), ..Val::default() });
+        s.unknown = s.done(Val { open: Some(Beside::Anything), ..Val::default() });
         s.hope = s.done(Val { abs: Abs::Unproven, ..Val::default() });
         s.undef = s.done(Val { abs: Abs::MaybeUndef, ..Val::default() });
         s.numeric = s.atom("Numeric");
@@ -2894,8 +2908,8 @@ impl Core {
         if v.arms.iter().any(|a| self.respelled(a).is_some() || Self::past_the_cut(a) || (maps && matches!(a, Arm::Hash { .. }))) {
             v.arms = self.joined(std::mem::take(&mut v.arms));
         }
-        // open swallows undef, never absence
-        if v.open || v.top {
+        // anything swallows undef, never absence
+        if v.open == Some(Beside::Anything) || v.top {
             v.abs = v.abs.without_undef();
         }
         v
@@ -3349,6 +3363,14 @@ impl Core {
         self.eval(vals, n)
     }
 
+    /// The open part of a value, by itself.
+    pub fn beside(&mut self, by: Beside) -> N {
+        match by {
+            Beside::Overload => self.done_keyed(Val { open: Some(Beside::Overload), ..Val::default() }),
+            Beside::Anything => self.unknown,
+        }
+    }
+
     pub fn atom(&mut self, a: &str) -> N {
         if let Some(n) = self.atom_memo.get(a) {
             return *n;
@@ -3435,8 +3457,8 @@ impl Core {
     /// order, so an answer that took one for anything is no final one.
     fn lazy_opened<'v>(&mut self, v: &'v Val) -> std::borrow::Cow<'v, Val> {
         self.see_lazy(v);
-        match !v.open && self.holds_lazy(v) {
-            true => std::borrow::Cow::Owned(Val { open: true, ..v.clone() }),
+        match v.open.is_none() && self.holds_lazy(v) {
+            true => std::borrow::Cow::Owned(Val { open: Some(Beside::Anything), ..v.clone() }),
             false => std::borrow::Cow::Borrowed(v),
         }
     }
@@ -3944,7 +3966,7 @@ impl Core {
         if v.is_bottom() {
             return Val::default();
         }
-        let unnamed = Val { open: true, abs: Abs::from_flags(true, false), ..Val::default() };
+        let unnamed = Val { open: Some(Beside::Anything), abs: Abs::from_flags(true, false), ..Val::default() };
         let [Arm::Seq { form: 0, slots, .. }] = &v.arms[..] else { return self.norm(unnamed) };
         let [held, key] = slots[..] else { return self.norm(unnamed) };
         let key = self.cur(vals, key.n);
@@ -3982,7 +4004,7 @@ impl Core {
 
     /// Every text `v` may be, where it is known by them: `undef` is `''`.
     fn texts_of(&self, v: &Val) -> Option<Vec<String>> {
-        if v.top || v.open || v.never {
+        if v.top || v.open.is_some() || v.never {
             return None;
         }
         let said = v.arms.iter().map(|a| match a {
@@ -4018,7 +4040,7 @@ impl Core {
                 let fixed = match &st {
                     Step::P(PStep::Defined) => v.abs == Abs::Proven,
                     Step::P(PStep::Stored | PStep::Present) => v.abs == Abs::Proven,
-                    Step::P(PStep::Values) => v.abs == Abs::Proven && !v.open && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, .. })),
+                    Step::P(PStep::Values) => v.abs == Abs::Proven && v.open.is_none() && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, .. })),
                     _ => false,
                 };
                 if fixed {
@@ -4112,7 +4134,7 @@ impl Core {
         };
         let b = |x: bool| x as u64;
         let mut layout = 0u64;
-        let mut small = b(v.open) + b(v.abs.absent()) + b(v.never) + b(v.abs.undef() || v.open);
+        let mut small = v.open.map_or(0, |b| 1 + b as u64) + b(v.abs.absent()) + b(v.never) + b(v.abs.undef() || v.open == Some(Beside::Anything));
         // `HashRef` is the any-hash's spelling (`insert_arm`): it counts as
         // that arm (hash, rest, any key, any value) and a half more, so the
         // any-hash spelled out rises to it and every hash above it, a hint
@@ -4451,16 +4473,16 @@ impl Core {
                 let on = Arm::Atom(c.as_str().into());
                 v.arms.iter().any(|a| *a.bare() == on || self.name_under(&on, a))
             }
-            Guard::Open => v.open,
+            Guard::Open => v.open.is_some(),
             Guard::Length(lengths) => {
-                v.open
+                v.open.is_some()
                     || v.arms.iter().any(|a| match a {
                         Arm::Seq { form: 1, slots, rest, .. } => lengths.may_admit(slots.len() as u32 - rest, *rest > 0),
                         _ => true,
                     })
             }
             Guard::Text(texts) => {
-                v.open
+                v.open.is_some()
                     || v.abs != Abs::Proven && texts.admits("")
                     || v.arms.iter().any(|a| match a {
                         Arm::Atom(x) => self
@@ -4471,10 +4493,10 @@ impl Core {
                         _ => true,
                     })
             }
-            Guard::Kind(test) => v.open || v.abs != Abs::Proven && test.stands_of_null() || v.arms.iter().any(|a| test.may_stand(self.may_be(a))),
+            Guard::Kind(test) => v.open.is_some() || v.abs != Abs::Proven && test.stands_of_null() || v.arms.iter().any(|a| test.may_stand(self.may_be(a))),
             Guard::Holds(own) => v.arms.iter().any(|a| self.is_invocant_of(a, &own.as_str().into())),
             Guard::Uncased => {
-                v.open
+                v.open.is_some()
                     || v.arms.iter().any(|a| match &*a.bare() {
                         Arm::Class(_) => false,
                         Arm::Atom(x) => !self.opaque.get(&**x).and_then(Option::as_ref).is_some_and(|v| self.cfg.engine.says_its_class(v)),
@@ -4598,7 +4620,7 @@ impl Core {
         // Top absorbs every shape, never absence
         if acc.top || v.top {
             let abs = acc.abs.join(v.abs).without_undef();
-            *acc = Val { open: true, abs, arms: Arms::default(), never: false, top: true };
+            *acc = Val { open: Some(Beside::Anything), abs, arms: Arms::default(), never: false, top: true };
             under.clear();
             return;
         }
@@ -4606,16 +4628,16 @@ impl Core {
         // a join's already: one arm, or arms in order (only a join sorts)
         if under.is_empty() && acc.is_bottom() && !acc.never && (v.arms.len() < 2 || v.arms.is_sorted_by(|a, b| a.key_cmp(b).is_lt())) {
             let mut w = v.clone();
-            if w.open {
+            if w.open == Some(Beside::Anything) {
                 w.abs = w.abs.without_undef();
             }
             under.take(std::mem::take(&mut w.arms));
             *acc = w;
         } else {
-            acc.open |= v.open;
+            acc.open = acc.open.max(v.open);
             acc.never |= v.never;
             acc.abs = acc.abs.join(v.abs);
-            if acc.open {
+            if acc.open == Some(Beside::Anything) {
                 acc.abs = acc.abs.without_undef();
             }
             for a in &v.arms {
@@ -4989,7 +5011,7 @@ impl Core {
             _ => return None,
         };
         let arms = v.arms.kept(|a| !unnamed(self, a));
-        if !v.open && arms.len() == v.arms.len() {
+        if v.open.is_none() && arms.len() == v.arms.len() {
             return None;
         }
         let any = Slot { n: self.unknown };
@@ -4997,7 +5019,7 @@ impl Core {
             true => Arm::Hash { form: 1, keys: Keys::default(), rest: Some((any, any)) },
             false => Arm::seq(1, vec![any], 1),
         };
-        Some((any, Val { open: false, top: false, arms, ..v.clone() }))
+        Some((any, Val { open: None, top: false, arms, ..v.clone() }))
     }
 
     /// Whether a dereference reads `a` as a variable's name.
@@ -5081,7 +5103,7 @@ impl Core {
         // the hash of anything (`part_arms`), read as those. A list assignment's target reads the values of a list,
         // where an object or a reference is one value, all of it there.
         let of_a_list = matches!(st, Step::P(PStep::Slot(_) | PStep::ListElement { .. }));
-        if st.reads_part() && (v.open || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
+        if st.reads_part() && (v.open.is_some() || (!of_a_list && v.arms.iter().any(|a| self.is_object(a)))) {
             out.hope();
         }
         let Step::P(ps) = st else { unreachable!("{st:?} is laid by write_val") };
@@ -5173,7 +5195,7 @@ impl Core {
             if arms.len() == v.arms.len() {
                 return (v.clone(), vec![]);
             }
-            return (self.norm(Val { arms, open: true, ..v.clone() }), vec![]);
+            return (self.norm(Val { arms, open: Some(Beside::Anything), ..v.clone() }), vec![]);
         }
         if let PStep::Unblessed = ps {
             if v.top {
@@ -5201,7 +5223,7 @@ impl Core {
             return (self.norm(Val { arms, open: v.open, top: v.top, ..Val::default() }), unsure);
         }
         if let PStep::Unsure(on) = ps {
-            let arms = if v.top || v.open || v.abs.absent() { Arms::one(on.named(|n| Name::from(n.as_str())).bare()) } else { Arms::default() };
+            let arms = if v.top || v.open.is_some() || v.abs.absent() { Arms::one(on.named(|n| Name::from(n.as_str())).bare()) } else { Arms::default() };
             return (self.norm(Val { arms, ..Val::default() }), vec![]);
         }
         if let PStep::Admits(needs) = ps {
@@ -5216,11 +5238,11 @@ impl Core {
             // Past a test every reference passes, what nothing types is a
             // plain scalar: by itself, so an arm still to come adds what it
             // alone would.
-            if v.open && test.every {
+            if v.open == Some(Beside::Anything) && test.every {
                 let plain = ["Numeric", "String"].map(|t| Arm::Atom(t.into()));
                 rest.arms = self.joined(rest.arms.into_iter().chain(plain));
                 rest.abs = Abs::from_flags(v.abs.absent(), true);
-                rest.open = false;
+                rest.open = None;
             }
             return (self.norm(rest), vec![]);
         }
@@ -5242,19 +5264,19 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let bare = test.bare().filter(|_| v.open).map(|t| Arm::Atom(t.into()));
+            let bare = test.bare().filter(|_| v.open == Some(Beside::Anything)).map(|t| Arm::Atom(t.into()));
             let kept = v.arms.kept(|a| test.stands(self.may_be(a)));
             let arms = match &bare {
                 Some(_) => self.joined(kept.into_iter().chain(bare.clone())),
                 None => kept,
             };
             let abs = if test.held { Abs::Proven } else { v.abs };
-            return (self.norm(Val { arms, open: v.open && bare.is_none(), abs, ..v.clone() }), vec![]);
+            return (self.norm(Val { arms, open: v.open.filter(|_| bare.is_none()), abs, ..v.clone() }), vec![]);
         }
         if let PStep::Scalar(made) = ps {
             // Every arm stands; only an open value's untyped part is named.
             // The top absorbs the arm.
-            if !v.open || v.top {
+            if v.open != Some(Beside::Anything) || v.top {
                 return (v.clone(), vec![]);
             }
             // The arm may take in one that stands (a string naming a class
@@ -5283,7 +5305,7 @@ impl Core {
             let r = Val { arms: Arms::one(Arm::Loc { hash: *hash, cell: Slot { n: base } }), ..Val::default() };
             return (self.norm(r), vec![]);
         }
-        if v.open {
+        if v.open.is_some() {
             out.unknown();
         }
         // a written position is a key where a list is a map
@@ -5350,7 +5372,7 @@ impl Core {
             out.hope();
         }
         let undef = v.abs.undef() || (v.abs.absent() && !one_value);
-        if v.open {
+        if v.open.is_some() {
             out.unknown();
         }
         for list in self.given_lists(v, undef, base) {
@@ -5451,7 +5473,7 @@ impl Core {
     /// always exists. Nothing for a `v` that holds nothing.
     fn referenced(&mut self, v: &Val, hash: bool) -> Val {
         let bare = || Arm::Atom(if hash { "HashRef" } else { "ArrayRef" }.into());
-        let any = (v.open || v.abs != Abs::Proven).then(bare);
+        let any = (v.open.is_some() || v.abs != Abs::Proven).then(bare);
         // the arms stand as a join holds them (a bare `ArrayRef` beside a
         // list merges into it), so one more evaluation moves nothing
         let held = v.arms.iter().map(|a| match a {
@@ -5469,7 +5491,7 @@ impl Core {
         if v.top {
             return v.clone();
         }
-        let mut out = Val { open: v.open || v.abs.undef() || v.abs.absent(), abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
+        let mut out = Val { open: if v.abs.undef() || v.abs.absent() { Some(Beside::Anything) } else { v.open }, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let mut arms = Vec::new();
         for a in &v.arms {
             let made = match &*a.bare() {
@@ -5478,17 +5500,17 @@ impl Core {
                 _ => None,
             };
             let Some((made, open)) = made else {
-                out.open = true;
+                out.open = Some(Beside::Anything);
                 continue;
             };
-            out.open |= open;
+            out.open = out.open.max(open.then_some(Beside::Anything));
             arms.extend(made.into_iter().map(|m| self.made_arm(m)));
         }
         out.arms = self.joined(arms);
         if out.arms.len() > self.cfg.width_cap {
             out = self.widened(out);
         }
-        out.never = !out.open && out.arms.is_empty();
+        out.never = out.open.is_none() && out.arms.is_empty();
         out
     }
 
@@ -5702,7 +5724,7 @@ impl Core {
             };
             match named {
                 Some((made, open)) => {
-                    out.open |= open;
+                    out.open = out.open.max(open.then_some(Beside::Anything));
                     arms.extend(made.into_iter().map(|m| self.made_arm(m)));
                 }
                 None => arms.push(a.clone()),
@@ -5732,7 +5754,7 @@ impl Core {
         };
         let string = |a: &Arm| texts.named().is_some() && self.is_string_arm(a);
         let mut arms: Vec<Arm> = v.arms.iter().filter(|a| !string(a) && may_be(a, texts)).cloned().collect();
-        let equal = |said: &&String| v.open || v.arms.iter().any(|a| string(a) && may_be(a, &Texts::compared(said.as_str(), true)));
+        let equal = |said: &&String| v.open.is_some() || v.arms.iter().any(|a| string(a) && may_be(a, &Texts::compared(said.as_str(), true)));
         let said: Vec<&String> = texts.named().unwrap_or_default().iter().filter(equal).collect();
         for said in said {
             let text = self.cfg.engine.text(said);
@@ -5743,9 +5765,9 @@ impl Core {
         }
         // `undef` compares as `''`.
         let named = texts.named().is_some();
-        let undef = v.abs.undef() || v.open && named;
+        let undef = v.abs.undef() || v.open.is_some() && named;
         let empty = texts.admits("");
-        Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open && !named, ..v.clone() }
+        Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open.filter(|_| !named), ..v.clone() }
     }
 
     /// `ProjectionStep::Admits(Use::Number)`, as `InferredType::numbers_by`
@@ -5771,10 +5793,10 @@ impl Core {
             };
             arms.extend(read);
         }
-        if v.open {
+        if v.open == Some(Beside::Anything) {
             arms.push(number());
         }
-        Val { arms: self.joined(arms), abs: Abs::Proven, open: v.open && !plain, ..v.clone() }
+        Val { arms: self.joined(arms), abs: Abs::Proven, open: v.open.filter(|_| !plain), ..v.clone() }
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
@@ -5802,7 +5824,7 @@ impl Core {
                     _ => TagArm::NoObject,
                 })
                 .collect();
-            self.cfg.engine.ref_tag(&arms, v.top, v.open, v.abs != Abs::Proven, step)
+            self.cfg.engine.ref_tag(&arms, v.top, v.open.is_some(), v.abs != Abs::Proven, step)
         };
         match tag {
             Some(o) => {
@@ -5824,7 +5846,7 @@ impl Core {
         }
         if let L::Run { from, to } = op {
             let slots = (from..=to).map(|i| Slot { n: self.read(base, &[Step::P(PStep::ArrayIndex(i64::from(i))), Step::P(PStep::Stored)]) }).collect();
-            return Val { open: false, abs: Abs::Proven, arms: Arms::one(Arm::seq(1, slots, 0)), never: false, top: false };
+            return Val { open: None, abs: Abs::Proven, arms: Arms::one(Arm::seq(1, slots, 0)), never: false, top: false };
         }
         // an operator reads its operand as a list assignment does; a view
         // reads the container itself
@@ -5847,12 +5869,12 @@ impl Core {
             true => vec![],
             false => self.read_arms(v),
         };
-        let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
+        let mut out = Val { open: None, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let mut lists = Vec::new();
         let nothing = v.abs.undef() || v.abs.absent();
         let each = matches!(op, L::Each | L::EachPair);
         // something nothing here names is iterated
-        let unnamed = v.open || v.top || (arms.is_empty() && !nothing);
+        let unnamed = v.open.is_some() || v.top || (arms.is_empty() && !nothing);
         if nothing && op == L::Pick {
             lists.push(any_list(self.undef));
         } else if (nothing && op != L::EachPair) || (unnamed && op == L::Each) {
@@ -5983,7 +6005,7 @@ impl Core {
         let (lists, passes) = (self.read(list, &[Step::P(PStep::Values)]), self.read(pass, &[Step::P(PStep::Values)]));
         let (lists, passes) = (self.cur(vals, lists), self.cur(vals, passes));
         // (positions counted, more after them)
-        let over: Vec<(usize, bool)> = (lists.open || lists.top)
+        let over: Vec<(usize, bool)> = (lists.open.is_some() || lists.top)
             .then_some((0, true))
             .into_iter()
             .chain(lists.arms.iter().filter_map(|a| match a {
@@ -5997,7 +6019,7 @@ impl Core {
             })
             .collect();
         let any = Arm::seq(1, vec![Slot { n: self.unknown }], 1);
-        let gives: Vec<Arm> = (passes.open || passes.top).then_some(any).into_iter().chain(passes.arms.iter().cloned()).collect();
+        let gives: Vec<Arm> = (passes.open.is_some() || passes.top).then_some(any).into_iter().chain(passes.arms.iter().cloned()).collect();
         let fixed = |a: &Arm| match a {
             Arm::Seq { slots, rest: 0, .. } => Some(slots.len()),
             _ => None,
@@ -6112,7 +6134,7 @@ impl Core {
             }
             // a location is a reference, one value whatever its cell holds yet
             let x = self.lazy_opened(&x).into_owned();
-            let open = x.open || x.top;
+            let open = x.open.is_some() || x.top;
             let arms = self.read_arms(&x);
             let mut lists: Vec<(Vec<Slot>, u32)> = Vec::new();
             for a in arms.iter().filter(|a| matches!(a, Arm::Seq { form: 1, .. } | Arm::Hash { form: 1, .. })) {
@@ -6264,7 +6286,7 @@ impl Core {
                 Arm::Atom(code.text.as_str().into())
             }
         };
-        let mut out = Val { open: false, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
+        let mut out = Val { open: None, abs: Abs::Proven, arms: Arms::default(), never: false, top: false };
         let mut arms = Vec::new();
         if v.abs.undef() || v.abs.absent() {
             match (n.undef, n.rep) {
@@ -6274,9 +6296,9 @@ impl Core {
                 (NeedUndef::Stays, _) => out.abs = v.abs,
             }
         }
-        if v.open {
+        if v.open.is_some() {
             match n.strings {
-                true => out.open = true,
+                true => out.open = v.open,
                 false => arms.push(bare),
             }
         }
@@ -6312,7 +6334,7 @@ impl Core {
         if out.arms.len() > self.cfg.width_cap {
             out = self.widened(out);
         }
-        out.never = !out.open && out.arms.is_empty() && out.abs == Abs::Proven;
+        out.never = out.open.is_none() && out.arms.is_empty() && out.abs == Abs::Proven;
         out
     }
 
@@ -6356,7 +6378,7 @@ impl Core {
             }
         }
         let arms = self.joined(arms);
-        let never = v.never || (!v.open && arms.is_empty() && v.abs == Abs::Proven);
+        let never = v.never || (v.open.is_none() && arms.is_empty() && v.abs == Abs::Proven);
         Val { arms, never, ..v.clone() }
     }
 
@@ -6551,7 +6573,7 @@ impl Core {
             // a list op on nothing makes the list it works on (`pop @{$h->{a}}`)
             Hop::Pop | Hop::Shift | Hop::Clear => one(Arm::seq(0, vec![], 0)),
             // a computed subscript makes a container, and says not which kind
-            Hop::AnyEntry => Some(Val { open: true, ..Val::default() }),
+            Hop::AnyEntry => Some(Val { open: Some(Beside::Anything), ..Val::default() }),
             // nothing there is what the use makes of undef
             Hop::Admits(n) if rest.is_empty() => {
                 let made = self.admitted(&Val { abs: Abs::MaybeUndef, ..Val::default() }, *n);
@@ -6601,7 +6623,7 @@ impl Core {
         // A closed value is typed here, as the use may die on all of it. An
         // open one leaves something whatever its right sides type as, and is
         // written through at every step of a big object, so they wait.
-        match (hops, v.open) {
+        match (hops, v.open.is_some()) {
             ([Hop::Admits(n)], true) => {
                 if let Some(v) = self.lazy_past(v, LazyUse::Admits(*n)) {
                     return self.admitted(&v, *n);
@@ -6639,7 +6661,7 @@ impl Core {
     /// The text of the string `n` is, where it is one string that says it.
     fn text_at(&mut self, vals: &[Val], n: N) -> Option<String> {
         let v = self.cur(vals, n);
-        if v.open || v.top || v.abs != Abs::Proven {
+        if v.open.is_some() || v.top || v.abs != Abs::Proven {
             return None;
         }
         match self.read_arms(&v).as_slice() {
@@ -6661,7 +6683,7 @@ impl Core {
         }
         let any = Slot { n: self.unknown };
         let mut given: Vec<Keyed> = Vec::new();
-        if xv.open || xv.top {
+        if xv.open.is_some() || xv.top {
             given.push((Keys::default(), Some((any, any))));
         }
         if xv.abs != Abs::Proven {
@@ -6713,8 +6735,8 @@ impl Core {
             }
         }
         // what may not be a map yet becomes one
-        if v.open || v.abs != Abs::Proven {
-            bases.push((form, Keys::default(), v.open.then_some((any, any))));
+        if v.open.is_some() || v.abs != Abs::Proven {
+            bases.push((form, Keys::default(), v.open.map(|_| (any, any))));
             out.abs = Abs::Proven;
         }
         for (form, keys, rest) in &bases {
@@ -6813,7 +6835,7 @@ impl Core {
         let bare = Val { open: v.open, abs: v.abs, arms: Arms::default(), never: v.never, top: false };
         // an open value counts as one value beside its lists, as an entry
         // that says nothing does (docs/adr/sequence-types.md, "Measuring")
-        let ones = xv.top || xv.open || xv.never || xv.abs.undef() || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. }));
+        let ones = xv.top || xv.open.is_some() || xv.never || xv.abs.undef() || xv.arms.iter().any(|a| !matches!(a, Arm::Seq { form: 1, .. }));
         // absence or undef beside lists: `@{undef}` gives no values (or
         // dies, under strict), so the write may leave the list as it was
         // (Lean: a hoped slot would claim a position, and never covers it)
@@ -6828,7 +6850,7 @@ impl Core {
         for list in lists {
             let (mut arms, mut abs) = (self.spliced(v, h, &list), v.abs);
             // what may not be a list yet becomes the list of these values
-            if v.open || v.abs != Abs::Proven {
+            if v.open.is_some() || v.abs != Abs::Proven {
                 let (ls, lr) = &list;
                 let empty = Arm::seq(how.form, vec![], 0);
                 arms.extend(self.splice_arm(&empty, h, ls, *lr));
@@ -6859,7 +6881,7 @@ impl Core {
             return xv.clone();
         }
         let mut lists: Vec<Listed> = Vec::new();
-        let mut untold = xv.top || xv.open || xv.never || xv.abs.undef();
+        let mut untold = xv.top || xv.open.is_some() || xv.never || xv.abs.undef();
         for a in if xv.top { vec![] } else { self.read_arms(&xv) } {
             match a {
                 Arm::Seq { slots, rest, .. } => lists.push((slots, rest as usize)),
@@ -6958,13 +6980,13 @@ impl Core {
         // what may not be a container yet (anything, undef, absent) becomes
         // one: a write autovivifies, so the written shape is there too and
         // the value is no longer undef
-        if v.open || v.abs != Abs::Proven {
-            if let Some(nv) = self.vivify_val(vals, site.e, hops, vt, v.open) {
+        if v.open.is_some() || v.abs != Abs::Proven {
+            if let Some(nv) = self.vivify_val(vals, site.e, hops, vt, v.open.is_some()) {
                 match how.form {
                     0 => arms.extend(nv.arms),
                     form => arms.extend(nv.arms.iter().map(|a| self.held_as(form, a))),
                 }
-                out.open |= nv.open;
+                out.open = out.open.max(nv.open);
                 out.abs = Abs::Proven;
             }
         }
@@ -7104,7 +7126,7 @@ impl Core {
     /// before it.
     fn says_nothing(&mut self, vals: &[Val], n: N) -> bool {
         let v = self.cur(vals, n);
-        n == self.unknown || v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
+        n == self.unknown || v.open.is_some() && !v.top && v.arms.is_empty() && !v.abs.absent()
     }
 
     /// The write `rest` of `vt` under the key `k` of the map arm `a`, whose
@@ -7636,7 +7658,7 @@ impl Core {
                     log.push(step);
                 }
             }
-            return Val { open: true, abs: v.abs.without_undef(), arms: Arms::default(), never: false, top: true };
+            return Val { open: Some(Beside::Anything), abs: v.abs.without_undef(), arms: Arms::default(), never: false, top: true };
         }
         arms.extend(others);
         Val { open: v.open, abs: v.abs, arms: self.joined(arms), never: v.never, top: v.top }
@@ -7743,7 +7765,7 @@ impl Store {
         let mut arm_base: Vec<usize> = Vec::with_capacity(n);
         let mut holds_itself = vec![false; n + lists.len()];
         for (i, (_, v)) in nodes.iter().enumerate() {
-            holds_itself[i] = v.open || v.abs != Abs::Proven;
+            holds_itself[i] = v.open.is_some() || v.abs != Abs::Proven;
             arm_base.push(waiting.len());
             live.push(v.arms.len());
             for a in &v.arms {
@@ -7819,7 +7841,7 @@ impl Store {
                     Arm::Object { on, inside } => {
                         let i = at(self, inside.n);
                         let held = &nodes[i].1;
-                        match inhabited[i] && !held.top && !(held.open && held.arms.is_empty()) {
+                        match inhabited[i] && !held.top && !(held.open.is_some() && held.arms.is_empty()) {
                             true => a.clone(),
                             false => on.bare(),
                         }
@@ -7837,7 +7859,7 @@ impl Store {
         // their lists are, list by list.
         #[derive(PartialEq, Eq, Hash)]
         enum Sig<'a> {
-            Value(bool, bool, Abs, Vec<Shape<'a>>),
+            Value(Option<Beside>, bool, Abs, Vec<Shape<'a>>),
             Keys(Vec<&'a str>),
             Lists(usize),
         }
@@ -8159,7 +8181,7 @@ impl<'a> Writer<'a> {
 
     pub(crate) fn is_unknown(&self, s: Slot) -> bool {
         let v = &self.g[s.n as usize];
-        v.open && !v.top && v.arms.is_empty() && !v.abs.absent()
+        v.open.is_some() && !v.top && v.arms.is_empty() && !v.abs.absent()
     }
 
 }
@@ -8214,7 +8236,7 @@ impl Parts {
         self.ids.push(s.n);
     }
     fn done(self, st: &mut Core) -> (Val, Vec<N>) {
-        let v = Val { open: self.open, top: self.top, abs: Abs::from_flags(self.absent, self.undef), ..Val::default() };
+        let v = Val { open: self.open.then_some(Beside::Anything), top: self.top, abs: Abs::from_flags(self.absent, self.undef), ..Val::default() };
         let acc = st.norm(v);
         let more: Vec<Val> = self.arms.into_iter().map(|a| Val { arms: Arms::one(a), ..Val::default() }).collect();
         (st.join_all(acc, &more), self.ids)

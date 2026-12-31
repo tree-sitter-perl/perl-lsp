@@ -1,6 +1,7 @@
 //! A callable that calls itself on other arguments answers for those too
 //! (`registry.rs`, `RoundCall`).
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{InferredType, Span};
 use crate::model::witnesses::{ReadPoint, ReducedValue, ReducerQuery, ReducerRegistry, WitnessAttachment};
 
@@ -15,7 +16,7 @@ fn at_the_end<const N: usize>(src: &str, names: [&str; N]) -> [InferredType; N] 
 /// The values `t` may be, one by one.
 fn arms(t: &InferredType) -> Vec<InferredType> {
     match t {
-        InferredType::Open(t) => arms(t),
+        InferredType::Open(t, _) => arms(t),
         InferredType::Union(all) => all.iter().cloned().collect(),
         one => vec![one.clone()],
     }
@@ -178,7 +179,7 @@ sub objectify {
         let span = Span { start: tree_sitter::Point::new(row, from), end: tree_sitter::Point::new(row, from + text.len()) };
         ReducerRegistry::with_defaults().query(&fa.witnesses, &ReducerQuery::new(&WitnessAttachment::Expr(span), Some(&ctx)))
     };
-    assert_eq!(ask("$x->bround($a)"), ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName("Big".into())))));
+    assert_eq!(ask("$x->bround($a)"), ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName("Big".into())), Beside::Anything)));
     let ReducedValue::Type(InferredType::Sequence(list)) = ask("objectify(1, @_)") else { panic!("a list") };
     assert!(list.slots().iter().all(|t| *t == InferredType::Unknown), "a list of anything: {list:?}");
 }
@@ -201,7 +202,7 @@ my $get = E->new->get(1);
 "#,
         ["$set", "$set_if", "$get"],
     );
-    let open = |t: InferredType| InferredType::Open(Box::new(t));
+    let open = |t: InferredType| InferredType::Open(Box::new(t), Beside::Anything);
     assert_eq!(set, open(InferredType::Numeric));
     assert_eq!(set_if, open(InferredType::text("a")));
     assert_eq!(get, open(InferredType::ArrayRef));

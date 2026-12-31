@@ -54,6 +54,7 @@ pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, GoesBy, Naming, RecName, Recursion};
 pub use top::{Top, ValueUse};
 pub use types::*;
+pub use crate::solver::graph::Beside;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
 mod dispatch;

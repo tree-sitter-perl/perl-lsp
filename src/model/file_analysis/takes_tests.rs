@@ -40,7 +40,7 @@ fn each_kind_of_value_answers_each_use() {
         ("{ a => 1 } or undef", join(&hash(None), &T::Undef, &Unordered), [Yes, CannotTell(OneOfSeveral), Dies, Dies, Dies]),
         ("{ a => 1 } or K->new", join(&hash(None), &T::ClassName("K".into()), &Unordered), [CannotTell(MayOverload), CannotTell(MayOverload), CannotTell(MayOverload), CannotTell(OneOfSeveral), CannotTell(OneOfSeveral)]),
         ("nothing typed", T::Unknown, [CannotTell(Untyped); 5]),
-        ("a number or what nothing types", T::Open(Box::new(T::Numeric)), [CannotTell(Untyped); 5]),
+        ("a number or what nothing types", T::Open(Box::new(T::Numeric), Beside::Anything), [CannotTell(Untyped); 5]),
     ];
     for (spelled, value, want) in rows {
         assert_eq!(answers(&value), want, "{spelled}: {value:?}");

@@ -1,6 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolFlags, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
 use crate::solver::shared::NodeMark;
@@ -301,7 +302,7 @@ impl<'a> ClassLadder<'a> {
     /// the ladder walks on past it (`untyped_settles`).
     fn settles(&self, v: &ReducedValue) -> bool {
         self.untyped_settles
-            || !matches!(v, ReducedValue::Type(InferredType::Unknown | InferredType::Open(_)))
+            || !matches!(v, ReducedValue::Type(InferredType::Unknown | InferredType::Open(_, _)))
     }
 }
 
@@ -709,7 +710,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
             (_, [WriteKey::Remove]) => {}
             (InferredType::Lazy(l), _) => out.push(l.clone()),
             (InferredType::Union(arms), _) => arms.iter().for_each(|t| held_at(t, keys, out)),
-            (InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),
+            (InferredType::Open(t, _) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),
             (InferredType::HashWithKeys { keys: held, .. }, [WriteKey::Hash(k), below @ ..]) => {
                 held.iter().filter(|(n, _)| n == k).filter_map(|(_, h)| h.as_ref()).for_each(|h| held_at(&h.open(), below, out));
             }
@@ -813,7 +814,7 @@ fn lazy_at_top(t: &InferredType) -> bool {
     match t {
         InferredType::Lazy(_) => true,
         InferredType::Union(arms) => arms.iter().any(lazy_at_top),
-        InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => lazy_at_top(t),
+        InferredType::Open(t, _) | InferredType::Optional(t) | InferredType::Hopefully(t) => lazy_at_top(t),
         _ => false,
     }
 }
@@ -830,7 +831,7 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
-            InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
+            InferredType::Union(_) | InferredType::Open(_, _) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
             // A container's slots stay lazy.
             other => Some(other.clone()),
         },
@@ -4473,9 +4474,9 @@ impl QueryState {
             InferredType::Hopefully(part) => match *part {
                 // Missing in every value it is read off: the read is undef.
                 InferredType::Never => InferredType::Undef,
-                // What nothing names may be missing as much as anything, so
+                // What may be anything may be missing as much as anything, so
                 // the mark says no more beside it.
-                open @ (InferredType::Unknown | InferredType::Open(_)) => open,
+                open @ (InferredType::Unknown | InferredType::Open(_, Beside::Anything)) => open,
                 part => InferredType::hoped(part),
             },
             t => t,
@@ -5306,7 +5307,7 @@ impl ReducerRegistry {
         };
         fn on_instances(t: InferredType, is: &dyn Fn(&InferredType) -> bool, mark: &mut dyn FnMut(InferredType) -> InferredType) -> InferredType {
             match t {
-                InferredType::Open(known) => InferredType::Open(Box::new(on_instances(*known, is, mark))),
+                InferredType::Open(known, by) => InferredType::Open(Box::new(on_instances(*known, is, mark)), by),
                 InferredType::Union(arms) => arms.map(|a| on_instances(a.clone(), is, mark)),
                 InferredType::AllOf(ref facts) => {
                     let marked = facts.iter().map(|f| on_instances(f.clone(), is, mark)).collect();
@@ -7074,7 +7075,7 @@ impl ReducerRegistry {
                 (!ladder.untyped_settles && held).then(|| {
                     let complete = state.low_cut >= pos;
                     // What the local fold knew of it stands (`X | …`).
-                    let open = matches!(v, ReducedValue::Type(InferredType::Open(_)));
+                    let open = matches!(v, ReducedValue::Type(InferredType::Open(_, _)));
                     if complete && !open { ReducedValue::Type(InferredType::Unknown) } else { v.clone() }
                 })
             };
@@ -10274,7 +10275,7 @@ impl ReducerRegistry {
                             // one: what it may be besides opens the answer.
                             let is_number = |t: &Option<Operand>| {
                                 let Some(Operand::Known(t)) = t else { return false };
-                                let known = if let InferredType::Open(known) = t { known } else { t };
+                                let known = if let InferredType::Open(known, _) = t { known } else { t };
                                 matches!(known, InferredType::Numeric | InferredType::Bool)
                             };
                             // An object's class may overload it.
@@ -10286,7 +10287,7 @@ impl ReducerRegistry {
                             };
                             Some(match sides.iter().all(is_plain) {
                                 true => gives,
-                                false => crate::model::file_analysis::join(&gives, &InferredType::Unknown, class_order(q)),
+                                false => InferredType::with_beside(gives, Beside::Overload, InferredType::Unknown, class_order(q)),
                             })
                         }
                         super::Composite::Reference { of, hash } => {
@@ -13500,7 +13501,7 @@ fn arm_by_arm(
         }
         InferredType::Hopefully(inner) => InferredType::hoped(part(*inner)),
         InferredType::Optional(inner) => join(&part(*inner), &InferredType::Undef, order),
-        InferredType::Open(inner) => join(&part(*inner), &InferredType::Unknown, order),
+        InferredType::Open(inner, by) => InferredType::with_beside(part(*inner), by, InferredType::Unknown, order),
         t => one(t),
     }
 }
@@ -14540,7 +14541,7 @@ impl ReducerRegistry {
                         super::Unstripped::Itself => false,
                     })
                         && !base_ty.may_be_absent()
-                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent()) => None,
+                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known, _) if known.may_be_absent()) => None,
                     // A value read whole is the value: one that holds
                     // itself keeps its binder.
                     ProjectionStep::Defined(_) if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),
