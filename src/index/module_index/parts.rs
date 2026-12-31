@@ -207,7 +207,9 @@ pub struct ModuleEdgeIndexes {
     /// module member → paths of the files whose module binds it to an
     /// import (`FileAnalysis::module_members`): `click.Group` names
     /// `click.core.Group` because `click/__init__.py` imports it. Path-keyed
-    /// like `includers`, for the same reason, and rechecked the same way.
+    /// like `includers`, for the same reason, and rechecked the same way. A
+    /// file that binds every name of another module is under its own module's
+    /// name: which names those are is the other module's to say.
     pub(super) members: DashMap<String, ModuleBucket>,
     /// What each FILE last said of itself, read off the WHOLE analysis: a
     /// symbol-EVICTED copy (a deferred registration after the workspace

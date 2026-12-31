@@ -734,6 +734,10 @@ impl IndexCore {
         for (member, _) in analysis.module_members() {
             self.edges.publish_member(&member, &includer);
         }
+        let module = analysis.pack.file_module.as_ref().filter(|_| !analysis.reexport_modules.is_empty());
+        if let (Some(module), Some(sep)) = (module, analysis.names().use_map_sep()) {
+            self.edges.publish_member(&module.identity(sep), &includer);
+        }
     }
 
     /// Whether a project file loads as `name`. Such a file shadows an
