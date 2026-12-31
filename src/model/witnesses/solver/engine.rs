@@ -4214,6 +4214,11 @@ impl SysKey {
         self.eqs.iter().map(|(t, _)| t.nodes()).sum()
     }
 
+    /// What those nodes take in memory, an estimate.
+    fn bytes(&self) -> usize {
+        self.eqs.iter().map(|(t, _)| t.bytes()).fold(0, usize::saturating_add)
+    }
+
     /// Type nodes the key's values are written out, each shared list at
     /// every place it stands, as an answer prints them. Past
     /// `WRITE_SIZE_BOUND` that is only sharing unfolding: the nodes held.
@@ -4525,14 +4530,14 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: 
 /// its key (`SysKey`), which names its unknowns by position, never by the
 /// engine's names for them; the same body asked under keys it does not read is the same system under
 /// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
-/// Only systems big enough to cost more than the key does are kept; the
-/// keys' bytes are capped and the memo starts afresh past the cap.
+/// Only systems big enough to cost more than the key does are kept; what the
+/// memo holds is capped, keys and answers, and it starts afresh past the cap.
 mod solve_memo {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
 
     const MIN_EQUATIONS: usize = 16;
-    const MAX_KEY_BYTES: usize = 64 << 20;
+    const MAX_BYTES: usize = 64 << 20;
 
     type Every = Arc<Solved>;
 
@@ -4545,6 +4550,11 @@ mod solve_memo {
     struct Memo {
         solved: HashMap<SysKey, (Every, Charged)>,
         bytes: usize,
+    }
+
+    /// What an entry holds: its key and its answers.
+    pub(super) fn held_bytes(k: &SysKey, e: &Solved) -> usize {
+        k.bytes().saturating_add(crate::solver::value::lower::held_bytes(e.values.iter().flatten()))
     }
 
     /// A hit's charge, replayed where the query can pay it; where it cannot,
@@ -4581,10 +4591,9 @@ mod solve_memo {
         if !crate::util::query_budget::metering() {
             return Ok(e);
         }
-        // A type node held in a key: about a key string and a slot.
-        let held = (k.nodes() as usize).saturating_mul(48);
+        let held = held_bytes(k, &e);
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        if g.bytes + held > MAX_KEY_BYTES {
+        if g.bytes + held > MAX_BYTES {
             *g = Memo::default();
         }
         if g.solved.insert(k.clone(), (Arc::clone(&e), cost)).is_none() {
@@ -4656,6 +4665,15 @@ mod tests {
         };
         assert_eq!(close(MOST_LEFT_OPEN), None);
         assert_eq!(close(MOST_LEFT_OPEN + 1), Some(1));
+    }
+
+    /// `[String, Numeric]` is three nodes, in the key and again in the answer.
+    #[test]
+    fn a_solved_system_is_charged_for_its_answers_too() {
+        let t = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": ["String", "Numeric"] } } }));
+        let k = SysKey::of(&[Equation { name: 1, term: EqTerm::Body(&t) }], LangRules::PERL).ok().expect("spelled");
+        let answers = Solved { values: vec![Some(t)], named_by: None };
+        assert_eq!(solve_memo::held_bytes(&k, &answers), 6 * std::mem::size_of_val(answers.values[0].as_ref().unwrap()));
     }
 
     fn hold(pass: u32) -> Value {
