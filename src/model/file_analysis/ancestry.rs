@@ -210,20 +210,27 @@ pub fn ancestry_closed(
     module_index: Option<&dyn CrossFileLookup>,
     declared: &dyn Fn(&str) -> bool,
 ) -> bool {
-    let open = |c: &str| {
-        !declared(c)
-            || local.has_dynamic_parents(c)
-            // The packages lane is never evicted.
-            || module_index.is_some_and(|idx| {
-                idx.visible_def_candidates(c, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(c))
-            })
-    };
     !walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| open(c),
+        |c| parents_unseen(c, local, module_index, declared),
     )
+}
+
+/// Whether `class` has parents the source doesn't say, or isn't there.
+fn parents_unseen(
+    class: &str,
+    local: &dyn LocalParents,
+    module_index: Option<&dyn CrossFileLookup>,
+    declared: &dyn Fn(&str) -> bool,
+) -> bool {
+    !declared(class)
+        || local.has_dynamic_parents(class)
+        // The packages lane is never evicted.
+        || module_index.is_some_and(|idx| {
+            idx.visible_def_candidates(class, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(class))
+        })
 }
 
 /// Whether a class of this name is declared in the file `symbols` are of, or
@@ -1101,6 +1108,13 @@ impl FileAnalysis {
         }
     }
 
+    /// Whether `class` is a trait or role: its methods run on an object of
+    /// the classes that take it in, never on one of its own.
+    pub fn is_composed(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let here = |f: &FileAnalysis| f.declares_class_with(class, SymbolFlags::TRAIT) || f.is_role_package(class);
+        here(self) || module_index.is_some_and(|i| i.visible_def_candidates(class, Acquire::Land).iter().any(|c| here(&c.analysis)))
+    }
+
     /// Whether no object is of both classes: a class extends one other at
     /// most, neither is an interface, and neither is above the other.
     pub fn classes_apart(&self, a: &str, b: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
@@ -1158,18 +1172,29 @@ impl FileAnalysis {
         result
     }
 
-    /// Whether `class_name` may inherit from something nobody can read
-    /// ([`ancestry_closed`]): a method found on none of its known ancestors
-    /// may then be there, so the `unresolved-method` diagnostic stays silent
-    /// rather than claim it is missing. A rail is a method
-    /// bridge, no ancestor, and leaves nothing unread.
+    /// Whether `class_name` may get methods from something nobody can read:
+    /// one it inherits from ([`ancestry_closed`]) or forwards to (php's
+    /// `@mixin`). A method found on none of the known ones may then be there,
+    /// so the `unresolved-method` diagnostic stays silent rather than claim
+    /// it is missing. A rail is a method bridge, no ancestor, and leaves
+    /// nothing unread.
     pub fn class_has_unresolved_ancestor(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> bool {
-        let declared = |c: &str| class_declared(c, self.symbols(), module_index);
-        !ancestry_closed(class_name, &self.packages, module_index, &declared)
+        use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
+        let unseen = |c: &str| {
+            parents_unseen(c, &self.packages, module_index, &|c| class_declared(c, self.symbols(), module_index))
+        };
+        let mut found = unseen(class_name);
+        if !found {
+            GraphView::new(self, module_index).walk(Node::Class(class_name.to_string()), EdgeKindMask::INHERITS | EdgeKindMask::FORWARD, &mut |n| {
+                found = matches!(n, Node::Class(c) if unseen(c));
+                if found { WalkControl::Stop } else { WalkControl::Continue }
+            });
+        }
+        found
     }
 
     /// Collect methods from a class and its ancestors, deduping by name

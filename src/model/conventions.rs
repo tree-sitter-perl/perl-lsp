@@ -57,6 +57,8 @@ pub const PERL_SPELLINGS: NameSpellings = NameSpellings {
     receiver: crate::model::file_analysis::ReceiverParam::First,
     // `use overload '&{}'` names the sub, class by class.
     called_object: None,
+    called_missing: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("AUTOLOAD")]),
+    calls_ignore_case: false,
     // `&$name` runs the sub a string names only without `strict 'refs'`.
     called_name: None,
 };

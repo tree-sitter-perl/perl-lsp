@@ -7,10 +7,10 @@
 //! An archive (`scripts/vendor-php-builtins.php` writes php's) is a header
 //! line, a line of the language versions it holds, each distinct file once
 //! (`file <id> <bytes>`, a line of the classes it declares, `;` and the other
-//! names it declares, its text), then each version's files (`version <v>`, `<id> <path>` lines, a blank line).
+//! names it declares, `;` its methods as `Class.name`, its text), then each version's files (`version <v>`, `<id> <path>` lines, a blank line).
 
 use crate::build::dependency_map::HeldName;
-use crate::model::file_analysis::NameTable;
+use crate::model::file_analysis::{LaterNames, NameTable};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub struct Unpacked {
     pub files: Vec<PathBuf>,
     pub names: Vec<HeldName>,
     /// What only a newer version of the language declares.
-    pub later: Vec<(String, NameTable)>,
+    pub later: LaterNames,
 }
 
 /// The tables a list of names is in, `;` between them.
@@ -48,6 +48,11 @@ fn listed(lists: &str) -> Option<Vec<(&str, NameTable)>> {
         names.extend(lists.next()?.split(' ').filter(|n| !n.is_empty()).map(|n| (n, table)));
     }
     Some(names)
+}
+
+/// The methods `lists` spells past its tables, each as `Class.name`.
+fn methods(lists: &str) -> impl Iterator<Item = &str> {
+    lists.split(';').nth(TABLES.len()).unwrap_or_default().split(' ').filter(|m| !m.is_empty())
 }
 
 const INDEX: &str = "names";
@@ -115,23 +120,26 @@ impl Archive {
         }
         let mut index = format!("{}\n", crate::util::cache_epochs::BUILTINS);
         let mut rows = rest.lines().skip_while(|l| l.strip_prefix("version ") != Some(version)).skip(1);
-        let mut have = std::collections::HashSet::new();
+        let (mut have, mut runs) = (std::collections::HashSet::new(), std::collections::HashSet::new());
         for row in rows.by_ref().take_while(|l| !l.is_empty()) {
             let (id, rel) = row.split_once(' ').ok_or_else(|| broken("a version row without a path"))?;
             let (names, source) = files.get(id).ok_or_else(|| broken("a version row without its file"))?;
             let path = dir.join(rel);
             std::fs::create_dir_all(rel.rsplit_once('/').map_or(dir.to_path_buf(), |(folder, _)| dir.join(folder)))?;
             std::fs::write(&path, source)?;
-            index.push_str(&format!("{rel}\t{names}\n"));
+            let tables: Vec<&str> = names.split(';').take(TABLES.len()).collect();
+            index.push_str(&format!("{rel}\t{}\n", tables.join(";")));
             have.extend(listed(names).unwrap_or_default());
+            runs.extend(methods(names));
         }
         // The versions stand oldest first.
-        let mut later = std::collections::BTreeSet::new();
+        let (mut later, mut later_methods) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         for (names, _) in rows.filter_map(|row| files.get(row.split_once(' ')?.0)) {
             later.extend(listed(names).unwrap_or_default().into_iter().filter(|n| !have.contains(n)).map(|(n, t)| (t as u8, n)));
+            later_methods.extend(methods(names).filter(|m| !runs.contains(m)));
         }
         let later = TABLES.map(|t| later.iter().filter(|(of, _)| *of == t as u8).map(|(_, n)| *n).collect::<Vec<_>>().join(" "));
-        index.push_str(&format!("\t{}\n", later.join(";")));
+        index.push_str(&format!("\t{};{}\n", later.join(";"), later_methods.into_iter().collect::<Vec<_>>().join(" ")));
         std::fs::write(dir.join("LICENSE"), self.license)?;
         std::fs::write(dir.join(INDEX), index)
     }
@@ -150,11 +158,12 @@ fn held(dir: &Path) -> Option<Unpacked> {
     let text = crate::util::text::read_source(&index).ok()?;
     let rows = text.strip_prefix(crate::util::cache_epochs::BUILTINS)?.strip_prefix('\n')?;
     let (mut files, mut names, mut later) = (Vec::new(), Vec::new(), None);
-    for (rel, declared) in rows.lines().filter_map(|l| l.split_once('\t')) {
-        let declared = listed(declared)?.into_iter().map(|(n, table)| (n.to_string(), table));
+    for (rel, lists) in rows.lines().filter_map(|l| l.split_once('\t')) {
+        let declared = listed(lists)?.into_iter().map(|(n, table)| (n.to_string(), table));
         // The row of no file.
         if rel.is_empty() {
-            later = Some(declared.collect());
+            let of_class = |m: &str| m.split_once('.').map(|(class, name)| (class.to_string(), name.to_string()));
+            later = Some(LaterNames { names: declared.collect(), methods: methods(lists).filter_map(of_class).collect() });
             continue;
         }
         let file = files.len() as u32;

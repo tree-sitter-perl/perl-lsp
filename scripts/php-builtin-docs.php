@@ -1,8 +1,8 @@
 <?php
 // What PHP's own functions do with the types they are given. The stubs that
 // scripts/vendor-php-builtins.php packs say `callable` and `array`; it adds
-// these tags to the comment of each function named here, whichever versions
-// have it.
+// these tags to the comment of each function or class named here, whichever
+// versions have it.
 //
 // One callback's parameters and one array's contents are all this says. Where
 // a function's answer turns on something these tags can't say (`array_column`,
@@ -323,3 +323,10 @@ function array_flip();
  * @return array<K, T>
  */
 function iterator_to_array();
+
+/**
+ * Runs the iterator it walks for a method it doesn't have.
+ *
+ * @method mixed __call(string $name, array $arguments)
+ */
+class RecursiveIteratorIterator;

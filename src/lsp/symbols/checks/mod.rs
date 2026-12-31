@@ -83,6 +83,7 @@ rows! { PACKS:
     ResolvedByWidening   INFORMATION on(|_| true)            reads(UndeclaredNames) => packs::resolved_by_widening;
     UnresolvedClass      WARNING     on(|_| true)            reads(UndeclaredNames) => packs::unresolved_class;
     UnresolvedFunction   WARNING     on(|_| true)            reads(UndeclaredNames) => packs::unresolved_function;
+    UnresolvedMethod     WARNING     on(|_| true)            reads(MethodCalls) => names::unresolved_method_anywhere;
     ReadonlyWrite        WARNING     on(|_| true)            reads(MemberWrites) => packs::readonly_write;
     UseAfterMove         WARNING     on(|o| o.use_after_move) reads(MovedReads) => packs::use_after_move;
 }

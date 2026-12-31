@@ -2403,14 +2403,9 @@ fn a_construction_reaches_an_inherited_constructor_across_files() {
 #[cfg(feature = "php")]
 #[test]
 fn a_construction_is_never_an_unresolved_method() {
-    let fa = php("<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n");
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    let messages: Vec<String> = crate::lsp::symbols::found_by(crate::model::checks::Check::UnresolvedMethod, &fa, &idx)
-        .into_iter()
-        .map(|d| d.message.clone())
-        .collect();
     // `gone` shows the check runs on this class.
-    assert_eq!(messages, ["'gone' is not defined in Plain"]);
+    let src = "<?php\nclass Plain { public function go() {} }\n$p = new Plain();\nPlain::gone();\n";
+    assert_eq!(unknown_names(&[], src), ["3: Warning: 'gone' is not defined in Plain"]);
 }
 
 /// Every language states its unreadable text the same way, so nothing is
@@ -6234,7 +6229,7 @@ function f($a, $b, $c, $d) {}
 #[cfg(feature = "php")]
 fn unknown_names(others: &[(&'static str, &'static str)], src: &'static str) -> Vec<String> {
     use crate::build::dependency_map::{DependencyMap, HeldName, Lane};
-    use crate::model::file_analysis::NameTable;
+    use crate::model::file_analysis::{LaterNames, NameTable};
     let mine = "/fake/php/App/mine.php";
     let files: Vec<_> = others.iter().copied().chain([(mine, src)]).collect();
     let idx = php_indexed(&files);
@@ -6243,10 +6238,12 @@ fn unknown_names(others: &[(&'static str, &'static str)], src: &'static str) -> 
         ("strlen", NameTable::Function),
         ("class_exists", NameTable::Function),
         ("function_exists", NameTable::Function),
+        ("method_exists", NameTable::Function),
+        ("is_callable", NameTable::Function),
         ("E_ALL", NameTable::Constant),
     ];
     let names = names.map(|(name, table)| HeldName { name: name.into(), file: 0, table }).into();
-    let later = std::sync::Arc::new(vec![("later".to_string(), NameTable::Function)]);
+    let later = std::sync::Arc::new(LaterNames { names: vec![("later".to_string(), NameTable::Function)], methods: vec![("Clock".into(), "stop".into())] });
     idx.publish_map_for_test(DependencyMap::new(vec![Lane::Holds { files: vec!["/none.php".into()], names, later }], vec![], vec![]));
     let fa = idx.workspace_file_for_test(std::path::Path::new(mine)).unwrap();
     crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
@@ -6308,6 +6305,107 @@ later();
 function f($level) {}
 ";
     assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
+}
+
+/// A call of a method the object's class doesn't have, and nothing it takes
+/// methods from has, is said: a warning, and a hint where the value may be
+/// another object that has it, of a class no file here declares included.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_nothing_declares_is_said() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php
+namespace Lib;
+interface Sound {}
+class Animal { function eat() {} }
+class Dog extends Animal implements Sound { function bark() {} static function make() {} public $name; }
+class Cat extends Animal { function __get($n) {} }
+interface Quiet {}
+class Hush implements Quiet {}
+");
+    let src = "<?php
+namespace App;
+use Lib\\{Dog, Cat, Quiet, Sound};
+(new Dog)->brak();
+(new Dog)->bark();
+(new Dog)->eat();
+Dog::mkae();
+Dog::make();
+(new Cat)->purr();
+function f(Dog|Cat $x, Sound $s) { $x->bark(); $s->growl(); }
+class Mine { function run() { $this->go(); return function () { $this->went(); }; } }
+function g(Quiet $q) { $q->run(); $q->growl(); }
+";
+    assert_eq!(
+        unknown_names(&[lib], src),
+        [
+            "3: Warning: 'brak' is not defined in Lib\\Dog",
+            "6: Warning: 'mkae' is not defined in Lib\\Dog",
+            "8: Warning: 'purr' is not defined in Lib\\Cat",
+            "9: Hint: 'bark' is not defined in Lib\\Cat, which $x may be",
+            "9: Warning: 'growl' is not defined in Lib\\Sound",
+            "10: Warning: 'go' is not defined in App\\Mine",
+            "10: Hint: 'went' is not defined in App\\Mine",
+            "11: Hint: 'run' is not defined in Lib\\Quiet",
+            "11: Warning: 'growl' is not defined in Lib\\Quiet",
+        ]
+    );
+}
+
+/// What may answer the call after all keeps it quiet: a class below that has
+/// the method, a trait's user, `__call`, a parent or a `@mixin` no file here
+/// declares, though another class has its short name.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_that_may_be_there_is_not_said_to_be_missing() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php
+namespace Lib;
+interface Sound {}
+class Dog implements Sound { function bark() {} }
+class Any { function __call($n, $a) {} }
+class AnyStatic { static function __callStatic($n, $a) {} }
+class Base {}
+class Far extends \\Vendor\\Base {}
+/** @mixin \\Vendor\\Base */
+class Blend {}
+class Clock {}
+trait Unused { function a() { $this->b(); } }
+");
+    let src = "<?php
+namespace App;
+use Lib\\{Sound, Any, AnyStatic, Far, Blend, Dog};
+function f(Sound $s) { $s->bark(); }
+(new Any)->x();
+AnyStatic::x();
+(new Far)->x();
+(new Blend)->x();
+(new Dog)->BARK();
+";
+    assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
+}
+
+/// Asking for a method keeps every call of that name in the file quiet, and
+/// only of that name.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_asked_for_is_not_said_to_be_missing() {
+    let src = "<?php
+class Dog {}
+$d = new Dog;
+if (method_exists($d, 'bark')) { $d->bark(); }
+if (is_callable([$d, 'sit'])) { $d->sit(); }
+$d->roll();
+";
+    assert_eq!(unknown_names(&[], src), ["5: Warning: 'roll' is not defined in Dog"]);
+}
+
+/// A string that asks for a method refers to that method.
+#[cfg(feature = "php")]
+#[test]
+fn a_method_asked_for_in_a_string_is_a_reference() {
+    let src: &'static str = "<?php\nclass Dog { function bark() {} function sit() {} }\n$d = new Dog;\nmethod_exists($d, 'bark');\nis_callable([$d, 'sit']);\n";
+    let w = Workspace::new(&[("/w/a.php", src)]);
+    assert_eq!(w.defs("a.php", "bark');", 0), [site("a.php", 1, 21)]);
+    assert_eq!(w.renames("a.php", "sit()", 0), [site("a.php", 1, 40), site("a.php", 4, 18)]);
 }
 
 /// A string that asks for a name refers to what it names.

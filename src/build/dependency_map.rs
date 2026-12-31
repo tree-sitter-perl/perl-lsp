@@ -5,7 +5,7 @@
 //! `build::inc`, php: `build::composer`); nothing here names a language or
 //! a package manager.
 
-use crate::model::file_analysis::NameTable;
+use crate::model::file_analysis::{LaterNames, NameTable};
 use crate::util::canonical_path::CanonicalPath;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,7 +45,7 @@ pub enum Lane {
     /// of them declares a name. An ask for one lands its file by path, under
     /// everything it declares. No package can declare such a name again, so
     /// no later lane is asked. `names` is kept sorted by name.
-    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Arc<Vec<(String, NameTable)>> },
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Arc<LaterNames> },
     /// A name under `prefix` is a file under one of `dirs`, spelled by
     /// `spelling` from what `spells` says.
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: ModuleSpelling, spells: Spells },
@@ -158,7 +158,7 @@ struct Persisted {
 #[derive(serde::Serialize, serde::Deserialize)]
 enum PersistedLane {
     Table(Vec<(String, PathBuf)>),
-    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Vec<(String, NameTable)> },
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: LaterNames },
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: String, spells: Spells },
     SearchRoots { roots: Vec<PathBuf>, spelling: String },
     AlwaysLoad(Vec<PathBuf>),
@@ -263,7 +263,7 @@ impl DependencyMap {
             .map(|lane| match lane {
                 Lane::Table(rows) => PersistedLane::Table(rows.clone()),
                 Lane::Holds { files, names, later } => {
-                    PersistedLane::Holds { files: files.clone(), names: names.clone(), later: later.to_vec() }
+                    PersistedLane::Holds { files: files.clone(), names: names.clone(), later: LaterNames::clone(later) }
                 },
                 Lane::Prefix { prefix, dirs, spelling, spells } => PersistedLane::Prefix {
                     prefix: prefix.clone(),

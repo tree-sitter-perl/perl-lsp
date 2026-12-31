@@ -4,8 +4,8 @@ use super::*;
 
 /// One file in every version, one only 8.3 has.
 const TEXT: &str = "test builtins\n7.4 8.3\n\
-file 0 16\nClock;now;\n<?php class A {}\n\
-file 1 5\n;;LATER\n<?php\n\
+file 0 16\nClock;now;;Clock.tick\n<?php class A {}\n\
+file 1 5\n;;LATER;Clock.tick Clock.stop\n<?php\n\
 version 7.4\n0 time/clock.php\n\n\
 version 8.3\n0 time/clock.php\n1 time/later.php\n\n";
 
@@ -35,7 +35,7 @@ fn a_version_unpacks_to_its_own_files_and_their_names() {
     assert_eq!(got.files, [got.dir.join("time/clock.php"), got.dir.join("time/later.php")]);
     let named = |name: &str, file, table| HeldName { name: name.into(), file, table };
     assert_eq!(got.names, [named("Clock", 0, NameTable::Class), named("now", 0, NameTable::Function), named("LATER", 1, NameTable::Constant)]);
-    assert_eq!(got.later, [], "it is the newest");
+    assert_eq!(got.later, LaterNames::default(), "it is the newest");
     assert_eq!(std::fs::read_to_string(&got.files[0]).unwrap(), "<?php class A {}");
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -44,7 +44,8 @@ fn a_version_unpacks_to_its_own_files_and_their_names() {
 fn a_version_says_what_only_a_newer_one_has() {
     let home = home("later");
     let got = archive().unpacked(&home, Some((7, 4))).unwrap();
-    assert_eq!(got.later, [("LATER".to_string(), NameTable::Constant)]);
+    assert_eq!(got.later.names, [("LATER".to_string(), NameTable::Constant)]);
+    assert_eq!(got.later.methods, [("Clock".to_string(), "stop".to_string())]);
     let _ = std::fs::remove_dir_all(&home);
 }
 

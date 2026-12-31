@@ -341,7 +341,7 @@ fn family(cap: Capture) -> Family {
         | C::Mark(_)
         | C::Tag(_)
         | C::Space { .. } => Family::Defs,
-        C::Ref(_) | C::RefSpelled | C::Asked(_) => Family::Refs,
+        C::Ref(_) | C::RefSpelled | C::Asked(_) | C::AskedMethod => Family::Refs,
         C::Member(_) | C::MemberOp(_) | C::Arity(_) => Family::Members,
         C::Flow(FlowCap::Block) => Family::Narrowing,
         C::Flow(_)

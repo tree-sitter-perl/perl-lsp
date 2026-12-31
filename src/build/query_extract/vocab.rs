@@ -1063,6 +1063,8 @@ pub enum Capture {
     /// `class_exists(Dog::class)`): a reference that nothing need declare.
     /// On a string literal it is the name the text spells whole.
     Asked(crate::model::file_analysis::NameTable),
+    /// `@asked.method`: the same for a method, of the match's `@member.recv`.
+    AskedMethod,
     Scope(ScopeCap),
     /// A variable the callable around it takes from outside
     /// (`Scope::captures`): `@closure.capture` from the code around it by
@@ -1260,6 +1262,7 @@ impl Capture {
             ["asked", "class"] => C::Asked(crate::model::file_analysis::NameTable::Class),
             ["asked", "function"] => C::Asked(crate::model::file_analysis::NameTable::Function),
             ["asked", "constant"] => C::Asked(crate::model::file_analysis::NameTable::Constant),
+            ["asked", "method"] => C::AskedMethod,
             ["ref", rest @ ..] => C::Ref(RefCap::parse(&rest.join("."))?),
             ["scope"] => C::Scope(ScopeCap::Block),
             ["scope", "sub", "implicit_receiver"] => C::Scope(ScopeCap::SubImplicitReceiver),
@@ -1369,6 +1372,7 @@ impl fmt::Display for Capture {
             C::Asked(crate::model::file_analysis::NameTable::Class) => f.write_str("asked.class"),
             C::Asked(crate::model::file_analysis::NameTable::Function) => f.write_str("asked.function"),
             C::Asked(crate::model::file_analysis::NameTable::Constant) => f.write_str("asked.constant"),
+            C::AskedMethod => f.write_str("asked.method"),
             C::Scope(k) => family(f, "scope", k.spelling()),
             C::Context(k) => write!(f, "context.{k}"),
             C::Parent => f.write_str("parent"),

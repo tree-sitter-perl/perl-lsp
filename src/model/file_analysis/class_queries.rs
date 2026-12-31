@@ -1303,7 +1303,7 @@ impl FileAnalysis {
                 namesakes.insert((m.table, leaf), Namesakes::None);
             }
         }
-        for (table, name) in asked.iter().map(|(t, n)| (t, n)).chain(later.iter().map(|(n, t)| (t, n))) {
+        for (table, name) in asked.iter().map(|(t, n)| (t, n)).chain(later.names.iter().map(|(n, t)| (t, n))) {
             there.entry((*table, name.to_lowercase())).and_modify(|t| *t = true);
         }
         let mut meet = |mut name: &str| {

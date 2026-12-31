@@ -51,9 +51,32 @@ fn asked(st: &mut ExtractState, literal: &Event, table: crate::model::file_analy
     st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
 }
 
+/// The method a string literal names of the match's receiver, asked for.
+fn asked_method(st: &mut ExtractState, literal: &Event) {
+    let Some(name) = (st.pack.literal_text)(&literal.text) else { return };
+    let Some(recv) = st.adorned.in_match(literal.match_id, Capture::Member(MemberCap::Recv)) else { return };
+    let receiver = receiver_at(st, recv);
+    let mut places = super::docs::Places::of(literal);
+    let token = Span { start: places.point(1), end: places.point(literal.text.len() - 1) };
+    let row = super::docs::refer(st, RefCap::MemberCall, &name, token, None);
+    st.out.refs[row].receiver = receiver;
+    st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+}
+
+/// What the `@member.recv` token `recv` says the receiver is.
+fn receiver_at(st: &mut ExtractState, recv: &Event) -> Option<SkelReceiver> {
+    let ad = st.adorned;
+    match recv.payload.as_deref() {
+        Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), expr_on(ad, &mut st.minted, &mut st.out, recv))),
+        _ => None,
+    }
+}
+
 pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
-    if let Capture::Asked(table) = e.cap {
-        return asked(st, e, table);
+    match e.cap {
+        Capture::Asked(table) => return asked(st, e, table),
+        Capture::AskedMethod => return asked_method(st, e),
+        _ => {}
     }
     let Capture::Ref(ref_kind) = e.cap else { return };
     let pack = st.pack;
@@ -71,10 +94,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     }
     let ad = st.adorned;
     let recv = ad.in_match(e.match_id, Capture::Member(MemberCap::Recv));
-    let receiver = recv.and_then(|r| match r.payload.as_deref() {
-        Some(Payload::Recv(i)) => Some(ad.receiver(r, i.clone(), expr_on(ad, &mut st.minted, &mut st.out, r))),
-        _ => None,
-    });
+    let receiver = recv.and_then(|r| receiver_at(st, r));
     // op-DX applies only to a written-name receiver (its deref_stack
     // resolves by name); a wrapper/chain doesn't.
     let simple = matches!(&receiver, Some(r) if matches!(r.invocant, crate::model::conventions::Invocant::Name(_)));

@@ -22,9 +22,9 @@
 //   public function modify(string $modifier): static {}
 //
 // Output: a header line and the versions it holds, then each distinct file once (`file <id> <bytes>`, a
-// line of the classes it declares, `;` its functions, `;` its constants, its
-// text), then each version with the files
-// it has (`version 8.3`, `<id> <path>` lines, a blank line).
+// line of the classes it declares, `;` its functions, `;` its constants, `;`
+// its methods as `Class.name`, its text), then each version with the files it
+// has (`version 8.3`, `<id> <path>` lines, a blank line).
 
 const VERSIONS = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'];
 
@@ -40,12 +40,13 @@ const CORE = ['Core', 'FFI', 'PDO', 'Phar', 'Reflection', 'SPL', 'SimpleXML', 'Z
 // How the stubs spell a name that is also a word of the language.
 const PLACEHOLDER = 'PS_UNRESERVE_PREFIX_';
 
-/** The tags of each function scripts/php-builtin-docs.php says more of. */
+/** The tags of each function and class scripts/php-builtin-docs.php says more of. */
 function documented(): array
 {
-    preg_match_all('~/\*\*((?:(?!\*/).)*)\*/\s*function (\w+)\(\);~s', file_get_contents(__DIR__ . '/php-builtin-docs.php'), $m, PREG_SET_ORDER);
+    preg_match_all('~/\*\*((?:(?!\*/).)*)\*/\s*(?:function (\w+)\(\)|class (\w+));~s', file_get_contents(__DIR__ . '/php-builtin-docs.php'), $m, PREG_SET_ORDER);
     $tags = [];
-    foreach ($m as [, $doc, $name]) {
+    foreach ($m as $said) {
+        [$doc, $name] = [$said[1], end($said)];
         preg_match_all('/@(\w+.*?)\s*$/m', $doc, $lines);
         $tags[$name] = array_map(fn($t) => "* @phpstan-$t\n ", $lines[1]);
     }
@@ -67,10 +68,12 @@ final class Reader
     /** @var string[] functions and constants */
     public array $functions = [];
     public array $constants = [];
+    /** @var string[] `Class.name` */
+    public array $methods = [];
     /** @var array<string, string> alias => JetBrains attribute */
     private array $jb = [];
     private string $ns = '';
-    /** @var array<string, true> the documented functions this file declares */
+    /** @var array<string, true> the documented names this file declares */
     public array $said = [];
 
     public function __construct(private string $src, private string $v, private bool $core, private array $docs)
@@ -353,6 +356,7 @@ final class Reader
                 $stop = $this->past($open);
                 if ($this->has($attributes, $doc)) {
                     $this->classes[] = $this->ns . $name;
+                    $this->document($name, $start, $doc);
                     $this->body($open + 1, $stop - 1, $name);
                 } else {
                     $drop = true;
@@ -371,6 +375,8 @@ final class Reader
                     if ($class === null) {
                         $this->functions[] = $this->ns . $this->t[$n]->text;
                         $this->document($this->t[$n]->text, $start, $doc);
+                    } else {
+                        $this->methods[] = "$this->ns$class.{$this->t[$n]->text}";
                     }
                     $this->parameters($open, $close - 1);
                     $now = $this->type($attributes);
@@ -443,8 +449,8 @@ foreach (VERSIONS as $v) {
             exit(1);
         }
         $said += $reader->said;
-        $names = implode(';', array_map(fn($l) => implode(' ', array_unique($l)), [$reader->classes, $reader->functions, $reader->constants]));
-        if ($names === ';;') {
+        $names = implode(';', array_map(fn($l) => implode(' ', array_unique($l)), [$reader->classes, $reader->functions, $reader->constants, $reader->methods]));
+        if ($names === ';;;') {
             continue;
         }
         $key = md5($text);
@@ -457,7 +463,7 @@ foreach (VERSIONS as $v) {
     $sets .= "\n";
 }
 if ($missing = array_diff_key($docs, $said)) {
-    fwrite(STDERR, 'no such function: ' . implode(' ', array_keys($missing)) . "\n");
+    fwrite(STDERR, 'nothing declares: ' . implode(' ', array_keys($missing)) . "\n");
     exit(1);
 }
 echo "perl-lsp builtins 1 jetbrains/phpstorm-stubs $release\n" . implode(' ', VERSIONS) . "\n$out$sets";

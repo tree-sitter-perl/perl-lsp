@@ -478,6 +478,14 @@ pub struct NameSpellings {
     /// `__call__`); `None` where calling one runs none.
     #[serde(default)]
     pub called_object: Option<std::borrow::Cow<'static, str>>,
+    /// The methods that run for a call of one the class doesn't have (Perl's
+    /// `AUTOLOAD`, php's `__call`): with one, any method may be there.
+    #[serde(default)]
+    pub called_missing: std::borrow::Cow<'static, [std::borrow::Cow<'static, str>]>,
+    /// Whether a call finds a callable whatever the case of its name (php:
+    /// `$dog->BARK()` runs `bark`).
+    #[serde(default)]
+    pub calls_ignore_case: bool,
     /// What parts a class from its method in a string that is called
     /// (php's `'Dog::make'`), in a language where a string names the function
     /// it is called as and a list of an object and a name that object's
@@ -634,6 +642,8 @@ impl NameSpellings {
         instance_slots: InstanceSlots::Apart,
         receiver: ReceiverParam::Declared,
         called_object: None,
+        called_missing: std::borrow::Cow::Borrowed(&[]),
+        calls_ignore_case: false,
         called_name: None,
     };
 
@@ -652,6 +662,8 @@ impl NameSpellings {
             instance_slots: InstanceSlots::Apart,
             receiver: ReceiverParam::Declared,
             called_object: None,
+            called_missing: std::borrow::Cow::Borrowed(&[]),
+            calls_ignore_case: false,
             called_name: None,
         }
     }

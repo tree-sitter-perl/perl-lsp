@@ -422,14 +422,11 @@ pub enum MemberEnds {
     Declared(crate::model::witnesses::Ends),
 }
 
-/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
-/// file, with the file holding it — THE registration gather hover and
-/// dispatch goto-def share. Candidates are the files fed under the name
-/// plus the row store's: a file that declares no package (a script
-/// calling `$obj->on(...)`) is fed under no module name, and only its
-/// rows find it.
-pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
-    let name = key.name;
+/// The indexed files that may declare a symbol named `name`, of any kind:
+/// the files fed under the name plus the row store's. A file that declares no
+/// package (a script calling `$obj->on(...)`) is fed under no module name,
+/// and a pack's member under none either; only their rows find them.
+fn files_that_may_declare(idx: &dyn CrossFileLookup, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
     let mut files: Vec<std::sync::Arc<CachedModule>> = idx
         .modules_with_symbol(name)
         .iter()
@@ -438,8 +435,22 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
     files.extend(idx.ref_candidate_paths(&[name.to_string()]).iter().filter_map(|path| idx.cached_by_path(path)));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
+    files
+}
+
+/// Whether any class in an indexed file has a method `name` of its own.
+pub fn some_class_declares(idx: &dyn CrossFileLookup, name: &str) -> bool {
+    let is_method = |s: &super::Symbol| s.kind == super::SymKind::Method;
+    files_that_may_declare(idx, name).iter().any(|file| idx.symbols_present(file).symbols().named(name).any(is_method))
+}
+
+/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
+/// file, with the file holding it — THE registration gather hover and
+/// dispatch goto-def share.
+pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
+    let name = key.name;
     let mut out = Vec::new();
-    for cached in files {
+    for cached in files_that_may_declare(idx, name) {
         let held = idx.symbols_present(&cached);
         for sym in held.symbols().named(name) {
             if super::handler_answers_in(idx, &cached, &held, sym, key) {
@@ -2118,6 +2129,14 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn module_member_target(&self, member: &str) -> Option<String> {
         self.inner.module_member_target(member)
     }
+    /// A class whose short name alone is the asked one's stands in for it and
+    /// declares nothing of it.
+    fn holds_class(&self, name: &str, acquire: Acquire) -> bool {
+        match self.visible_def_candidates_widening(name, acquire) {
+            (_, CandidateVerdict::Widened) => false,
+            (found, _) => !found.is_empty() || self.inner.holds_class(name, acquire),
+        }
+    }
     fn visible_def_candidates_widening(
         &self,
         name: &str,
@@ -2436,13 +2455,22 @@ pub fn callee_declarations(
     (widened, stood_in)
 }
 
+/// What only a newer version of a language than the project's declares: code
+/// that names it runs on both, and asks which one it is on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LaterNames {
+    pub names: Vec<(String, NameTable)>,
+    /// Methods of the classes it has, or has later: the class, and the name.
+    pub methods: Vec<(String, String)>,
+}
+
 /// Which names an index can list, so that one it lacks is known to be
 /// missing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NamesSeen {
     /// Those the language itself declares, where they are: what only a newer
     /// version of it than the project's has.
-    pub language: Option<std::sync::Arc<Vec<(String, NameTable)>>>,
+    pub language: Option<std::sync::Arc<LaterNames>>,
     /// Those of every package the project asks for.
     pub installed: bool,
 }

@@ -2293,6 +2293,8 @@ fn file_roles_are_read_from_the_record() {
           its landing"),
         ("model/file_analysis/completion.rs", 1, "`MemberPlace::in_file`: a member ranks by the role of the file \
           declaring it, and a dependency's internal member waits for its prefix"),
+        ("lsp/symbols/checks/inputs/names.rs", 1, "the classes below an installed package's class are in files nobody \
+          asked for, so a method missing from it is a hint"),
     ];
     let mut drift = allowlist_drift("file role read", &seen, allow);
     let seen = count_lines(&files, &|l| l.contains("all_files.contains_key("));
@@ -3370,7 +3372,7 @@ fn whole_table_reads_are_listed() {
             ("lsp/cli/query.rs", 3, "once per request or per listing"),
             ("lsp/plugin_cli.rs", 3, "once per request or per listing"),
             ("lsp/symbols/checks/inputs/classes.rs", 1, "once per file checked"),
-            ("lsp/symbols/checks/inputs/names.rs", 3, "once per file checked"),
+            ("lsp/symbols/checks/inputs/names.rs", 4, "once per file checked"),
             ("lsp/symbols/code_actions.rs", 1, "once per request or per listing"),
             ("lsp/symbols/completion.rs", 1, "once per request or per listing"),
             ("lsp/symbols/hover.rs", 3, "once per request or per listing"),
@@ -3388,6 +3390,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/invocants.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/lifecycle.rs", 9, "once per file, as its tables are indexed and sealed"),
             ("model/file_analysis/mod.rs", 2, "once per file, for a pass or a listing"),
+            ("model/file_analysis/openness.rs", 1, "once per file whose class lacks a called method"),
             ("model/file_analysis/outline.rs", 5, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),

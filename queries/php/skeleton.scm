@@ -1208,6 +1208,15 @@
    function: [(name) @_asks (qualified_name . (name) @_asks)]
    arguments: (arguments . (argument [(string) (encapsed_string)] @asked.constant)))
  (#match? @_asks "^(?i:defined)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (_) @member.recv) . (argument [(string) (encapsed_string)] @asked.method)))
+ (#match? @_asks "^(?i:method_exists)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (array_creation_expression
+     . (array_element_initializer (_) @member.recv .) . (array_element_initializer [(string) (encapsed_string)] @asked.method .) .))))
+ (#match? @_asks "^(?i:is_callable)$"))
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.

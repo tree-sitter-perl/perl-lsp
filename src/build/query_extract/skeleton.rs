@@ -2007,7 +2007,7 @@ impl SkeletonAnalysis {
                             invocant_span: Some(recv.span),
                             method_name_span: Span { start: r.start, end: r.end },
                             member_op: r.member_op,
-                            named_by_string: false,
+                            named_by_string: r.access == crate::model::file_analysis::AccessKind::Test,
                             constructs: r.constructs,
                         }
                     }
