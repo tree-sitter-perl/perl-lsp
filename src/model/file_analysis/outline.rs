@@ -184,7 +184,7 @@ impl FileAnalysis {
             match self.scopes[id.0 as usize].kind {
                 ScopeKind::Sub { .. } | ScopeKind::Method { .. } => return true,
                 ScopeKind::Class { .. } | ScopeKind::File => return false,
-                ScopeKind::Block | ScopeKind::ForLoop { .. } => {}
+                ScopeKind::Block | ScopeKind::ForLoop { .. } | ScopeKind::Pass => {}
             }
         }
         false

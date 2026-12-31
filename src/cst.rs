@@ -1050,16 +1050,21 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
     last.elements().next()
 }
 
-/// The test a `grep BLOCK LIST` keeps an element by: the block's last
-/// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
-/// expression opens no scope to bind `$_` in.
-/// TODO(expression-callback-topic): `$_` in
-/// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
-/// where Perl reads the list's element: the expression needs a scope of its
-/// own, as the block has.
+/// The test a `grep` keeps an element by: the block's last expression, or
+/// the expression of `grep EXPR, LIST`. `None` for a `map`.
 pub(crate) fn grep_test(call: Node) -> Option<Node> {
-    let block = call.field(Field::Callback).filter(|c| is_grep(call) && c.is(Kind::Block));
-    block.and(map_pass_value(call))
+    is_grep(call).then(|| map_pass_value(call)).flatten()
+}
+
+/// The token that ends the pass of a `map`, `grep` or modifier `for`: its
+/// block's closing brace, or the comma or keyword after its expression. No
+/// expression spans it, and all the pass runs is before it.
+pub(crate) fn pass_end(syntax: &SyntaxForest, pass: Node) -> Span {
+    match pass.is(Kind::Block) {
+        true => pass.child(pass.child_count().saturating_sub(1)),
+        false => syntax.lift(pass).and_then(|n| n.next()).map(|n| n.ts()),
+    }
+    .map_or_else(|| Span { start: pass.end_position(), end: pass.end_position() }, node_to_span)
 }
 
 /// `grep BLOCK LIST` or `grep EXPR, LIST`.

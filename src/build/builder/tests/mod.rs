@@ -55,6 +55,7 @@ mod shared_end_tests;
 mod signature_defaults_tests;
 mod list_reads_tests;
 mod outside_text_tests;
+mod pass_scope_tests;
 mod list_operations_tests;
 mod effect_gate_tests;
 mod try_arms_tests;
