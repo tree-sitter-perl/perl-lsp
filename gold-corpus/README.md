@@ -46,7 +46,7 @@ A process abort (the scanner-overflow class) is always a hard **CRASH** fail. Ou
 | type-at | [type-at.md](type-at.md) | 37 | 13 | 2 | 5 |
 | rename | [rename.md](rename.md) | 15 | 0 | 1 | 2 |
 | workspace-symbol | [workspace-symbol.md](workspace-symbol.md) | 15 | 0 | 0 | 1 |
-| diagnostics | [diagnostics.md](diagnostics.md) | 36 | 7 | 0 | 9 |
+| diagnostics | [diagnostics.md](diagnostics.md) | 36 | 7 | 0 | 14 |
 | completion | [completion.md](completion.md) | 53 | 1 | 0 | 3 |
 | signature-help | [signature-help.md](signature-help.md) | 14 | 0 | 2 | 0 |
 | semantic-tokens | [semantic-tokens.md](semantic-tokens.md) | 13 | 0 | 1 | 2 |
@@ -57,7 +57,7 @@ A process abort (the scanner-overflow class) is always a hard **CRASH** fail. Ou
 | implementations | `fixtures/*.json` | 7 | 0 | 0 | 0 |
 | type-definition | `fixtures/*.json` | 4 | 0 | 0 | 0 |
 | type-hierarchy | `fixtures/*.json` | 4 | 0 | 0 | 0 |
-| **total** | | **547** | **27** | **12** | **27** |
+| **total** | | **547** | **27** | **12** | **32** |
 
 > Counts are the source-of-truth `fixtures/*.json` row counts (run `gold-corpus/run.pl --list` to regenerate). The per-capability `*.md` human views may lag the JSON after a mining sweep; the JSON is authoritative.
 
@@ -130,7 +130,6 @@ Confirmed gaps captured at xfail — the correct assertion does not currently ho
 - **def-16-codegen-type-function** (definition): `Types::Standard::Any` has no literal `sub`, so goto-def lands on the package line, not on the `name => "Any"` entry.
 - **ti-10** (type-at): a key written on a hash before `bless \%params` is not a slot of the object.
 - **limit-\*** (type-at, diagnostics): the examples of `src/model/limits.rs`, over `limits-fixture/`. When one passes, promote it and drop its row there.
-- **hover-catalyst-has-private-path-isa** (hover): a Moose attribute with `reader` and no `is` gets no accessor.
 - **ch-incoming-abstract-base-template-method** (call-hierarchy): a base class's call to a method only its child defines is not listed as a caller.
 - **diag-never-runs-fp-app-cmd** (diagnostics): false `never-runs`; the overriding sub is installed at run time.
 - **diag-never-runs-fp-gld** (diagnostics): false `never-runs`; Params::Validate's `validate` types `never`.

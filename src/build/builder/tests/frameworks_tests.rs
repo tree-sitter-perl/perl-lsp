@@ -232,7 +232,7 @@ has 'status' => (is => 'rwp');
 #[test]
 fn test_moo_has_accessor_keyword() {
     // `accessor => 'get_set_x'` synthesizes a combined read/write method named
-    // `get_set_x` — distinct from the attr-named default accessor.
+    // `get_set_x`, in place of the one named after the attribute.
     let fa = build_fa(
         "
 package Foo;
@@ -245,14 +245,13 @@ has 'x' => (is => 'rw', accessor => 'get_set_x');
         .iter()
         .filter(|s| s.name == "get_set_x" && s.kind == SymKind::Method)
         .collect();
-    assert_eq!(acc.len(), 1, "accessor keyword should synthesize get_set_x method");
-    // The default attr-named accessor ('x') still exists from `is => 'rw'`.
+    assert_eq!(acc.len(), 2, "one reads and one writes, as `is => 'rw'` makes them");
     let default_acc: Vec<_> = fa
         .symbols()
         .iter()
         .filter(|s| s.name == "x" && s.kind == SymKind::Method)
         .collect();
-    assert!(!default_acc.is_empty(), "default attr accessor still synthesized");
+    assert!(default_acc.is_empty(), "Moo makes no `x` here");
 }
 
 #[test]

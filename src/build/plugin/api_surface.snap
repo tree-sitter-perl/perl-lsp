@@ -254,6 +254,7 @@ imported_symbols: Vec<crate::model::file_analysis::ImportedSymbol>,
 span: Span,
 },
 PackageVariable { name: String, span: Span },
+MayLoad { path: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 CleanImports {
@@ -419,6 +420,16 @@ pub built_by: Vec<String>,
 pub unkept: Vec<String>,
 #[serde(default)]
 pub set_by: Vec<String>,
+#[serde(default)]
+pub accessors: Vec<AccessorOption>,
+}
+
+pub struct AccessorOption {
+pub option: String,
+#[serde(default)]
+pub reads: bool,
+#[serde(default)]
+pub writes: bool,
 }
 
 pub struct InputAlias {
@@ -835,6 +846,7 @@ VivifyStrict,
 SymbolicRefs,
 PatternsRunText,
 RedefinesSubs,
+MethodsOnPlainValues,
 }
 
 #[serde(rename_all = "snake_case")]

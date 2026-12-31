@@ -64,8 +64,13 @@ pub(super) fn list_in_pairs(lists: &PairLists, out: &mut Findings) {
     }
 }
 
+/// A warning where every run dies, and a hint that names the files where only
+/// a run that has one of them does: an install may bring another.
+/// TODO(maybe-file-types): the checks that rest on a type say nothing there.
 pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Findings) {
     for b in &arguments.broken {
+        let there = named_files(&b.only_in).map_or_else(String::new, |files| format!(" in {files}"));
+        let mut say = |message: String| out.with(b.at, message, |f| f.hint_unless(|| b.only_in.is_empty()));
         let (uses, using) = match &b.by {
             ArgumentUse::Reference(needs) => match needs.rep {
                 RefRep::Hash => ("uses it as a hash reference".to_string(), "using it as a hash reference".to_string()),
@@ -74,7 +79,7 @@ pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Finding
             },
             ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
             ArgumentUse::Declared(_) => {
-                out.at(b.at, format!("argument {} is {}, but '{}' takes {}", b.nth, arguments.is(b), b.called, arguments.takes(b)));
+                say(format!("argument {} is {}, but '{}'{there} takes {}", b.nth, arguments.is(b), b.called, arguments.takes(b)));
                 continue;
             }
         };
@@ -82,6 +87,16 @@ pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Finding
             Some(to) => format!("handing it on to '{to}', which {uses}"),
             None => using,
         };
-        out.at(b.at, format!("argument {} is {}, and '{}' dies on it, {how}", b.nth, arguments.is(b), b.called));
+        say(format!("argument {} is {}, and '{}' dies on it{there}, {how}", b.nth, arguments.is(b), b.called));
     }
+}
+
+/// `files` as a message names them, by their own names; none for none.
+fn named_files(files: &[std::sync::Arc<std::path::Path>]) -> Option<String> {
+    let name = files.first()?.file_name()?.to_string_lossy();
+    Some(match files.len() - 1 {
+        0 => name.into_owned(),
+        1 => format!("{name} and 1 other file"),
+        more => format!("{name} and {more} other files"),
+    })
 }

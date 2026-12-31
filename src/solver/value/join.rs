@@ -904,9 +904,11 @@ impl<K: Kinds> Value<K> {
     /// child` says nothing more, and neither does the string `ref $x` beside
     /// `$x`'s own class. Every call asks the same classes of it (Lean:
     /// `drop_same`). A join keeps them all: what is left out depends on the
-    /// asker's class order, and a stored value must not.
+    /// asker's class order, and a stored value must not. What the value holds
+    /// is read as the value is: which entries a part met turns on the order
+    /// its calls were asked in, and only the ones left say anything.
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
-        self.all_of_told(order).without_arms(&|arms| {
+        self.all_of_told(order).without_arms(order, &|arms| {
             // A class put in only as supposed covers none the code states, and
             // is covered by the same class stated alone (exactly the same
             // entry is left out by the join, `ObjectOf::states`): beside a stated
@@ -972,7 +974,7 @@ impl<K: Kinds> Value<K> {
     /// [`Self::uncovered`], and of the classes left only those none of the
     /// others stands above: what a person is shown (`Kid|Lib` reads `Lib`).
     pub fn topmost(self, order: &dyn TypeOrder) -> Value<K> {
-        self.uncovered(order).without_arms(&|arms| {
+        self.uncovered(order).without_arms(order, &|arms| {
             let plain = |a: &Value<K>| match a {
                 Value::ClassName(of) => Some(order.ancestry(&of.class)),
                 _ => None,
@@ -982,21 +984,15 @@ impl<K: Kinds> Value<K> {
         })
     }
 
-    /// The value without the arms of its union `gone` marks, in their order.
-    fn without_arms(self, gone: &dyn Fn(&[Value<K>]) -> Vec<bool>) -> Value<K> {
-        match self {
-            Value::Union(arms) => {
-                let gone = gone(&arms);
-                match gone.contains(&true) {
-                    true => Value::union_of(arms.0.into_iter().zip(gone).filter(|(_, gone)| !gone).map(|(a, _)| a).collect()),
-                    false => Value::Union(arms),
-                }
-            }
-            Value::Open(t) => Value::Open(Box::new(t.without_arms(gone))),
-            Value::Optional(t) => Value::Optional(Box::new(t.without_arms(gone))),
-            Value::Hopefully(t) => Value::Hopefully(Box::new(t.without_arms(gone))),
-            t => t,
-        }
+    /// The value without the arms `gone` marks of each union in it, the rest
+    /// in their order.
+    fn without_arms(self, order: &dyn TypeOrder, gone: &dyn Fn(&[Value<K>]) -> Vec<bool>) -> Value<K> {
+        let left = |t: &Value<K>| {
+            let Value::Union(arms) = t else { return None };
+            let gone = gone(arms);
+            gone.contains(&true).then(|| Value::union_of(arms.iter().zip(gone).filter(|(_, gone)| !gone).map(|(a, _)| a.clone()).collect()))
+        };
+        self.rewrite(order, &mut |_| None, &mut |t| left(t)).unwrap_or(self)
     }
 
     /// Extract the class name if this is an object type

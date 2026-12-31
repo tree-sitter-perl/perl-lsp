@@ -475,6 +475,13 @@ The most common emissions:
   package at a span, as `our` would (`frameworks/vars.rhai`). Anchor it
   on the word that names it: each entry of `ctx.args` has a `span`, and
   a `content_span` inside its quotes.
+- **`MayLoad`** — `#{ path, span }`: the files a run may load at `span`,
+  where only the framework knows which: Webmin's `do "$m.pl"` runs
+  `./mod_*.pl`. `path` starts from the folder of the file it is written in
+  and is looked for nowhere else; `*` is any part of one name. The files found join the
+  program as a `do` would bring them, so each sees the subs of the others,
+  and what they declare is only maybe there: no warning rests on it. Emit
+  one per pattern.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what
@@ -482,7 +489,9 @@ The most common emissions:
   on `no Module LIST`, so a plugin can tell `no strict` from `use strict`.
 - **`Hint`** — `#{ hint, on, span }`: the same lexical switch for any
   pragma bit. `hint` is `"RequireDeclaration"`, `"RedefinesSubs"` (a second
-  definition of a sub is meant, `frameworks/warnings.rhai`), `"VivifyStrict"`, or
+  definition of a sub is meant, `frameworks/warnings.rhai`),
+  `"MethodsOnPlainValues"` (a method called on a value that is no object
+  runs instead of dying, `frameworks/autobox.rhai`), `"VivifyStrict"`, or
   `#{ NoVivify: "Fetch" | "Store" | "Exists" | "Delete" }` — the
   `autovivification` categories (`frameworks/autovivification.rhai`).
 - **`Diagnostic`** — `#{ message, span, severity, code }`: a warning of

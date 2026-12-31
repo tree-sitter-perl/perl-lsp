@@ -104,8 +104,9 @@ Some of what a corpus does at runtime is invisible to any static reading, and
 is the corpus's own code, not a CPAN module's: openfoodfacts'
 `ProductOpener::Config` loads its export list from `Config_$flavor` chosen by
 an environment variable, FHEM's modules use the globals `fhem.pl` declares with
-`use vars` before it `do`-loads them, and Conch names a pair of Mojo helpers
-after the plural of each table in its schema. A team using perl-lsp on such a
+`use vars` before it `do`-loads them, Conch names a pair of Mojo helpers
+after the plural of each table in its schema, and Webmin's apache module runs
+`do "$m.pl"` for each module the installed httpd has. A team using perl-lsp on such a
 codebase writes a plugin for it; `house/<name>/*.rhai` is that plugin, and
 `bootstrap.sh` copies it into the repo's `.perl-lsp/` (git-excluded), which
 the server loads for that workspace root with no environment. Without them the

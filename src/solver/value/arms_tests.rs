@@ -140,6 +140,21 @@ fn a_reader_is_told_each_class_once() {
     }
 }
 
+/// What a list or a hash holds is told as a value alone is.
+#[test]
+fn a_reader_is_told_each_class_once_in_every_part() {
+    let order = Tree::of(&[("Leaf", &["Node"])]);
+    let both = join_all(&[exactly("Node"), object("Leaf"), object("Node")], &order).expect("some arm");
+    let holding = |part: InferredType| {
+        let list = InferredType::Sequence(Seq::new(vec![Held::new(part.clone())], vec![], ListForm::Values));
+        let hash = InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![("k".into(), Some(Held::new(part.clone())))]), rest: None, form: ListForm::Ref };
+        [list, hash, join(&part, &InferredType::Unknown, &order)]
+    };
+    for (held, left) in holding(both).into_iter().zip(holding(object("Node"))) {
+        assert_eq!(held.uncovered(&order), left);
+    }
+}
+
 /// A call asks `Node or a child`, and not again the classes it covers. An
 /// object of exactly a class covers no other, a child not its parent, and a
 /// generic object, which answers by what it holds too, none.

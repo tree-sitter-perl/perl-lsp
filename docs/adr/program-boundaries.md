@@ -99,8 +99,8 @@ So the files declaring a package come in two kinds (`Declarers`):
 **What an opener says is proof only where it is sure to run.** A test that
 writes `package cron; sub list_jobs { () }` stands in for the real `cron`, and
 the loop over `cron::list_jobs()` in the library it tests is not dead. An
-answer from openers is closed when every program the asking file runs in runs
-one of the files that hold the member (`always_runs_one_of`), and otherwise
+answer from openers is closed when one of the files that hold the member is
+surely there with the asking file (`always_runs_one_of`, below), and otherwise
 says what they say with `…` beside it. The same rule holds for how a call ends
 and for what a sub needs of its arguments (`surely_declared`). Hover, go to
 definition and completion show the opener's answer either way.
@@ -134,6 +134,58 @@ for a call in the library too, because the library does run it in that test.
 In the languages that find a class by a table, each file declaring a name is a
 copy (`FileIdentity::loads_from`), so nothing there is joined.
 
+## Surely there
+
+A load line may be passed over: `do './local.pl' if -e './local.pl'`. What
+`local.pl` declares is worth showing and proves nothing. So each load says how
+it runs (`FileLoad::runs`, `Import::runs`):
+
+| Written as | Runs |
+|---|---|
+| `use X;`, anywhere, also in a sub or an `eval` block | always |
+| `require` or `do` at the top of the file or in `BEGIN` | always |
+| one in each arm of an `if`/`else` | one of the arms, always |
+| `use if COND, X` | maybe |
+| under a condition, in a sub, in an `eval`, after a `return` that may run | maybe |
+
+A **run** is a file someone starts and one outcome for each load that may be
+passed over. Files `F` are **surely there** for an asker when every run that
+has the asker in it has one of `F`. `SurelyRun` answers it on the load graph in
+two steps: `B` is `F` and every file sure to load a file of `B`; then the
+asker is surely with one of `F` if it is in `B`, or if no start reaches it on a
+path that stays out of `B`. The Lean proof is `surely_iff`
+(`Solver/Loads.lean` in the `formalisms` repository). It covers this rule, and
+not how a load is sorted into the table above.
+
+- The question is asked of the asker, not of the project: a file a `do` may
+  load is surely with its loader, and the loader only maybe with it.
+- A load whose file name the source leaves open (`do $file`,
+  `do "./$os-lib.pl"`) may run a file that isn't in the project, and that file
+  may load any file. It is an edge to every file, as a maybe.
+  That is what a proof asks (`Unseen::MayRun`). In a project with one
+  `do $file` it leaves most files only maybe there, so what picks the likelier
+  of several guesses leaves such files out (`Unseen::LeftOut`).
+- A path whose folder the source leaves open is one of those:
+  `"$ENV{SITE}/hooks.pl"` may run a site's own `hooks.pl`, not the one the
+  project holds. So is `"$FindBin::Bin/hooks.pl"`, whose folder a person can
+  read and the path reader can't (`TODO(script-folder)`).
+- A plugin's `MayLoad` is a maybe wherever it is written, and is looked for
+  only in the folder of the file it is written in: a written `./x.pl` nothing
+  has there may be any `x.pl` of the project, since a script is started from a
+  folder nobody names, and a plugin's pattern must not reach that far.
+- `surely` says the file is in the same run, not that it was loaded before the
+  line that asks.
+- `last` out of a bare block isn't followed, so a load after one still counts
+  as always.
+- A program's loads in PHP are all maybe: a namespace is closed, so nobody asks.
+
+What an unsure file says is a hint at most, and the hint names the file: a
+reader can weigh it, and a review of one file goes stale when another changes
+(`argument-needs.md` §A sub that is only maybe there).
+
+What it answers is kept per set of files asked about, on the graph, and goes
+with the graph when a load changes.
+
 ## Which file a path names
 
 A complete relative path is looked for beside the loader, then in the loader's
@@ -144,8 +196,10 @@ workspace root, and beside the loader. The first base that
 has the file wins. When none has it, the program is started from a directory
 the source does not name, and every file whose path ends that way is taken: a
 missed edge is a page of false warnings, a spare one hides a warning. A path
-that starts with a gap takes every file that ends that way, and an absolute
-one only itself.
+whose folder is a gap (`"$dir/x.pl"`) takes every file that ends that way, and
+an absolute one only itself. A gap that begins a name (`"$os-lib.pl"`) is
+looked for as a relative path is: each of Webmin's modules has its own
+`linux-lib.pl`, and none runs another's.
 
 An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
 typing the `require` line is enough for its functions to be known.

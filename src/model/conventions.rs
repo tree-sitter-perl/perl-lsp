@@ -818,6 +818,9 @@ pub fn is_argument_array(name: &str) -> bool {
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
 
+/// Where a `method` holds the object it is called on.
+pub const SUPPLIED_RECEIVER: &str = "$self";
+
 /// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
 pub const UNNAMED_PARAM: &str = "$";
 

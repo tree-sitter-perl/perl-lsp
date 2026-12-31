@@ -25,3 +25,6 @@ WideLiteral	--check	4	value_store.reset
 # each of the 250 at most once, whichever script names the directory first.
 # How many are filed by then is up to the walk, so no smaller size bounds it.
 LibRoot	--check	250	roots.names_rederived
+# A loop into one of 16 keys: 10.5 million where each equation is read at every
+# way three keys down.
+key-paths-16	--check	500000	work.steps
