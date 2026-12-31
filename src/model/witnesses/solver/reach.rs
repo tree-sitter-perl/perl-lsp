@@ -23,6 +23,13 @@ pub(super) struct Reach {
 /// adds a step each time round.
 const MOST_STEPS: usize = 3;
 
+/// The most places below a first step one equation is read at: past that a
+/// read takes all that stands at its first step. A loop that goes into one of
+/// N keys of what it holds comes to N^3 of them, where the calls of a file
+/// write out a few. Taking more only has more classes asked: the solver reads
+/// a case only where the receiver is of its class.
+pub(super) const MOST_DEEP: usize = 32;
+
 impl Reach {
     pub(super) fn itself() -> Self {
         Reach { path: [].into(), whole: false }
@@ -35,6 +42,16 @@ impl Reach {
     /// The value and nothing it holds.
     pub(super) fn is_itself(&self) -> bool {
         self.path.is_empty() && !self.whole
+    }
+
+    /// Whether more than one step is told apart.
+    pub(super) fn is_deep(&self) -> bool {
+        self.path.len() > 1
+    }
+
+    /// All that stands at the first step of this.
+    pub(super) fn from_its_first_step(&self) -> Self {
+        Reach { path: self.path[..1].into(), whole: true }
     }
 
     /// What of the container is taken where this is of its part at `step`.

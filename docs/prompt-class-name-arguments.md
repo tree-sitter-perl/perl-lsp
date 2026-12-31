@@ -1,6 +1,11 @@
 # Class names in strings: core slots and plugin-declared parameters
 
-Status: PROPOSED, not started. Scope to agree on before any code. Follows
+Status: Part 2 is `class_names()` (`docs/adr/plugin-system.md`), agreed on
+in #1102, with two of its columns left out until something needs them: `keys`
+(a class under a named option, `has x => (isa => 'Foo')`) and `prefix` (a
+class written relative to a base). Of Part 1, the tests of a class (`isa`,
+`DOES`, `ref($x) eq 'Foo'`) are references; `bless`, a string invocant and
+`@ISA` are not. What follows is the proposal as it was written. Follows
 #749 (closed): a string becomes a package reference because of where it
 is used, never because it looks like a package name. Rule #16 applies
 throughout: the build records where a string sits, and whether it names a

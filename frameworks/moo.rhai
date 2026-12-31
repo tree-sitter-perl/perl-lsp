@@ -144,7 +144,9 @@ fn constructor_inputs() {
 // the options under which the slot may not hold what the call gave.
 fn has_fills() {
     #{ "default": "default", builder: "builder", builder_prefix: "_build_", built: "lazy", built_by: ["lazy_build"],
-       unkept: ["coerce"], set_by: ["writer", "accessor", "clearer", "lazy_build"] }
+       unkept: ["coerce"], set_by: ["clearer", "lazy_build"],
+       accessors: [ #{ option: "reader", reads: true }, #{ option: "writer", writes: true },
+                    #{ option: "accessor", reads: true, writes: true } ] }
 }
 
 fn framework_mode_makers() {
@@ -171,6 +173,20 @@ fn framework_mode_makers() {
         #{ "module": "Mouse", flavor: "Moose", imports: moose_keywords(), base: "Mouse::Object", inputs: constructor_inputs(), ctor_key_option: "init_arg", fills: has_fills() },
         #{ "module": "Mouse::Role", flavor: "Moose", imports: moose_keywords() + ["requires"], ctor_key_option: "init_arg", fills: has_fills() },
     ]
+}
+
+// `extends 'Base'` assigns the package's parents, and `with 'Role', 'Other'`
+// composes roles into it, which a later `extends` leaves alone. A row holds for
+// every module above of its flavor.
+fn class_names() {
+    let out = [];
+    for flavor in ["Moo", "Moose"] {
+        for row in [["extends", "replaces"], ["with", "composes"]] {
+            out += #{ at: #{ "call": #{ target: #{ Sub: #{ "package": flavor, name: row[0] } }, place: #{ any: true } } },
+                      inherits: row[1] };
+        }
+    }
+    out
 }
 
 // The options `has` takes after the attribute's name. Moo installs `has`
@@ -304,15 +320,15 @@ fn modifier_triggers() {
 }
 
 // Keywords whose value names a method to synthesize. `builder` names one the
-// class writes (`has_fills`): declaring it here would hide that one. Any OTHER option keyword
+// class writes and `reader`, `writer` and `accessor` ones core makes on the
+// slot (`has_fills`): declaring either here would hide it. Any OTHER option keyword
 // (`is`/`isa`/`default`/`lazy`/`coerce`/`required`/`trigger`/…) carries data,
 // not a method name — its value (`'ro'`, `'Str'`, …) must NOT mint a symbol.
 // This gate is the whole fix for the phantom-`ro`/`rw`/`lazy` regression: core
 // hands every fat-comma option through by value shape (rule #1), and the
 // vocabulary of "which keyword produces a name" lives here (rule #8/#10).
 fn names_a_method(kw) {
-    kw == "reader" || kw == "writer" || kw == "accessor"
-        || kw == "predicate" || kw == "clearer" || kw == "handles"
+    kw == "predicate" || kw == "clearer" || kw == "handles"
 }
 
 // Derive a `=> 1` shorthand name: `prefix + attr`, with the Moo/Moose private
@@ -361,7 +377,7 @@ fn delegate(pairs, attr) {
         let word = opt.value.Str;
         if opt.key == "traits" { return (); }
         if opt.key == "is" && reader == () && word != () && word != "bare" { reader = attr; }
-        if opt.key == "reader" && word != () { reader = word; }
+        if (opt.key == "reader" || opt.key == "accessor") && word != () { reader = word; }
     }
     if reader == () { return (); }
     "$_[0]->" + reader
@@ -488,20 +504,13 @@ fn on_match(pattern, m) {
             if is_shorthand(val) {
                 if kw == "predicate" { name = derive_name("has_", attr); }
                 else if kw == "clearer" { name = derive_name("clear_", attr); }
-                // writer/reader have no `=> 1` shorthand in Moo.
             } else if val.Str != () {
                 name = val.Str;
                 name_span = if opt.value_content_span != () { opt.value_content_span }
                             else { opt.value_span };
             }
             if name == () { continue; }
-
-            // writer/accessor take a value arg; the rest take none.
-            let params = [];
-            if kw == "writer" || kw == "accessor" {
-                params = [ #{ name: "$val", "default": (), is_slurpy: false, is_invocant: false } ];
-            }
-            out += plain_method(name, name_span, params, attr);
+            out += plain_method(name, name_span, [], attr);
         }
     }
 

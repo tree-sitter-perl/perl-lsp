@@ -3056,6 +3056,8 @@ pub struct Dispatched {
     /// Where each read stands in `reads`, and the reads of each unknown.
     at: HashMap<ReadAs, usize>,
     of: HashMap<u32, Vec<usize>>,
+    /// How many places below a first step each unknown is read at.
+    deep: HashMap<u32, usize>,
     /// Every receiver met, and where it stands: a set of them is their bits.
     receivers: Vec<(Receiver, InferredType)>,
     known: HashMap<Receiver, usize>,
@@ -3273,7 +3275,17 @@ impl Dispatched {
     }
 
     /// Where the read `as_` stands, filed in `new` where it is not made yet.
-    fn read(&mut self, as_: ReadAs, new: &mut Vec<usize>) -> usize {
+    fn read(&mut self, mut as_: ReadAs, new: &mut Vec<usize>) -> usize {
+        if let Some((reach, _)) = as_.1.as_ref().filter(|(reach, _)| reach.is_deep()) {
+            if !self.at.contains_key(&as_) {
+                let deep = self.deep.entry(as_.0).or_default();
+                *deep += 1;
+                if *deep > super::reach::MOST_DEEP {
+                    let reach = reach.from_its_first_step();
+                    as_.1.as_mut().expect("just matched").0 = reach;
+                }
+            }
+        }
         *self.at.entry(as_.clone()).or_insert_with(|| {
             let k = as_.0;
             self.reads.push(ReceiverRead { as_, own: Bits::default(), all: Bits::default(), next: Vec::new(), into: Default::default(), told: Bits::default() });

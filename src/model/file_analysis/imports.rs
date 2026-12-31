@@ -97,6 +97,8 @@ pub struct Import {
     /// The package the names land in: the one in force at the `use`, minted
     /// by the walk that saw it.
     pub package: String,
+    /// Whether the module is loaded whenever the file runs.
+    pub runs: super::LoadRuns,
 }
 
 impl Import {
@@ -107,7 +109,7 @@ impl Import {
         span: Span,
         package: String,
     ) -> Self {
-        Self { module_name, imported_symbols, span, qw_close_paren: None, empty_import: false, package }
+        Self { module_name, imported_symbols, span, qw_close_paren: None, empty_import: false, package, runs: super::LoadRuns::default() }
     }
 
     pub fn with_qw_close(mut self, qw_close_paren: Option<Point>) -> Self {
@@ -463,6 +465,24 @@ impl ImportTable {
         self.in_scope(scope).rev().find_map(|i| i.explicit(local).filter(|s| !s.keyword).map(|s| (i, s)))
     }
 
+    /// What a call of `called` in `scope` may run as far as the file's `use`s
+    /// say, each a package and the name of its sub: the one a qualified name
+    /// spells, else the one a `use` binds the name to, else the module that
+    /// installed it as a keyword. A bare `use` binds what its module exports,
+    /// which the statement does not say, so each may be the one.
+    pub fn callees<'s>(&'s self, scope: ImportScope<'s>, called: &'s str, names: &NameSpellings) -> Vec<(&'s str, &'s str)> {
+        if let (Some(package), leaf) = split_qualified(called, names) {
+            return vec![(package, leaf)];
+        }
+        if let Some((import, symbol)) = self.binding(scope, called) {
+            return vec![(import.module_name(), symbol.remote())];
+        }
+        if let Some((module, _)) = self.keyword(scope, called) {
+            return vec![(module, called)];
+        }
+        self.in_scope(scope).filter(|i| i.needs_surface()).map(|i| (i.module_name(), called)).collect()
+    }
+
     /// The modules `use`d in `scope`.
     pub fn modules<'s>(&'s self, scope: ImportScope<'s>) -> impl Iterator<Item = &'s str> + 's {
         self.in_scope(scope).map(|i| i.0.module_name.as_str())
@@ -480,6 +500,11 @@ impl ImportTable {
     #[cfg(test)]
     pub fn keyword_names(&self) -> std::collections::BTreeSet<&str> {
         self.keyword_names_as_written().collect()
+    }
+
+    /// Sets when each statement loads its module, in the order they stand.
+    pub(crate) fn set_runs(&mut self, runs: Vec<super::LoadRuns>) {
+        self.rows.iter_mut().zip(runs).for_each(|(row, runs)| row.runs = runs);
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
@@ -579,6 +604,14 @@ pub struct SharedImport {
     pub module: String,
     pub remote: String,
     pub keyword: bool,
+}
+
+/// Another file whose `use` brings a name into the asker's package.
+pub enum Importer {
+    /// Every run of the project's files that has the asker has one of them.
+    SurelyThere,
+    /// None is sure to be there; those that may be, in path order.
+    MaybeThere(Vec<std::sync::Arc<std::path::Path>>),
 }
 
 /// How a name relates to an importing `use` statement. Go to definition and

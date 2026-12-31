@@ -83,14 +83,19 @@ enum Slot {
   (`builtins_pod_tests.rs`). The slot also carries the span an accepted word
   replaces, since the words hold `:`, `.` and `=`, where a client's own idea
   of a word stops. A caret name (`${^MA|}`) carries one for the same reason.
-- **`Class` is a slot that takes a class** (`use parent '|'`), because the
-  language declares it one (`LanguageConventions::class_slot`), never because
-  of how the word in it looks. The build reads the same declaration, for the
-  parent edges and the class references of the finished list, so what a slot
-  completes to and what its words resolve to can't drift. The query below
-  finds the import list, and its first word is read from that. The candidates
-  are the loadable modules plus the file's own packages, where the module can
-  find one it did not load: `base` always, `parent` after `-norequire`.
+- **`Class` is a slot that takes a class** (`use parent '|'`, `with '|'`,
+  `$x->isa('|')`), because the language or a plugin declares it one
+  (`class_names()`, `docs/adr/plugin-system.md`), never because of how the
+  word in it looks. The build reads the same table, for the parent edges and
+  the class references of the finished text, so what a slot completes to and
+  what its words resolve to can't drift. The query below finds the import list
+  or the call around a quoted word; which argument of the call it is, is
+  counted from that, and what the call runs is asked of the analysis
+  (`FileAnalysis::takes_a_class`). An argument no row takes a class at is any
+  code. The candidates are the loadable modules plus the file's own packages:
+  always in a call, and in an import list where the module can find one it did
+  not load, `base` always and `parent` after `-norequire`. The package at the
+  cursor is one of them where it does not inherit from the class.
 - **`Jump` carries its labels**, as `Label` does: which labels `next` or
   `goto` reaches is a question about the tree around the cursor.
 - **Where those positions are is a query document's answer**

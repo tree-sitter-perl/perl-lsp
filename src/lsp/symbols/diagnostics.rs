@@ -59,7 +59,8 @@ pub struct DiagnosticOptions {
     pub misspelled_class: bool,
     /// Fire the deref lane (D6) over what a deref makes of its receiver:
     /// `deref-shape-mismatch` where every arm dies on it (`$x->{k}` on an
-    /// array ref or, under `strict refs`, a string), `deref-may-die` where
+    /// array ref or, under `strict refs`, a string; a method on a plain
+    /// reference), `deref-may-die` where
     /// some do, `never-runs` where no value reaches it. Objects never die
     /// on a deref; open receivers claim nothing. Off by default.
     pub deref_shape: bool,
