@@ -138,6 +138,34 @@ pub(crate) fn cli_languages() {
     );
 }
 
+/// Print what the program knows it leaves out (`model::limits`), a line each.
+/// `--unanswered` prints only what Veesh has not said may ship, and fails if
+/// there is any: CI's gate on the way to `main`.
+pub(crate) fn cli_limits(args: &[String]) {
+    use crate::model::limits::{self, Example, Owner, Seen};
+    let unanswered = args.iter().any(|a| a == "--unanswered");
+    let mut printed = 0;
+    for row in limits::ALL.iter().filter(|r| !unanswered || r.is_unanswered()) {
+        printed += 1;
+        let says = match row.seen {
+            Seen::Inside(why) => format!("nothing a person sees: {why}"),
+            Seen::ShippedUnread => "on main before this table, not looked at yet".to_string(),
+            Seen::Loses { example: Example::Gold(id), loses, veesh } => format!("{loses} [{veesh:?}; gold row {id}]"),
+            Seen::Loses { example: Example::NotMade(why), loses, veesh } => format!("{loses} [{veesh:?}; no example: {why}]"),
+        };
+        let owner = match row.owner {
+            Owner::Taken(work) => format!("{work:?}"),
+            Owner::Fits(work) => format!("nobody (fits {work:?})"),
+            Owner::Waits(on) => format!("waits for {on}"),
+        };
+        println!("{}\t{:?}\t{owner}\t{says}", row.tag, row.limit);
+    }
+    if unanswered && printed > 0 {
+        eprintln!("{printed} limits need Veesh's answer before they reach main (docs/adr/limits.md)");
+        exit_with(1, "limits");
+    }
+}
+
 /// Analyze one file through the served `LanguageDriver` and dump the
 /// outline. A `.cpp` file goes through the C++ driver (macro reparse →
 /// extract) when the process serves C++.

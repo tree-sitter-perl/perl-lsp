@@ -43,7 +43,7 @@ and 7 carry pointers back to it.
 
 0.11 ships array types, named arguments, one solver for every type and plugin
 API 2. What follows has no epic yet; each gets a brief
-before it is built, and `docs/todo-owners.md` names these as owners.
+before it is built, and `src/model/limits.rs` names these as owners.
 
 - **Inferred bounds** (0.12's lead). What a sub's body does with a parameter
   limits what a caller may pass it. Direct calls are done
