@@ -77,7 +77,9 @@ cross-file unresolved-method lint trips over.
 - `takes: UseVerdict`: D6, arm by arm. An arm dies where
   `InferredType::admitted(needs)` leaves nothing of it, the same step
   narrowing applies past a use. A blessed object may overload any deref, so
-  it is never a mismatch, and an open receiver claims nothing.
+  it is never a mismatch, and an open receiver claims nothing. A method call
+  dies on a reference nothing blessed and on a plain number
+  (`FileAnalysis::method_verdict`, `docs/adr/argument-needs.md`).
 
 `DerefSite::receiver_ty` is private to the model: an adapter cannot match on
 it. The guard lints (D3/D4) read the same `undefness()`.

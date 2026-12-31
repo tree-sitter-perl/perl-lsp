@@ -1,10 +1,18 @@
 //! The top of a value: what a reader that never goes into its slots reads.
 
-use super::{ArgumentUse, EntryGives, HeldCallable, InferredType, OnClass, ReceiverClasses};
+use super::{EntryGives, HeldCallable, InferredType, OnClass, ReceiverClasses, Takes, UseVerdict, UsedAs};
 use crate::solver::value::questions::receivers::ClassTable;
 use crate::solver::value::questions::verdicts::{IsA, Undefness};
 use crate::solver::order::TypeOrder;
+use crate::model::witnesses::{BagType, UseNeeds};
 use crate::solver::value::Mark;
+
+/// A use of a value that its top decides.
+#[derive(Clone, Copy)]
+pub enum ValueUse<'a> {
+    Reference(UseNeeds),
+    Declared(&'a BagType),
+}
 
 /// An answer asked for its top alone (`Reads::Top`): the classes it
 /// dispatches on, its rep, whether it is undef. No write to one of its keys was taken, so
@@ -127,16 +135,21 @@ impl Top {
         gives.is_one() || self.0.gives(gives).is_one() && !self.0.may_be_undef()
     }
 
+    /// The arms the use dies on ([`InferredType::where_it_dies`]).
+    pub(super) fn where_it_dies(&self, used: UsedAs) -> UseVerdict {
+        self.0.where_it_dies(used)
+    }
+
     /// Whether every value it may be dies where it is used so. Nothing is
-    /// claimed of an open value, nor of one no run reaches.
-    pub fn dies_used(&self, by: &ArgumentUse, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> bool {
+    /// claimed of an open value, nor of one no run reaches. A method call is
+    /// `FileAnalysis::method_dies_on`'s, which reads more than the top.
+    pub fn dies_used(&self, by: ValueUse, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> bool {
         !self.0.is_never()
             && self.0.is_known()
             && !self.0.receiver_is_open()
             && match by {
-                ArgumentUse::Reference(needs) => self.0.admitted(*needs, order).is_never(),
-                ArgumentUse::Method(_) => self.0.takes_no_method(),
-                ArgumentUse::Declared(bound) => self.0.is_refused(bound.handed_on(), order, apart),
+                ValueUse::Reference(needs) => self.0.takes(UsedAs::Reference(needs)) == Takes::Dies,
+                ValueUse::Declared(bound) => self.0.is_refused(bound.handed_on(), order, apart),
             }
     }
 

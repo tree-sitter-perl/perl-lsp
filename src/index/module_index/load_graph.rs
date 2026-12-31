@@ -17,11 +17,12 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
-use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, PathShape, SharedImport, StringPattern};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, Importer, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
 use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
 use super::joined_packages::Joins;
+use super::sure_loads::{SureLoads, SureLoadsBuilder, SurelyRun};
 
 /// Every held file by canonical path, and the load graph over the project's
 /// share of them. The graph lives with the files it is read from, so no
@@ -169,21 +170,22 @@ fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
         || a.lib_roots == b.lib_roots
         && is_packageless(a) == is_packageless(b)
         && a.computed_subs.iter().map(|s| (s.fills(), &s.name)).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name)))
-        && a.file_loads.iter().map(|l| (&l.path, &l.package)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package)))
+        && a.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
 }
 
 /// The modules a file loads by name: what it imports, and the parents its
-/// packages declare (`use parent 'Shop::Base'` loads the class it names).
+/// packages declare (`use parent 'Shop::Base'` loads the class it names),
+/// each with when it is loaded, the surest first.
 /// None where a name spells no path (every identity but `Packages`): which
 /// file declares a PHP class, its autoloader's map says.
-fn modules_loaded(analysis: &FileAnalysis) -> std::collections::BTreeSet<&str> {
+fn modules_loaded(analysis: &FileAnalysis) -> std::collections::BTreeSet<(&str, LoadRuns)> {
     if crate::model::conventions::conventions_of(&analysis.language).file_identity != FileIdentity::Packages {
         return Default::default();
     }
-    let parents = analysis.package_parent_edges().flat_map(|(_, parents)| parents.iter().map(String::as_str));
-    analysis.imports.iter().map(|i| i.module_name.as_str()).chain(parents).collect()
+    let parents = analysis.package_parent_edges().flat_map(|(_, parents)| parents.iter().map(|p| (p.as_str(), LoadRuns::Always)));
+    analysis.imports.iter().map(|i| (i.module_name.as_str(), i.runs)).chain(parents).collect()
 }
 
 /// Where a relative path or a module name is looked for, past the loading
@@ -226,6 +228,7 @@ pub(crate) struct LoadGraph {
     /// Whether each file leaves its package to whoever loads it.
     packageless: Vec<bool>,
     programs: Programs,
+    surely: SurelyRun,
     joins: Joins,
     imports: Arc<super::shared_imports::SharedImports>,
     /// package → the files that install a sub in it under a computed name.
@@ -239,6 +242,8 @@ pub(super) struct Loads {
     pub(super) files: Vec<u32>,
     /// Those loaded from a package with a name of its own, with it.
     pub(super) named: Vec<(u32, Arc<str>)>,
+    /// What is sure to be loaded whenever the file runs.
+    pub(super) sure: SureLoads,
 }
 
 /// The graph's loops collapsed: files that load each other in a circle start
@@ -286,6 +291,7 @@ impl LoadGraph {
             loads: Vec::new(),
             packageless: Vec::new(),
             programs: Programs::default(),
+            surely: SurelyRun::default(),
             joins: Joins::default(),
             imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
             computing: Arc::new(computing(&files)),
@@ -304,6 +310,7 @@ impl LoadGraph {
     /// What the loads say of the files as a whole.
     fn relate(&mut self) {
         self.programs = Programs::of(&self.loads);
+        self.surely = SurelyRun::default();
         self.joins = Joins::of(&self.loads, |file| self.packageless[file as usize]);
     }
 
@@ -373,25 +380,36 @@ impl LoadGraph {
         let for_modules: Vec<&Base> = libs.chain(&workspace).chain(own).collect();
 
         let mut out = Loads::default();
-        let mut load = |spelled: &StringPattern, bases: &[&Base], package: Option<&str>| {
+        let mut sure = SureLoadsBuilder::default();
+        // `at`: the load the spelling is one of, by the statement's number.
+        let mut load = |spelled: &StringPattern, bases: &[&Base], package: Option<&str>, at: usize, runs: LoadRuns| {
             let hit = found.entry(spelled.clone()).or_insert_with(|| {
                 let shape = PathShape::of(spelled);
-                let files = self.ending_in(&shape);
+                // One that spells no name of a file is the path of any.
+                let files = if spelled.names_a_file() { self.ending_in(&shape) } else { Vec::new() };
                 Arc::new((shape, files))
             });
             let (shape, files) = &**hit;
-            let hits = self.from_bases(shape, files, bases, dir.as_deref()).into_iter().filter(|&f| self.files[f as usize] != *path);
+            let hits = self.from_bases(shape, files, bases, dir.as_deref());
+            sure.load(at, runs, &hits, shape.leaves_open());
+            let hits = hits.into_iter().filter(|&f| self.files[f as usize] != *path);
             match package.filter(|p| *p != crate::model::conventions::PERL_ROOT_PACKAGE).map(Arc::from) {
                 Some(package) => out.named.extend(hits.map(|f| (f, Arc::clone(&package)))),
                 None => out.files.extend(hits),
             }
         };
+        let mut at = 0;
+        let mut before = None;
         for l in &analysis.file_loads {
-            load(&l.path, &for_paths, l.package.as_deref());
+            // One statement whose path has several spellings runs one of them.
+            at += usize::from(before.replace(l.span).is_some_and(|b| b != l.span));
+            load(&l.path, &for_paths, l.package.as_deref(), at, l.runs);
         }
-        for module in modules {
-            load(&StringPattern::text(perl_module_rel_path(module)), &for_modules, None);
+        for (module, runs) in modules {
+            at += 1;
+            load(&StringPattern::text(perl_module_rel_path(module)), &for_modules, None, at, runs);
         }
+        out.sure = sure.finish();
         out.files.extend(out.named.iter().map(|(f, _)| *f));
         out.files.sort_unstable();
         out.files.dedup();
@@ -418,21 +436,22 @@ impl LoadGraph {
     /// Which of `files` a load of `shape` runs. A relative path runs the one
     /// under the first base that has it. When no base has it, the program is
     /// started from a directory nothing here names, and any of them may be
-    /// the one.
+    /// the one. `"$os-lib.pl"` is looked for the same way.
     /// `here`: the directory of the file the load is written in.
     fn from_bases(&self, shape: &PathShape, files: &[u32], bases: &[&Base], here: Option<&Path>) -> Vec<u32> {
         let starting = |from: &dyn Fn(&Path) -> bool| -> Vec<u32> {
             files.iter().copied().filter(|&f| shape.start_in(&self.files[f as usize]).is_some_and(from)).collect()
         };
+        // Under the first base that has one.
+        let nearest = |up: usize| {
+            bases.iter().map(|base| starting(&|dir| base.is_up_from(dir, up))).find(|hits| !hits.is_empty()).unwrap_or_else(|| files.to_vec())
+        };
         match shape.anchor {
+            Anchor::NameOrAnywhere => nearest(0),
             Anchor::Anywhere => files.to_vec(),
             Anchor::Root => starting(&|dir| dir == Path::new("/")),
             Anchor::Here { up } => starting(&|dir| here.is_some_and(|h| h.ancestors().nth(up) == Some(dir))),
-            Anchor::Relative { up } => bases
-                .iter()
-                .map(|base| starting(&|dir| base.is_up_from(dir, up)))
-                .find(|hits| !hits.is_empty())
-                .unwrap_or_else(|| files.to_vec()),
+            Anchor::Relative { up } => nearest(up),
         }
     }
 
@@ -459,13 +478,18 @@ impl LoadGraph {
         self.index.get(path).copied()
     }
 
-    /// Whether every program that runs `asker` runs one of `files`. A file
-    /// the graph doesn't hold is one it says nothing of.
-    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>]) -> bool {
-        let Some(asker) = self.id_of(asker) else { return true };
+    /// Whether every run that has `asker` in it has one of `files` too,
+    /// whichever of the loads that may be passed over it makes
+    /// (`docs/adr/program-boundaries.md` §Surely there). A file the graph
+    /// doesn't hold is one it says nothing of.
+    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
         let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
-        let by: Vec<&[u32]> = ids.into_iter().map(|f| self.programs.starts_of(f)).collect();
-        self.programs.starts_of(asker).iter().all(|s| by.iter().any(|starts| starts.binary_search(s).is_ok()))
+        self.surely_with(asker, ids, unseen)
+    }
+
+    fn surely_with(&self, asker: &Path, ids: Vec<u32>, unseen: Unseen) -> bool {
+        let Some(asker) = self.id_of(asker) else { return true };
+        self.surely.runs_one_of(asker, ids, unseen, &self.loads, |file| self.programs.starts(file))
     }
 
     /// The programs that run `asker`, as one number.
@@ -527,8 +551,8 @@ impl crate::model::file_analysis::Program for ProgramOf {
         self.graph.programs_shared(&self.file, path)
     }
 
-    fn always_runs_one_of(&self, files: &[Arc<CachedModule>]) -> bool {
-        self.graph.always_runs_one_of(&self.file, files)
+    fn always_runs_one_of(&self, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
+        self.graph.always_runs_one_of(&self.file, files, unseen)
     }
 
     fn number(&self) -> Option<u64> {
@@ -552,6 +576,24 @@ impl crate::model::file_analysis::Program for ProgramOf {
             *path != self.file && self.runs(path)
         };
         self.graph.imports.bring(package, name, index, runs).or_else(|| self.from_joined(name, index))
+    }
+
+    fn importer(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<Importer> {
+        let path = |id: u32| &self.graph.files[id as usize];
+        let mut writers = self.graph.imports.writers(package, name, index);
+        writers.retain(|(id, _)| *path(*id) != self.file && self.runs(path(*id)));
+        if writers.is_empty() {
+            return None;
+        }
+        // What is left out is a guess at a mistake, so a file nobody has
+        // shown us is no reason to make it.
+        let always: Vec<u32> = writers.iter().filter(|(_, always)| *always).map(|(id, _)| *id).collect();
+        if !always.is_empty() && self.graph.surely_with(&self.file, always, Unseen::LeftOut) {
+            return Some(Importer::SurelyThere);
+        }
+        writers.sort_unstable();
+        writers.dedup_by_key(|(id, _)| *id);
+        Some(Importer::MaybeThere(writers.iter().map(|(id, _)| Arc::from(path(*id).as_path())).collect()))
     }
 }
 
@@ -660,6 +702,12 @@ impl Programs {
         }
         let loaded = loaders.iter().map(|by| !by.is_empty()).collect();
         Programs { group, loaded, loaders: group_loaders, starts: vec![OnceLock::new(); groups as usize] }
+    }
+
+    /// Whether a run may begin at `file`: nothing loads it, or only files it
+    /// loads in turn.
+    fn starts(&self, file: u32) -> bool {
+        self.loaders[self.group[file as usize] as usize].is_empty()
     }
 
     /// The starting groups that reach both files.

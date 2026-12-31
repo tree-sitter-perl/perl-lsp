@@ -41,6 +41,19 @@ impl StringPattern {
         StringPattern(vec![Piece::Here])
     }
 
+    /// `path` from the folder of the file that names it, a `*` in it any part of one name.
+    pub fn beside(path: &str) -> Self {
+        let mut out = StringPattern::here();
+        out.push(Piece::Text("/".to_string()));
+        for (nth, text) in path.split('*').enumerate() {
+            if nth > 0 {
+                out.push(Piece::Gap);
+            }
+            out.push(Piece::Text(text.to_string()));
+        }
+        out
+    }
+
     /// The file it is the path of, written in a file of `dir`: `None` where
     /// the source leaves any of it open, or starts it anywhere else.
     pub fn file_from(&self, dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -205,4 +218,30 @@ pub struct FileLoad {
     pub package: Option<String>,
     /// The path expression.
     pub span: Span,
+    pub runs: LoadRuns,
+}
+
+/// Whether running a file runs a load it writes: what its text says, with
+/// nothing asked of the values it tests. A run the file stops (`die`,
+/// `exit`) is over, so what stands past one still counts as run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LoadRuns {
+    Always,
+    /// Whenever the `nth` of the `arms` ways through the file's branch
+    /// numbered `of` is taken, one of which always is.
+    OnArm { of: u16, nth: u16, arms: u16 },
+    /// It may be passed over, or fail and leave the file running (in an
+    /// `eval`), or nothing says.
+    #[default]
+    Maybe,
+}
+
+/// What a question of which files run together says of a file the project does
+/// not hold, one a `do "./$os-lib.pl"` may find on another install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unseen {
+    /// It may be there, and may load any file that is: what a proof asks.
+    MayRun,
+    /// Only the project's own files run: what tells a guess from a better one.
+    LeftOut,
 }

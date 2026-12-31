@@ -6,8 +6,14 @@ fn loads(src: &str) -> Vec<(String, String)> {
     build_fa(src).file_loads.iter().map(|l| (l.path.to_string(), l.package.clone().unwrap())).collect()
 }
 
+/// The paths that name a file.
 fn paths(src: &str) -> Vec<String> {
-    loads(src).into_iter().map(|(path, _)| path).collect()
+    build_fa(src).file_loads.iter().filter(|l| l.path.names_a_file()).map(|l| l.path.to_string()).collect()
+}
+
+/// How each load runs, in the order they are written.
+fn runs(src: &str) -> Vec<LoadRuns> {
+    build_fa(src).file_loads.iter().map(|l| l.runs).collect()
 }
 
 #[test]
@@ -51,7 +57,7 @@ fn a_path_a_library_puts_together_is_read_as_the_string_it_gives() {
 }
 
 #[test]
-fn a_path_nothing_narrows_down_is_not_a_load() {
+fn a_path_nothing_narrows_down_names_no_file() {
     for src in [
         "my ($f) = @_; do $f;",
         "my ($d, $n) = @_; do \"$d/$n\";",
@@ -86,7 +92,7 @@ fn a_load_carries_the_package_that_runs_it() {
 fn a_load_is_part_of_the_surface() {
     let seen = |src: &str| -> Vec<(String, String)> {
         let loads = crate::model::surface::Surface::project(&build_fa(src)).file_loads;
-        loads.iter().map(|(path, package)| (path.to_string(), package.clone().unwrap())).collect()
+        loads.iter().map(|(path, package, _)| (path.to_string(), package.clone().unwrap())).collect()
     };
     let of = |path: &str, package: &str| vec![(path.to_string(), package.to_string())];
     assert_eq!(seen("\n\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "main"));
@@ -150,4 +156,21 @@ fn a_string_of_many_choices_is_read_as_far_as_the_limit() {
     // Doubled twelve times it fills the limit, so the thirteenth adds nothing.
     let doubled = paths(&format!("my $d = 'x'; {} do $d;", "$d = \"$d$d\"; ".repeat(13)));
     assert_eq!(doubled, [format!("{}…", "x".repeat(4096))]);
+}
+
+/// `do $f;` runs a file nobody can name, which is not the same as running none.
+#[test]
+fn a_load_of_an_unknown_file_is_still_a_load() {
+    assert_eq!(loads("my ($f) = @_; do $f;"), [("…".to_string(), "main".to_string())]);
+    assert_eq!(loads("do { 1 };"), []);
+}
+
+#[test]
+fn a_load_says_whether_it_always_runs() {
+    use LoadRuns::{Always, Maybe, OnArm};
+    assert_eq!(runs("do 'a.pl'; do 'b.pl' if $x; sub f { do 'c.pl' }"), [Always, Maybe, Maybe]);
+    assert_eq!(
+        runs("if ($x) { do 'a.pl' } else { do 'b.pl' } if ($y) { do 'c.pl' }"),
+        [OnArm { of: 0, nth: 0, arms: 2 }, OnArm { of: 0, nth: 1, arms: 2 }, Maybe],
+    );
 }

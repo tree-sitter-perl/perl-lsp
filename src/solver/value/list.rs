@@ -519,21 +519,26 @@ impl<K: Kinds> Value<K> {
         Some(others.map_or(Value::Unknown, |t| super::join::join(&t, &Value::Unknown, order)))
     }
 
-    /// The container `@$r` / `%$r` reads where `$r` holds no reference
-    /// (undef, or not there at all): an rvalue deref of nothing is the
-    /// empty list or hash. A write through it autovivifies instead, so
-    /// only the read takes this.
-    pub fn empty_container(hash: bool) -> Value<K> {
+    /// An array or hash that holds nothing: a reference to a fresh one, or
+    /// what `@$r` / `%$r` reads where `$r` holds no reference (undef, or not
+    /// there at all). A write through that autovivifies instead, so only the
+    /// read takes it.
+    pub fn empty_container(hash: bool, form: ListForm) -> Value<K> {
         match hash {
-            true => Value::HashWithKeys { keys: v::SharedKeys::in_order(vec![]), rest: None, form: ListForm::Values },
-            false => Value::Sequence(v::Seq::new(vec![], vec![], ListForm::Values)),
+            true => Value::HashWithKeys { keys: v::SharedKeys::in_order(vec![]), rest: None, form },
+            false => Value::Sequence(v::Seq::new(vec![], vec![], form)),
         }
     }
 
-
-
-
-
+    /// The value of an array or hash variable with what it holds taken out.
+    /// `None` for any other value, a reference to one included.
+    pub fn emptied_list(&self) -> Option<Value<K>> {
+        match self {
+            Value::HashWithKeys { form: ListForm::Values, .. } => Some(Self::empty_container(true, ListForm::Values)),
+            Value::Sequence(s) if s.form == ListForm::Values => Some(Self::empty_container(false, ListForm::Values)),
+            _ => None,
+        }
+    }
 
     /// Whether it is a list or map with nothing in it.
     pub fn holds_no_entry(&self) -> bool {

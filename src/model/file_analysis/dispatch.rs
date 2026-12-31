@@ -1551,18 +1551,6 @@ pub enum DerefForm {
 }
 
 impl DerefForm {
-    /// The container rep this form requires of its receiver, if any. A method
-    /// call requires nothing structural (any object/value can receive one).
-    pub fn demands_rep(&self) -> Option<crate::model::witnesses::RefRep> {
-        use crate::model::witnesses::RefRep;
-        match self {
-            DerefForm::HashKey => Some(RefRep::Hash),
-            DerefForm::ArrayIndex => Some(RefRep::Array),
-            DerefForm::Call => Some(RefRep::Code),
-            DerefForm::Method(_) => None,
-        }
-    }
-
     /// Whether the form dies on an undef receiver whatever the lexical
     /// hints say. Every receiver here is a variable or a part of one, and
     /// an element access through one autovivifies it (`my $x; $x->{a}`
