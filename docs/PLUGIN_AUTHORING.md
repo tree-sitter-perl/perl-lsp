@@ -251,6 +251,20 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there; left out, the callable runs at some later call. `catches: true` says
   a death in that body ends there and the call goes on, as an `eval` block's
   does. Neither applies to a callable held by a name.
+- New manifest `class_names()` (`[#{ at: <place>, inherits: true | false }]`):
+  where a framework takes the name of a class. Each word written there is a
+  reference to that class, so it is found, renamed and jumped from as the one
+  in `use parent` is, and the cursor there completes to classes. A place is an
+  import list, `#{ import_list: #{ "module": "Mojo::Base" } }`, or an argument
+  of a call, `#{ "call": #{ target, place } }`, a slot as above (`call` and
+  `module` are Rhai keywords, so both are quoted). A word of an
+  import list that starts with `-` is a flag; `loads_nothing: "-norequire"`
+  names the first word after which the module loads no file, and completion
+  then offers the file's own packages. `inherits` says whether the package
+  the words are written in inherits from the class, and has no default. It is
+  for an import list or a `Sub`: whose method a call runs is known only once
+  every file is read. A `Sub` row for `"Moo"` or `"Moose"` holds of every
+  module `framework_mode_makers()` gives that flavor.
 - The actions `VarType` and `NamedSubParamType` are gone: a callback's
   parameter types are a contract. `param_types()` counts `param` as `passes`
   does, the first value the sub receives first.

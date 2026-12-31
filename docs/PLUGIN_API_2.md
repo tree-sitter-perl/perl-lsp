@@ -32,6 +32,20 @@ fn callback_contracts() {
 }
 ```
 
+**Say where a class is named.** The string in `load_class('Shop::Row')` is then a reference to `Shop::Row`: go to definition, find references and rename work on it, and it completes to classes.
+
+```rhai
+fn class_names() {
+    [ #{
+        at: #{ "call": #{
+            target: #{ Sub: #{ "package": "Class::Load", name: "load_class" } },
+            place: #{ from_start: 0 },
+        } },
+        inherits: false,
+    } ]
+}
+```
+
 **List the keys a method reads.** They complete inside the call's hash, and hovering one shows its doc.
 
 ```rhai

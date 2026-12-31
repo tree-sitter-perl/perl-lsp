@@ -402,7 +402,7 @@ pub(super) const PERL_HOOKS: &[&str] = &[
     "type_constraint_names", "type_constraint_inner", "rails",
     "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
-    "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "checks", "meta_methods",
+    "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "class_names", "checks", "meta_methods",
     "topic_route_dsl",
 ];
 
@@ -450,10 +450,11 @@ pub struct RhaiPlugin {
     type_check_functions: Vec<TypeCheckFunction>,
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
-    column_keyed_verbs: Vec<crate::build::plugin::Slot>,
+    column_keyed_verbs: Vec<crate::build::plugin::ArgSlot>,
     containers: Vec<crate::model::file_analysis::Container>,
     input_keys: Vec<crate::build::plugin::InputKeys>,
     callback_contracts: Vec<crate::build::plugin::CallbackContract>,
+    class_names: Vec<crate::model::class_names::ClassNames>,
     checks: Vec<crate::build::plugin::PluginCheck>,
     meta_methods: Vec<String>,
     topic_route_dsl: Option<crate::build::plugin::TopicRouteDsl>,
@@ -538,7 +539,7 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "type_check_methods")?;
         let constraint_libraries: Vec<String> =
             read_manifest_list(&engine, &ast, &signatures, &id, "constraint_libraries")?;
-        let column_keyed_verbs: Vec<crate::build::plugin::Slot> =
+        let column_keyed_verbs: Vec<crate::build::plugin::ArgSlot> =
             read_manifest_list(&engine, &ast, &signatures, &id, "column_keyed_verbs")?;
         let containers: Vec<crate::model::file_analysis::Container> =
             read_manifest_list(&engine, &ast, &signatures, &id, "containers")?;
@@ -562,6 +563,11 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "input_keys")?;
         let callback_contracts: Vec<crate::build::plugin::CallbackContract> =
             read_manifest_list(&engine, &ast, &signatures, &id, "callback_contracts")?;
+        let class_names: Vec<crate::model::class_names::ClassNames> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "class_names")?;
+        for (i, row) in class_names.iter().enumerate() {
+            row.check().map_err(|e| format!("plugin `{id}` class_names() entry {}: {e}", i + 1))?;
+        }
         let checks: Vec<crate::build::plugin::PluginCheck> =
             read_manifest_list(&engine, &ast, &signatures, &id, "checks")?;
         if let Some(i) = (1..checks.len()).find(|&i| checks[..i].iter().any(|c| c.name == checks[i].name)) {
@@ -628,6 +634,7 @@ impl RhaiPlugin {
             containers,
             input_keys,
             callback_contracts,
+            class_names,
             checks,
             meta_methods,
             topic_route_dsl,
@@ -797,7 +804,7 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.containers
     }
 
-    fn column_keyed_verbs(&self) -> &[crate::build::plugin::Slot] {
+    fn column_keyed_verbs(&self) -> &[crate::build::plugin::ArgSlot] {
         &self.column_keyed_verbs
     }
 
@@ -807,6 +814,10 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn callback_contracts(&self) -> &[crate::build::plugin::CallbackContract] {
         &self.callback_contracts
+    }
+
+    fn class_names(&self) -> &[crate::model::class_names::ClassNames] {
+        &self.class_names
     }
 
 
@@ -921,6 +932,7 @@ impl FrameworkPlugin for RhaiPlugin {
 /// Bundled Rhai script sources shipped with the binary. Third-party plugins
 /// can be loaded from disk via `load_plugin_dir`.
 const BUNDLED: &[(&str, &str)] = &[
+    ("mojo-base", include_str!("../../../frameworks/mojo-base.rhai")),
     ("mojo-events", include_str!("../../../frameworks/mojo-events.rhai")),
     ("mojo-helpers", include_str!("../../../frameworks/mojo-helpers.rhai")),
     ("mojo-hooks", include_str!("../../../frameworks/mojo-hooks.rhai")),

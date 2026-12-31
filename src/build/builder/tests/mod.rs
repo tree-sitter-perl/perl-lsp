@@ -31,6 +31,7 @@ mod sub_needs_tests;
 mod refs_types_tests;
 mod queries_recovery_tests;
 mod inheritance_tests;
+mod class_names_tests;
 mod frameworks_tests;
 mod plugins_mojo_tests;
 mod plugins_queries_tests;

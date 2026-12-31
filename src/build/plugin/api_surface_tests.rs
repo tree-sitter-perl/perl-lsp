@@ -325,6 +325,34 @@ fn a_config_that_goes_to_no_parameter_refuses_the_plugin() {
     }
 }
 
+/// A row that could name no class, or whose parents no one could read.
+#[test]
+fn a_class_row_that_cannot_hold_refuses_the_plugin() {
+    let row = |at: &str, rest: &str| with_manifests(&format!("fn class_names() {{ [#{{ at: {at}{rest} }}] }}")).err();
+    let call = |target: &str, place: &str| format!("#{{ \"call\": #{{ target: {target}, place: {place} }} }}");
+    let with = "#{ Sub: #{ \"package\": \"Moo\", name: \"with\" } }";
+    let load = "#{ Method: #{ class: \"Schema\", name: \"load\" } }";
+    for (at, rest, why) in [
+        (call(with, "#{ any: true }"), ", inherits: true", None),
+        (call(load, "#{ from_start: 0 }"), ", inherits: false", None),
+        ("#{ import_list: #{ \"module\": \"Mojo::Base\" } }".into(), ", inherits: true", None),
+        (call(with, "#{ any: true }"), "", Some("missing field `inherits`")),
+        (call(with, "#{ any: false }"), ", inherits: true", Some("`any: false` names no argument")),
+        (call(with, "#{ names_after: 1 }"), ", inherits: true", Some("no name is a class")),
+        (call("#{ Sub: #{ name: \"with\" } }", "#{ any: true }"), ", inherits: true", Some("needs its `package`")),
+        (call(load, "#{ from_start: 0 }"), ", inherits: true", Some("is for an import list or a `Sub`")),
+    ] {
+        let refusal = row(&at, rest);
+        match why {
+            None => assert_eq!(refusal, None, "{at}{rest}"),
+            Some(why) => {
+                let refusal = refusal.expect("refused");
+                assert!(refusal.starts_with("plugin `p` class_names() entry 1: ") && refusal.contains(why), "{refusal}");
+            }
+        }
+    }
+}
+
 /// A pattern the grammar cannot match matches nothing, in silence.
 #[test]
 fn a_pattern_that_does_not_compile_refuses_a_projects_plugin() {

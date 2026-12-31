@@ -295,7 +295,7 @@ impl FileAnalysis {
                 // A package name has no hover of its own here: the presenter
                 // renders the set's candidate, so a local and a cross-file
                 // package answer through the one resolution goto-def reads.
-                RefKind::PackageRef | RefKind::Bareword => {}
+                RefKind::PackageRef | RefKind::Bareword | RefKind::ClassArg => {}
                 RefKind::HashKeyAccess { .. } => {
                     // The defs of the first owner that declares the key.
                     let owners = self.key_owner(r, module_index);

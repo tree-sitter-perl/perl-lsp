@@ -427,7 +427,7 @@ impl<'a> Builder<'a> {
             // self.bag + self.type_provenance below without holding
             // an aliasing borrow on self.symbols.
             let (package, name) = match &ov.target {
-                plugin::OverrideTarget::Method { class, name } => (Some(class.as_str()), name),
+                plugin::OverrideTarget::Method { class, name } => (Some(&**class), name),
                 plugin::OverrideTarget::Sub { package, name } => (package.as_deref(), name),
             };
             let targets: Vec<SymbolId> = self
@@ -521,9 +521,9 @@ impl<'a> Builder<'a> {
         for entry in entries {
             let (package, name, receiver) = match &entry.slot.target {
                 OverrideTarget::Method { class, name } => {
-                    (Some(class.as_str()), name.as_str(), Some(crate::model::conventions::PERL_SPELLINGS.receiver))
+                    (Some(&**class), &**name, Some(crate::model::conventions::PERL_SPELLINGS.receiver))
                 }
-                OverrideTarget::Sub { package, name } => (package.as_deref(), name.as_str(), None),
+                OverrideTarget::Sub { package, name } => (package.as_deref(), &**name, None),
             };
             let declared = self.symbols.callables_in(name, package).next();
             let (owner, at, scope, pkg) = match declared {
@@ -549,8 +549,8 @@ impl<'a> Builder<'a> {
                     let Some(line) = self.symbols.types_named(module).find(|s| s.kind == SymKind::Package) else {
                         continue;
                     };
-                    let owner = HashKeyOwner::named_input(Some(module.clone()), name);
-                    (owner, line.selection_span, line.scope, Some(module.clone()))
+                    let owner = HashKeyOwner::named_input(Some(module.to_string()), name);
+                    (owner, line.selection_span, line.scope, Some(module.to_string()))
                 }
             };
             for key in entry.keys {

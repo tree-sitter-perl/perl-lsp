@@ -201,7 +201,7 @@ impl<'a> Builder<'a> {
                 self.push_builtin_ends(node);
                 self.narrow_assertion(node);
                 self.visit_function_call(node);
-                self.add_class_test_ref(node);
+                self.name_call_classes(node);
             }
             // A builtin called with no arguments and no parens (`die;`): the
             // word alone is the call. Inside a call it is the call's name,
@@ -222,7 +222,7 @@ impl<'a> Builder<'a> {
             Kind::MethodCallExpression => {
                 self.narrow_assertion(node);
                 self.visit_method_call(node);
-                self.add_class_test_ref(node);
+                self.name_call_classes(node);
             }
 
             // Code-ref capture: `\&handler` or `\&Pkg::handler`.

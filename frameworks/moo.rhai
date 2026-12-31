@@ -173,6 +173,19 @@ fn framework_mode_makers() {
     ]
 }
 
+// `extends 'Base'` and `with 'Role', 'Other'` name the classes the package
+// inherits from. A row holds for every module above of its flavor.
+fn class_names() {
+    let out = [];
+    for flavor in ["Moo", "Moose"] {
+        for name in ["extends", "with"] {
+            out += #{ at: #{ "call": #{ target: #{ Sub: #{ "package": flavor, name: name } }, place: #{ any: true } } },
+                      inherits: true };
+        }
+    }
+    out
+}
+
 // The options `has` takes after the attribute's name. Moo installs `has`
 // from `import`, so no source declares it: the keys sit on the module's
 // package line and a `has` call binds to the module that granted it.

@@ -433,6 +433,14 @@ impl<'a> Builder<'a> {
             }
         }
 
+        // `use parent 'Foo'` names a class, and brings in no sub `Foo`. Before
+        // the framework's own parents, which come after the ones written.
+        let plugins = self.plugins.clone();
+        let class_row = plugins.class_table().import_list(&module_name);
+        if let Some(row) = class_row {
+            self.name_imported_classes(row, node, &imports);
+        }
+
         // Detect framework mode from use statements. Moo-family `has`
         // semantics are manifest-declared (`framework_mode_makers()` in
         // frameworks/moo.rhai — module → flavor + exported keyword surface;
@@ -468,43 +476,18 @@ impl<'a> Builder<'a> {
                 // OO-ness is decided by `-base` or a parent-class arg, NOT by
                 // `-strict` — `-base` implies strict, and `use Mojo::Base
                 // -base, -strict` (redundant but legal) is still a class. The
-                // package IS-A its parents (or Mojo::Base for `-base`), so
-                // `tap` / `attr` / `new` resolve through the inheritance walk.
-                let mut parents: Vec<String> = raw_args.iter()
-                    .filter(|s| !s.starts_with('-'))
-                    .cloned()
-                    .collect();
-                let has_base = raw_args.iter().any(|a| a == "-base");
-                if has_base {
-                    parents.push("Mojo::Base".to_string());
-                }
-                if !parents.is_empty() {
-                    installed = Some(self.apply_mojo_base_mode(pkg, parents, node));
+                // package IS-A the parents it names (a `class_names()` row) and
+                // Mojo::Base for `-base`, so `tap` / `attr` / `new` resolve
+                // through the inheritance walk.
+                let base = raw_args.iter().any(|a| a == "-base").then(|| module_name.clone());
+                if base.is_some() || raw_args.iter().any(|a| !a.starts_with('-')) {
+                    installed = Some(self.apply_mojo_base_mode(pkg, base));
                 }
             } else if raw_args.iter().any(|a| a == "-base") {
                 // `use Mojo::EventEmitter -base` / any `use X -base`: X becomes a
                 // parent AND the package inherits Mojo::Base's `has`/`attr`/`tap`/
                 // `new` (the `-base` flag is Mojo::Base's "inherit from me" sugar).
-                installed = Some(self.apply_mojo_base_mode(pkg, vec![module_name.clone()], node));
-            }
-        }
-
-        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
-        let class_slot = crate::model::conventions::PERL_CONVENTIONS.class_slot(&module_name);
-        if let Some(slot) = class_slot {
-            if let Some(pkg) = self.current_package.clone() {
-                let parents: Vec<String> = imports.iter()
-                    .filter(|word| slot.names_class(word))
-                    .cloned()
-                    .collect();
-                if !parents.is_empty() {
-                    if let Some(node) = node {
-                        for (class, span) in self.argument_words(node).into_iter().filter(|(c, _)| parents.iter().any(|p| **p == **c)) {
-                            self.add_ref(RefKind::PackageRef, span, class.to_string(), AccessKind::Read);
-                        }
-                    }
-                    self.package_parents.extend(pkg, parents);
-                }
+                installed = Some(self.apply_mojo_base_mode(pkg, Some(module_name.clone())));
             }
         }
 
@@ -530,7 +513,7 @@ impl<'a> Builder<'a> {
         // These refs pin to the module being imported from — the qw list
         // IS the authoritative source. Synthetic uses skip this — there's
         // no source span for the imported names to live on.
-        if class_slot.is_none() {
+        if class_row.is_none() {
             if !imports.is_empty() {
                 if let Some(node) = node {
                     self.add_import_name_refs(&module_name, self.argument_words(node));
@@ -542,9 +525,12 @@ impl<'a> Builder<'a> {
         // Exporter::Tiny / Exporter `-as`) overrides matching entries with the
         // renamed local→remote binding so goto-def on the local name reaches the
         // origin sub and references bridge the rename.
+        //
+        // A list that names a class asks for no sub, a default one included.
+        let names_a_class = class_row.is_some_and(|row| imports.iter().any(|word| row.names_class(word)));
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
-            .filter(|_| class_slot.is_none())
+            .filter(|_| !names_a_class)
             .map(|n| ImportedSymbol::same(crate::model::conventions::exported_name(n).unwrap_or(n)))
             .collect();
         let mut empty_import = false;
@@ -561,7 +547,7 @@ impl<'a> Builder<'a> {
                 //     pin it there so it renames with its local calls (which
                 //     `call_package` also keys to this package), never
                 //     touching the exporter's symbols.
-                if class_slot.is_none() {
+                if class_row.is_none() {
                     self.add_bound_ref(
                         RefKind::FunctionCall,
                         remote_span,
@@ -591,7 +577,7 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(module_name.clone(), imported_symbols, span, package)
                 .with_qw_close(qw_close_paren)
-                .binding_nothing(empty_import || class_slot.is_some()),
+                .binding_nothing(empty_import || names_a_class),
         );
         // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
         if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {
@@ -906,22 +892,6 @@ impl<'a> Builder<'a> {
             Kind::AutoquotedBareword => KnownText::word(n, self.source).map(|w| (w, node_to_span(n))).into_iter().collect(),
             _ => self.fold_list_item(n),
         })
-    }
-
-    /// Emit refs for the strings a call or a `use` line hands over, those in
-    /// `filter` only.
-    pub(super) fn emit_refs_for_strings(
-        &mut self,
-        node: Node<'a>,
-        filter: &std::collections::HashSet<&str>,
-        ref_kind: RefKind,
-        binding: Option<crate::model::file_analysis::RefBinding>,
-    ) {
-        for (text, span) in self.argument_words(node) {
-            if filter.contains(&*text) {
-                self.add_bound_ref(ref_kind.clone(), span, text.into(), AccessKind::Read, binding.clone());
-            }
-        }
     }
 
     pub(super) fn extract_qw_word_spans(&self, qw_node: Node<'a>, results: &mut Vec<(KnownText, Span)>) {

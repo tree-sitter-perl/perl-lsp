@@ -220,7 +220,7 @@ impl FileAnalysis {
                     // hash-key def at the same span).
                     return None;
                 }
-                RefKind::DispatchCall { .. } | RefKind::Bareword => {}
+                RefKind::DispatchCall { .. } | RefKind::Bareword | RefKind::ClassArg => {}
             }
         }
 
@@ -1248,6 +1248,7 @@ impl FileAnalysis {
                 // Unresolved DispatchCall — owner couldn't be determined
                 // at build time, so rename can't safely scope.
                 RefKind::DispatchCall { .. } | RefKind::Bareword => return None,
+                RefKind::ClassArg => {}
             }
         }
         if let Some(sym) = self.symbol_at(point) {

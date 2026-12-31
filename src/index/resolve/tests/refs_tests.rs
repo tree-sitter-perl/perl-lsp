@@ -2533,6 +2533,69 @@ fn bareword_calling_nothing_is_no_reference_of_a_call() {
     assert_eq!(rows, vec![0], "only the call");
 }
 
+/// A string a method takes as a class names one where the receiver is of the
+/// class whose method the plugin speaks of, which only the index may say: the
+/// receiver's class here inherits it in another file.
+#[test]
+fn a_string_passed_to_a_classes_method_is_a_reference_by_its_receiver() {
+    use crate::build::plugin::{rhai_host, PluginRegistry};
+    use crate::index::module_index::ModuleIndex;
+    use std::sync::Arc;
+
+    let plugin = r#"
+        fn id() { "shop" }
+        fn api() { 2 }
+        fn language() { "perl" }
+        fn triggers() { [] }
+        fn class_names() {
+            [#{ at: #{ "call": #{ target: #{ Method: #{ class: "Schema", name: "load" } }, place: #{ from_start: 0 } } }, inherits: false }]
+        }
+    "#;
+    let mut plugins = PluginRegistry::new();
+    let engine = Arc::new(rhai_host::make_engine());
+    plugins.register(Box::new(rhai_host::RhaiPlugin::from_source(plugin, engine).expect("the plugin loads")));
+    let plugins = Arc::new(plugins);
+    let built = |src: &str| {
+        let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
+        crate::build::builder::build_with_plugins(&tree, src.as_bytes(), plugins.clone())
+    };
+
+    let user_src = "my $schema = Shop::Schema->new;\n\
+         $schema->load('Row');\n\
+         my $disk = Disk->new;\n\
+         $disk->load('Row');\n\
+         $unknown->load('Row');\n\
+         $schema->load(1, 'Row');\n";
+    // A closed file is held without its witnesses, which type the receivers.
+    let whole = built(user_src);
+    let (held, surface) = (whole.clone(), crate::model::surface::Surface::project(&whole));
+    let cache = crate::index::pack_bag_cache::PackBagCache::new(8 * 1024 * 1024, move |_: &std::path::Path, _: bool| Ok(whole.clone()));
+    let idx = ModuleIndex::new_for_test().with_bag_cache(Arc::new(cache));
+    for (path, src) in [
+        ("/tmp/class_arg_row.pm", "package Row;\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/class_arg_schema.pm", "package Shop::Schema;\nuse parent -norequire, 'Schema';\nsub new { bless {}, shift }\n1;\n"),
+        ("/tmp/class_arg_disk.pm", "package Disk;\nsub new { bless {}, shift }\nsub load { }\n1;\n"),
+    ] {
+        idx.insert_workspace_for_test(PathBuf::from(path), built(src));
+        idx.register_workspace_module(PathBuf::from(path), Arc::new(built(src)));
+    }
+    let rows_only = crate::model::file_analysis::Residency::RowsOnly;
+    let _ = idx.register_workspace_stripping(PathBuf::from("/tmp/class_arg_use.pl"), held, rows_only, surface);
+    let target = TargetRef {
+        names: crate::model::conventions::PERL_SPELLINGS,
+        name: "Row".to_string(),
+        kind: TargetKind::Package,
+        method_classes: Default::default(), scope: OverrideScope::Dispatch, def_paths: Default::default(), constructed_classes: Default::default(), main_of: None, bare_constant: false, member_kind: None,
+    };
+    let user = crate::util::canonical_path::CanonicalPath::resolve(&PathBuf::from("/tmp/class_arg_use.pl"));
+    let rows: Vec<usize> = refs_to(&OpenDocs::new(), Some(&idx), &target, RoleMask::EDITABLE)
+        .into_iter()
+        .filter(|r| matches!(&r.key, FileKey::Path(x) if *x == user))
+        .map(|r| r.span.start.row)
+        .collect();
+    assert_eq!(rows, [1], "the argument of Schema's method alone");
+}
+
 /// Cross-file return-hash key rename: a sub's `return { host => … }` key,
 /// consumed in another file as `$c->{host}` where `$c = imported_sub()`.
 /// Both directions must reach the producer's real def + the consumer access:

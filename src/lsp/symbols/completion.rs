@@ -660,13 +660,13 @@ fn completion_items_native(
             return (items.collect(), false);
         }
         Slot::Class(ref at) => {
-            let classes = cs.complete_parent_candidates(&at.prefix, at.declared_here);
+            let classes = cs.complete_class_names(&at.prefix, at.declared_here, !at.inherits);
             let mut items: Vec<CompletionItem> = classes
                 .into_iter()
                 .map(|c| replacing(candidate_to_completion_item(c), at.typed, at.unquoted))
                 .collect();
             // A flag quotes itself.
-            let flag = at.flag.filter(|flag| flag.starts_with(&at.prefix));
+            let flag = at.flag.as_deref().filter(|flag| flag.starts_with(&at.prefix));
             items.extend(flag.map(|flag| replacing(keyword_item(flag), at.typed, false)));
             return finish_completion(items, &slot, false);
         }

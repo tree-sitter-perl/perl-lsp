@@ -226,7 +226,7 @@ fn an_argument_that_makes_a_list_is_counted_as_one() {
             node = node.named_child(0).expect("a call");
         }
         let args = crate::cst::list_elements(node.field(Field::Arguments).expect("arguments"));
-        let place = crate::build::builder::extract::arg_places(&args)[1].clone();
+        let place = crate::cst::arg_places(&args)[1].clone();
         (place.from_start, place.from_end)
     };
     for list in ["1..3", "('q') x 3", "(('q')) x 3", "qw(q) x 3"] {

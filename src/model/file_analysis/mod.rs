@@ -573,12 +573,12 @@ impl FileAnalysis {
 
     /// `referenced_identities`: each class reference's identity as the file
     /// spells it and each class its own types name, less what the file
-    /// declares.
+    /// declares. A `ClassArg` counts whatever its receiver turns out to be.
     fn mint_referenced_identities(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .refs()
             .every()
-            .filter(|r| matches!(r.kind, RefKind::PackageRef))
+            .filter(|r| matches!(r.kind, RefKind::PackageRef | RefKind::ClassArg))
             .map(|r| self.spelled_identity(r))
             .collect();
         // A class the type of one of this file's values names is one its

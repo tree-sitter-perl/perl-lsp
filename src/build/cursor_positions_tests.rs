@@ -11,6 +11,7 @@ fn at_bar(source: &str) -> Option<(CursorPosition, String)> {
     let position = cursor_position(doc, &mut parser, &source, &tree, byte_to_point(&source, at))?;
     let typed = match &position {
         CursorPosition::Import { typed, .. }
+        | CursorPosition::Argument { typed, .. }
         | CursorPosition::Version { typed }
         | CursorPosition::Caret { typed, .. }
         | CursorPosition::DocCommand { typed } => {
@@ -94,11 +95,46 @@ fn a_word_knows_what_its_list_starts_with() {
     }
 }
 
+/// A quoted word is an argument of the call around it, counted over the values
+/// the call passes, whatever is still open. One in a reference the call is
+/// handed, or outside quotes, is not.
+#[test]
+fn a_quoted_word_is_an_argument_of_its_call() {
+    let argument = |source: &str| match at_bar(source) {
+        Some((CursorPosition::Argument { called, place, prefix, .. }, typed)) => {
+            let name = match called {
+                Called::Sub(name) => name,
+                Called::Method { name, receiver } => format!("{}->{name}", &source[..receiver.span.end.column][receiver.span.start.column..]),
+            };
+            Some((name, place.from_start, place.from_end, prefix, typed))
+        }
+        _ => None,
+    };
+    for (source, name, from_start, from_end, prefix, typed) in [
+        ("with 'Fo|o';", "with", Some(0), Some(0), "Fo", "Foo"),
+        ("with 'A', 'Fo|';", "with", Some(1), Some(0), "Fo", "Fo"),
+        ("with 'A', 'Fo|", "with", Some(1), Some(0), "Fo", "Fo"),
+        ("with(qw(A Fo|o B));", "with", Some(1), Some(1), "Fo", "Foo"),
+        ("with qw(A |);", "with", Some(1), Some(0), "", ""),
+        ("Shop::load(1, qw(A Fo|), 2);", "Shop::load", Some(2), Some(1), "Fo", "Fo"),
+        ("load(@a, 'Fo|');", "load", None, Some(0), "Fo", "Fo"),
+        ("$x->isa('Fo|');", "$x->isa", Some(0), Some(0), "Fo", "Fo"),
+        ("outer('A', $x->isa('Fo|'));", "$x->isa", Some(0), Some(0), "Fo", "Fo"),
+    ] {
+        let want = (name.to_string(), from_start, from_end, prefix.to_string(), typed.to_string());
+        assert_eq!(argument(source), Some(want), "{source:?}");
+    }
+    for source in ["with ['Fo|'];", "with({ a => 'Fo|' });", "with Fo|;", "with 'A' . 'Fo|';", "my $x = 'Fo|';"] {
+        assert_eq!(argument(source), None, "{source:?}");
+    }
+}
+
 /// Code a half-typed `use` swallows is none of its list.
 #[test]
 fn code_below_a_half_typed_use_is_no_import_list() {
     for source in ["use Shop::\nmy $x = Fo|;", "use Shop::\nmy $x = 'Fo|';", "use Shop::\nprint 'Fo|';", "use strict;|", "use feature 'say' |;"] {
-        assert_eq!(at_bar(source), None, "{source:?}");
+        let position = at_bar(source);
+        assert!(!matches!(position, Some((CursorPosition::Import { .. }, _))), "{source:?}: {position:?}");
     }
 }
 

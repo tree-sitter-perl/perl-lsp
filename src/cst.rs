@@ -23,7 +23,7 @@
 use tree_sitter::Node;
 
 use crate::model::conventions::Sigil;
-use crate::model::file_analysis::{Binding, PathStep, Place, Slot, Slots, Span};
+use crate::model::file_analysis::{ArgPlace, Binding, CountedCall, PathStep, Place, Slot, Slots, Span, WrittenReceiver};
 use tree_sitter::Point;
 
 pub(crate) mod perl;
@@ -773,6 +773,46 @@ pub(crate) fn call_args<'a>(call_node: Node<'a>) -> Vec<Node<'a>> {
     } else {
         vec![args]
     }
+}
+
+/// Where each of a call's arguments sits among the values it passes.
+pub(crate) fn arg_places(elements: &[Node]) -> Vec<ArgPlace> {
+    let counts: Vec<ListCount> = elements.iter().map(|el| list_count(*el)).collect();
+    let values = |cs: &[ListCount]| {
+        cs.iter().try_fold(0u32, |n, c| match c {
+            ListCount::Exactly(k) => Some(n + k),
+            ListCount::Call => Some(n + 1),
+            ListCount::Even => Some(n + 2),
+            ListCount::Unknown => None,
+        })
+    };
+    (0..elements.len())
+        .map(|i| {
+            let from_start = values(&counts[..i]);
+            let from_end = values(&counts[i + 1..]);
+            let counts = &counts;
+            let calls = |range: std::ops::Range<usize>, before: bool| {
+                range
+                    .filter(move |&j| counts[j] == ListCount::Call)
+                    .map(move |j| CountedCall { span: node_to_span(elements[j]), before })
+            };
+            let mut as_one: Vec<CountedCall> = Vec::new();
+            if from_start.is_some() {
+                as_one.extend(calls(0..i, true));
+            }
+            if from_end.is_some() {
+                as_one.extend(calls(i + 1..elements.len(), false));
+            }
+            let as_one = as_one.into_boxed_slice();
+            ArgPlace { from_start, from_end, as_one }
+        })
+        .collect()
+}
+
+/// The receiver at `node`, as the build records one.
+pub(crate) fn written_receiver(node: Node, source: &[u8]) -> WrittenReceiver {
+    let invocant = written_invocant(node, source).unwrap_or(crate::model::conventions::Invocant::Expr);
+    WrittenReceiver { invocant, span: node_to_span(node) }
 }
 
 /// The `n`-th of [`call_args`], reading no argument past it.

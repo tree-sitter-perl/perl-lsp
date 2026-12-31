@@ -17,8 +17,9 @@
 use tree_sitter::{Language, Node, Parser, Point, Query, Tree};
 
 use crate::build::cursor_sentinel::{byte_to_point, point_to_byte, reparse_with};
-use crate::cst::{is_callable_boundary, node_to_span, Field, Kind, KnownText, NodeExt};
-use crate::model::file_analysis::Span;
+use crate::cst::{is_callable_boundary, node_to_span, Field, Kind, KnownText, LiteralShape, NodeExt};
+use crate::model::class_names::Called;
+use crate::model::file_analysis::{ArgPlace, Span};
 
 /// What stands in for the word being typed: one letter, since `$^W` takes no
 /// more, and an upper-case one, which starts no operator.
@@ -31,6 +32,7 @@ const DIGIT: &str = "0";
 enum Mark {
     Import,
     Module,
+    Call,
     Item,
     Quoted,
     Words,
@@ -52,6 +54,7 @@ impl Mark {
     const ALL: &[(&str, Mark)] = &[
         ("import", Mark::Import),
         ("module", Mark::Module),
+        ("call", Mark::Call),
         ("item", Mark::Item),
         ("quoted", Mark::Quoted),
         ("words", Mark::Words),
@@ -84,6 +87,10 @@ pub enum CursorPosition {
     /// A word of what `module` is asked for, `prefix` of it before the cursor,
     /// and the list's first word where that is an earlier one.
     Import { module: String, first: Option<String>, prefix: String, typed: Span, unquoted: bool },
+    /// A quoted word a call is handed at `place`, `prefix` of it before the
+    /// cursor. Whether the callee takes a word of its own there is asked with
+    /// the file's analysis.
+    Argument { called: Called, place: ArgPlace, prefix: String, typed: Span },
     /// A version of the language.
     Version { typed: Span },
     /// The label of a jump, and those it reaches, the nearest first.
@@ -260,12 +267,12 @@ impl<'a> Finished<'a> {
             Some(match mark {
                 Mark::Module => CursorPosition::Module { prefix: self.before(node) },
                 // One that interpolates is no word.
-                Mark::Quoted if node.named().next().is_none() => self.import(node, &marks, self.written(node), false)?,
-                Mark::Words => self.import(node, &marks, self.word_in(node), false)?,
+                Mark::Quoted if node.named().next().is_none() => self.listed(node, &marks, self.written(node), false)?,
+                Mark::Words => self.listed(node, &marks, self.word_in(node), false)?,
                 Mark::Bare => {
                     let dash = marks.iter().find(|(m, dash)| *m == Mark::Dash && dash.end_byte() == node.start_byte());
                     let start = dash.map_or(node, |(_, dash)| *dash).start_byte();
-                    self.import(node, &marks, self.span(start, self.written_end(node)), true)?
+                    self.listed(node, &marks, self.span(start, self.written_end(node)), true)?
                 }
                 Mark::Version => CursorPosition::Version { typed: self.written(node) },
                 Mark::JumpAround | Mark::JumpBeside => {
@@ -315,26 +322,64 @@ impl<'a> Finished<'a> {
         Some(self.span(block + command.start, block + command.end - self.inserted))
     }
 
-    /// The word at `typed`, in the token `word`, as one of an import list;
-    /// `None` where only code lies around it.
-    fn import(&self, word: Node, marks: &[(Mark, Node)], typed: Span, unquoted: bool) -> Option<CursorPosition> {
+    /// The word at `typed`, in the token `word`, as one of an import list or,
+    /// quoted, of a call's arguments; `None` where only code lies around it.
+    fn listed(&self, word: Node, marks: &[(Mark, Node)], typed: Span, unquoted: bool) -> Option<CursorPosition> {
         let marked = |mark: Mark, node: Node| marks.iter().any(|(m, n)| *m == mark && n.id() == node.id());
         let mut item = word;
         // The outermost list around the word: the line below a missing `;`
         // goes on from it, and is none of it.
         let mut list = None;
-        while marked(Mark::Item, item) {
-            list = crate::cst::literal_shape(item).map(|_| item).or(list);
+        let mut in_a_reference = false;
+        loop {
+            let shape = crate::cst::literal_shape(item);
+            in_a_reference |= shape == Some(LiteralShape::ArrayRef);
+            if !marked(Mark::Item, item) {
+                break;
+            }
+            list = shape.map(|_| item).or(list);
             item = item.parent()?;
         }
-        let module = marked(Mark::Import, item).then(|| item.field(Field::Module))??;
-        Some(CursorPosition::Import {
-            module: self.text[module.byte_range()].to_string(),
-            first: list.and_then(|list| self.first_word(list)).filter(|(_, at)| at.start < typed.start).map(|(first, _)| first),
-            prefix: self.src[point_to_byte(self.src, typed.start)..self.cursor].to_string(),
-            typed,
-            unquoted,
-        })
+        let prefix = self.src[point_to_byte(self.src, typed.start)..self.cursor].to_string();
+        if let Some(module) = marked(Mark::Import, item).then(|| item.field(Field::Module)) {
+            return Some(CursorPosition::Import {
+                module: self.text[module?.byte_range()].to_string(),
+                first: list.and_then(|list| self.first_word(list)).filter(|(_, at)| at.start < typed.start).map(|(first, _)| first),
+                prefix,
+                typed,
+                unquoted,
+            });
+        }
+        let of_call = |call: &Node| call.field(Field::Arguments).is_some_and(|args| args.id() == item.id());
+        let (_, call) = marks.iter().find(|(mark, call)| *mark == Mark::Call && of_call(call))?;
+        if unquoted || in_a_reference {
+            return None;
+        }
+        Some(CursorPosition::Argument { called: self.called(*call)?, place: self.place_in(item, word)?, prefix, typed })
+    }
+
+    /// What `call` calls.
+    fn called(&self, call: Node) -> Option<Called> {
+        let text = self.text.as_bytes();
+        let Some(member) = crate::cst::MethodCall::cast(call) else {
+            return Some(Called::Sub(crate::cst::callee_word(call, text)?.to_string()));
+        };
+        let name = member.method()?.utf8_text(text).ok()?.to_string();
+        Some(Called::Method { name, receiver: crate::cst::written_receiver(member.invocant()?, text) })
+    }
+
+    /// Where the word around the cursor, in the token `word`, is among a
+    /// call's `args`.
+    fn place_in(&self, args: Node, word: Node) -> Option<ArgPlace> {
+        let elements = crate::cst::list_elements_or_self(args);
+        let nth = elements.iter().position(|el| el.byte_range().contains(&word.start_byte()))?;
+        let place = crate::cst::arg_places(&elements).swap_remove(nth);
+        if !elements[nth].is(Kind::QuotedWordList) {
+            return Some(place);
+        }
+        let words = self.text[word.byte_range()].split_whitespace();
+        let before = self.text[word.start_byte()..=self.cursor].split_whitespace().count() - 1;
+        Some(place.of_value(before as u32, words.count() as u32))
     }
 
     /// The first word of `list`.
