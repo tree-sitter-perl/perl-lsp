@@ -17,6 +17,8 @@ rails
 role_makers
 framework_mode_makers
 ref_tag_functions
+number_tests
+path_functions
 stubs
 type_check_functions
 type_check_methods
@@ -432,6 +434,22 @@ pub name: String,
 pub tag: crate::model::file_analysis::RefTagFn,
 }
 
+pub struct NumberTest {
+pub module: String,
+pub name: String,
+}
+
+pub struct PathFunction {
+pub module: String,
+pub name: String,
+pub gives: PathMade,
+}
+
+pub enum PathMade {
+Joined,
+Absolute,
+}
+
 #[serde(try_from = "String", into = "String")]
 pub struct Stub {
 text: String,
@@ -650,6 +668,7 @@ Write,
 Declaration,
 WriteIfUnset,
 Test,
+Mention,
 }
 
 pub struct Answers {
@@ -785,6 +804,11 @@ Named,
 At(u16),
 }
 
+pub enum Installs {
+Here(SymbolId),
+Member(MemberRun),
+}
+
 pub enum Invocant {
 #[default]
 No,
@@ -819,6 +843,11 @@ Error,
 Warning,
 Info,
 Hint,
+}
+
+pub struct MemberRun {
+pub name: String,
+pub of: Vec<String>,
 }
 
 pub struct ParamInfo {
@@ -916,7 +945,7 @@ lexical: bool,
 #[serde(default)]
 returns_own_keys: bool,
 #[serde(default)]
-installs: Option<SymbolId>,
+installs: Option<Box<Installs>>,
 #[serde(default)]
 prototype: Option<Box<str>>,
 },

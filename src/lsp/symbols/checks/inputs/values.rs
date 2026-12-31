@@ -152,4 +152,10 @@ impl<'a> BrokenArguments<'a> {
         let _part = timings::check_part(Self::NAME);
         b.is.as_ref().map_or_else(|| "nothing it can use".to_string(), |t| self.analysis.render_type(t))
     }
+
+    /// The type the parameter is declared of.
+    pub(in super::super) fn takes(&self, b: &BrokenNeed) -> String {
+        let _part = timings::check_part(Self::NAME);
+        b.takes.as_ref().map_or_else(|| "another type".to_string(), |t| self.analysis.render_type(t))
+    }
 }

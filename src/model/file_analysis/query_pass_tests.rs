@@ -104,6 +104,7 @@ fn listing_methods_types_none_of_them() {
     let before = crate::model::witnesses::query_rec_bodies();
     let mut members = fa.complete_methods_for_class("Leaf", Some(&idx));
     assert_eq!(crate::model::witnesses::query_rec_bodies() - before, 0, "a list asked for a type");
+    members.retain(|m| !m.member_rank.is_some_and(|r| r.waits_for_prefix()));
     members.sort_by(|a, b| a.label.cmp(&b.label));
     let row = |method: &str, from: Option<&str>| {
         Some(CandidateDetail::Method(MethodRow { class: "Leaf".into(), method: method.into(), from: from.map(str::to_string) }))
@@ -474,11 +475,8 @@ fn an_inner_loop_waiting_for_the_outer_one_is_asked_once() {
 }
 
 /// `[$self->f(..)]` is written into the hash `g` returns and typed only when
-/// someone reads it. The recursion through `f` settles before anyone has, and
-/// a call of `g` asked afterwards still says what the list holds.
-#[test]
-fn a_call_settled_by_another_read_keeps_its_type() {
-    let src = r#"sub f {
+/// someone reads it, and `f` calls itself through both.
+const SETTLED_ELSEWHERE: &str = r#"sub f {
     my ($self, $h, $c) = @_;
     $h = { k => 1 } unless $h;
     return $self->f($c, 0) if $c == 0;
@@ -494,7 +492,12 @@ sub g {
     return $h;
 }
 "#;
-    let fa = analyze(src);
+
+/// The recursion through `f` settles before anyone has read the list, and a
+/// call of `g` asked afterwards still says what the list holds.
+#[test]
+fn a_call_settled_by_another_read_keeps_its_type() {
+    let fa = analyze(SETTLED_ELSEWHERE);
     let _session = crate::model::witnesses::FoldMemoScope::enter();
     let call = Span { start: Point::new(4, 11), end: Point::new(4, 28) };
     for w in fa.witnesses.all() {
@@ -508,4 +511,18 @@ sub g {
         fa.expr_type_at_span(call, None).map(|t| fa.render_type(&t)).as_deref(),
         Some("{ k: Numeric|ArrayRef[Numeric|{ a3?: f(), k?: …, … }|Sequence<unknown, unknown…>|…] }|Sequence<unknown, unknown…>"),
     );
+}
+
+/// The list is typed while the recursion it is part of is still being solved,
+/// and what the solve then puts in its answer has right sides nobody typed.
+/// The next question that reads the list types them.
+#[test]
+fn a_list_typed_inside_a_recursion_reads_whole_afterwards() {
+    let fa = analyze(SETTLED_ELSEWHERE);
+    let list = Span { start: Point::new(12, 14), end: Point::new(12, 33) };
+    let asked = serde_json::json!(crate::model::witnesses::WitnessAttachment::Expr(list));
+    let answers = fa.registry_answers(true);
+    let read = answers.iter().find(|a| a[0] == asked).expect("the list is asked");
+    let typed: InferredType = serde_json::from_value(read[1]["type"].clone()).expect("the list has a type");
+    assert_eq!(fa.render_type(&typed), "ArrayRef[Numeric|{ a3?: f(), k?: Numeric|ArrayRef[f()]|…, … }|Sequence<unknown, unknown…>|…]");
 }

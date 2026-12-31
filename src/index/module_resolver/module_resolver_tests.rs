@@ -745,7 +745,8 @@ fn a_prepared_batch_lands_what_a_serial_one_does() {
         let mut out = Vec::new();
         for ask in &batch {
             let Ask::Name(n) = ask else { unreachable!() };
-            for m in landing_names(core, &map, n) {
+            for m in landings_of(core, &map, &Ask::Name(n.to_string())) {
+                let Ask::Name(m) = m else { panic!("{n} lands as a module") };
                 let whole = land_module(core, Some(&conn), &map, 1, &m, &mut parse, prepared, false).whole;
                 for cm in whole.into_iter().flatten() {
                     let mut syms: Vec<String> = cm.analysis.symbols().iter().map(|s| s.name.clone()).collect();
@@ -1006,6 +1007,179 @@ fn a_composer_files_entry_lands_under_every_name_it_declares() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file is loaded for the functions PHP itself declares, not only for
+/// classes: it asks by the global name a bare call may have, the ask lands
+/// the one file that declares it, and PHP's own goes ahead of a polyfill a
+/// package's `files` entry declares.
+#[cfg(feature = "php")]
+#[test]
+fn a_function_php_declares_lands_with_the_file_that_declares_it() {
+    use crate::build::dependency_map::Ask;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let dir = std::env::temp_dir().join(format!("builtins_land_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let polyfill = "<?php\nif (!function_exists('str_contains')) { function str_contains($h, $n) {} }\n";
+    let files = [
+        ("composer.json", r#"{"require": {"php": "^8.3"}}"#),
+        (
+            "vendor/composer/installed.json",
+            r#"{"packages": [{"name": "a/polyfill", "install-path": "../a/polyfill", "autoload": {"files": ["boot.php"]}}]}"#,
+        ),
+        ("vendor/a/polyfill/boot.php", polyfill),
+    ];
+    for (rel, body) in files {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+    }
+    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
+    let canon = |rel: &str| crate::util::canonical_path::CanonicalPath::resolve(dir.join(rel));
+
+    let caller = php.analyze("<?php\nnamespace App;\nfunction mine() {}\nmine(); str_contains('ab', 'a'); echo \\PHP_EOL;\n");
+    assert_eq!(caller.referenced_free_names, ["PHP_EOL", "str_contains"], "and not what it declares");
+
+    let home = dir.join("cache");
+    let map = crate::build::composer::read_map_with(Some(&dir), Some(&home)).unwrap();
+    let core = IndexCore::new();
+    let own = canon("cache/php/8.3/Core/Core.php");
+    assert_eq!(landings_of(&core, &map, &Ask::Free("str_contains".into())), [Ask::File(own.clone())]);
+    assert_eq!(landings_of(&core, &map, &Ask::Free("mine".into())), [], "nothing is loaded for a name PHP does not declare");
+
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let winner = || idx.get_cached("str_contains", Acquire::Held).map(|m| m.path.clone());
+    let boot = canon("vendor/a/polyfill/boot.php");
+    assert!(idx.land_pack_file(&map, &boot, php).1.is_some());
+    assert_eq!(winner(), Some(boot));
+    assert!(idx.land_pack_file(&map, &own, php).1.is_some());
+    assert_eq!(winner(), Some(own));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What `src`'s lines `$it = …` give, with the functions of PHP's own it calls
+/// landed. `dir` names the test's folder.
+#[cfg(feature = "php")]
+fn held_with_phps_own(dir: &str, src: &str) -> Vec<String> {
+    use crate::build::dependency_map::Ask;
+    use crate::model::witnesses::ReadPoint;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let dir = std::env::temp_dir().join(format!("{dir}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
+    let map = crate::build::composer::read_map_with(Some(&dir), Some(&dir.join("cache"))).unwrap();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/Use.php".into(), php.analyze(src));
+    let caller = idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let core = IndexCore::new();
+    for name in &caller.referenced_free_names {
+        for ask in landings_of(&core, &map, &Ask::Free(name.clone())) {
+            if let Ask::File(file) = ask {
+                idx.land_pack_file(&map, &file, php);
+            }
+        }
+    }
+    let rows = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, _)| row);
+    let visible = crate::build::language_driver::LanguageRegistry::pack_visibility(&caller.language);
+    let seen = crate::model::file_analysis::ScopedLookup::for_origin(&idx, &caller, None, visible);
+    let held = rows.map(|row| {
+        let after = ReadPoint::position(tree_sitter::Point::new(row, src.lines().nth(row).unwrap().len()));
+        caller.variable_type_whole("it", after, Some(&seen)).map_or("unknown".to_string(), |t| caller.render_type(&t))
+    }).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    held
+}
+
+/// PHP's own functions say what they pass a callback and what of an array they
+/// give back, called by their bare name from inside a namespace.
+#[cfg(feature = "php")]
+#[test]
+fn phps_own_functions_type_what_they_are_passed() {
+    let src = r#"<?php
+namespace App;
+class Dog { function bark(): Sound { return new Sound; } }
+class Sound {}
+/** @var array<string, Dog> $dogs */
+$dogs = load();
+$it = array_map(fn ($d) => $d->bark(), $dogs)['a'];
+$it = array_pop(array_filter($dogs));
+array_filter($dogs, function ($d) {
+$it = $d;
+});
+array_filter($dogs, function ($key) {
+$it = $key;
+}, ARRAY_FILTER_USE_KEY);
+usort($dogs, function ($a, $b) {
+$it = $b;
+});
+$it = array_reduce($dogs, fn ($all, $d) => $d->bark(), 'none');
+$it = call_user_func([$dogs['a'], 'bark']);
+$it = array_merge($dogs, [new Sound])[0];
+$it = array_keys($dogs)[0];
+$it = end($dogs);
+"#;
+    assert_eq!(held_with_phps_own("builtins_type", src), [
+        "Hopefully<App\\Sound>",
+        "App\\Dog|null",
+        "App\\Dog",
+        "unknown",
+        "App\\Dog",
+        "App\\Sound|'none'",
+        "App\\Sound",
+        "Hopefully<App\\Dog|App\\Sound>",
+        "Hopefully<string>",
+        "bool|App\\Dog",
+    ]);
+}
+
+/// They say what they leave in a variable they take by reference, and a
+/// variable passed by value stays as it was.
+#[cfg(feature = "php")]
+#[test]
+fn phps_own_functions_type_what_they_leave_in_a_variable() {
+    let src = r#"<?php
+class Dog {}
+$dogs = [new Dog];
+natsort($dogs);
+$it = $dogs[0];
+$found = $count = $code = null;
+preg_match('/a/', 'b', $found);
+$it = $found;
+preg_match_all('/a/', 'b', $found);
+$it = $found;
+str_replace('a', 'b', 'c', $count);
+$it = $count;
+exec('ls', result_code: $code);
+$it = $code;
+$text = 'a';
+strlen($text);
+$it = $text;
+"#;
+    assert_eq!(held_with_phps_own("builtins_leave", src), [
+        "Hopefully<Dog>",
+        "array<int|float|string, string>",
+        "array<int|float|string, list<string>>",
+        "int|float",
+        "int|float",
+        "'a'",
+    ]);
+}
+
+/// A dependency that only runs the file declaring its functions (react/promise's
+/// Composer entry) asks for that file, and for none its text leaves open.
+#[cfg(feature = "php")]
+#[test]
+fn a_landed_file_asks_for_the_files_it_runs() {
+    use crate::build::dependency_map::Ask;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let entry = "<?php\nif (!\\function_exists('React\\Promise\\resolve')) {\n    require __DIR__ . '/functions.php';\n    require $dir . '/open.php';\n}\n";
+    let landed = Arc::new(CachedModule::new(
+        crate::util::canonical_path::CanonicalPath::fixture("/no/such/promise/src/functions_include.php"),
+        Arc::new(php.analyze(entry)),
+    ));
+    let functions = crate::util::canonical_path::CanonicalPath::fixture("/no/such/promise/src/functions.php");
+    assert_eq!(super::thread::descent(&[landed]), [Ask::File(functions)]);
 }
 
 /// The indexed names an import path completes to are what each held file

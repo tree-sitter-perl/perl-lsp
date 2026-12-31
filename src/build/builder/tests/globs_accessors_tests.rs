@@ -1478,6 +1478,22 @@ fn a_tag_holds_the_lists_it_names_as_they_end_up() {
     }
 }
 
+#[test]
+fn a_tag_brings_what_the_tags_in_it_bring() {
+    for (body, tag, names) in [
+        ("our %EXPORT_TAGS = (':form' => ['f'], ':cgi' => ['c'], ':std' => [qw(:form :cgi own)]);", "std", vec!["c", "f", "own"]),
+        ("our %EXPORT_TAGS = (all => [':mid', 'a'], mid => ['-low', 'm'], low => ['l']);", "all", vec!["a", "l", "m"]),
+        ("our %EXPORT_TAGS = (x => [':y', 'a'], y => [':x', 'b']);", "x", vec!["a", "b"]),
+        ("our @EXPORT = ('d'); our %EXPORT_TAGS = (x => [':DEFAULT', 'a']);", "x", vec!["a", "d"]),
+        ("our %EXPORT_TAGS = (x => [':nowhere', 'a']);", "x", vec!["a"]),
+        ("use Sub::Exporter -setup => { exports => [qw(a b c)], groups => { some => ['a', '-rest'], rest => ['b'] } };", "some", vec!["a", "b"]),
+        ("use Sub::Exporter -setup => { exports => [qw(a b)], groups => { most => ['-all'] } };", "most", vec!["a", "b"]),
+        ("use Sub::Exporter -setup => { exports => [qw(a b)], groups => { most => ['-all'] } };", "all", vec!["a", "b"]),
+    ] {
+        assert_eq!(exported(body, Some(tag)), names, "{body}");
+    }
+}
+
 /// A later write of the whole hash takes the earlier entries away, and a
 /// write after the read adds nothing to it.
 #[test]

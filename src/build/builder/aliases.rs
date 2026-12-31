@@ -714,7 +714,12 @@ impl<'a> Builder<'a> {
                 let mut written = top.clone();
                 let written_by = match name.filter(|n| crate::model::builtins::is_builtin(n)) {
                     Some(n) if flattened => match crate::model::builtins::assigns_a_flattened_argument(n, pos) {
-                        true => None,
+                        true => {
+                            if crate::model::builtins::fills_with_text(n) {
+                                written = crate::model::witnesses::StatedType::string().into();
+                            }
+                            None
+                        }
                         false => continue,
                     },
                     Some(n) => match self.builtin_writes(call, n, pos) {
@@ -867,7 +872,13 @@ impl<'a> Builder<'a> {
         use crate::model::file_analysis::{AccessKind, RefKind, Span};
         use tree_sitter::Point;
         use std::collections::{HashMap, HashSet};
-        let top = crate::model::witnesses::WitnessPayload::from(crate::model::witnesses::StatedType::unknown());
+        // What other code leaves there: any value, or in a variable of the
+        // language's own the kind it keeps (`%ENV` stays strings).
+        let left = |binding: &Binding| {
+            use crate::model::witnesses::StatedType;
+            let held = binding.runtime_name().and_then(crate::model::builtins::variable_holds);
+            crate::model::witnesses::WitnessPayload::from(held.map_or_else(StatedType::unknown, |h| h.kind.into()))
+        };
         // Each package place: a spelling that names it, and per callable
         // that reads it, where the callable writes it.
         let mut places: Vec<(Binding, String, Point)> = Vec::new();
@@ -888,7 +899,7 @@ impl<'a> Builder<'a> {
             });
             let callable = self.enclosing_callable(r.span.start);
             match r.access {
-                AccessKind::Read | AccessKind::Test => {
+                AccessKind::Read | AccessKind::Test | AccessKind::Mention => {
                     reads.insert((i, callable));
                 }
                 _ => writes.entry((i, callable)).or_default().push(r.span.start),
@@ -905,6 +916,7 @@ impl<'a> Builder<'a> {
         reads.sort_by_key(|(i, c)| (*i, c.map(|s| s.0)));
         for (i, callable) in reads {
             let (binding, var_text, named) = places[i].clone();
+            let top = left(&binding);
             let own_name = self.imported_variable(&var_text, named).unwrap_or_else(|| var_text.clone());
             let written = writes.get(&(i, callable)).cloned().unwrap_or_default();
             let body = callable.and_then(|c| self.owner_scope.get(&c)).and_then(|(_, decl)| decl.field(Field::Body));
@@ -1064,7 +1076,6 @@ impl<'a> Builder<'a> {
     pub(super) fn lay_string_edits(&mut self) {
         use crate::model::witnesses::{StatedType, WitnessPayload};
         let made = WitnessPayload::from(StatedType::string());
-        let top = WitnessPayload::from(StatedType::unknown());
         for node in self.syntax.file_nodes_of_kind(&[
             Kind::SubstitutionRegexp,
             Kind::TransliterationExpression,
@@ -1077,19 +1088,18 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let bound = self.syntax.parent(node).filter(|p| regex && p.is(Kind::BinaryExpression) && p.field(Field::Right) == Some(node));
-            let written = if regex { &made } else { &top };
             match bound {
                 Some(matched) => {
                     let Some(target) = matched.field(Field::Left) else { continue };
                     for place in self.named_places(target) {
-                        self.lay_second_name_write(place, matched, written, None);
+                        self.lay_second_name_write(place, matched, &made, None);
                     }
                 }
                 None => {
                     let var_text = crate::model::conventions::TOPIC_VARIABLE.to_string();
                     let at = node.start_position();
                     let binding = self.binding_key_in(&var_text, at, self.scope_at_point(at));
-                    self.lay_second_name_write(NamedPlace::Whole { var_text, binding, stored: None }, node, written, None);
+                    self.lay_second_name_write(NamedPlace::Whole { var_text, binding, stored: None }, node, &made, None);
                 }
             }
         }

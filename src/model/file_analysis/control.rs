@@ -208,13 +208,33 @@ impl TestedPaths {
         for (cond, holds, tests) in tests {
             for c in by_cond.get(&cond).into_iter().flatten() {
                 let taken: Vec<Span> = c.arms.iter().filter(|a| a.role == ArmRole::When(holds)).map(|a| a.span).collect();
+                let add = |under: &mut Vec<ValueTest>| under.extend(tests.iter().filter(|t| !under.contains(t)).cloned().collect::<Vec<_>>());
                 if taken.is_empty() {
-                    out.untaken.insert(c.span, tests.clone());
+                    add(out.untaken.entry(c.span).or_default());
                 }
-                out.arms.extend(taken.into_iter().map(|a| (a, tests.clone())));
+                taken.into_iter().for_each(|a| add(out.arms.entry(a).or_default()));
             }
         }
         out
+    }
+
+    /// What its own test leaves the values the arm at `arm` runs under.
+    fn of_arm(&self, arm: Span) -> &[ValueTest] {
+        self.arms.get(&arm).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each path that is tested by where it is, its tests moved by `test`.
+    #[cfg(feature = "pack-langs")]
+    pub fn remap(&mut self, span: impl Fn(Span) -> Span, mut test: impl FnMut(&mut crate::model::witnesses::WitnessAttachment)) {
+        for paths in [&mut self.arms, &mut self.untaken] {
+            *paths = std::mem::take(paths)
+                .into_iter()
+                .map(|(at, mut tests)| {
+                    tests.iter_mut().for_each(|(of, _)| test(of));
+                    (span(at), tests)
+                })
+                .collect();
+        }
     }
 
     /// The tests `path` runs under.
@@ -222,6 +242,112 @@ impl TestedPaths {
         let arm = path.arm.and_then(|a| self.arms.get(&a));
         let untaken = path.untaken.and_then(|u| self.untaken.get(&u.of));
         arm.into_iter().chain(untaken).flatten().cloned().collect()
+    }
+}
+
+/// The tests each arm of a chain runs under: its own and, as one, those that
+/// failed before it, each named by its outcome, so N arms state N tests.
+pub struct TestedChains<'v> {
+    view: &'v ControlView,
+    /// By an arm's span, its construct.
+    of_arm: HashMap<Span, usize>,
+    /// Per construct, what reaching it took of the tests before it.
+    before: Vec<Vec<ValueTest>>,
+    /// The outcomes `before` names, each with its tests: it has a value where
+    /// they let it come about (`WitnessAttachment::Outcome`).
+    pub outcomes: Vec<(Span, bool, Vec<ValueTest>)>,
+}
+
+impl<'v> TestedChains<'v> {
+    pub fn of(view: &'v ControlView) -> Self {
+        use crate::model::witnesses::{Holds, WitnessAttachment};
+        let at: HashMap<Span, usize> = view.constructs.iter().enumerate().rev().map(|(i, c)| (c.span, i)).collect();
+        let mut chains = TestedChains { view, of_arm: HashMap::new(), before: vec![Vec::new(); view.constructs.len()], outcomes: Vec::new() };
+        // The view lists an outer construct first.
+        for (i, c) in view.constructs.iter().enumerate().filter(|(_, c)| c.kind == ControlKind::Branch) {
+            for (a, holds) in c.arms.iter().filter_map(|a| Some((a, a.role.went()?))) {
+                chains.of_arm.insert(a.span, i);
+                let Some(&next) = at.get(&a.span).filter(|&&next| next > i) else { continue };
+                let tests = view.tested.of_arm(a.span);
+                chains.before[next] = match c.cond.filter(|_| !tests.is_empty()) {
+                    None => chains.before[i].clone(),
+                    Some(cond) => {
+                        chains.outcomes.push((cond, holds, [tests, &chains.before[i]].concat()));
+                        vec![(WitnessAttachment::Outcome { cond, holds }, Holds::Length(super::Lengths::AtLeast(0)))]
+                    }
+                };
+            }
+        }
+        chains
+    }
+
+    /// The tests the arm at `arm` runs under.
+    pub fn on(&self, arm: Span) -> Vec<ValueTest> {
+        self.of_arm.get(&arm).map_or(Vec::new(), |&i| [self.view.tested.of_arm(arm), &self.before[i]].concat())
+    }
+}
+
+/// The code a file's branches let run only where a test came out one way:
+/// each tested arm, and, past a branch that leaves on one side, the rest of
+/// the block it stands in.
+pub struct TestedRegions {
+    at: Nest,
+    /// By span: the test, how it came out, and what that needs of the values.
+    outcomes: Vec<Vec<Outcome>>,
+}
+
+/// One outcome of a branch's test.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub cond: Span,
+    pub holds: bool,
+    pub tests: Vec<ValueTest>,
+}
+
+impl TestedRegions {
+    /// Those of `view`. `bounds`: per branch, the end of the block it stands
+    /// in.
+    pub fn of(view: &ControlView, bounds: &HashMap<Span, Point>) -> Self {
+        let tested = &view.tested;
+        let arms = Nest::of(view.constructs.iter().flat_map(|c| c.arms.iter().map(|a| a.span)).collect());
+        // The point the last statement of each arm that leaves ends at.
+        let left = |l: Span| arms.holding(l).next().map(|a| (arms.spans[a], l.end));
+        let left: HashSet<(Span, Point)> = view.leaves.iter().map(|l| l.span).chain(view.returns.iter().copied()).filter_map(left).collect();
+        let mut ends: HashMap<Span, Point> = HashMap::new();
+        let mut found: Vec<(Span, Outcome)> = Vec::new();
+        for c in view.constructs.iter().filter(|c| c.kind == ControlKind::Branch) {
+            let Some(cond) = c.cond else { continue };
+            for (a, holds) in c.arms.iter().filter_map(|a| Some((a, a.role.went()?))) {
+                if let tests @ [_, ..] = tested.of_arm(a.span) {
+                    found.push((a.span, Outcome { cond, holds, tests: tests.to_vec() }));
+                }
+            }
+            let gone: Vec<bool> = c.arms.iter().filter(|a| left.contains(&(a.span, a.tail))).filter_map(|a| a.role.went()).collect();
+            let ([gone], Some(end)) = (&gone[..], ends.get(&c.span).or(bounds.get(&c.span)).copied()) else { continue };
+            let on = c.arms.iter().find(|a| a.role.went() == Some(!gone));
+            // The rest of a chain leaves past the same end.
+            on.into_iter().for_each(|a| _ = ends.insert(a.span, end));
+            let tests = match on {
+                Some(a) => tested.of_arm(a.span),
+                None => tested.untaken.get(&c.span).map_or(&[][..], Vec::as_slice),
+            };
+            if !tests.is_empty() && c.span.end < end {
+                found.push((Span { start: c.span.end, end }, Outcome { cond, holds: !gone, tests: tests.to_vec() }));
+            }
+        }
+        let at = Nest::of(found.iter().map(|(s, _)| *s).collect());
+        let mut outcomes = vec![Vec::new(); at.spans.len()];
+        for (span, outcome) in found {
+            if let Ok(i) = at.spans.binary_search_by_key(&(span.start, std::cmp::Reverse(span.end)), |s| (s.start, std::cmp::Reverse(s.end))) {
+                outcomes[i].push(outcome);
+            }
+        }
+        TestedRegions { at, outcomes }
+    }
+
+    /// The outcomes `span`, in `body`, runs under, innermost first.
+    pub fn around(&self, span: Span, body: Span) -> impl Iterator<Item = &Outcome> {
+        self.at.holding(span).take_while(move |&i| contains(body, self.at.spans[i])).flat_map(|i| self.outcomes[i].iter().rev())
     }
 }
 
@@ -551,14 +677,16 @@ pub struct Paths(super::Nested<Path>);
 enum Path {
     /// An arm, and what else its branch may run in place of it.
     Arm(Span, Span),
-    /// Code that may run more than once: a loop, a callable's body.
-    Again(Span),
+    /// Code that may run more than once: a loop.
+    Loop(Span),
+    /// And a callable's body.
+    Body(Span),
 }
 
 impl super::nested::Region for Path {
     fn span(&self) -> Span {
         match self {
-            Path::Arm(over, _) | Path::Again(over) => *over,
+            Path::Arm(over, _) | Path::Loop(over) | Path::Body(over) => *over,
         }
     }
 }
@@ -573,17 +701,18 @@ impl Paths {
             arms
         });
         let loops = of_kind(false).filter(|c| matches!(c.kind, ControlKind::Loop { .. })).map(|c| c.span);
-        Self::new(branches, loops.chain(view.bodies.iter().map(|b| b.span)))
+        Self::new(branches, loops, view.bodies.iter().map(|b| b.span))
     }
 
-    pub fn new(branches: impl IntoIterator<Item = Vec<Span>>, again: impl IntoIterator<Item = Span>) -> Self {
+    pub fn new(branches: impl IntoIterator<Item = Vec<Span>>, loops: impl IntoIterator<Item = Span>, bodies: impl IntoIterator<Item = Span>) -> Self {
         let mut paths = Vec::new();
         for arms in branches {
             for (i, &arm) in arms.iter().enumerate() {
                 paths.extend(arms[i + 1..].iter().map(|&other| Path::Arm(arm, other)));
             }
         }
-        paths.extend(again.into_iter().map(Path::Again));
+        paths.extend(loops.into_iter().map(Path::Loop));
+        paths.extend(bodies.into_iter().map(Path::Body));
         Paths(paths.into())
     }
 
@@ -597,10 +726,24 @@ impl Paths {
                 _ if !contains(region, path.span()) => break,
                 Path::Arm(_, other) if contains(region, other) => out.push(other),
                 Path::Arm(..) => {}
-                Path::Again(_) => out.clear(),
+                Path::Loop(_) | Path::Body(_) => out.clear(),
             }
         }
         out
+    }
+
+    /// Where what held at the start of `region` first meets the write at
+    /// `at`. A write in a loop reaches the loop's next pass: a variable's
+    /// loops join what reaches them (`joined`), and for a part of one, which
+    /// nothing joins there, that is where the outermost loop in the region
+    /// starts.
+    pub fn reached(&self, joined: bool, at: Point, region: Span) -> Point {
+        use super::nested::Region;
+        if joined {
+            return at;
+        }
+        let within = self.0.around(at).take_while(|p| contains(region, p.span()));
+        within.filter(|p| matches!(p, Path::Loop(_))).last().map_or(at, |p| p.span().start)
     }
 }
 
@@ -1053,7 +1196,7 @@ impl<'v> JoinPlan<'v> {
             if aim == Aim::Through {
                 continue;
             }
-            let Some(i) = self.holding_arm(l.span).filter(|&i| !self.jumped_past(i, l.span)) else { continue };
+            let Some(i) = self.holding_arm(l.span).filter(|&i| !self.comes_out_past(i, l.span)) else { continue };
             match aim {
                 Aim::Block(k) if !self.arm_inside(k, i) => self.mark_jumped_off(k, i),
                 _ => self.mark_left(i),
@@ -1088,7 +1231,7 @@ impl<'v> JoinPlan<'v> {
                 .holding_ix(c.span.start)
                 .find(|&i| self.arms[i].0 != k && contains(self.arm_span(i), c.span))
                 .filter(|&i| !self.in_callable_within(self.arm_span(i), c.span));
-            let Some(i) = holder.filter(|&i| !self.jumped_past(i, c.span)) else { continue };
+            let Some(i) = holder.filter(|&i| !self.comes_out_past(i, c.span)) else { continue };
             let first = self.out_of_blocks.partition_point(|&l| view.leaves[l].span.start < c.span.start);
             let inside = self.out_of_blocks[first..].iter().take_while(|&&l| view.leaves[l].span.start <= c.span.end);
             let lands = inside.copied().filter_map(|l| match self.aims[l] {
@@ -1113,31 +1256,44 @@ impl<'v> JoinPlan<'v> {
         }
     }
 
-    /// Whether arm `i` belongs to a construct inside block `k`'s body. A
-    /// block with no arm of its own (a `switch`) joins nothing past it, so
-    /// none is said to be: what a jump out of it carries would be lost.
+    /// Whether arm `i` belongs to a construct inside block `k`'s body.
     fn arm_inside(&self, k: usize, i: usize) -> bool {
         let inner = self.arms[i].0;
         inner != k && self.view.constructs[k].arms.iter().any(|a| contains(a.span, self.view.constructs[inner].span))
     }
 
-    /// Whether control may come out of arm `i` though `at`, in it, leaves: a
-    /// jump lands past `at` in the arm, or leaves a block around `at` inside
-    /// the arm before control reaches it.
-    fn jumped_past(&self, i: usize, at: Span) -> bool {
-        self.jumped_past_in(self.arm_span(i), at)
+    /// Whether control may come out of arm `i` though `at`, in it, leaves
+    /// ([`Self::jumped_past_in`]). Where the arm is the body of a block a jump
+    /// left before `at`, it comes out by that jump alone: the body's end is
+    /// never reached.
+    fn comes_out_past(&mut self, i: usize, at: Span) -> bool {
+        let region = self.arm_span(i);
+        if self.landed_past(region, at) {
+            return true;
+        }
+        let left = self.left_before(region, at);
+        self.jumps_off[i] |= left;
+        left
     }
 
-    /// As [`Self::jumped_past`], for a block inside `region`. A jump at or
-    /// past `at` runs only once control is there, so where `at` leaves, the
-    /// jump never runs.
+    /// Whether control may come out of `region` though `at`, in it, leaves: a
+    /// jump lands past `at` there, or leaves a block around `at` inside the
+    /// region before control reaches it.
     fn jumped_past_in(&self, region: Span, at: Span) -> bool {
+        self.landed_past(region, at) || self.left_before(region, at)
+    }
+
+    /// Whether a jump lands past `at` in `region`.
+    fn landed_past(&self, region: Span, at: Span) -> bool {
         self.landed.get(self.landed.partition_point(|&l| l < at.end)).is_some_and(|&l| l <= region.end)
-            || self
-                .left_blocks
-                .holding(at)
-                .take_while(|&b| contains(region, self.left_blocks.spans[b]))
-                .any(|b| self.first_out[b] < at.start)
+    }
+
+    /// Whether a jump ahead of `at` leaves a block around it inside `region`.
+    /// A jump at or past `at` runs only once control is there, so where `at`
+    /// leaves, the jump never runs.
+    fn left_before(&self, region: Span, at: Span) -> bool {
+        let mut around = self.left_blocks.holding(at).take_while(|&b| contains(region, self.left_blocks.spans[b]));
+        around.any(|b| self.first_out[b] < at.start)
     }
 
     /// Marks arm `i` left, and every arm on the same code: an `else` two
@@ -3390,11 +3546,10 @@ impl super::FileAnalysis {
                     let held = self.scopes[reach.holding_scope(&self.scopes, after.of).0 as usize].span.end;
                     let end = guards.bounds.get(&after.of).map_or(held, |&b| b.min(held));
                     laid.region(place, after, end, |region| {
-                        let cut = match place.is_variable() {
+                        match place.is_variable() {
                             true => rebinds.earliest_in(place, region),
                             false => place_cut.and_then(|idx| idx.earliest_in(place, region)),
-                        };
-                        super::cut_region(region, [cut])
+                        }
                     });
                 }
             }
@@ -4311,6 +4466,7 @@ impl super::FileAnalysis {
         use super::{Binding, SymbolFlags};
         use crate::model::witnesses::{MemberAspect, Witness, WitnessAttachment as WA, WitnessPayload as WP, WitnessSource};
         let spaces = self.member_spaces();
+        let holds = crate::model::conventions::conventions_of(&self.language).variable_holds;
         let mut stored: HashMap<WA, Span> = HashMap::new();
         for w in self.witnesses.all() {
             let WA::Member { aspect: MemberAspect::Holds, .. } = &w.attachment else { continue };
@@ -4326,7 +4482,7 @@ impl super::FileAnalysis {
                 },
                 _ => true,
             };
-            if written && w.attachment.is_stored_place(&spaces) {
+            if written && w.attachment.is_stored_place(&spaces, holds) {
                 stored.entry(w.attachment.clone()).or_insert(w.span);
             }
         }

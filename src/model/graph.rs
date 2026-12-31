@@ -39,6 +39,11 @@ pub enum EdgeKind {
     /// maskable; `rails_reached_from` is the one speller of the edge
     /// condition.
     Rail,
+    /// class → a class it is documented to hand a member it lacks to (php's
+    /// `@mixin`, `PackageFacts::forwards`), which it is no object of. A walk
+    /// takes these past every other edge ([`bounded_dfs`]): everything the
+    /// class inherits comes first, then what the nearest class forwards to.
+    Forward,
     /// parent → direct child/composer (the `children_index` inverse;
     /// `walk` supplies the transitivity).
     InheritsInv,
@@ -57,9 +62,10 @@ impl EdgeKind {
     /// Every variant. New kinds MUST be added here — the `edges_from`
     /// loop iterates it, so a forgotten kind is never traversed (and
     /// its `flag()` arm + match arm are compile errors meanwhile).
-    pub const ALL: [EdgeKind; 5] = [
+    pub const ALL: [EdgeKind; 6] = [
         Self::Inherits,
         Self::Rail,
+        Self::Forward,
         Self::InheritsInv,
         Self::Bridges,
         Self::Specializes,
@@ -69,6 +75,7 @@ impl EdgeKind {
         match self {
             EdgeKind::Inherits => EdgeKindMask::INHERITS,
             EdgeKind::Rail => EdgeKindMask::RAIL,
+            EdgeKind::Forward => EdgeKindMask::FORWARD,
             EdgeKind::InheritsInv => EdgeKindMask::INHERITS_INV,
             EdgeKind::Bridges => EdgeKindMask::BRIDGES,
             EdgeKind::Specializes => EdgeKindMask::SPECIALIZES,
@@ -87,6 +94,7 @@ bitflags::bitflags! {
         const BRIDGES      = 1 << 2;
         const SPECIALIZES  = 1 << 3;
         const RAIL  = 1 << 4;
+        const FORWARD = 1 << 5;
     }
 }
 
@@ -162,6 +170,10 @@ impl WalkBound {
 /// longer left path first. A node AT `max_depth` is visited but not
 /// expanded; a visit past `max_visits` stops the walk.
 ///
+/// `edges` pushes to its second list what is reached only once nothing is left
+/// of the first: those are taken in the order the walk met them, each with
+/// everything below it.
+///
 /// Returns whether the walk was TRUNCATED — a node went unexpanded because a
 /// bound cut it off, so the visitor saw less than the graph holds. A caller
 /// that merely wants a best-effort enumeration ignores it; a caller whose
@@ -170,7 +182,7 @@ impl WalkBound {
 pub(crate) fn bounded_dfs<N: std::hash::Hash + Eq + Clone>(
     origin: N,
     bound: WalkBound,
-    mut edges: impl FnMut(&N, &mut Vec<N>),
+    mut edges: impl FnMut(&N, &mut Vec<N>, &mut Vec<N>),
     visit: &mut dyn FnMut(&N, usize) -> WalkControl,
 ) -> bool {
     let mut truncated = false;
@@ -179,7 +191,16 @@ pub(crate) fn bounded_dfs<N: std::hash::Hash + Eq + Clone>(
     let mut stack: Vec<(N, usize)> = vec![(origin, 0)];
     let mut visits = 0usize;
     let mut next: Vec<N> = Vec::new();
-    while let Some((node, depth)) = stack.pop() {
+    let mut past: Vec<N> = Vec::new();
+    let mut later: std::collections::VecDeque<(N, usize)> = Default::default();
+    loop {
+        let Some((node, depth)) = stack.pop() else {
+            let Some((node, depth)) = later.pop_front() else { break };
+            if seen.insert(node.clone()) {
+                stack.push((node, depth));
+            }
+            continue;
+        };
         if depth > 0 {
             if visits >= bound.max_visits {
                 return true;
@@ -198,7 +219,8 @@ pub(crate) fn bounded_dfs<N: std::hash::Hash + Eq + Clone>(
             continue;
         }
         next.clear();
-        edges(&node, &mut next);
+        edges(&node, &mut next, &mut past);
+        later.extend(past.drain(..).map(|n| (n, depth + 1)));
         for n in next.drain(..).rev() {
             if seen.insert(n.clone()) {
                 stack.push((n, depth + 1));
@@ -242,7 +264,7 @@ impl<'a> GraphView<'a> {
         bounded_dfs(
             origin,
             WalkBound::GRAPH,
-            |node, out| self.edges_from(node, mask, out),
+            |node, out, past| self.edges_from(node, mask, out, past),
             visit,
         )
     }
@@ -251,7 +273,7 @@ impl<'a> GraphView<'a> {
     /// `match` is EXHAUSTIVE over `EdgeKind`, so a new kind can't be
     /// added without writing its derivation here (never a parallel
     /// walker).
-    fn edges_from(&self, node: &Node, mask: EdgeKindMask, out: &mut Vec<Node>) {
+    fn edges_from(&self, node: &Node, mask: EdgeKindMask, out: &mut Vec<Node>, past: &mut Vec<Node>) {
         let Node::Class(class) = node else { return };
         for kind in EdgeKind::ALL {
             if !mask.contains(kind.flag()) {
@@ -266,6 +288,9 @@ impl<'a> GraphView<'a> {
                     ) {
                         out.push(Node::Class(p));
                     }
+                }
+                EdgeKind::Forward => {
+                    past.extend(crate::model::file_analysis::above(class, &self.fa.packages, self.idx).forwards.into_iter().map(Node::Class));
                 }
                 EdgeKind::Rail => {
                     out.extend(

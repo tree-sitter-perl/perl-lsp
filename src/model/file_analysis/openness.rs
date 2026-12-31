@@ -75,7 +75,12 @@ pub enum GuardedOn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenCause {
     /// `package` has a sub that answers for the ones it lacks.
-    Autoload { package: String },
+    CatchAll { package: String, method: String },
+    /// The object may be of a class below the one it is known by, and this
+    /// one has the method or may have it.
+    Below { class: String },
+    /// A newer version of the language than the project's gives it to `class`.
+    LaterVersion { class: String },
     /// A sub is installed in `package` under a name that may be this one.
     Computed { package: String, name: StringPattern, by: NamedBy },
     /// A parent of the class is in no file, or is computed.
@@ -106,7 +111,9 @@ impl OpenCause {
     /// The cause's short name, for counts.
     pub fn key(&self) -> &'static str {
         match self {
-            OpenCause::Autoload { .. } => "autoload",
+            OpenCause::CatchAll { .. } => "catch-all",
+            OpenCause::Below { .. } => "below",
+            OpenCause::LaterVersion { .. } => "later-version",
             OpenCause::Computed { by: NamedBy::Glob, .. } => "computed-glob",
             OpenCause::Computed { by: NamedBy::Eval, .. } => "computed-eval",
             OpenCause::UnseenParent => "unseen-parent",
@@ -121,7 +128,9 @@ impl OpenCause {
 impl std::fmt::Display for OpenCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OpenCause::Autoload { package } => write!(f, "{package} has an AUTOLOAD"),
+            OpenCause::CatchAll { package, method } => write!(f, "{package} has {method}, which answers any name"),
+            OpenCause::LaterVersion { class } => write!(f, "a newer version of the language has it in {class}"),
+            OpenCause::Below { class } => write!(f, "the object may be of a class below, as {class}"),
             OpenCause::Computed { package, name, by: NamedBy::Glob } => write!(f, "{package} installs subs named {name}"),
             OpenCause::Computed { package, name, by: NamedBy::Eval } => write!(f, "{package} evals a string that declares {name}"),
             OpenCause::UnseenParent => f.write_str("a parent of the class can't be found"),
@@ -133,8 +142,6 @@ impl std::fmt::Display for OpenCause {
     }
 }
 
-const AUTOLOAD: &str = "AUTOLOAD";
-
 impl FileAnalysis {
     /// Why a call of the function `name` in `scope` may be answered by a sub
     /// nothing lists; `None` where every sub of the package is known.
@@ -142,7 +149,7 @@ impl FileAnalysis {
         let package = scope.package();
         self.computed_as(package, name, Some(index))
             .or_else(|| {
-                self.declares_callable(package, AUTOLOAD, Some(index)).then(|| OpenCause::Autoload { package: package.to_string() })
+                self.catch_all(package, |method| self.declares_callable(package, method, Some(index)))
             })
             .or_else(|| self.import_may_bring(scope, name, index))
             .or_else(|| self.missing_import(scope, index))
@@ -210,10 +217,56 @@ impl FileAnalysis {
     /// The same for a method of `class`: every class of its MRO may hold it,
     /// and so may a parent nobody can see.
     pub fn method_may_exist(&self, class: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
-        if self.resolve_method_in_ancestors(class, AUTOLOAD, index).is_some() {
-            return Some(OpenCause::Autoload { package: class.to_string() });
-        }
-        self.can_may_find(class, name, index)
+        self.catch_all(class, |method| self.resolve_method_in_ancestors(class, method, index).is_some())
+            .or_else(|| self.can_may_find(class, name, index))
+            .or_else(|| self.later_method(class, name, index?))
+    }
+
+    /// Whether only a newer version of the language than the project's gives
+    /// `name` to `class` or a class above.
+    fn later_method(&self, class: &str, name: &str, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+        let later = index.names_seen().language.filter(|l| l.methods.iter().any(|(_, m)| m == name))?;
+        let mut found = None;
+        self.for_each_ancestor_class(class, Some(index), |c| {
+            let has = later.methods.iter().any(|(of, m)| of == c && m == name);
+            found = has.then(|| OpenCause::LaterVersion { class: c.to_string() });
+            if has { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        });
+        found
+    }
+
+    /// How each callable of the file is spelled, by its class and its name
+    /// in lower case. One pass over the file, for a caller that keeps it.
+    pub fn callables_ignoring_case(&self) -> std::collections::HashMap<(String, String), String> {
+        let callables = self.symbols().every().filter(|s| matches!(s.kind, SymKind::Sub | SymKind::Method));
+        callables.filter_map(|s| Some(((s.package.clone()?, s.name.to_ascii_lowercase()), s.name.clone()))).collect()
+    }
+
+    /// The method that answers for the ones `package` doesn't have, where it
+    /// `has` one.
+    fn catch_all(&self, package: &str, has: impl Fn(&str) -> bool) -> Option<OpenCause> {
+        let method = self.names().called_missing.iter().find(|m| has(m))?;
+        Some(OpenCause::CatchAll { package: package.to_string(), method: method.to_string() })
+    }
+
+    /// The same for a call on an object that may be of a class below `class`:
+    /// one that `has` the method, or may, is enough. A trait or role nobody
+    /// uses here runs on objects of classes nobody shows, unless it says what
+    /// it needs of them (`requires`): then what it leaves out is missing.
+    pub fn method_may_exist_below(&self, class: &str, index: Option<&dyn CrossFileLookup>, has: impl Fn(&str) -> bool) -> Option<OpenCause> {
+        use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
+        let (mut below, mut found) = (false, None);
+        let cut = GraphView::new(self, index).walk(Node::Class(class.to_string()), EdgeKindMask::INHERITS_INV, &mut |n| {
+            let Node::Class(child) = n else { return WalkControl::Continue };
+            below = true;
+            if !has(child) {
+                return WalkControl::Continue;
+            }
+            found = Some(OpenCause::Below { class: child.clone() });
+            WalkControl::Stop
+        });
+        let unused = || !below && self.is_composed(class, index) && self.role_requires(class).is_empty();
+        found.or_else(|| (cut || unused()).then(|| OpenCause::Below { class: class.to_string() }))
     }
 
     /// `method_may_exist` as `->can(name)` answers it, which no `AUTOLOAD`
@@ -236,9 +289,7 @@ impl FileAnalysis {
                 out.push(cause);
             }
         };
-        if self.resolve_method_in_ancestors(package, AUTOLOAD, index).is_some() {
-            out.push(OpenCause::Autoload { package: package.to_string() });
-        }
+        out.extend(self.catch_all(package, |method| self.resolve_method_in_ancestors(package, method, index).is_some()));
         self.for_each_ancestor_class(package, index, |c| {
             self.each_computed_in(c, index, &mut |sub| {
                 add(&mut out, OpenCause::computed(c, sub));

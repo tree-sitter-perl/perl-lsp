@@ -377,7 +377,7 @@ fn need_rep(a: &Value) -> Option<NeedRep> {
 /// `types.rs::RefTest`, serde JSON.
 fn need_test(a: &Value) -> Option<NeedTest> {
     let flag = |k: &str| a[k].as_bool();
-    Some(NeedTest { hash: flag("hash")?, array: flag("array")?, code: flag("code")? })
+    Some(NeedTest { hash: flag("hash")?, array: flag("array")?, code: flag("code")?, every: flag("every")? })
 }
 
 /// `types.rs::UseNeeds`, serde JSON.
@@ -414,6 +414,12 @@ fn proj_step(v: &Value) -> PStep {
         if let Some(test) = a.get("Failed").and_then(need_test) {
             return PStep::Refuses(test);
         }
+        if let Some(test) = a.get("Kind").and_then(|t| serde_json::from_value(t.clone()).ok()) {
+            return PStep::Kind(test);
+        }
+        if let Some(plain) = a.get("Number").and_then(|n| n.get("plain")).and_then(|p| p.as_bool()) {
+            return PStep::Numbers { plain };
+        }
         if a.as_str() == Some("Reference") {
             return PStep::Referring;
         }
@@ -439,7 +445,7 @@ fn proj_step(v: &Value) -> PStep {
     }
     if let Some(e) = v.get("Every") {
         let flag = |k: &str| e[k].as_bool().unwrap_or(false);
-        return PStep::Every(crate::solver::graph::EveryPassed { defined: flag("defined"), refers: flag("refers"), admits: needs(&e["admits"]), refuses: need_test(&e["refuses"]) });
+        return PStep::Every(crate::solver::graph::EveryPassed { defined: flag("defined"), refers: flag("refers"), admits: needs(&e["admits"]), refuses: need_test(&e["refuses"]), number: flag("number") });
     }
     if let Some(l) = v.get("ListElement") {
         let of = |k: &str| l.get(k).and_then(|n| n.as_u64()).map(|n| n as u32);

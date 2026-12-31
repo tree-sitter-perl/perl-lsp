@@ -243,6 +243,13 @@ pub struct FileAnalysis {
     #[serde(default)]
     pub referenced_identities: Vec<String>,
 
+    /// Every function and constant this file calls or reads by a bare name it
+    /// does not declare itself, sorted: the last name each may denote, which
+    /// is the one the language itself may declare. Kept for the same reason
+    /// as `referenced_identities`, and asked only of the language's own files.
+    #[serde(default)]
+    pub referenced_free_names: Vec<String>,
+
     /// Per-symbol provenance for return types. Populated for plugin
     /// `overrides()` and for reducer-driven folds over the witness bag.
     /// Missing entry == `TypeProvenance::Inferred`.
@@ -431,6 +438,11 @@ pub struct PackageFacts {
     #[serde(default)]
     pub parents: Vec<String>,
 
+    /// The classes a member nothing it inherits has is looked for in
+    /// (php's `@mixin`). None is a parent.
+    #[serde(default)]
+    pub forwards: Vec<String>,
+
     /// Modules `use`-d inside the package. Powers trigger-matching for
     /// plugin query hooks (emit-path builder state isn't visible at
     /// cursor time).
@@ -530,6 +542,11 @@ impl FileAnalysis {
         self.packages.declared_parents(pkg)
     }
 
+    /// The classes `pkg` hands a member it lacks to, as this file says.
+    pub fn declared_forwards(&self, pkg: &str) -> &[String] {
+        self.packages.declared_forwards(pkg)
+    }
+
     /// Every package this file records, with its locally declared parents
     /// — the inheritance-edge enumeration for reverse-index builds and
     /// dependency sweeps.
@@ -571,27 +588,36 @@ impl FileAnalysis {
             .collect()
     }
 
-    /// `referenced_identities`: each class reference's identity as the file
-    /// spells it and each class its own types name, less what the file
-    /// declares.
-    fn mint_referenced_identities(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .refs()
-            .every()
-            .filter(|r| matches!(r.kind, RefKind::PackageRef))
-            .map(|r| self.spelled_identity(r))
-            .collect();
+    /// `referenced_identities` and `referenced_free_names`, off one walk of
+    /// the refs, less what the file declares: each class reference's identity
+    /// as the file spells it with each class its own types name, and each
+    /// call's or constant's name where the language files one under an
+    /// identity (a use-map).
+    fn mint_referenced_names(&self) -> (Vec<String>, Vec<String>) {
+        let files_free_names = self.pack.names.use_map_sep().is_some();
+        let (mut classes, mut free) = (Vec::new(), Vec::new());
+        for r in self.refs().every() {
+            if matches!(r.kind, RefKind::PackageRef) {
+                classes.push(self.spelled_identity(r));
+            } else if let Some(table) = r.free_name_table().filter(|_| files_free_names) {
+                let last = self.free_name_identities(r).pop();
+                free.extend(last.filter(|n| self.declared_free_name(table, n).is_none()));
+            }
+        }
         // A class the type of one of this file's values names is one its
         // chains walk through, whether or not any token spells it
         // (a plugin's `bless {}, 'Shop::Row'`).
         for w in self.witnesses.all() {
-            w.payload.for_each_class_name(&mut |c| out.push(c.to_string()));
+            w.payload.for_each_class_name(&mut |c| classes.push(c.to_string()));
         }
-        out.extend(self.witnesses.code().used_identities());
-        out.retain(|id| !id.is_empty() && !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
-        out.sort();
-        out.dedup();
-        out
+        classes.extend(self.witnesses.code().used_identities());
+        classes.retain(|id| !self.packages.contains_key(id) && self.find_type_decl(id).is_none());
+        for names in [&mut classes, &mut free] {
+            names.retain(|n| !n.is_empty());
+            names.sort();
+            names.dedup();
+        }
+        (classes, free)
     }
 
     /// Modules `use`-d inside `pkg`.
@@ -624,6 +650,10 @@ impl FileAnalysis {
 /// which side holds the facts.
 pub trait LocalParents {
     fn declared_parents(&self, package: &str) -> &[String];
+    /// The classes `package` hands a member it lacks to.
+    fn declared_forwards(&self, _package: &str) -> &[String] {
+        &[]
+    }
     /// The packages here naming `parent` as a parent, sorted.
     fn local_children(&self, parent: &str) -> &[String];
     /// Whether `package`'s parents are set at run time beyond those named.
@@ -632,6 +662,10 @@ pub trait LocalParents {
     }
     /// Whether `package` is declared a role here.
     fn is_role(&self, _package: &str) -> bool {
+        false
+    }
+    /// Whether `class` is declared an interface here.
+    fn is_interface(&self, _class: &str) -> bool {
         false
     }
 }

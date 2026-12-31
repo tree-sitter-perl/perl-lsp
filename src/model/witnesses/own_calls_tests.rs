@@ -418,3 +418,71 @@ fn a_row_holds_every_write_to_its_slot() {
         sub a { return T->new->open->mark->at }\n1;\n";
     assert_eq!(returned(src, "a"), "{ name?: 'n'|…, seen?: Sequence<'n'>|…, … }|…");
 }
+
+/// A class whose constructor fills a slot by asking the method that reads the
+/// slot, for an object made from any other. The slot's other writers pass on
+/// what the recursion has not solved yet, and that takes nothing from the
+/// first one's answer. From Type::Tiny's `coercion`.
+#[test]
+fn a_slot_filled_by_the_method_that_reads_it_keeps_its_class() {
+    let src = r#"package Kind;
+sub new {
+    my $class = shift;
+    my %params = (@_ == 1) ? %{ $_[0] } : @_;
+    for ('name') { $params{$_} = $params{$_} . '' }
+    if (exists $params{parent}) {
+        $params{parent} = ref($params{parent}) ? $params{parent} : any($params{parent});
+        $params{coercion} = $params{parent}->coercion;
+    }
+    my $self = bless \%params, $class;
+    if ($params{tmp}) { $self->coercion }
+    elsif (ref($params{coercion}) eq 'ARRAY') { $self->{coercion} = $self->build_coercion }
+    return $self;
+}
+sub coercion { $_[0]{coercion} ||= $_[0]->build_coercion }
+sub build_coercion {
+    my $self = shift;
+    my $coercion = Coercion->new;
+    $self->{on_build}->($coercion) if ref $self->{on_build};
+    $coercion;
+}
+sub of {
+    my $self = shift;
+    my %options = (label => $self->namer->($self, @_));
+    my $kind = $self->child(%options);
+    $kind->{on_build} = sub { };
+    return $kind;
+}
+sub child {
+    my $self = shift;
+    return __PACKAGE__->new(parent => $self, @_);
+}
+sub any {
+    my $from = shift;
+    my ($class, $options) = class_and_options($from);
+    return $class->new(%$options);
+}
+sub class_and_options {
+    my $from = shift;
+    my %options;
+    $options{parent} = any($from->parent) if $from->has_parent;
+    return 'Kind' => \%options if $from->plain;
+    return 'Kind::Class' => { class => $from->class };
+}
+package Kind::Class;
+our @ISA = 'Kind::Constrained';
+sub parent {
+    my $self = shift;
+    return [ map ref($self)->new(class => $_), @isa ];
+}
+package Kind::Constrained;
+our @ISA = 'Kind';
+sub new {
+    my $proto = shift;
+    my %options = (@_ == 1) ? %{ $_[0] } : @_;
+    $proto->SUPER::new(%options);
+}
+"#;
+    let idx = index(&[("/w/Kind.pm", src)]);
+    assert_eq!(super::called_on_tests::asked(&idx, "Kind->new(name => 'x')->coercion"), "Coercion|…");
+}

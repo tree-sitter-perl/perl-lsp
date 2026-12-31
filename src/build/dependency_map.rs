@@ -5,6 +5,7 @@
 //! `build::inc`, php: `build::composer`); nothing here names a language or
 //! a package manager.
 
+use crate::model::file_analysis::{LaterNames, NameTable};
 use crate::util::canonical_path::CanonicalPath;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +41,11 @@ pub enum Lane {
     /// reader gives for a name). Kept sorted by name, so a lookup is a
     /// search, not a scan.
     Table(Vec<(String, PathBuf)>),
+    /// What the language itself declares: files of many names each, and which
+    /// of them declares a name. An ask for one lands its file by path, under
+    /// everything it declares. No package can declare such a name again, so
+    /// no later lane is asked. `names` is kept sorted by name.
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Arc<LaterNames> },
     /// A name under `prefix` is a file under one of `dirs`, spelled by
     /// `spelling` from what `spells` says.
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: ModuleSpelling, spells: Spells },
@@ -49,6 +55,25 @@ pub enum Lane {
     SearchRoots { roots: Vec<PathBuf>, spelling: ModuleSpelling },
     /// Files that load whatever is asked; no name places them.
     AlwaysLoad(Vec<PathBuf>),
+}
+
+impl Lane {
+    /// The language's own file that declares `name`.
+    fn held(&self, name: &str) -> Option<&Path> {
+        let Lane::Holds { files, names, .. } = self else { return None };
+        files.get(named(names, name, |n| &n.name)?.file as usize).map(PathBuf::as_path).filter(|p| p.is_file())
+    }
+}
+
+/// One name of a `Lane::Holds`.
+#[derive(Clone, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
+pub struct HeldName {
+    pub name: String,
+    /// The file that declares it, by its place in the lane's `files`.
+    pub file: u32,
+    /// Whether it is one a file is loaded for (a class) or one only called
+    /// or read (a function, a constant).
+    pub table: NameTable,
 }
 
 /// What a `Prefix` lane's spelling spells under its dirs.
@@ -67,14 +92,17 @@ pub enum Spells {
 pub enum Ask {
     /// A module name or identity, as the language spells it.
     Name(String),
+    /// A function or constant, by the global name it may have: only the
+    /// language's own files are loaded for one.
+    Free(String),
     /// A file by path: it lands under every name it declares, and every
     /// name the map places it under.
     File(CanonicalPath),
 }
 
 /// A file the map places for an ask, and the module name it loads as there
-/// (`None`: the map places it under no name). Minted by the map, so no
-/// consumer re-derives a name from the path.
+/// (`None`: the map places it under no name, so it lands by path). Minted by
+/// the map, so no consumer re-derives a name from the path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Located {
     pub path: CanonicalPath,
@@ -124,11 +152,13 @@ struct Persisted {
     search_roots: Vec<PathBuf>,
     tier_roots: Vec<PathBuf>,
     inputs: Vec<PathBuf>,
+    installed_unseen: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum PersistedLane {
     Table(Vec<(String, PathBuf)>),
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: LaterNames },
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: String, spells: Spells },
     SearchRoots { roots: Vec<PathBuf>, spelling: String },
     AlwaysLoad(Vec<PathBuf>),
@@ -137,10 +167,17 @@ enum PersistedLane {
 impl DependencyMap {
     pub fn new(mut lanes: Vec<Lane>, tier_roots: Vec<PathBuf>, inputs: Vec<PathBuf>) -> Self {
         for lane in &mut lanes {
-            if let Lane::Table(rows) = lane {
-                // Stable, so a name's first row is the one that stays.
-                rows.sort_by(|a, b| a.0.cmp(&b.0));
-                rows.dedup_by(|later, first| later.0 == first.0);
+            // Stable, so a name's first row is the one that stays.
+            match lane {
+                Lane::Table(rows) => {
+                    rows.sort_by(|a, b| a.0.cmp(&b.0));
+                    rows.dedup_by(|later, first| later.0 == first.0);
+                }
+                Lane::Holds { names, .. } => {
+                    names.sort_by(|a, b| a.name.cmp(&b.name));
+                    names.dedup_by(|later, first| later.name == first.name);
+                }
+                Lane::Prefix { .. } | Lane::SearchRoots { .. } | Lane::AlwaysLoad(_) => {}
             }
         }
         let mut search: Vec<PathBuf> = Vec::new();
@@ -169,11 +206,22 @@ impl DependencyMap {
         DependencyMap { lanes, search_roots: Arc::new(search), tier_roots, inputs, inputs_complete: false, installed_unseen: false }
     }
 
-    /// Nobody could say where the installed modules are (no `perl` to ask for
-    /// its `@INC`): a name this map places nowhere may still be installed.
+    /// Not everything the project uses could be found: nobody could say where
+    /// the installed modules are (no `perl` to ask for its `@INC`), or a
+    /// package it asks for is not installed. A name this map places nowhere
+    /// may still be one of theirs.
     pub fn without_installed(mut self) -> Self {
         self.installed_unseen = true;
         self
+    }
+
+    /// Whose names this map lists.
+    pub fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        let language = self.lanes.iter().find_map(|lane| match lane {
+            Lane::Holds { later, .. } => Some(Arc::clone(later)),
+            _ => None,
+        });
+        crate::model::file_analysis::NamesSeen { language, installed: self.sees_installed() }
     }
 
     pub fn sees_installed(&self) -> bool {
@@ -214,6 +262,9 @@ impl DependencyMap {
             .iter()
             .map(|lane| match lane {
                 Lane::Table(rows) => PersistedLane::Table(rows.clone()),
+                Lane::Holds { files, names, later } => {
+                    PersistedLane::Holds { files: files.clone(), names: names.clone(), later: LaterNames::clone(later) }
+                },
                 Lane::Prefix { prefix, dirs, spelling, spells } => PersistedLane::Prefix {
                     prefix: prefix.clone(),
                     dirs: dirs.clone(),
@@ -231,6 +282,7 @@ impl DependencyMap {
             search_roots: self.search_roots.to_vec(),
             tier_roots: self.tier_roots.clone(),
             inputs: self.inputs.clone(),
+            installed_unseen: self.installed_unseen,
         };
         bincode::serialize(&kept).ok()
     }
@@ -248,6 +300,7 @@ impl DependencyMap {
             .map(|lane| {
                 Some(match lane {
                     PersistedLane::Table(rows) => Lane::Table(rows),
+                    PersistedLane::Holds { files, names, later } => Lane::Holds { files, names, later: Arc::new(later) },
                     PersistedLane::Prefix { prefix, dirs, spelling: id, spells } => {
                         Lane::Prefix { prefix, dirs, spelling: spelling(&id)?, spells }
                     }
@@ -264,7 +317,7 @@ impl DependencyMap {
             tier_roots: kept.tier_roots,
             inputs: kept.inputs,
             inputs_complete: true,
-            installed_unseen: false,
+            installed_unseen: kept.installed_unseen,
         })
     }
 
@@ -285,10 +338,16 @@ impl DependencyMap {
         };
         for lane in &self.lanes {
             match ask {
+                Ask::Name(name) | Ask::Free(name) if matches!(lane, Lane::Holds { .. }) => {
+                    if let Some(p) = lane.held(name) {
+                        push(CanonicalPath::resolve(p), None);
+                        break;
+                    }
+                }
+                Ask::Free(_) => {}
                 Ask::Name(name) => match lane {
                     Lane::Table(rows) => {
-                        if let Ok(i) = rows.binary_search_by(|(n, _)| n.as_str().cmp(name.as_str())) {
-                            let p = &rows[i].1;
+                        if let Some((_, p)) = named(rows, name, |(n, _)| n) {
                             if p.is_file() {
                                 push(CanonicalPath::resolve(p.as_path()), Some(name.clone()));
                             }
@@ -325,7 +384,7 @@ impl DependencyMap {
                             module = if placed { None } else { (spelling.member_of)(m) };
                         }
                     }
-                    Lane::AlwaysLoad(_) => {}
+                    Lane::Holds { .. } | Lane::AlwaysLoad(_) => {}
                 },
                 Ask::File(path) => match lane {
                     Lane::Table(rows) => {
@@ -356,8 +415,8 @@ impl DependencyMap {
                             }
                         }
                     }
-                    Lane::AlwaysLoad(files) => {
-                        if files.iter().any(|f| CanonicalPath::resolve(f.as_path()) == *path) {
+                    Lane::Holds { files, .. } | Lane::AlwaysLoad(files) => {
+                        if lists(files, path) {
                             push(path.clone(), None);
                         }
                     }
@@ -367,13 +426,13 @@ impl DependencyMap {
         out
     }
 
-    /// Every name the map places, read off the filesystem without parsing
-    /// anything: a table's names whose file exists, and the name each file
+    /// Every name the map places, with the table it binds in, read off the
+    /// filesystem without parsing anything: a table's names whose file exists, and the name each file
     /// with one of `extensions` spells under a prefix lane's dirs or a
     /// search root, by the same spelling `locate` reads it back with (the
     /// `Ask::File` arm's). A directory the workspace sits in is never
     /// walked (`listable`).
-    pub fn for_each_name(&self, workspace: Option<&Path>, extensions: &[&str], visit: &mut dyn FnMut(String)) {
+    pub fn for_each_name(&self, workspace: Option<&Path>, extensions: &[&str], visit: &mut dyn FnMut(String, NameTable)) {
         let under = |dir: &Path, spelling: &ModuleSpelling, visit: &mut dyn FnMut(String)| {
             if !listable(dir, workspace) {
                 return;
@@ -393,26 +452,29 @@ impl DependencyMap {
             }
         };
         for lane in &self.lanes {
+            // What a file is loaded by is a class or a module.
+            let mut loaded = |name: String| visit(name, NameTable::Class);
             match lane {
                 Lane::Table(rows) => {
                     for (name, path) in rows {
                         if path.is_file() {
-                            visit(name.clone());
+                            loaded(name.clone());
                         }
                     }
                 }
+                Lane::Holds { names, .. } => names.iter().for_each(|n| visit(n.name.clone(), n.table)),
                 Lane::Prefix { prefix, dirs, spelling, spells } => {
                     for dir in dirs {
                         under(dir, spelling, &mut |name| match spells {
-                            Spells::Remainder => visit(format!("{prefix}{name}")),
-                            Spells::WholeName if name.starts_with(prefix.as_str()) => visit(name),
+                            Spells::Remainder => loaded(format!("{prefix}{name}")),
+                            Spells::WholeName if name.starts_with(prefix.as_str()) => loaded(name),
                             Spells::WholeName => {}
                         });
                     }
                 }
                 Lane::SearchRoots { roots, spelling } => {
                     for root in roots {
-                        under(root, spelling, &mut *visit);
+                        under(root, spelling, &mut loaded);
                     }
                 }
                 Lane::AlwaysLoad(_) => {}
@@ -436,6 +498,14 @@ impl DependencyMap {
             }
         }
         out
+    }
+
+    /// Whether `path` is a file of the language's own (`Lane::Holds`).
+    pub fn holds(&self, path: &CanonicalPath) -> bool {
+        self.lanes.iter().any(|lane| match lane {
+            Lane::Holds { files, .. } => lists(files, path),
+            Lane::Table(_) | Lane::Prefix { .. } | Lane::SearchRoots { .. } | Lane::AlwaysLoad(_) => false,
+        })
     }
 
     /// The directories whose files are the tier's: the workspace walk and
@@ -475,6 +545,7 @@ impl DependencyMap {
                 Lane::Prefix { prefix, dirs, spells, .. } => (1u8, prefix, dirs, spells).hash(&mut h),
                 Lane::SearchRoots { roots, .. } => (2u8, roots).hash(&mut h),
                 Lane::AlwaysLoad(files) => (3u8, files).hash(&mut h),
+                Lane::Holds { files, names, later } => (4u8, files, names, later).hash(&mut h),
             }
         }
         self.tier_roots.hash(&mut h);
@@ -496,6 +567,19 @@ pub fn listable(dir: &Path, workspace: Option<&Path>) -> bool {
         return false;
     }
     !workspace.is_some_and(|ws| CanonicalPath::resolve(ws).as_path().starts_with(dir.as_path()))
+}
+
+/// The row of `rows`, sorted by name, that `name` is the name of.
+fn named<'r, T>(rows: &'r [T], name: &str, name_of: impl Fn(&T) -> &String) -> Option<&'r T> {
+    let at = rows.binary_search_by(|r| name_of(r).as_str().cmp(name)).ok()?;
+    rows.get(at)
+}
+
+/// Whether `path` is one of `files`. Only one of the same file name pays for
+/// a resolve.
+fn lists(files: &[PathBuf], path: &CanonicalPath) -> bool {
+    let leaf = path.as_path().file_name();
+    files.iter().any(|f| f.file_name() == leaf && CanonicalPath::resolve(f.as_path()) == *path)
 }
 
 /// The module name `path` spells under `dir`, if it lies there.

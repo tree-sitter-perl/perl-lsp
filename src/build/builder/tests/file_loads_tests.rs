@@ -3,7 +3,7 @@
 use super::*;
 
 fn loads(src: &str) -> Vec<(String, String)> {
-    build_fa(src).file_loads.iter().map(|l| (l.path.to_string(), l.package.clone())).collect()
+    build_fa(src).file_loads.iter().map(|l| (l.path.to_string(), l.package.clone().unwrap())).collect()
 }
 
 fn paths(src: &str) -> Vec<String> {
@@ -32,6 +32,25 @@ fn a_path_is_recorded_however_it_is_spelled() {
 }
 
 #[test]
+fn a_path_a_library_puts_together_is_read_as_the_string_it_gives() {
+    for (src, path) in [
+        ("my $d = shift; require File::Spec->catfile($d, 'web-lib.pl');", "…/web-lib.pl"),
+        ("my $d = shift; my $f = File::Spec->catfile($d, '..', 'web-lib.pl'); do $f;", "…/../web-lib.pl"),
+        ("my $d = File::Spec->catdir('/srv/', 'app'); do \"$d/a.pl\";", "/srv/app/a.pl"),
+        ("my @in = f(); do File::Spec->catfile(@in, 'a.pl');", "…/a.pl"),
+        ("do File::Spec->rel2abs('t/a.pl');", "…/t/a.pl"),
+        ("do File::Spec->rel2abs('/t/a.pl', '/srv');", "/t/a.pl"),
+        ("require File::Spec->rel2abs(File::Spec->catfile(dirname(__FILE__), '..', 'a.pl'));", "…/../a.pl"),
+        ("use Cwd qw(abs_path); my $d = abs_path(shift); do \"$d/a.pl\";", "…/a.pl"),
+        ("use Cwd qw(abs_path); do abs_path('/srv/a.pl');", "/srv/a.pl"),
+        ("use File::Spec::Functions qw(catfile); do catfile('/srv', 'a.pl');", "/srv/a.pl"),
+        ("do File::Spec::Functions::catfile('/srv', 'a.pl');", "/srv/a.pl"),
+    ] {
+        assert_eq!(paths(src), [path], "{src}");
+    }
+}
+
+#[test]
 fn a_path_nothing_narrows_down_is_not_a_load() {
     for src in [
         "my ($f) = @_; do $f;",
@@ -42,6 +61,8 @@ fn a_path_nothing_narrows_down_is_not_a_load() {
         "do { 1 };",
         "eval \"require './x.pl'\";",
         "my $f = 'a.pl'; $f = shift; do $f;",
+        "do My::Spec->catfile('/srv', 'a.pl');",
+        "sub catfile { shift } do catfile('/srv', 'a.pl');",
     ] {
         assert_eq!(paths(src), Vec::<String>::new(), "{src}");
     }
@@ -65,7 +86,7 @@ fn a_load_carries_the_package_that_runs_it() {
 fn a_load_is_part_of_the_surface() {
     let seen = |src: &str| -> Vec<(String, String)> {
         let loads = crate::model::surface::Surface::project(&build_fa(src)).file_loads;
-        loads.iter().map(|(path, package)| (path.to_string(), package.clone())).collect()
+        loads.iter().map(|(path, package)| (path.to_string(), package.clone().unwrap())).collect()
     };
     let of = |path: &str, package: &str| vec![(path.to_string(), package.to_string())];
     assert_eq!(seen("\n\ndo 'a.pl';\nsub f { 1 }\n"), of("a.pl", "main"));

@@ -254,6 +254,10 @@ pub enum ScopeKind {
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
     ForLoop { vars: Vec<String> },
+    /// The expression a statement or a call runs once per element
+    /// (`EXPR for LIST`, `map EXPR, LIST`): the topic is bound in it, and
+    /// nothing is declared in it. A `my` there is the scope's around it.
+    Pass,
 }
 
 impl ScopeKind {
@@ -474,6 +478,24 @@ pub struct NameSpellings {
     /// Which of a callable's parameters a member call's receiver binds.
     #[serde(default)]
     pub receiver: ReceiverParam,
+    /// The method a call of an object runs (php's `__invoke`, python's
+    /// `__call__`); `None` where calling one runs none.
+    #[serde(default)]
+    pub called_object: Option<std::borrow::Cow<'static, str>>,
+    /// The methods that run for a call of one the class doesn't have (Perl's
+    /// `AUTOLOAD`, php's `__call`): with one, any method may be there.
+    #[serde(default)]
+    pub called_missing: std::borrow::Cow<'static, [std::borrow::Cow<'static, str>]>,
+    /// Whether a call finds a callable whatever the case of its name (php:
+    /// `$dog->BARK()` runs `bark`).
+    #[serde(default)]
+    pub calls_ignore_case: bool,
+    /// What parts a class from its method in a string that is called
+    /// (php's `'Dog::make'`), in a language where a string names the function
+    /// it is called as and a list of an object and a name that object's
+    /// method. `None` where neither is callable.
+    #[serde(default)]
+    pub called_name: Option<std::borrow::Cow<'static, str>>,
 }
 
 /// Which parameter a member call's receiver fills. The written arguments
@@ -623,6 +645,10 @@ impl NameSpellings {
         enclosing_class: EnclosingClass::ScopeChain,
         instance_slots: InstanceSlots::Apart,
         receiver: ReceiverParam::Declared,
+        called_object: None,
+        called_missing: std::borrow::Cow::Borrowed(&[]),
+        calls_ignore_case: false,
+        called_name: None,
     };
 
     /// A language with a namespace separator, no sigils, and spellings
@@ -639,6 +665,20 @@ impl NameSpellings {
             enclosing_class: EnclosingClass::ScopeChain,
             instance_slots: InstanceSlots::Apart,
             receiver: ReceiverParam::Declared,
+            called_object: None,
+            called_missing: std::borrow::Cow::Borrowed(&[]),
+            calls_ignore_case: false,
+            called_name: None,
+        }
+    }
+
+    /// Whether any file may add to a package another one declares (Perl's
+    /// `package Foo;`), so which of its subs a program has turns on the files
+    /// it loads. Elsewhere a class is all there wherever its name finds it.
+    pub fn packages_are_open(&self) -> bool {
+        match self.enclosing_class {
+            EnclosingClass::NamespaceInForce => true,
+            EnclosingClass::ScopeChain => false,
         }
     }
 
@@ -664,6 +704,14 @@ impl NameSpellings {
             ClassCall::Constructs => self.use_map_sep(),
             ClassCall::FunctionCall => None,
         }
+    }
+
+    /// Whether a variable and a function are named the same way, so a bare
+    /// name can mean either: C calls a function pointer by its name, Python
+    /// a variable holding a function. A sigil tells them apart: PHP's
+    /// `$response` is never what `response()` calls.
+    pub fn values_share_function_names(&self) -> bool {
+        self.sigils.is_empty()
     }
 
     pub fn is_sigil(&self, c: char) -> bool {
@@ -826,11 +874,21 @@ bitflags::bitflags! {
         /// It may hold the name in place of the one that answers for it (a
         /// redefinition some call makes).
         const ALTERNATE = 1 << 36;
+        /// The language gives it its name, which no code writes (python's
+        /// `__init__` of a `@dataclass`, a php enum's `value`): its token
+        /// spells something else, so it cannot be renamed. Minted from the
+        /// pattern that names it, never spelled as an attribute.
+        const NAMED_BY_LANGUAGE = 1 << 37;
+        /// It has a name only the engine asks for, which no code can write
+        /// (`conventions::handed_name`): other files find it by that name
+        /// (`is_linkage_visible`) and nothing lists it. Set beside
+        /// `ANONYMOUS`, never spelled as an attribute.
+        const UNSPELLED = 1 << 38;
         /// A callable declared without a body (Perl's `sub f;`, an XS sub's
         /// declaration): a definition of the same name, in any file, is
         /// where it lands; the declaration answers only when none exists.
         /// Minted by the walker, never spelled as an attribute.
-        const BODILESS = 1 << 37;
+        const BODILESS = 1 << 39;
     }
 }
 
@@ -1453,14 +1511,16 @@ pub struct VariableRegion {
 /// region (`since`: `$x->isa('A') and $x = f()`) leaves nothing of it, and a
 /// write inside the region ends it there; but one in an arm of a branch
 /// inside the region never runs before that branch's other arms, so there it
-/// still holds (`paths`). `disturbed` answers the earliest write of the
-/// place in a span.
-pub fn proved_region(region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
+/// still holds (`paths`). One in a loop ends it where the write reaches
+/// (`Paths::reached`). `disturbed` answers the earliest write
+/// of the place in a span.
+pub fn proved_region(joined: bool, region: Span, since: &[Span], paths: &super::Paths, disturbed: impl Fn(Span) -> Option<Point>) -> Vec<Span> {
     let mut held = Vec::new();
     let mut left = Vec::from_iter(still_proved(since, &disturbed).then_some(region));
     while let Some(over) = left.pop() {
         let cut = disturbed(over);
-        held.extend(cut_region(over, [cut]));
+        let reached = cut.map(|at| paths.reached(joined, at, over));
+        held.extend(cut_region(over, [reached]));
         if let Some(at) = cut.filter(|at| *at <= over.end) {
             left.extend(paths.around_write(at, over));
         }
@@ -1492,6 +1552,12 @@ pub fn declared_together<'s>(symbols: &'s SymbolTable, sym: &'s Symbol) -> impl 
 }
 
 impl Symbol {
+    /// Whether it is a constant declared outside a class, which its
+    /// language keeps in a table of its own (`NameTable::Constant`).
+    pub fn is_free_constant(&self) -> bool {
+        self.flags.contains(SymbolFlags::CONSTANT)
+    }
+
     /// What the symbol declares for a variable use of its name to bind
     /// (`variable_use`): a variable, or a field declared as one (Corinna's
     /// `field $x`, in lexical view of its methods). A global minted from
@@ -1501,7 +1567,7 @@ impl Symbol {
         let declared = match (self.kind, &self.detail) {
             (_, SymbolDetail::Variable { decl_kind: DeclKind::Implicit | DeclKind::Mention, .. }) => false,
             // a free constant is named through its table, never read as a variable
-            _ if self.flags.contains(SymbolFlags::CONSTANT) => false,
+            _ if self.is_free_constant() => false,
             (SymKind::Variable, _) | (SymKind::Field, SymbolDetail::Field { .. }) => true,
             _ => false,
         };
@@ -2074,11 +2140,10 @@ pub enum SymbolDetail {
         /// different one (`FileAnalysis::sub_returned_keys_owner`).
         #[serde(default)]
         returns_own_keys: bool,
-        /// The sub a typeglob assignment hands this name (`*Pkg::f = \&g`,
-        /// `*f = sub {…}`), where this file declares it: the one whose body a
-        /// call to the name runs. Read it through `FileAnalysis::body_of`.
+        /// The callable whose body a call to this name runs, where the
+        /// declaration only gives it another name.
         #[serde(default)]
-        installs: Option<SymbolId>,
+        installs: Option<Box<Installs>>,
         /// The prototype the declaration states (`&@` for `sub first(&@)`,
         /// `$$` for `:prototype($$)`), without its parentheses.
         #[serde(default)]
@@ -2332,6 +2397,26 @@ pub enum SlotPlace {
     /// no source declares (Moo installs `has`, which takes an attribute's
     /// name and then its options).
     NamesAfter(u32),
+}
+
+/// The callable a declaration gives another name to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Installs {
+    /// The sub a typeglob assignment hands the name (`*Pkg::f = \&g`, `*f =
+    /// sub {…}`), where this file declares it. Read it through
+    /// `FileAnalysis::body_of`.
+    Here(SymbolId),
+    /// A member any file may declare. Read it through
+    /// `FileAnalysis::method_run_by`.
+    Member(MemberRun),
+}
+
+/// The member `name` of the first class in `of` that has one (php's
+/// `use T { m as go; }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRun {
+    pub name: String,
+    pub of: Vec<String>,
 }
 
 impl SlotPlace {
@@ -3528,6 +3613,8 @@ pub enum AccessKind {
     /// `ref $x eq 'Foo'`): perl never loads the class, and a name nothing
     /// declares fails the test without a word.
     Test,
+    /// A name in a comment: no code runs it, and none breaks without it.
+    Mention,
 }
 
 impl AccessKind {

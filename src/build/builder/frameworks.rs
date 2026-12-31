@@ -1086,30 +1086,31 @@ impl<'a> Builder<'a> {
     /// Fold a Sub::Exporter config (the `{ exports => ..., groups => ... }`
     /// hashref, or the bare top-level use args) into the export surface.
     /// `exports` members are the public export names; `groups` member arrays
-    /// list exports that make up each named group (the group name itself is a
-    /// `:tag` selector, not a sub, so it never joins the surface — only its
-    /// members do). Records per-member sites for the post-walk ref pass.
+    /// list what each named group brings, and an importer asks for a group the
+    /// way it asks for an `%EXPORT_TAGS` tag (`-group`, `:group`), so a group is
+    /// one. Records per-member sites for the post-walk ref pass.
     pub(super) fn fold_sub_exporter_config(&mut self, config: Node<'a>) {
         if let Some(list) = self.value_after_key(config, "exports").and_then(|v| v.as_node()) {
             let members = self.sub_exporter_member_sites(list);
             self.record_sub_exporter_members(members);
         }
-        // Group definitions list the exports that compose each group; those
-        // member names join the same surface as `exports`. The group key is a
-        // selector, never folded — it's a fat-comma key we descend past to its
-        // value (the member array), not a member itself.
-        if let Some(groups) = self.value_after_key(config, "groups").and_then(|v| v.as_node()) {
-            // `for_each_pair_in_list` holds a shared borrow; collect the
-            // group member nodes first, then fold them.
-            let mut member_nodes: Vec<Node<'a>> = Vec::new();
-            self.for_each_pair_in_list(groups, |_group_name, members| {
-                member_nodes.extend(members.as_node());
+        let mut groups: Vec<(String, Node<'a>)> = Vec::new();
+        if let Some(list) = self.value_after_key(config, "groups").and_then(|v| v.as_node()) {
+            self.for_each_pair_in_list(list, |group, members| {
+                groups.extend(members.as_node().map(|node| (group.to_string(), node)));
                 true
             });
-            for members_node in member_nodes {
-                let members = self.sub_exporter_member_sites(members_node);
-                self.record_sub_exporter_members(members);
-            }
+        }
+        for (group, node) in &groups {
+            let members = self.sub_exporter_member_sites(*node);
+            let names: Vec<KnownText> = members.iter().map(|(name, _)| name.clone()).collect();
+            self.add_tag(group, &names);
+            self.record_sub_exporter_members(members);
+        }
+        // Every config has an `all` group; it brings each export unless the
+        // config says otherwise.
+        if groups.iter().all(|(group, _)| group != "all") {
+            self.export_tag_takes.push(("all".to_string(), super::name_lists::TagTakes::List(super::name_lists::ExportList::Optional)));
         }
     }
 
@@ -1117,8 +1118,7 @@ impl<'a> Builder<'a> {
     /// (`export_ok`) and queue per-member sites for the ref pass.
     pub(super) fn record_sub_exporter_members(&mut self, members: Vec<(KnownText, Span)>) {
         let pkg = self.current_package.clone();
-        let names: Vec<String> = members.iter().map(|(n, _)| n.to_string()).collect();
-        self.record_runtime_exports(names);
+        self.record_runtime_exports(super::name_lists::as_exported(members.iter().map(|(name, _)| name.clone())));
         for (name, span) in members {
             self.note_export_member(name.into(), span, pkg.clone());
         }

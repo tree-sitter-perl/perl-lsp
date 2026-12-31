@@ -106,8 +106,8 @@ impl KnownRoots {
         &self,
         path: &CanonicalPath,
         analysis: &FileAnalysis,
-        names: &[(String, bool)],
-        before: &[(String, bool)],
+        names: &[crate::model::file_analysis::FiledName],
+        before: &[crate::model::file_analysis::FiledName],
         workspace: Option<&Path>,
     ) -> Vec<PathBuf> {
         let identity = conventions_of(&analysis.language).file_identity;
@@ -134,7 +134,7 @@ impl KnownRoots {
     }
 
     /// `register`'s inverse, for a file that leaves the project.
-    pub(crate) fn forget(&self, path: &CanonicalPath, language: &str, names: &[(String, bool)]) -> Vec<PathBuf> {
+    pub(crate) fn forget(&self, path: &CanonicalPath, language: &str, names: &[crate::model::file_analysis::FiledName]) -> Vec<PathBuf> {
         let identity = conventions_of(language).file_identity;
         for (name, _) in names {
             self.unfile(identity.load_root(path, name), name);

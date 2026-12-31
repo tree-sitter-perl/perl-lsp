@@ -127,6 +127,31 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether a call that passes this to a parameter declared `bound` is
+    /// refused, whichever of its values it is. Nothing is claimed of what a
+    /// language may convert (a scalar to a scalar, null to one, an object to a
+    /// string) or of what may be a callable (a string, a list, an object).
+    /// `apart` says no object is of both classes.
+    pub fn is_refused(&self, bound: &Value<K>, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> bool {
+        if !self.is_known() || self.is_never() || self.receiver_is_open() || !bound.is_known() || bound.receiver_is_open() {
+            return false;
+        }
+        let scalar = |t: &Value<K>| t.is_string() || matches!(t, Value::Numeric | Value::Bool);
+        let code = |t: &Value<K>| matches!(t, Value::CodeRef { .. });
+        let class_apart = |a: &Value<K>, b: &Value<K>| {
+            a.facts().iter().filter_map(Value::class_name).any(|a| b.facts().iter().filter_map(Value::class_name).any(|b| apart(a, b)))
+        };
+        let refuses = |a: &Value<K>, b: &Value<K>| match (a.without_hope(), b.without_hope()) {
+            (a, b) if scalar(a) && scalar(b) || a.is_object() && b.is_string() => false,
+            (a, b) if code(a) || code(b) && !matches!(a, Value::Numeric | Value::Bool) => false,
+            (a, b) if a.is_object() && b.is_object() && a.exact_class().is_none() => class_apart(a, b),
+            (a, b) => fit(a, b, order) == Fit::No,
+        };
+        let takes = bound.receiver_arms();
+        let null_refused = || !bound.may_be_undef() && !takes.iter().any(|b| scalar(b.without_hope()));
+        (!self.may_be_undef() || null_refused()) && self.receiver_arms().iter().all(|a| takes.iter().all(|b| refuses(a, b)))
+    }
+
     /// Whether no arm of the value can be an object of `class` itself: an
     /// arm's own class is the one it names or one below it, so `class` must
     /// be neither. The other way is never proved: no value says which class

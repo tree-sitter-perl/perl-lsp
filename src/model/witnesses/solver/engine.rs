@@ -218,9 +218,9 @@ pub struct AskCall {
     pub on_receiver: bool,
     pub answer: Option<InferredType>,
     /// What the asking frame answers when the reader's index answers the
-    /// question nothing: the file's own value of the key, which the reader's
-    /// answer stands in for when it has one, as the class ladder's answer
-    /// stands in for the local one when the file is read.
+    /// question nothing: the file's own value of the key. An answer goes
+    /// beside it as a class ladder's goes beside the local one when the file
+    /// is read (`registry::held_answer`).
     pub otherwise: Option<InferredType>,
 }
 
@@ -433,7 +433,7 @@ struct AuxTable {
     by_shape: HashMap<u64, Vec<u32>>,
     /// Those whose equation holds a right side nobody has typed yet.
     lazy: HashSet<u32>,
-    /// The names this question gave a value (`forget_solved`).
+    /// The names this question gave a value (`have_values`).
     solved: HashSet<u32>,
     /// The calls and member reads given cases (`set_send_cases`).
     filled: Vec<u32>,
@@ -2126,6 +2126,12 @@ pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
 }
 
+/// Whether `t` is a value the row's reader fills in: what it was passed, or
+/// what another file answers.
+pub fn is_left_to_reader(t: &InferredType) -> bool {
+    matches!(t, InferredType::Pending { pass } if is_free(*pass) || with_aux(*pass, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true))
+}
+
 /// The value to put in for a name, where there is one.
 pub type Bind<'a> = &'a dyn Fn(u32) -> Option<InferredType>;
 
@@ -3513,19 +3519,22 @@ pub fn set_aside_closed() -> Option<(u32, Option<InferredType>, Vec<u32>)> {
     let taken = |k: &u32| is_deferred(*k) || REREAD.with(|r| r.borrow().contains(k));
     READY.with(|r| r.borrow_mut().extend(ready.into_iter().filter(taken)));
     let mut closed = None;
+    let mut unfilled = Unfilled::default();
     while let Some(k) = READY.with(|r| r.borrow().first().copied()) {
         // A write since `k` was found ready may hold it open again.
         if is_live(k) && taken(&k) && !look.held_open(k) {
-            let inside = reached_from(k);
             // A call in it with a receiver it has no case for is dispatched
             // by a frame that reads it. While one is open that may, giving
             // the system up here would lose the call's answer.
-            let undispatched = innermost_open().filter(|_| !sends_filled(&inside));
+            let undispatched = innermost_open().filter(|_| unfilled.reached_from(k, &mut look.walked));
             if let Some(frame) = undispatched {
                 waits_for(k, frame);
-            } else if !waits_for_its_reader(&inside) {
-                closed = Some((k, deferred_body(k), inside));
-                break;
+            } else {
+                let inside = reached_from(k);
+                if !waits_for_its_reader(&inside) {
+                    closed = Some((k, deferred_body(k), inside));
+                    break;
+                }
             }
         }
         READY.with(|r| r.borrow_mut().remove(&k));
@@ -3580,11 +3589,40 @@ fn no_longer_held_open(look: &mut Look, mut up: Vec<u32>) -> std::collections::B
 /// has no equation the solver can read without dispatching it.
 pub fn sends_filled(inside: &[u32]) -> bool {
     let mut on = Dispatched::default();
+    inside.iter().all(|k| has_its_cases(*k, &mut on))
+}
+
+/// `sends_filled` of the one unknown `k`.
+fn has_its_cases(k: u32, on: &mut Dispatched) -> bool {
     let none = InHand { frame: None, filling: &|_| None };
-    inside.iter().all(|k| match aux_of(*k).as_ref().and_then(|a| a.op.cases()) {
-        Some(cases) => on.of(*k, &none).1.keys().all(|r| cases.iter().any(|(on, _)| on == r)),
-        None => true,
-    })
+    match with_aux(k, |a| a.op.cases().is_some()) {
+        Some(true) => {
+            let asked = on.of(k, &none).1;
+            with_aux(k, |a| a.op.cases().is_none_or(|cases| asked.keys().all(|r| cases.iter().any(|(on, _)| on == r)))) != Some(false)
+        }
+        _ => true,
+    }
+}
+
+/// What reaches a call or member read missing a case, asked of many unknowns
+/// between writes: each is walked once, and only as far as the first such.
+#[derive(Default)]
+struct Unfilled {
+    on: Dispatched,
+    found: HashMap<u32, bool>,
+}
+
+impl Unfilled {
+    fn reached_from(&mut self, k: u32, walked: &mut u64) -> bool {
+        let Unfilled { on, found } = self;
+        walk_meets(k, found, walked, &mut |at, next| {
+            if !is_unknown(at) {
+                return false;
+            }
+            with_names(at, |ns| next.extend_from_slice(ns));
+            !has_its_cases(at, on)
+        })
+    }
 }
 
 /// Solve the unknowns `inside` set aside (aux and deferred frames), whose
@@ -3752,6 +3790,11 @@ pub(crate) fn set_aux(name: u32, aux: Aux) {
 /// The unknowns a system solved: gone with it, and known to have a value.
 pub fn forget_solved(names: &[u32]) {
     forget_aux(names);
+    have_values(names.iter().copied());
+}
+
+/// This question gave each of `names` a value.
+pub fn have_values(names: impl IntoIterator<Item = u32>) {
     AUX.with(|a| a.borrow_mut().solved.extend(names));
 }
 
@@ -4587,7 +4630,7 @@ mod tests {
     fn a_frame_too_large_for_its_reader_is_solved_where_it_closes() {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
-            let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
+            let handed = crate::model::witnesses::reducers::Handed::NONE;
             let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
@@ -4727,10 +4770,10 @@ mod tests {
     fn call(args: Vec<InferredType>, cases: Vec<(Receiver, Option<InferredType>)>) -> AuxOp {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
-            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false, beside: false },
             passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
-            demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
+            demand: crate::model::witnesses::reducers::Handed::NONE,
             home: SendHome::Index,
             cases,
         }))

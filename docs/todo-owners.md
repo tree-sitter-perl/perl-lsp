@@ -18,9 +18,9 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Whole program
 
-`accessor-result-writes`, `arg-key-flows-to-slot`, `closed-stored-reads`,
+`accessor-result-writes`, `arg-key-flows-to-slot`, `class-tests-by-argument`, `closed-stored-reads`,
 `closure-call-writes`, `effect-by-argument`, `effect-wrappers`,
-`imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
+`imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `perl-kind-tests`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
 ### Inferred bounds
@@ -33,15 +33,15 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### PHP's next round
 
-`closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
-`php-coalesce-branches`, `trait-method-alias`, `unseen-member-writes`
+`by-reference-places`, `class-string-returns`, `closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
+`php-array-plus`, `php-match-branches`, `trait-insteadof`, `unseen-member-writes`
 
 ### Solver follow-ups
 
-`begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
+`assumed-across-files`, `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
 `escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
-`list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
+`list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
@@ -58,7 +58,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### False warnings
 
-`element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
+`element-receiver-lints`, `enabled-features`,
 `glob-prototype-computed-name`, `indirect-list-unnamed-class`,
 `kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
 `tied-variables`
@@ -66,7 +66,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 ### Epic 13 (pack languages)
 
 `dataclass-framework-family`, `dataclass-inherited-fields`,
-`except-tuple-binds`, `pack-collected-keys`, `pack-initializer-kind`
+`except-tuple-binds`, `kind-tests`, `member-write-values`, `pack-collected-keys`, `pack-initializer-kind`
 
 ### Epic 16 (control flow)
 
@@ -92,9 +92,8 @@ commitment.
 ### Would fit: Solver follow-ups
 
 `brand-join`, `cut-consults-on-own-lane`, `def-use`, `element-typed-array`,
-`evaluation-order-later-writes`, `falsy-part`, `held-sub-elsewhere`,
-`kept-key-after-death`, `nested-modifier-skips`, `ref-of-an-exact-class`,
-`solver-cycle-none`
+`evaluation-order-later-writes`, `falsy-part`, `kept-key-after-death`,
+`nested-modifier-skips`, `ref-of-an-exact-class`, `solver-cycle-none`
 
 ### Would fit: Whole program
 
@@ -107,17 +106,13 @@ commitment.
 
 `bitwise-feature`, `dbic-row-deref`, `dead-fallback-lint`, `noreturn-callee`
 
-### Would fit: PHP's next round
-
-`php-implicit-nullable`, `static-union-arms`
-
 ### Would fit: Epic 13 (pack languages)
 
 `construction-navigation`, `construction-union-retrieval`,
-`cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
+`cpp-by-reference`, `cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
 `generator-elements`, `implicit-receiver-nav`, `mandatory-space-tags`,
 `module-functions`, `pack-pure-calls`, `pack-returned-moves`,
-`python-assert-narrowing`, `python-container-escape`, `python-stdlib-roots`,
+`python-container-escape`, `python-stdlib-roots`, `unknown-constants`,
 `walrus-evaluation-order`, `write-capture-declarations`
 
 ### Would fit: Epic 15 (query paths)
@@ -126,4 +121,4 @@ commitment.
 
 ### Would fit: Not in an epic (small)
 
-`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`
+`catalyst-attribute-words`, `do-loop-node`, `method-token-modifiers`, `perl-missing-new`

@@ -290,7 +290,7 @@ impl FileAnalysis {
         let mut calls: HashMap<Span, OwnCall> = HashMap::new();
         for w in self.witnesses.all() {
             let WitnessPayload::Invoke {
-                callee: Callee::Method { name, lookup: Lookup::Receiver, constructs: false },
+                callee: Callee::Method { name, lookup: Lookup::Receiver, constructs: false, beside: false },
                 receiver: Some(WitnessAttachment::Expr(on)),
                 ..
             } = &w.payload

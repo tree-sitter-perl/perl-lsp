@@ -1,7 +1,9 @@
 # ADR: An object that is several classes at once
 
 `InferredType::AllOf` is `A&B`: one object, of `A` and of `B`. It is what two
-class tests that both passed say of a value, and nothing else makes one.
+class tests that both passed say of a value, and what PHP's `A&B` declares
+(`StatedType::all_of`, unread where a part of it names no class the build can
+read, as `static&A`).
 
 ```perl
 if ($x->isa('Reader') && $x->DOES('Writer')) {

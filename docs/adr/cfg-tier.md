@@ -194,11 +194,22 @@ open join, like an untyped write, yields to a use at or after it.
 A `break` or `continue` leaves the innermost construct it can leave, the one
 carrying its name (`last OUTER`), or the n-th (`break 2`). A `switch` takes
 a `break` (`@ctl.block`), and Perl's bare block and php's `switch` take a
-`continue` too (`@ctl.block.next`); a jump that leaves one of those, or names
-nothing around it, is modelled as falling through, since no join is minted
-past them. A leave inside such a block still leaves the arm around it
-unless a jump out of the block comes before it: a jump at or past the leave
-runs only once control is there, and the leave takes it elsewhere first. A
+`continue` too (`@ctl.block.next`). Past one stands what each jump out of it
+left, and its body's end where control reaches that. A leave inside such a
+block still leaves the arm around it unless a jump out of the block comes
+before it: a jump at or past the leave runs only once control is there, and
+the leave takes it elsewhere first.
+
+A `switch` runs from the case its value picks, on through the ones below
+until something leaves it. So each case is a branch of its own that runs or is
+passed over (`@ctl.then.rest`, as no node holds its statements), one after the
+other: the next starts from the value the `switch` was entered with or from
+the end of the one above. (A case that runs on into the next runs it for
+certain; the join past the next also holds what it would have left had that
+been passed over: wider than the source, never narrower.) Past the last, nothing ran. A `default` rules that
+out wherever it stands, so in a `switch` with one the last case is plain code
+of the body, with no way around it. A `match` that runs one arm and falls
+through to none (python's) is a chain, as `if … elif … else` is. A
 narrowing never joins out past a loop: what the place holds
 there is the loop's exit, which no test inside decides.
 

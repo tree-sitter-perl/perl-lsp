@@ -33,14 +33,24 @@ any other. Three readers ask, and none of them knows a cause:
 
 | cause | what it covers |
 |---|---|
-| `Autoload` | any name: the package or an ancestor declares `AUTOLOAD` |
+| `CatchAll` | any name: the package or an ancestor declares the method its language runs for a missing one (`NameSpellings::called_missing`: `AUTOLOAD`, php's `__call` and `__callStatic`) |
 | `Computed` by a glob | the names the glob's spelling may be: `*{"get_$f"}` covers `get_x`, not `put_x` |
 | `Computed` by an eval | a sub declared in a string `eval`, whole (`eval 'sub x {}'`) or with gaps (`eval "sub get_$f {}"`) |
 | `UnseenParent` | any method: a parent is in no file, or is computed |
+| `Below` | one name: a class below declares it, and the value may be that class; a trait or role nothing uses is covered whole, unless it states what it `requires` |
+| `LaterVersion` | one name: only a newer version of the language than the project's has it |
 | `MissingImport` | any function or variable, in a file that takes the defaults or a tag from a module no file provides |
 | `UnreadImport` | any function, in a file that asks for a part of an export list the analysis can't read |
 | `Guarded` | one name, in code that runs only where a test found it |
 | `UnloadedModule` | any function, in the `main` of a `.pm` no program loads |
+
+A call reported missing is a warning where the receiver surely lacks the
+method, and a hint where it may be another value: one arm of a union, an open
+value, the object of the method around a closure, which whoever takes the
+closure may rebind, or a value known by its declared class alone where some
+other class has a method of that name (a mock is of a class nobody wrote)
+or that class is an installed package's, whose children are read only as they
+are asked for.
 
 A computed sub is a fact of its own (`ComputedSub`), not a symbol: there is no
 declaration to jump to, and a rename that took an eval's `sub x` for a
