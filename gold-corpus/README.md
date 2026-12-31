@@ -132,6 +132,5 @@ Confirmed gaps captured at xfail — the correct assertion does not currently ho
 - **limit-\*** (type-at, diagnostics): the examples of `src/model/limits.rs`, over `limits-fixture/`. When one passes, promote it and drop its row there.
 - **ch-incoming-abstract-base-template-method** (call-hierarchy): a base class's call to a method only its child defines is not listed as a caller.
 - **diag-never-runs-fp-app-cmd** (diagnostics): false `never-runs`; the overriding sub is installed at run time.
-- **diag-never-runs-fp-gld** (diagnostics): false `never-runs`; Params::Validate's `validate` types `never`.
 - **diag-minion-admin-c** (diagnostics): a route handler's `$c` is read as the plugin.
 - **cpp-xfail-cross-file-namespace-macro**, **cpp-hitlist-marker-macro-outline** (outline), **cpp-svmacrotag-cross-file-goto-def** (definition), **cpp-svmacrotag-cross-file-completion** (completion): C++ macro gaps.
