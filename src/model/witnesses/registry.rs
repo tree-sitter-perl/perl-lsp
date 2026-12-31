@@ -8066,7 +8066,7 @@ impl ReducerRegistry {
         use super::solver::engine::{mint_aux, AuxOp};
         // The object may turn out to be the writer's own, where its method can
         // be called on an `owner`: only where it cannot is `$self` another's.
-        let writers = writers_question(q, object.names_invocant() || may_run_on(q, w.span.start, owner));
+        let writers = writers_question(q, may_run_on(q, w.span.start, owner));
         let writers = writers.as_ref().unwrap_or(q);
         let written = match &w.payload {
             WitnessPayload::Extend(x) => {
@@ -8198,11 +8198,13 @@ impl ReducerRegistry {
                     _ => None,
                 })
                 .collect();
-            let mut classes: Vec<&str> = types.iter().flat_map(|t| t.class_names()).collect();
+            // Which of the objects it may be is the method's own: `$c ? $self :
+            // $other` writes the other's slot too, where `$self` is not the
+            // object read on.
+            let mut classes: Vec<(&str, bool)> = types.iter().flat_map(|t| t.each_object()).filter_map(|o| Some((o.class_name()?, o.is_invocant()))).collect();
             classes.sort_unstable();
             classes.dedup();
-            let on_own = types.iter().any(|t| t.names_invocant());
-            for class in classes {
+            for (class, on_own) in classes {
                 index.by_class.entry(class.to_string()).or_default().push(SortedWrite { write: write.clone(), on_own });
             }
             let held = types.into_iter().filter(|t| super::solver::engine::may_be_unsolved(t));
