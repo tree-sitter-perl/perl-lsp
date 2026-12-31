@@ -18,8 +18,8 @@ fn shown(line: &str) -> Option<(String, Option<String>)> {
     shown_in(&format!("{SUBS}{line}\nmy $after = 2;\n"), "perl")
 }
 
-/// [`shown`] for the `^` in a whole file of `language`.
-fn shown_in(text: &str, language: &str) -> Option<(String, Option<String>)> {
+/// The signature help at the `^` in a whole file of `language`.
+fn help_in(text: &str, language: &str) -> Option<SignatureHelp> {
     let at = text.find('^').expect("a cursor");
     let text = text.replacen('^', "", 1);
     let before = &text[..at];
@@ -33,7 +33,12 @@ fn shown_in(text: &str, language: &str) -> Option<(String, Option<String>)> {
         _ => crate::index::document::Document::new_routed(text.clone(), driver, None),
     }
     .unwrap();
-    let help = signature_help_for_test(&doc.analysis, &doc.tree, &text, pos, &ModuleIndex::new_for_test())?;
+    signature_help_for_test(&doc.analysis, &doc.tree, &text, pos, &ModuleIndex::new_for_test())
+}
+
+/// [`shown`] for the `^` in a whole file of `language`.
+fn shown_in(text: &str, language: &str) -> Option<(String, Option<String>)> {
+    let help = help_in(text, language)?;
     let sig = &help.signatures[help.active_signature.unwrap() as usize];
     let params = sig.parameters.as_ref().unwrap();
     let named = params.iter().enumerate().map(|(i, p)| {
@@ -204,29 +209,47 @@ $cart = new Cart(1);
 
     #[test]
     fn the_parameter_an_argument_fills_by_place() {
-        assert_eq!(lit("total(^);"), "total([$price], $count, $rest)");
-        assert_eq!(lit("total(1, ^);"), "total($price, [$count], $rest)");
-        assert_eq!(lit("total(1^);"), "total([$price], $count, $rest)");
-        assert_eq!(lit("total(1 ^);"), "total([$price], $count, $rest)");
-        assert_eq!(lit("total('a^b', 2);"), "total([$price], $count, $rest)");
-        assert_eq!(lit("total(1, 2, 3, ^);"), "total($price, $count, [$rest])");
-        assert_eq!(lit("total(1, /* two */ ^);"), "total($price, [$count], $rest)");
+        assert_eq!(lit("total(^);"), "total([$price], $count, ...$rest)");
+        assert_eq!(lit("total(1, ^);"), "total($price, [$count], ...$rest)");
+        assert_eq!(lit("total(1^);"), "total([$price], $count, ...$rest)");
+        assert_eq!(lit("total(1 ^);"), "total([$price], $count, ...$rest)");
+        assert_eq!(lit("total('a^b', 2);"), "total([$price], $count, ...$rest)");
+        assert_eq!(lit("total(1, 2, 3, ^);"), "total($price, $count, [...$rest])");
+        assert_eq!(lit("total(1, /* two */ ^);"), "total($price, [$count], ...$rest)");
         assert_eq!(lit("$cart->add(1, ^);"), "add($count, [$gift])");
         assert_eq!(lit("Cart::open(^);"), "open([$code])");
         assert_eq!(lit("new Cart(1, ^);"), "Cart($price, [$name])");
         assert_eq!(lit("total($cart->add(^), 2);"), "add([$count], $gift)");
     }
 
+    /// The label says what each parameter takes and how it binds.
+    #[test]
+    fn a_parameter_is_shown_with_its_type() {
+        let label = |line: &str| {
+            let text = format!("{CART}function fill(array &$into, Cart ...$from) {{}}\n{line}\n$after = 2;\n");
+            super::help_in(&text, "php").unwrap().signatures[0].label.clone()
+        };
+        assert_eq!(label("$cart->add(1, ^);"), "add($count: int|float, $gift = false: bool)");
+        assert_eq!(label("fill($a, ^);"), "fill(&$into: array, ...$from: list<Cart>)");
+    }
+
+    /// A class named by its path is constructed as one named alone.
+    #[test]
+    fn a_class_named_by_its_path_shows_its_constructor() {
+        assert_eq!(lit("new \\Cart(1, ^);"), "\\Cart($price, [$name])");
+        assert_eq!(lit("class Van extends Cart { function two() { return new parent(1, ^); } }"), "parent($price, [$name])");
+    }
+
     #[test]
     fn a_named_argument_lights_the_parameter_it_names() {
-        assert_eq!(lit("total(count: ^);"), "total($price, [$count], $rest)");
-        assert_eq!(lit("total(count: 2, price: 1^);"), "total([$price], $count, $rest)");
+        assert_eq!(lit("total(count: ^);"), "total($price, [$count], ...$rest)");
+        assert_eq!(lit("total(count: 2, price: 1^);"), "total([$price], $count, ...$rest)");
         assert_eq!(lit("$cart->add(gi^ft: true);"), "add($count, [$gift])");
     }
 
     #[test]
     fn an_unclosed_call_still_answers() {
-        assert_eq!(lit("total(1, ^"), "total($price, [$count], $rest)");
+        assert_eq!(lit("total(1, ^"), "total($price, [$count], ...$rest)");
         assert_eq!(lit("$cart->add(^"), "add([$count], $gift)");
         assert_eq!(lit("$x = new Cart(1, ^"), "Cart($price, [$name])");
     }
@@ -293,11 +316,11 @@ cart = Cart(1)
 
     #[test]
     fn the_parameter_an_argument_fills_by_place() {
-        assert_eq!(lit("total(^)"), "total([price], count, rest, extra)");
-        assert_eq!(lit("total(1, ^)"), "total(price, [count], rest, extra)");
-        assert_eq!(lit("total(1, 2, 3, ^)"), "total(price, count, [rest], extra)");
-        assert_eq!(lit("total(1^)"), "total([price], count, rest, extra)");
-        assert_eq!(lit("total('a^b')"), "total([price], count, rest, extra)");
+        assert_eq!(lit("total(^)"), "total([price], count, *rest, **extra)");
+        assert_eq!(lit("total(1, ^)"), "total(price, [count], *rest, **extra)");
+        assert_eq!(lit("total(1, 2, 3, ^)"), "total(price, count, [*rest], **extra)");
+        assert_eq!(lit("total(1^)"), "total([price], count, *rest, **extra)");
+        assert_eq!(lit("total('a^b')"), "total([price], count, *rest, **extra)");
         assert_eq!(lit("cart.add(^)"), "add([count], gift)");
         assert_eq!(lit("Cart(1, ^)"), "Cart(price, [name])");
         assert_eq!(lit("Cart.open(^)"), "open([code])");
@@ -305,14 +328,14 @@ cart = Cart(1)
 
     #[test]
     fn a_named_argument_lights_the_parameter_it_names() {
-        assert_eq!(lit("total(1, count=^)"), "total(price, [count], rest, extra)");
-        assert_eq!(lit("total(1, colour=^)"), "total(price, count, rest, [extra])");
+        assert_eq!(lit("total(1, count=^)"), "total(price, [count], *rest, **extra)");
+        assert_eq!(lit("total(1, colour=^)"), "total(price, count, *rest, [**extra])");
         assert_eq!(lit("cart.add(1, gift=Tr^ue)"), "add(count, [gift])");
     }
 
     #[test]
     fn an_unclosed_call_still_answers() {
-        assert_eq!(lit("total(1, ^"), "total(price, [count], rest, extra)");
+        assert_eq!(lit("total(1, ^"), "total(price, [count], *rest, **extra)");
         assert_eq!(lit("cart.add(^"), "add([count], gift)");
     }
 

@@ -861,6 +861,9 @@ spelled! {
         ByPlace = "by_place",
         /// A variadic that collects only the places left (`*args`) or only
         /// the names left (`**kw`); a bare `@arity.variadic` collects both.
+        // What is written before a parameter's name and says how it binds
+        // (php's `&` and `...`, python's `*`): shown with the name.
+        Mark = "mark",
         RestPlaces = "rest_places",
         RestNames = "rest_names",
         /// An optional parameter's default value, as written.

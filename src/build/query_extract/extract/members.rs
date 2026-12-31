@@ -170,8 +170,9 @@ fn params_of(ad: &Adorned, sig: &Event, shape_name: fn(&str) -> String) -> Optio
             .map(|i| &ad.events()[i])
             .find(|t| matches!(t.cap, Capture::Def { part: DefPart::Spelled, .. }));
         let written = ad.within(item).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Default));
+        let marks = ad.within(item).map(|i| &ad.events()[i]).filter(|t| t.cap == Capture::Arity(ArityCap::Mark));
         let info = ParamInfo {
-            name: spelled.unwrap_or(name).text.to_string(),
+            name: marks.chain([spelled.unwrap_or(name)]).map(|t| t.text.as_ref()).collect(),
             default: (!required && !pass.is_rest()).then(|| written.map_or_else(|| "…".to_string(), |d| d.text.to_string())),
             key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.to_string()),
             pass,

@@ -241,6 +241,8 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
+(list_splat_pattern "*" @arity.mark)
+(dictionary_splat_pattern "**" @arity.mark)
 (parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
 (parameters (positional_separator) @arity.by_place)
 

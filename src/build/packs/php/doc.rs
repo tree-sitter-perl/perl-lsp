@@ -341,12 +341,13 @@ fn method<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<&'s str>, from:
         let end = item_end(left);
         let (item, after) = left.split_at(end);
         if let Some(name) = variable(item) {
-            let pass = match item.trim_start_matches('&').starts_with("...") {
+            let marks = &item[..item.find('$').unwrap_or(0)];
+            let pass = match marks.ends_with("...") {
                 true => ParamPass::Rest,
                 false => ParamPass::Either,
             };
             params.push(ParamInfo {
-                name: format!("${name}"),
+                name: format!("{marks}${name}"),
                 default: item.split_once('=').map(|(_, d)| d.trim().to_string()),
                 pass,
                 key: (pass == ParamPass::Either).then(|| name.to_string()),

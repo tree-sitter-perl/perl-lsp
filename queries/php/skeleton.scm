@@ -96,6 +96,8 @@
   [(simple_parameter default_value: (_) @arity.default)
    (property_promotion_parameter default_value: (_) @arity.default)] @arity.optional @arity.either)
 (formal_parameters (variadic_parameter) @arity.variadic)
+(variadic_parameter "..." @arity.mark)
+(reference_modifier) @arity.mark
 
 ; ---- properties ----
 ; A property is a data member of its class, named without the `$` it is

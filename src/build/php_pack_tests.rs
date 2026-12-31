@@ -5063,7 +5063,7 @@ $c->written()->get();
     let store = fa.symbols().named("store").next().unwrap();
     let crate::model::file_analysis::SymbolDetail::Sub { params, .. } = &store.detail else { panic!("a method") };
     let listed: Vec<_> = params.iter().map(|p| (p.name.as_str(), p.default.as_deref())).collect();
-    assert_eq!(listed, [("$name", Some("null")), ("$more", None)]);
+    assert_eq!(listed, [("$name", Some("null")), ("...$more", None)]);
     assert_eq!(fa.symbols().named("make").next().unwrap().arity.map(|a| (a.required, a.total)), Some((0, 2)));
     let returned = |class: &str, m: &str| fa.find_method_return_type(class, m, None, None).map(|t| fa.render_type(&t));
     assert_eq!(returned("Lib\\Fast", "make").as_deref(), Some("Lib\\Fast"));
@@ -6924,7 +6924,7 @@ fn a_php_callable_states_its_parameters() {
         [
             ("$x", ParamPass::Either, Some("x"), Some("1")),
             ("$y", ParamPass::Either, Some("y"), None),
-            ("$r", ParamPass::Rest, None, None),
+            ("...$r", ParamPass::Rest, None, None),
         ]
     );
 }

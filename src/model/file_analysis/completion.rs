@@ -958,8 +958,11 @@ impl FileAnalysis {
     /// The type a parameter this file declares takes: what its declaration
     /// states, else what its body makes of it by `end`.
     pub fn param_type_by(&self, param: &ParamInfo, end: Point, module_index: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
-        self.param_declared_type(param, module_index)
-            .or_else(|| self.variable_type_whole(&param.name, crate::model::witnesses::ReadPoint::position(end), module_index))
+        let end = crate::model::witnesses::ReadPoint::position(end);
+        self.param_declared_type(param, module_index).or_else(|| match self.param_symbol(param) {
+            Some(sym) => self.place_type_whole(&self.declared_place(sym), end, module_index),
+            None => self.variable_type_whole(&param.name, end, module_index),
+        })
     }
 
     /// What `resolved` takes, less the receiver where the call supplies one

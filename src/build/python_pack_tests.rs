@@ -2610,10 +2610,10 @@ fn a_def_states_how_each_parameter_is_reached() {
             ("a", Positional, None, None, false),
             ("b", Positional, None, Some("1"), false),
             ("c", Either, Some("c"), Some("2"), false),
-            ("args", RestPositional, None, None, false),
+            ("*args", RestPositional, None, None, false),
             ("d", Named, Some("d"), None, false),
             ("e", Named, Some("e"), Some("3"), false),
-            ("kw", RestNamed, None, None, false),
+            ("**kw", RestNamed, None, None, false),
         ]
     );
 }

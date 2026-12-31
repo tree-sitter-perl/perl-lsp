@@ -853,6 +853,13 @@ impl FileAnalysis {
         self.place_type_whole(&self.declared_place(sym), ReadPoint::position(point), module_index)
     }
 
+    /// The variable `param` binds, found where it is bound: its name is how
+    /// the signature writes it (`&$x`, `*args`), which may be more than the
+    /// variable's.
+    pub fn param_symbol(&self, param: &ParamInfo) -> Option<SymbolId> {
+        Some(self.symbols.declared_at(param.binding_site?).find(|s| s.kind == SymKind::Variable)?.id)
+    }
+
     /// The type parameter `param` is DECLARED to take: its declaration's
     /// bound, read where the call binds it (`ParamInfo::binding_site`), so
     /// no write in the body moves it. `None` when no declaration bounds it.
@@ -861,8 +868,7 @@ impl FileAnalysis {
         param: &ParamInfo,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        let at = param.binding_site?;
-        let sym = self.symbols.declared_at(at).find(|s| s.kind == SymKind::Variable && s.name == param.name)?.id;
+        let sym = self.param_symbol(param)?;
         let att = crate::model::witnesses::WitnessAttachment::Place(Box::new(self.declared_place(sym)));
         crate::model::witnesses::query_declared_bound(&self.witnesses, &self.bag_context(module_index), &att)
     }

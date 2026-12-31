@@ -215,7 +215,7 @@ impl<'t> CursorDocument<'t, '_> {
 
     /// The call whose argument list holds byte `at`: the innermost
     /// `@arity.args` a callee token (`@ref.call`, `@ref.member.call`, a
-    /// construction's `@ref.type`) joins, once `at` is past that token.
+    /// construction's `@member.recv`) joins, once `at` is past that token.
     pub fn call_around(&self, at: usize) -> Option<WrittenCall<'t>> {
         let mut best: Option<(Node<'t>, Node<'t>)> = None;
         self.each_match(self.root, Some(at..at + 1), |_, caps| {
@@ -226,8 +226,8 @@ impl<'t> CursorDocument<'t, '_> {
             else {
                 return;
             };
-            // A construction (`new Foo(…)`) calls the constructor of the
-            // class its type token names; a value call (`$g(…)`), the
+            // A construction (`new Foo(…)`) calls the constructor of what
+            // its receiver token names, where its call's ref sits; a value call (`$g(…)`), the
             // callable the value it reads holds.
             let constructs = caps.iter().any(|(_, c)| *c == Capture::Expr(ExprCap::Construct));
             let Some(callee) = caps
@@ -235,7 +235,7 @@ impl<'t> CursorDocument<'t, '_> {
                 .find(|(n, c)| {
                     n.end_byte() < at
                         && (matches!(c, Capture::Ref(RefCap::Call | RefCap::MemberCall) | Capture::Expr(ExprCap::ReadVarName))
-                            || (constructs && *c == Capture::Ref(RefCap::Type)))
+                            || (constructs && *c == Capture::Member(MemberCap::Recv)))
                 })
                 .map(|(n, _)| *n)
             else {
