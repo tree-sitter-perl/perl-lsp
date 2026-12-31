@@ -80,6 +80,11 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
+    /// `Identity`, for a reader that asks whether a reference is known to be
+    /// no object: a container the code makes (`[@x]`, `\%h`) is told as an
+    /// exact one that holds nothing, whatever it holds, which one known only
+    /// by its uses never is. What it holds is never read off this answer.
+    Unblessed,
     /// What was written there: what a test of its text says it is
     /// (`ProjectionStep::Compared`) is left off. Which `ref` made a string
     /// is asked so, since the text a test found equal to it names no value.
@@ -114,7 +119,7 @@ impl Part {
     pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity | Part::Written => &[],
+            Part::Whole | Part::Identity | Part::Unblessed | Part::Written => &[],
         };
         Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
@@ -127,7 +132,7 @@ impl Part {
         match (self, from, to) {
             (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
             (Part::Under(_), ..) => Part::Whole,
-            (Part::Whole | Part::Identity | Part::Written, ..) => self.clone(),
+            (Part::Whole | Part::Identity | Part::Unblessed | Part::Written, ..) => self.clone(),
         }
     }
 
@@ -135,7 +140,7 @@ impl Part {
     pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
         match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity | Part::Written => &[],
+            Part::Whole | Part::Identity | Part::Unblessed | Part::Written => &[],
         }
     }
 
@@ -393,7 +398,7 @@ impl<'a> ReducerQuery<'a> {
 
     /// Whether only what the value is as a whole is asked.
     pub(super) fn identity(&self) -> bool {
-        self.part == Part::Identity
+        matches!(self.part, Part::Identity | Part::Unblessed)
     }
 
     pub(super) fn part(&self) -> &Part {
@@ -1459,7 +1464,7 @@ pub enum ReducedValue {
 
 impl ReducedValue {
     /// The type it is, for a reader with nothing to say of any other answer.
-    pub(super) fn as_type(&self) -> Option<&InferredType> {
+    pub(crate) fn as_type(&self) -> Option<&InferredType> {
         match self {
             ReducedValue::Type(t) => Some(t),
             ReducedValue::None | ReducedValue::Effects(_) => None,

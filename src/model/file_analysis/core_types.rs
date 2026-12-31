@@ -215,6 +215,9 @@ pub enum LexicalHint {
     /// A sub declared here may take over a name on purpose (`no warnings
     /// 'redefine'`).
     RedefinesSubs,
+    /// A method call on a value that is no object runs a class picked for
+    /// its kind, instead of dying (`use autobox`).
+    MethodsOnPlainValues,
 }
 
 /// An autovivification category: how an element access reaches through

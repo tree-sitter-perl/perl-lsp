@@ -1727,7 +1727,33 @@ pub enum HashPart {
     Open,
 }
 
+/// The container a new reference is to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fresh {
+    Array,
+    Hash,
+}
+
 impl Composite {
+    /// Whether what this makes a new reference to is a hash or an array;
+    /// none where it makes a list or takes another value's.
+    pub(super) fn makes_reference(&self) -> Option<Fresh> {
+        use crate::model::file_analysis::ListForm;
+        Some(match self {
+            Composite::Hash { form: ListForm::Ref, .. } | Composite::Each { key: Some(_), form: ListForm::Ref, .. } => Fresh::Hash,
+            Composite::Array(_) | Composite::Concat(_) | Composite::Each { key: None, form: ListForm::Ref, .. } => Fresh::Array,
+            // The container has a name, and may be blessed through another
+            // reference to it.
+            Composite::Reference { .. }
+            | Composite::Hash { form: ListForm::Values, .. }
+            | Composite::Each { form: ListForm::Values, .. }
+            | Composite::Transform { .. }
+            | Composite::Bitwise { .. }
+            | Composite::Lookup { .. }
+            | Composite::Claimed { .. } => return None,
+        })
+    }
+
     /// Where the values it is built from are.
     pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {

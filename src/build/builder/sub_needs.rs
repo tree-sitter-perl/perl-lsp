@@ -191,7 +191,8 @@ impl<'a> Builder<'a> {
         for call in self.syntax.file_nodes_of_kind(&[Kind::MethodCallExpression]) {
             let call = call.ts();
             if let (Some(on), Some(name)) = (call.field(Field::Invocant), call.field(Field::Method)) {
-                if self.names_one(on) && name.is(Kind::Method) {
+                let boxed = || hint_in(&self.scopes, self.scope_of(on), on.start_position(), LexicalHint::MethodsOnPlainValues);
+                if self.names_one(on) && name.is(Kind::Method) && !boxed() {
                     sites.push(UseSite { operand: on, by: call, makes: ArgumentUse::Method(name.utf8_text(self.source).unwrap_or_default().into()) });
                 }
             }

@@ -106,8 +106,16 @@ calls reach and types none of its arguments.
   something else;
 - an argument written after a list, or after a call that may give more values
   than one or none, whose place is not known;
-- a method called on a string, which may name a class, or on a hash known only
-  by its reads, which may be an object.
+- a method called on a value that may be an object: a string, which may name a
+  class, or a reference known only by its uses (`$x->{k}`, `$x->()`). One the
+  code makes (`{ a => 1 }`, `[@l]`, `\@found`, `sub { … }`) is unblessed,
+  whatever it holds, until it is handed on, since whoever has it may bless it.
+  `Reads::Unblessed` is that question, and `FileAnalysis::method_verdict` the
+  one rule: `deref-shape-mismatch` (`$r->title`) and `override-breaks-parent`
+  read it too;
+- a method every class has (`can`, a `sub UNIVERSAL::dump`) called on a number,
+  which perl looks up as a class name;
+- a method call under `use autobox` (`LexicalHint::MethodsOnPlainValues`).
 
 Of a declared type, a warning needs every value the argument may be to be
 refused (`Value::is_refused`). So it says nothing of:
@@ -148,6 +156,9 @@ for the other.
 
 - A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
+- A reference to a scalar (`\1`, `\$x`): no type says it.
+- A method called on a container a sub hands back with open contents
+  (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
 - Callbacks, and subs named by a string.
