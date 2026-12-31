@@ -26,3 +26,12 @@ if (defined $r) { print $r->{nmae} }
 tie my $v, 'Tied';
 $v = undef;
 $v->hi;
+
+sub titled { my ($bug) = @_; return $bug->title }
+sub found { my @found = glob('*.bug'); return \@found }
+titled(found());
+sub authored { my ($bug) = @_; return $bug->author }
+authored(\1);
+
+package Clock { use overload '+' => sub { Clock->new }; sub new { bless {}, shift } }
+my $later = Clock->new + 1;

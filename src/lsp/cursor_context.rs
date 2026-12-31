@@ -727,9 +727,8 @@ fn enclosing_call_for_hash_arg(hash_node: Node, source: &[u8]) -> Option<String>
                 let func = parent.field(Field::Function)?;
                 return func.utf8_text(source).ok().map(|s| s.to_string());
             }
-            Kind::Block | Kind::SubroutineDeclarationStatement
-            | Kind::MethodDeclarationStatement | Kind::AnonymousSubroutineExpression
-            | Kind::ClassStatement | Kind::PackageStatement => return None,
+            Kind::Block | Kind::ClassStatement | Kind::PackageStatement => return None,
+            kind if crate::cst::is_callable_boundary(kind) => return None,
             _ => {}
         }
         n = parent;

@@ -2,7 +2,7 @@
 //! a value, and a list written out with entries the solver holds (the rest
 //! of reading a list is `solver::value::list`).
 
-use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Seq, SharedKeys, TypeOrder, Unordered};
+use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Returns, Seq, SharedKeys, TypeOrder, Unordered, UseVerdict};
 use crate::solver::graph::{KindTest, Kinds};
 use crate::model::witnesses::{RefRep, RefTest, ScalarUse, UndefAtUse, Use, UseNeeds};
 
@@ -130,6 +130,145 @@ impl InferredType {
     }
 }
 
+/// What a value is asked to be where code uses it.
+#[derive(Clone, Copy)]
+pub enum UsedAs<'a> {
+    Reference(UseNeeds),
+    /// A method is called on it. `every_class_has_it`: whether the language
+    /// gives every class the method (perl's `can`).
+    Method { every_class_has_it: &'a dyn Fn() -> bool },
+}
+
+/// Whether a value takes a use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Takes {
+    Yes,
+    Dies,
+    CannotTell(Unsaid),
+}
+
+/// What keeps a value from saying whether it takes a use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsaid {
+    /// Nothing types it, or some path brings what nothing types.
+    Untyped,
+    /// The solver still holds it, or it wears a mark.
+    Unsolved,
+    /// It is one of several, and they differ.
+    OneOfSeveral,
+    /// A reference known only by its uses: it may be an object.
+    MayBeBlessed,
+    /// A string may name a class.
+    MayNameAClass,
+    /// An object may overload the deref.
+    MayOverload,
+    /// A list by value is no scalar a use could hold.
+    AList,
+}
+
+impl InferredType {
+    /// Whether the value takes the use: the one answer every check of a use
+    /// and every narrowing past one reads.
+    ///
+    /// Each kind of value is named for each use, so a new one of either has to
+    /// say (`layering_tests::a_use_is_answered_for_every_kind_of_value`).
+    pub fn takes(&self, used: UsedAs) -> Takes {
+        use InferredType as T;
+        let held_as = |rep: RefRep, plain: bool| match used {
+            UsedAs::Reference(needs) if needs.rep == rep => Takes::Yes,
+            UsedAs::Reference(_) => Takes::Dies,
+            // A reference dies on every method unless it is blessed.
+            UsedAs::Method { .. } if plain => Takes::Dies,
+            UsedAs::Method { .. } => Takes::CannotTell(Unsaid::MayBeBlessed),
+        };
+        let text = |a_method: Takes| match used {
+            UsedAs::Reference(needs) if needs.strings => Takes::Yes,
+            UsedAs::Reference(_) => Takes::Dies,
+            UsedAs::Method { .. } => a_method,
+        };
+        match self {
+            T::HashRef => held_as(RefRep::Hash, false),
+            T::ArrayRef => held_as(RefRep::Array, false),
+            T::HashWithKeys { form: ListForm::Ref, rest, .. } => held_as(RefRep::Hash, rest.is_none()),
+            T::Sequence(seq) if seq.form == ListForm::Ref => held_as(RefRep::Array, seq.is_exact()),
+            T::CodeRef { return_edge: Some(Returns::At(_)) } => held_as(RefRep::Code, true),
+            T::CodeRef { return_edge: Some(_) | None } => held_as(RefRep::Code, false),
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => Takes::CannotTell(Unsaid::AList),
+            T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => match used {
+                UsedAs::Reference(needs) if needs.objects => Takes::CannotTell(Unsaid::MayOverload),
+                UsedAs::Reference(_) => Takes::Dies,
+                UsedAs::Method { .. } => Takes::Yes,
+            },
+            // A compiled pattern is a blessed scalar: no container is in it.
+            T::Regexp => match used {
+                UsedAs::Reference(_) => Takes::Dies,
+                UsedAs::Method { .. } => Takes::Yes,
+            },
+            T::String | T::Text(_) | T::RefTagOf { .. } => text(Takes::CannotTell(Unsaid::MayNameAClass)),
+            // Looked up as a class name, which nothing declares.
+            T::Numeric | T::Bool => text(match used {
+                UsedAs::Method { every_class_has_it } if every_class_has_it() => Takes::Yes,
+                UsedAs::Method { .. } | UsedAs::Reference(_) => Takes::Dies,
+            }),
+            T::Undef => match used {
+                UsedAs::Reference(UseNeeds { undef: UndefAtUse::Vivifies, rep: RefRep::Hash | RefRep::Array, .. } | UseNeeds { undef: UndefAtUse::Stays, .. }) => Takes::Yes,
+                UsedAs::Reference(_) | UsedAs::Method { .. } => Takes::Dies,
+            },
+            T::Hopefully(inner) | T::Optional(inner) => inner.takes(used).beside(T::Undef.takes(used)),
+            T::Union(arms) => arms.iter().map(|a| a.takes(used)).reduce(Takes::beside).unwrap_or(Takes::CannotTell(Unsaid::Untyped)),
+            T::Unknown | T::Open(_) => Takes::CannotTell(Unsaid::Untyped),
+            T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => Takes::CannotTell(Unsaid::Unsolved),
+        }
+    }
+
+    /// The arms a use dies on, and whether others go on. Undef is left out:
+    /// every reader tells it apart.
+    pub fn where_it_dies(&self, used: UsedAs) -> UseVerdict {
+        if self.is_never() {
+            return UseVerdict::NeverRuns;
+        }
+        if self.receiver_is_open() || !self.is_known() {
+            return UseVerdict::Takes;
+        }
+        let arms = self.receiver_arms();
+        let said: Vec<Takes> = arms.iter().map(|a| a.takes(used)).collect();
+        // A number beside a string is one plain scalar nobody typed (what a
+        // failed `ref $x` leaves), and that may name a class.
+        let plain = said.contains(&Takes::CannotTell(Unsaid::MayNameAClass));
+        let mut dying: Vec<InferredType> = Vec::new();
+        let mut all = true;
+        for (arm, said) in arms.iter().zip(said) {
+            let dies = said == Takes::Dies && !(plain && matches!(arm, InferredType::Numeric | InferredType::Bool));
+            all &= dies;
+            let told = match (used, arm) {
+                // What a container holds has no part in it.
+                (UsedAs::Method { .. }, InferredType::Sequence(_)) => InferredType::ArrayRef,
+                (UsedAs::Method { .. }, InferredType::HashWithKeys { .. }) => InferredType::HashRef,
+                (UsedAs::Method { .. } | UsedAs::Reference(_), arm) => arm.clone(),
+            };
+            if dies && !dying.contains(&told) {
+                dying.push(told);
+            }
+        }
+        match (dying.is_empty(), all) {
+            (true, _) => UseVerdict::Takes,
+            (false, true) => UseVerdict::Dies(dying),
+            (false, false) => UseVerdict::MayDie(dying),
+        }
+    }
+}
+
+impl Takes {
+    /// What a value that may be either says.
+    fn beside(self, other: Takes) -> Takes {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Takes::CannotTell(why), _) | (_, Takes::CannotTell(why)) => Takes::CannotTell(why),
+            (Takes::Yes | Takes::Dies, _) => Takes::CannotTell(Unsaid::OneOfSeveral),
+        }
+    }
+}
+
 impl InferredType {
     /// [`Self::used`], with `held` answering for a value the solver still
     /// holds by name. A right side nobody has typed yet notes the use, met
@@ -176,7 +315,6 @@ impl InferredType {
             (UndefAtUse::Vivifies, RefRep::Code) | (UndefAtUse::Fails, _) => T::Never,
             (UndefAtUse::Stays, _) => T::Undef,
         };
-        let meet = |kept: bool| if kept { self.clone() } else { T::Never };
         let join2 = |a: T, b: T| join(&a, &b, order);
         match self {
             T::Unknown if needs.strings => T::Unknown,
@@ -188,22 +326,13 @@ impl InferredType {
             // One join of all: arm by arm, a value of n arms is n joins of up
             // to n.
             T::Union(arms) => join_all(&arms.iter().map(|a| a.admitted_by(needs, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
-            T::HashRef => meet(needs.rep == RefRep::Hash),
-            T::ArrayRef => meet(needs.rep == RefRep::Array),
-            T::CodeRef { .. } => meet(needs.rep == RefRep::Code),
-            T::HashWithKeys { form: ListForm::Ref, .. } => meet(needs.rep == RefRep::Hash),
-            T::Sequence(seq) if seq.form == ListForm::Ref => meet(needs.rep == RefRep::Array),
-            // A container by value is no scalar a use could hold.
-            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
-            T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => meet(needs.objects),
-            T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => meet(needs.strings),
-            // A compiled pattern is a blessed scalar: no container is in it.
-            T::Regexp => T::Never,
             T::Never => T::Never,
             T::Pending { .. } | T::Lazy(_) => held(self),
-            // Held and marked values say nothing yet of their arms: they
-            // stand.
-            T::Rec(_) | T::RecVar(_) | T::Branded { .. } => self.clone(),
+            // One value: it stands unless the use dies on it.
+            one => match one.takes(UsedAs::Reference(needs)) {
+                Takes::Dies => T::Never,
+                Takes::Yes | Takes::CannotTell(_) => one.clone(),
+            },
         }
     }
 }
@@ -325,3 +454,7 @@ impl InferredType {
 }
 
 pub use crate::solver::graph::{ListOp, COMPUTED_SLOTS};
+
+#[cfg(test)]
+#[path = "takes_tests.rs"]
+mod takes_tests;

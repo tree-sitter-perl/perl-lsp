@@ -63,6 +63,8 @@ mod slot_writes_tests;
 mod object_insides_tests;
 #[cfg(test)]
 mod constructed_tests;
+#[cfg(test)]
+mod supplied_receiver_tests;
 pub use index_reads::{EdgeReads, IndexReads, Wait};
 pub(crate) mod read_audit;
 
@@ -1592,7 +1594,7 @@ impl WitnessBag {
                     // Those that touch the part. A key no write names is
                     // touched by none that goes down another.
                     reducers::Part::Under(keys) => order.parts.touching(keys, true),
-                    reducers::Part::Whole | reducers::Part::Identity | reducers::Part::Written => vec![&order.parts.escapes],
+                    reducers::Part::Whole | reducers::Part::Identity | reducers::Part::Unblessed | reducers::Part::Written => vec![&order.parts.escapes],
                 };
                 let mut on: Vec<usize> = lists.into_iter().flat_map(|list| SpanOrder::made(ws, list, from, p)).collect();
                 on.sort_unstable();

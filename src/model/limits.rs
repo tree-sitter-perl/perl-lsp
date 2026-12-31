@@ -31,7 +31,6 @@ pub enum Owner {
 #[derive(Debug, Clone, Copy)]
 pub enum Work {
     WholeProgram,
-    InferredBounds,
     Callables,
     Php,
     Solver,
@@ -163,7 +162,6 @@ limits! {
     MemberWriteDeclaredElsewhere = "member-write-declared-elsewhere", Fits(WholeProgram), ShippedUnread;
     MemberWriteValues = "member-write-values", Taken(PackLanguages), Loses { example: Gold("limit-php-member-write"), loses: "`if (!$this->dog) { $this->dog = new Dog; }` leaves `Maybe<Dog>` below", veesh: NotAsked };
     MemoSpelling = "memo-spelling", Taken(Solver), ShippedUnread;
-    MethodParams = "method-params", Taken(InferredBounds), ShippedUnread;
     MethodTokenModifiers = "method-token-modifiers", Fits(Small), ShippedUnread;
     ModuleValues = "module-values", Fits(PackLanguages), Loses { example: Gold("limit-python-module-value"), loses: "a variable imported from another module has no type", veesh: NotAsked };
     NamedArgBinding = "named-arg-binding", Taken(WholeProgram), ShippedUnread;
@@ -176,6 +174,7 @@ limits! {
     OneRestPerMap = "one-rest-per-map", Taken(Solver), ShippedUnread;
     OpenIntoBinder = "open-into-binder", Taken(Solver), ShippedUnread;
     OpenStoredRest = "open-stored-rest", Taken(Solver), ShippedUnread;
+    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-operator"), loses: "`$date + 1` is a number even where `$date` overloads `+` to give a date", veesh: NotAsked };
     OwnQuestionGuards = "own-question-guards", Taken(FalseWarnings), ShippedUnread;
     PackCollectedKeys = "pack-collected-keys", Taken(PackLanguages), ShippedUnread;
     PackInitializerKind = "pack-initializer-kind", Taken(PackLanguages), ShippedUnread;
@@ -200,7 +199,9 @@ limits! {
     ReplacedElsewhere = "replaced-elsewhere", Fits(WholeProgram), ShippedUnread;
     ReplacedMethods = "replaced-methods", Fits(WholeProgram), ShippedUnread;
     ReturnedArgument = "returned-argument", Taken(Solver), ShippedUnread;
+    ReturnedContainers = "returned-containers", Fits(Solver), Loses { example: Gold("limit-perl-returned-container"), loses: "`titled(found())` says nothing where `found` returns an array and `titled` calls a method on it", veesh: NotAsked };
     ScalarEntryOneValue = "scalar-entry-one-value", Taken(Solver), ShippedUnread;
+    ScalarReferences = "scalar-references", Fits(TypeGaps), Loses { example: Gold("limit-perl-scalar-reference"), loses: "`\\1` has no type, so `authored(\\1)` says nothing where `authored` calls a method on it", veesh: NotAsked };
     SharedPrint = "shared-print", Taken(Solver), ShippedUnread;
     SingleRegistrationTarget = "single-registration-target", Waits("`docs/prompt-unify-language-paths.md`, parked"), ShippedUnread;
     SlicedReferenceArgument = "sliced-reference-argument", Taken(FalseWarnings), ShippedUnread;

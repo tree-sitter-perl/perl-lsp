@@ -835,6 +835,7 @@ VivifyStrict,
 SymbolicRefs,
 PatternsRunText,
 RedefinesSubs,
+MethodsOnPlainValues,
 }
 
 #[serde(rename_all = "snake_case")]
