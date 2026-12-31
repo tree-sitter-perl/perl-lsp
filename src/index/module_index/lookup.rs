@@ -471,8 +471,8 @@ impl CrossFileLookup for ModuleIndex {
         self.core.edges.declared(name)
     }
 
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
-        self.load_graph().always_runs_one_of(asker, files)
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>], unseen: crate::model::file_analysis::Unseen) -> bool {
+        self.load_graph().always_runs_one_of(asker, files, unseen)
     }
 
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {

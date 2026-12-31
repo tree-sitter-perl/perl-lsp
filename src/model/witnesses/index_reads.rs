@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote, Unseen,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -370,8 +370,8 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
-        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files, unseen))
     }
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
         self.inner().and_then(|i| i.programs_of(asker))
