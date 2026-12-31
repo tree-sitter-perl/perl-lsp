@@ -575,6 +575,12 @@ pub fn is_builtin(name: &str) -> bool {
 /// plain names without it, and `import` is no function of Perl's own.
 const GIVE_WAY_TO_A_SUB: &[&str] = &["evalbytes", "fc", "import", "lock", "say"];
 
+/// Whether `name`'s list may follow a handle (`print FH LIST`) or the
+/// program to run (`exec PROGRAM LIST`), with no comma between.
+pub fn takes_a_handle_first(name: &str) -> bool {
+    matches!(name, "print" | "printf" | "say" | "exec" | "system")
+}
+
 /// Whether a bare call of `name` runs Perl's own function even where its
 /// package declares a sub of that name (`sub push` is reached as a method,
 /// as `&push` or by its full name). Only an imported sub replaces one.

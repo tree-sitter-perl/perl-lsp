@@ -139,6 +139,10 @@ async fn main() {
             cli_languages();
             return;
         }
+        Some("--limits") => {
+            cli_limits(&args[2..]);
+            return;
+        }
         Some("--lang-analyze") if args.len() >= 3 => {
             // Multiple files analyze in ONE process, sharing the process-global
             // header/macro caches — so a second C++ file's gather reuses the

@@ -129,7 +129,7 @@ use const App\\Limits\\MAX;
         .pack
         .use_rows
         .iter()
-        .map(|r| (r.table, r.name.namespace.as_str(), r.name.leaf.as_str(), r.alias.as_deref()))
+        .map(|r| (r.table.unwrap(), r.name.namespace.as_str(), r.name.leaf.as_str(), r.alias.as_deref()))
         .collect();
     assert_eq!(
         rows,
@@ -244,7 +244,7 @@ use const Lib\\Limits\\{MAX};
 use Lib\\Mixed\\{function f, const C, Klass};
 ");
     use crate::model::file_analysis::NameTable::{Class, Constant, Function};
-    let rows: Vec<_> = fa.pack.use_rows.iter().map(|r| (r.table, r.name.identity("\\"))).collect();
+    let rows: Vec<_> = fa.pack.use_rows.iter().map(|r| (r.table.unwrap(), r.name.identity("\\"))).collect();
     let row = |t, n: &str| (t, n.to_string());
     assert_eq!(
         rows,
@@ -2794,7 +2794,8 @@ fn a_function_two_files_declare_is_the_one_that_runs_with_the_caller() {
 }
 
 /// A file that runs under many pages and under the script that stubs its
-/// functions out calls the ones most of its programs run.
+/// functions out calls the ones most of its programs run, and may call the
+/// stubs.
 #[cfg(feature = "php")]
 #[test]
 fn a_file_of_several_programs_calls_what_most_of_them_run() {
@@ -2808,7 +2809,7 @@ fn a_file_of_several_programs_calls_what_most_of_them_run() {
         ("/w/one.php", page),
         ("/w/two.php", page),
     ]);
-    assert_eq!(ws.defs("media.php", "__('t')", 0), [site("l10n.php", 2, 9)]);
+    assert_eq!(ws.defs("media.php", "__('t')", 0), [site("l10n.php", 2, 9), site("noop.php", 1, 9)]);
 }
 
 /// `main` is a name like any other where files don't share a package: a
@@ -10239,4 +10240,78 @@ $it = $db->named($class);
 "#;
     let ws = Workspace::new(&[("/w/Db.php", SRC)]);
     assert_eq!(ws.held("Db.php"), ["Cat|Dog", "Dog", "Cat", "Dog|null", "Dog", "null", "Cat|Dog"]);
+}
+
+/// A call that names its own namespace's function by its bare name is a use
+/// of it, from any file of the namespace.
+#[cfg(feature = "php")]
+#[test]
+fn a_bare_call_is_a_use_of_its_namespaces_function() {
+    let ws = Workspace::new(&[
+        ("/w/a.php", "<?php\nnamespace App;\nfunction helper() { return 1; }\n"),
+        ("/w/b.php", "<?php\nnamespace App;\nhelper();\n"),
+        ("/w/c.php", "<?php\nnamespace Other;\nfunction helper() { return 1; }\nhelper();\n"),
+    ]);
+    assert_eq!(ws.renames("a.php", "helper", 0), [site("a.php", 2, 9), site("b.php", 2, 0)]);
+}
+
+/// A drop-in replaces the default file where the site has one: which of the
+/// two a run loads is not known, so a call shows both.
+#[cfg(feature = "php")]
+mod several_files_may_declare_a_function {
+    use super::*;
+
+    const USE: (&str, &str) = (
+        "/w/use.php",
+        "<?php\nif (file_exists(DIR . '/drop-in.php')) { require DIR . '/drop-in.php'; }\nelse { require __DIR__ . '/cache.php'; }\n$c = cache_init();\necho $c;\necho LIMIT;\n",
+    );
+    const CACHE: (&str, &str) = ("/w/cache.php", "<?php\nfunction cache_init(): int { return 1; }\nconst LIMIT = 1;\n");
+    const DROP_IN: (&str, &str) = ("/w/drop-in.php", "<?php\n\nfunction cache_init(): string { return 'r'; }\nconst LIMIT = 'none';\n");
+
+    #[test]
+    fn a_call_and_a_constant_land_in_each() {
+        let ws = Workspace::new(&[USE, CACHE, DROP_IN]);
+        assert_eq!(ws.defs("use.php", "cache_init", 0), [site("cache.php", 1, 9), site("drop-in.php", 2, 9)]);
+        assert_eq!(ws.defs("use.php", "LIMIT", 0), [site("cache.php", 2, 6), site("drop-in.php", 3, 6)]);
+    }
+
+    /// Each says what it gives, and neither is proof of what a run gives.
+    #[test]
+    fn a_call_is_typed_by_all_of_them() {
+        let ws = Workspace::new(&[USE, CACHE, DROP_IN]);
+        let held = ws.ask("use.php", "$c;", 0, |set| {
+            let at = crate::model::witnesses::ReadPoint::position(set.cursor());
+            let ty = set.origin_analysis().variable_type_whole("c", at, set.scoped_index());
+            crate::model::file_analysis::format_inferred_type(&ty.unwrap())
+        });
+        assert_eq!(held, "Numeric|String|…");
+    }
+
+    #[test]
+    fn signature_help_shows_what_each_takes() {
+        let ws = Workspace::new(&[
+            ("/w/a.php", "<?php\nfunction put($key) {}\n"),
+            ("/w/b.php", "<?php\nfunction put($key, $group) {}\n"),
+            ("/w/run.php", "<?php\nrequire __DIR__ . \"/$driver.php\";\nput(1);\n"),
+        ]);
+        let taken: Vec<usize> = ws.ask("run.php", "put(1)", 0, |set| {
+            let shown = set.origin_analysis().signatures_at(set.cursor(), "put", set.scoped_index());
+            shown.iter().map(|s| s.params.len()).collect()
+        });
+        assert_eq!(taken, [1, 2]);
+    }
+
+    /// The default a file declares when nothing else has comes first.
+    #[test]
+    fn a_file_s_own_default_lands_with_what_may_replace_it() {
+        let own = "<?php\nrequire $dir . '/plugin.php';\nif (!function_exists('user')) {\n    function user(): array { return []; }\n}\nuser();\n";
+        let ws = Workspace::new(&[("/w/own.php", own), ("/w/plugin.php", "<?php\nfunction user(): string { return ''; }\n")]);
+        assert_eq!(ws.defs("own.php", "user();", 0), [site("own.php", 3, 13), site("plugin.php", 1, 9)]);
+    }
+
+    #[test]
+    fn a_function_of_another_program_is_not_offered() {
+        let ws = Workspace::new(&[USE, CACHE, DROP_IN, ("/w/other.php", "<?php\nfunction cache_init(): float { return 1.5; }\n")]);
+        assert_eq!(ws.defs("use.php", "cache_init", 0), [site("cache.php", 1, 9), site("drop-in.php", 2, 9)]);
+    }
 }

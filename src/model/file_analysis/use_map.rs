@@ -56,18 +56,68 @@ pub struct UseRow {
     /// only ever ask `binds_at`.
     pub reach: Span,
     /// Which of the language's name tables the row binds in, as the
-    /// document states it.
-    pub table: NameTable,
+    /// document states it; `None` where the language has one table for
+    /// every name, and the row binds whatever the name turns out to be
+    /// (python's `from m import x`).
+    pub table: Option<NameTable>,
     /// The member of the file's own module the row binds, where the
     /// language makes a top-level import one (`ImportBinding::ModuleMember`):
     /// another file names the imported entity by this name.
     #[serde(default)]
     pub member: Option<QualifiedName>,
+    /// The innermost path of a branch or a `try` the row is written on
+    /// (python's `try: from fast import loads` / `except ImportError: from
+    /// slow import loads`): past it, the row may not have run. `None` where
+    /// it has run wherever it reaches.
+    #[serde(default)]
+    pub arm: Option<Span>,
+}
+
+/// What a name of a module may be where the module does not declare it
+/// (`FileAnalysis::member_named`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberNames {
+    pub names: Vec<String>,
+    /// Any of `names` may be the one, and so may the module's own
+    /// declaration; `false` where the first something declares is.
+    pub any: bool,
+}
+
+/// Those of `rows`, which bind one name, that may be what it names at `site`
+/// (past them all when `None`), in source order: from the last back to the
+/// first that has run for certain.
+fn may_bind<'r>(rows: impl DoubleEndedIterator<Item = &'r UseRow>, site: Option<Point>) -> Vec<&'r UseRow> {
+    let mut found = Vec::new();
+    for row in rows.rev() {
+        found.push(row);
+        if row.has_run_at(site) {
+            break;
+        }
+    }
+    found.reverse();
+    found
+}
+
+/// What `rows` say `member` of the file's module may be.
+pub fn member_rows(rows: &[UseRow], member: &str, sep: &str) -> MemberNames {
+    let of = |r: &&UseRow| r.member.as_ref().is_some_and(|m| m.identity(sep) == member && m != &r.name);
+    let found = may_bind(rows.iter().filter(of), None);
+    MemberNames { any: found.iter().any(|r| r.arm.is_some()), names: found.iter().map(|r| r.name.identity(sep)).collect() }
 }
 
 impl UseRow {
     pub fn binds_at(&self, site: Point) -> bool {
         contains_point(&self.reach, site)
+    }
+
+    /// Whether the row has run for certain at `site`, one it reaches.
+    fn has_run_at(&self, site: Option<Point>) -> bool {
+        self.arm.is_none_or(|arm| site.is_some_and(|p| contains_point(&arm, p)))
+    }
+
+    /// Whether a spelling looked up in `table` meets the row.
+    pub fn binds_in(&self, table: NameTable) -> bool {
+        self.table.is_none_or(|t| t == table)
     }
 }
 
@@ -76,8 +126,7 @@ impl UseRow {
 /// meet (php's `use A\f` beside `use function B\f`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum NameTable {
-    /// Classes, and the namespaces a qualified spelling's head names. A
-    /// language with one table for every name binds every row here.
+    /// Classes, and the namespaces a qualified spelling's head names.
     #[default]
     Class,
     /// Free functions (php's `use function`).
@@ -312,11 +361,18 @@ impl<'a> UseMap<'a> {
     /// binds the alias, never its leaf (`use A\Event as ScriptEvent` leaves
     /// `Event` to the file's own namespace).
     fn row_binding(&self, table: NameTable, head: &str) -> Option<QualifiedName> {
-        let rows = || self.rows.iter().filter(|r| r.table == table && self.site.is_none_or(|p| r.binds_at(p)));
-        rows()
-            .find(|r| r.alias.as_deref() == Some(head))
-            .or_else(|| rows().find(|r| r.alias.is_none() && r.name.leaf == head))
-            .map(|r| r.name.clone())
+        self.rows_binding(table, head).first().map(|r| r.name.clone())
+    }
+
+    /// Every row `row_binding` picks from: more than one, or one that may not
+    /// have run, where the name was imported on a path of a branch.
+    fn rows_binding(&self, table: NameTable, head: &str) -> Vec<&'a UseRow> {
+        let rows = || self.rows.iter().filter(|r| r.binds_in(table) && self.site.is_none_or(|p| r.binds_at(p)));
+        let aliased = may_bind(rows().filter(|r| r.alias.as_deref() == Some(head)), self.site);
+        match aliased.is_empty() {
+            false => aliased,
+            true => may_bind(rows().filter(|r| r.alias.is_none() && r.name.leaf == head), self.site),
+        }
     }
 
     /// Whether a row of `table` that reaches the site binds a bare `leaf`.
@@ -327,7 +383,7 @@ impl<'a> UseMap<'a> {
     /// The name a row of `table` that reaches the site gives `name`: its
     /// alias, or its leaf.
     pub fn bound_as(&self, table: NameTable, name: &QualifiedName) -> Option<&'a str> {
-        let row = self.rows.iter().find(|r| r.table == table && r.name == *name && self.site.is_none_or(|p| r.binds_at(p)))?;
+        let row = self.rows.iter().find(|r| r.binds_in(table) && r.name == *name && self.site.is_none_or(|p| r.binds_at(p)))?;
         Some(row.alias.as_deref().unwrap_or(&row.name.leaf))
     }
 
@@ -357,12 +413,17 @@ impl<'a> UseMap<'a> {
         if written.contains(self.sep) {
             return vec![self.resolve(written)];
         }
-        if let Some(bound) = self.row_binding(table, written) {
-            return vec![bound];
+        let bound = self.rows_binding(table, written);
+        match bound[..] {
+            [] => {}
+            [row] if row.has_run_at(self.site) => return vec![row.name.clone()],
+            // Which one ran is not known here: the name is the module's own,
+            // which `MemberNames` says what may be.
+            [row, ..] => return vec![row.member.as_ref().unwrap_or(&row.name).clone()],
         }
         let global = QualifiedName::new("", written);
         match (lookup, self.own_namespace) {
-            (FreeNameLookup::NamespaceThenGlobal, Some(own)) => vec![QualifiedName::new(own, written), global],
+            (FreeNameLookup::NamespaceThenGlobal | FreeNameLookup::Module, Some(own)) => vec![QualifiedName::new(own, written), global],
             _ => vec![global],
         }
     }

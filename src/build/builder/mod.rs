@@ -479,9 +479,8 @@ struct Builder<'a> {
     /// expansion in `ExportSurface`; `:DEFAULT` is synthesized there from
     /// `export`, so it is not stored here.
     export_tags: std::collections::HashMap<String, Vec<String>>,
-    /// Tags that take one of the package's own lists, whatever it ends up
-    /// holding (`all => \@EXPORT_OK`).
-    export_tag_lists: Vec<(String, name_lists::ExportList)>,
+    /// What tags take whole, whatever it ends up holding.
+    export_tag_takes: Vec<(String, name_lists::TagTakes)>,
     /// Every write to an export variable, with the package it is made in.
     export_writes: Vec<(Option<String>, name_lists::ExportWrite<'a>)>,
     /// Re-export edges minted during the walk: module names whose export

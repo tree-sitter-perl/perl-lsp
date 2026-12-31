@@ -250,6 +250,9 @@ spelled! {
         /// The name an import binds in place of its own leaf
         /// (`use A\B as C`), joined to the import name by match.
         Alias = "alias",
+        /// The statement binds every name its module has (python's `from m
+        /// import *`), the module joined by match like an import name's.
+        All = "all",
         /// The import name binds in the language's function table, apart
         /// from its classes (php's `use function`), joined by match.
         Function = "function",
