@@ -91,6 +91,22 @@
       },
       "status": "xfail",
       "note": "TODO(load-after-last)"
+    },
+    {
+      "id": "limit-perl-maybe-file-type",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "never runs",
+          " in nojobs.pl"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(maybe-file-types)"
     }
   ]
 }

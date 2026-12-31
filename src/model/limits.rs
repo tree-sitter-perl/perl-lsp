@@ -161,6 +161,7 @@ limits! {
     MacroControlSpans = "macro-control-spans", Taken(CppMacros), ShippedUnread;
     MagicIncrement = "magic-increment", Taken(Solver), Loses { example: Gold("limit-perl-magic-increment"), loses: "`$id++` on `'aa'` shows a number; Perl makes `'ab'`", veesh: ShippedFirst };
     MandatorySpaceTags = "mandatory-space-tags", Fits(PackLanguages), ShippedUnread;
+    MaybeFileTypes = "maybe-file-types", Fits(FalseWarnings), Loses { example: Gold("limit-perl-maybe-file-type"), loses: "a loop over an empty list, or a deref of undef, that only a file which may not be loaded gives has no hint", veesh: NotAsked };
     MemberBoundAcrossFiles = "member-bound-across-files", Fits(WholeProgram), ShippedUnread;
     MemberWriteDeclaredElsewhere = "member-write-declared-elsewhere", Fits(WholeProgram), ShippedUnread;
     MemberWriteValues = "member-write-values", Taken(PackLanguages), Loses { example: Gold("limit-php-member-write"), loses: "`if (!$this->dog) { $this->dog = new Dog; }` leaves `Maybe<Dog>` below", veesh: NotAsked };
