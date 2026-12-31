@@ -161,6 +161,14 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    elsewhere is a different function, and `datetime.date(…)` is not Django's
    `date` filter. A module's variables are still filed by bare name
    (`TODO(module-values)`).
+9. **`from m import *` makes every name of `m` the module's own.** The file
+   records the module (`FileAnalysis::reexport_modules`, the lane Perl's
+   re-exports are in), never the names, which are the other file's to say. A
+   name the file's own module does not declare is asked of an import that
+   binds it, then of each such module, the last import's first
+   (`FileAnalysis::member_named`), for the code in the file and for whoever
+   imports from it alike. `__all__` and the leading underscore are not read:
+   a name they hide is one the code would fail on.
 
 ## A name nothing declares
 

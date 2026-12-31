@@ -19,6 +19,13 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
             }
         }
         Capture::Import(ImportCap::Name) => name_row(st, e),
+        Capture::Import(ImportCap::All) => {
+            let sep = st.pack.names.use_map_sep();
+            if let Some(module) = sep.and_then(|sep| module_prefix(st, e.match_id, sep)).filter(|m| !m.is_empty()) {
+                push_import(st, &module);
+                st.out.reexport_modules.push(module);
+            }
+        }
         Capture::Import(ImportCap::Module) => push_import(st, &e.text),
         // The statement anchors its pattern; its name carries the meaning.
         // A prefix, a level and an alias are read through their import

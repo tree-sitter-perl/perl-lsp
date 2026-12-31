@@ -407,7 +407,8 @@ pub(super) fn descent(providers: &[Arc<CachedModule>]) -> Vec<Ask> {
 pub(super) fn member_targets(providers: &[Arc<CachedModule>], asked: &str) -> Vec<Ask> {
     let mut asks: Vec<Ask> = Vec::new();
     for m in providers {
-        for (_, target) in m.analysis.module_members().filter(|(member, _)| member == asked) {
+        let (Some(module), leaf) = crate::model::conventions::split_qualified(asked, m.analysis.names()) else { continue };
+        for target in m.analysis.member_named(module, leaf) {
             if !asks.iter().any(|a| matches!(a, Ask::Name(t) if *t == target)) {
                 asks.push(Ask::Name(target));
             }

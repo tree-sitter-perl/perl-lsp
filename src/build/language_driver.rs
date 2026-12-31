@@ -1253,6 +1253,7 @@ fn remap_spans(
         symbols,
         refs,
         imports: _,
+        reexport_modules: _,
         file_loads,
         import_sites,
         use_rows,

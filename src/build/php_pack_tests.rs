@@ -10242,6 +10242,19 @@ $it = $db->named($class);
     assert_eq!(ws.held("Db.php"), ["Cat|Dog", "Dog", "Cat", "Dog|null", "Dog", "null", "Cat|Dog"]);
 }
 
+/// A call that names its own namespace's function by its bare name is a use
+/// of it, from any file of the namespace.
+#[cfg(feature = "php")]
+#[test]
+fn a_bare_call_is_a_use_of_its_namespaces_function() {
+    let ws = Workspace::new(&[
+        ("/w/a.php", "<?php\nnamespace App;\nfunction helper() { return 1; }\n"),
+        ("/w/b.php", "<?php\nnamespace App;\nhelper();\n"),
+        ("/w/c.php", "<?php\nnamespace Other;\nfunction helper() { return 1; }\nhelper();\n"),
+    ]);
+    assert_eq!(ws.renames("a.php", "helper", 0), [site("a.php", 2, 9), site("b.php", 2, 0)]);
+}
+
 /// A drop-in replaces the default file where the site has one: which of the
 /// two a run loads is not known, so a call shows both.
 #[cfg(feature = "php")]
