@@ -1816,6 +1816,26 @@ fn a_union_arm_without_the_method_warns_for_that_arm() {
     assert_eq!(diags, ["'purr' is not defined in Bird, which $pet may be"]);
 }
 
+/// `$to` is the method's own object or another: read on the other, its slot
+/// holds the object the method ran on, never the one it is read on.
+#[test]
+fn a_slot_that_holds_the_writer_is_no_object_it_is_read_on() {
+    let src = r#"package Other;
+sub new { my $class = shift; return bless {}, $class }
+sub writer { my $self = shift; return $self->{writer} }
+package Node;
+sub new { my $class = shift; return bless {}, $class }
+sub node { 1 }
+sub mark { my ($self, $own) = @_; my $other = Other->new; my $to = $own ? $self : $other; $to->{writer} = $self; return $other }
+package main;
+my $writer = Node->new->mark(0)->writer;
+$writer->node;
+$writer->nope;
+"#;
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    assert_eq!(unresolved_method_diags(src, &idx, DiagnosticOptions::default()), ["'nope' is not defined in Node, which $writer may be"]);
+}
+
 #[test]
 fn a_method_every_arm_answers_is_silent() {
     assert!(union_pet_diags("sound").is_empty());
