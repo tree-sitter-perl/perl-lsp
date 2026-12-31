@@ -80,6 +80,24 @@ pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrde
     }
 }
 
+/// What a member holds where the class itself leaves it `own`, a value and
+/// more, and what the class inherits says `found`. `found` stands for the
+/// rest, so it is read alone unless `own` already holds a value it leaves out
+/// (a child's `public $rows = []` over a parent's `''`): then it may be either.
+pub fn beside<K: Kinds>(own: &Value<K>, found: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    fn known<K: Kinds>(t: &Value<K>) -> &Value<K> {
+        match t {
+            Value::Open(held) => held,
+            t => t,
+        }
+    }
+    match found {
+        Value::Unknown => own.clone(),
+        found if own.is_open() && fit(known(own), known(found), order) == Fit::No => join(own, found, order),
+        found => found.clone(),
+    }
+}
+
 /// What a comment `says` a value is, where the code reads it as `held`: the
 /// comment's, unless that says no more than the code does (what the code
 /// reads fits it) or contradicts it. `Box<Dog>` says more than `Box`.

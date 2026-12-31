@@ -8064,6 +8064,36 @@ fn a_property_default_is_one_write_among_others() {
     assert_ne!(looped.inferred_type_via_bag("x", tree_sitter::Point { row: 2, column: 52 }), Some(T::Never), "the loop may run");
 }
 
+/// A property a child gives a default of its own holds that or what its
+/// parent says, whichever file the parent is in; a default the parent's type
+/// already covers adds nothing.
+#[cfg(feature = "php")]
+#[test]
+fn a_childs_default_stands_beside_its_parents() {
+    const PARENT: &str = "class Pet {}
+class Dog extends Pet {}
+class P {
+  public string $rows = '';
+  /** @var Pet */
+  public $pet;
+}
+";
+    const CHILD: &str = "class K extends P {
+  public $rows = ['a' => 1];
+  public $pet = new Dog;
+  function rows() { return $this->rows; }
+  function pet() { return $this->pet; }
+}
+$it = (new K)->rows();
+$it = (new K)->pet();
+";
+    let one: &'static str = format!("<?php\n{PARENT}{CHILD}").leak();
+    let (parent, child): (&'static str, &'static str) = (format!("<?php\n{PARENT}").leak(), format!("<?php\n{CHILD}").leak());
+    let holds = ["array{a?: int|float|…, …}|''|…", "Pet"];
+    assert_eq!(Workspace::new(&[("/w/K.php", one)]).held("/w/K.php"), holds);
+    assert_eq!(Workspace::new(&[("/w/K.php", child), ("/w/P.php", parent)]).held("/w/K.php"), holds);
+}
+
 /// A static property, a global and a function's static local are places
 /// code this call does not follow sets: a function reads each as it was or
 /// anything past its entry and each call, until it writes it itself.

@@ -283,8 +283,8 @@ impl<'a> ClassLadder<'a> {
 }
 
 /// The answers a ladder's rungs give, settled in walk order: the first that
-/// settles (`ClassLadder::settles`) is the walk's, and an unsettled one is
-/// kept as the walk's answer should nothing settle after it.
+/// settles (`ClassLadder::settles`) is the walk's, and the unsettled ones are
+/// the walk's answer, one beside another, should nothing settle after them.
 struct RungAnswers<'q> {
     unsettled: Option<ReducedValue>,
     order: &'q dyn crate::model::file_analysis::TypeOrder,
@@ -305,7 +305,7 @@ impl<'q> RungAnswers<'q> {
             if ladder.settles(&v) {
                 return ControlFlow::Break(Some(beside_open(self.unsettled.as_ref(), v, self.order)));
             }
-            self.unsettled.get_or_insert(v);
+            self.unsettled = Some(beside_open(self.unsettled.as_ref(), v, self.order));
         }
         match state.open_effect().effect.refused {
             true => ControlFlow::Break(self.unsettled.take()),
@@ -318,14 +318,15 @@ impl<'q> RungAnswers<'q> {
     }
 }
 
-/// `found`, the answer of a rung, beside what an earlier one left `X | …`.
-/// One the solver still holds by name may come to nothing, or to no more than
-/// the earlier one said, so it can't yet stand in its place.
+/// `found`, the answer of a rung, beside what an earlier one left `X | …`
+/// (`beside`). One the solver still holds by name may come to nothing, or to
+/// no more than the earlier one said, so it can't yet stand in its place.
 fn beside_open(earlier: Option<&ReducedValue>, found: ReducedValue, order: &dyn crate::model::file_analysis::TypeOrder) -> ReducedValue {
     match (earlier.and_then(ReducedValue::as_type), found.as_type()) {
-        (Some(own @ InferredType::Open(_)), Some(t)) if super::solver::engine::may_be_unsolved(t) => {
-            ReducedValue::Type(crate::model::file_analysis::join(own, t, order))
-        }
+        (Some(own), Some(t)) if own.is_open() => ReducedValue::Type(match super::solver::engine::may_be_unsolved(t) {
+            true => crate::model::file_analysis::join(own, t, order),
+            false => crate::model::file_analysis::beside(own, t, order),
+        }),
         _ => found,
     }
 }
@@ -13066,7 +13067,7 @@ impl ReducerRegistry {
         };
         let eng::AuxOp::Ask(ask) = &a.op else { return None };
         crate::util::ghost_stats::count("own.asked_held");
-        let answer = self.answer_ask(bag, q, state, &a.base, ask).or_else(|| ask.otherwise.clone());
+        let answer = held_answer(ask, self.answer_ask(bag, q, state, &a.base, ask), class_order(q));
         // What it answers may come back round to `k` through what was stepped.
         let answer = answer.map(|v| closed.read_in(v, class_order(q)));
         Some((k, answer.map(|v| match v.passes_named().contains(&k) {
@@ -13315,10 +13316,7 @@ impl ReducerRegistry {
                             self.dispatch_on_each(bag, q, state, call.site, &call.callee, Some(a.base.clone()), call.args.clone(), call.passes, call.demand).unwrap_or(InferredType::Unknown)
                         }
                         eng::AuxOp::Ask(ask) if ask.args.iter().chain(&ask.otherwise).all(|a| a.passes_named().is_empty()) => {
-                            let answer = self.answer_ask(bag, q, state, &a.base, ask);
-                            // The index answering nothing leaves the file's own
-                            // value of the key (`AskCall::otherwise`).
-                            match answer.or_else(|| ask.otherwise.clone()) {
+                            match held_answer(ask, self.answer_ask(bag, q, state, &a.base, ask), class_order(q)) {
                                 Some(v) => v,
                                 None => {
                                     none_now.push(k);
@@ -13905,6 +13903,20 @@ fn question_of(att: &WitnessAttachment, q: &ReducerQuery) -> super::solver::engi
             })
         }
         att => super::solver::engine::Question::Read(att.clone()),
+    }
+}
+
+/// What a held question comes to, given what the index `answer`s: a slot's is
+/// a rung over the file's own value, as where the file is read, and a call's
+/// stands in for the value it is asked over.
+fn held_answer(ask: &super::solver::engine::AskCall, answer: Option<InferredType>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<InferredType> {
+    let Some(own) = &ask.otherwise else { return answer };
+    match (answer, &ask.question) {
+        (None, _) => Some(own.clone()),
+        (Some(t), super::solver::engine::Question::Read(_)) => {
+            beside_open(Some(&ReducedValue::Type(own.clone())), ReducedValue::Type(t), order).as_type().cloned()
+        }
+        (t, _) => t,
     }
 }
 

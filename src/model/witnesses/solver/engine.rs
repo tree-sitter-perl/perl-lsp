@@ -217,9 +217,9 @@ pub struct AskCall {
     pub on_receiver: bool,
     pub answer: Option<InferredType>,
     /// What the asking frame answers when the reader's index answers the
-    /// question nothing: the file's own value of the key, which the reader's
-    /// answer stands in for when it has one, as the class ladder's answer
-    /// stands in for the local one when the file is read.
+    /// question nothing: the file's own value of the key. An answer goes
+    /// beside it as a class ladder's goes beside the local one when the file
+    /// is read (`registry::held_answer`).
     pub otherwise: Option<InferredType>,
 }
 
