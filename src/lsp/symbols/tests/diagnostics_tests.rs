@@ -1186,6 +1186,19 @@ fn a_kept_test_of_an_element_leaves_both_branches() {
     assert_eq!(never_runs_lines(always), vec![3], "the element is always there");
 }
 
+/// A branch a slot's own test rules out never runs, however the slot is used
+/// there and whether or not another branch follows. A key that may be any of
+/// several rules nothing out.
+#[test]
+fn a_branch_a_filled_slot_rules_out_never_runs() {
+    let given = "my @l = ({ x => 1 });\nmy $h = { k => sub { 1 } };\nmy %c = (a => \\&f, b => \\&g);\nsub f { 1 }\nsub g { 2 }\nmy $k = shift;\n";
+    for (slot, used) in [("$l[0]", "$l[0]->{x}"), ("$l[0]", "$l[0]->m"), ("$h->{k}", "$h->{k}->(1)")] {
+        assert_eq!(never_runs_lines(&format!("{given}if (!{slot}) {{\nprint {used};\n}}\n")), vec![7], "{used}");
+    }
+    let any = format!("{given}if ($c{{$k}} and ref $c{{$k}} eq 'CODE') {{\n$c{{$k}}->(1);\n}}\n");
+    assert_eq!(never_runs_lines(&any), Vec::<u32>::new());
+}
+
 /// Using an undef as a hash or an array makes one, so where the kept test
 /// is read the variable holds a value the test never saw.
 #[test]

@@ -291,7 +291,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         receiver: None,
         args: Default::default(),
         opened: false,
-        admits: Default::default(),
+        past: Default::default(),
     };
     let value = crate::model::file_analysis::InferredType::Lazy(term.into());
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));

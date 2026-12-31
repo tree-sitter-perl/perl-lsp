@@ -214,7 +214,6 @@ limits! {
     SharedPrint = "shared-print", Taken(Solver), ShippedUnread;
     SingleRegistrationTarget = "single-registration-target", Waits("`docs/prompt-unify-language-paths.md`, parked"), ShippedUnread;
     SlicedReferenceArgument = "sliced-reference-argument", Taken(FalseWarnings), ShippedUnread;
-    SlotGuardValue = "slot-guard-value", Taken(Solver), ShippedUnread;
     SlotOwnerDeferred = "slot-owner-deferred", Fits(WholeProgram), ShippedUnread;
     SlurpyParameter = "slurpy-parameter", Taken(Solver), Loses { example: Gold("limit-perl-slurpy"), loses: "`$rest[0]` has no type inside `sub f ($first, @rest)`", veesh: ShippedFirst };
     SolverCycleNone = "solver-cycle-none", Fits(Solver), ShippedUnread;

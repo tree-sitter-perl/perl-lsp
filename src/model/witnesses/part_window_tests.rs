@@ -109,7 +109,7 @@ fn an_arm_that_never_comes_back_brings_nothing_out() {
 #[test]
 fn a_value_no_file_types_comes_out_of_the_test_that_stored_it() {
     let body = "my $over;\nunless ($c and $over = z($c)) { return }\nmy $t = $over->[1]{t};\nmy $s = $over->[1]{s};";
-    assert_eq!(read("$over->[1]{", body, "$over->[1]"), "HashRef|…");
+    assert_eq!(read("$over->[1]{", body, "$over->[1]"), "HashRef");
 }
 
 /// Each push's kind and place, past more pushes and reads than a read keeps

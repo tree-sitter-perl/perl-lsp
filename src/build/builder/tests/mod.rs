@@ -42,6 +42,7 @@ mod exports_runtime_tests;
 mod file_loads_tests;
 mod globs_accessors_tests;
 mod slices_tests;
+mod slot_guard_tests;
 mod slots_hashkeys_tests;
 mod assignment_ops_tests;
 mod paren_spelling_tests;

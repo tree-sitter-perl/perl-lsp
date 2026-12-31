@@ -400,7 +400,7 @@ sub first { my $self = shift; my $l = $self->{list}; my $k = $self->{list}[1]; m
   return }
 ";
     let fa = build_fa(src);
-    assert_eq!(at(&fa, "$z", 3), "Sequence<(H|…)…>|…");
+    assert_eq!(at(&fa, "$z", 3), "Sequence<(H|…)…>");
     let got: Vec<String> = ["$l", "$k", "$s", "$u"].iter().map(|v| at(&fa, v, 5)).collect();
     assert_eq!(got, ["Sequence<(H|…)…>|…", "H|…", "ArrayRef|…", "unknown"]);
 }
@@ -917,7 +917,7 @@ fn a_write_into_an_array_or_hash_leaves_its_values() {
         ("my @l = (1); ext(\\@l); @l = ext() if $h; push @l, 'x'; my $v = [@l];", "$v", "Sequence<(Numeric|'x'|…)…>"),
         // What a write makes below the array, or through a scalar, is a
         // reference still.
-        ("push @{ $g[0] }, 'x'; my $v = $g[0];", "$v", "Sequence<'x'|…, unknown…>|…"),
+        ("push @{ $g[0] }, 'x'; my $v = $g[0];", "$v", "Sequence<('x'|…)…>"),
         ("push @$s, 'x'; my ($v) = $s;", "$v", "Sequence<('x'|…)…>"),
     ];
     for (code, var, want) in cases {

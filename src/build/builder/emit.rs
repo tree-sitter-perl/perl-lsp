@@ -1224,9 +1224,6 @@ impl<'a> Builder<'a> {
         if crate::cst::element_deref_base(access).is_some() {
             return Some(self.element_container(base));
         }
-        if let Some(reference) = crate::cst::deref_operand_expr(base) {
-            return Some(self.element_container(reference));
-        }
         Some(crate::model::witnesses::WitnessAttachment::Variable {
             name: crate::cst::canonical_container_name(self.syntax, base, self.source)?,
             scope: self.scope_stack.last().copied().unwrap_or_else(|| self.scope_of(access)),
