@@ -638,6 +638,32 @@ pub(crate) fn chosen_operands(node: Node) -> Option<[Node; 2]> {
     Some([node.field(sides[0])?, node.field(sides[1])?])
 }
 
+/// Whether the value of `node` may be the reference its part `of` gives, or
+/// hold it. An operator makes a value of its own (`!$n`, `"$n"`, `$n == $m`),
+/// a condition only picks what is given, and what `&&` stops at is false, so
+/// no reference. What a call gives is the call's to say.
+pub(crate) fn may_give_part(node: Node, of: Node) -> bool {
+    if [node.field(Field::Condition), node.field_raw(Field::Condition)].contains(&Some(of)) {
+        return false;
+    }
+    match node.kind_of() {
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match operator_token(node) {
+            Some("||" | "//" | "or") => true,
+            Some("&&" | "and") => ![node.field(Field::Left), node.field_raw(Field::Left)].contains(&Some(of)),
+            Some("x") => makes_a_list(node),
+            _ => false,
+        },
+        Kind::UnaryExpression => plus_operand(node).is_some(),
+        Kind::EqualityExpression
+        | Kind::RelationalExpression
+        | Kind::LogicalNotExpression
+        | Kind::PreincExpression
+        | Kind::PostincExpression
+        | Kind::InterpolatedStringLiteral => false,
+        _ => true,
+    }
+}
+
 /// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
 pub(crate) fn do_file_path(node: Node) -> Option<Node> {
     let file = node.is(Kind::EvalExpression).then(|| node.named().find(|c| c.is(Kind::Filename)))??;

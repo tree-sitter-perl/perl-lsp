@@ -2407,6 +2407,22 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     assert_eq!(shape("kids"), "μT1. { kids?: Sequence<T1>|…, … }");
 }
 
+/// Only what may give the reference, or hold it, stores the variable in
+/// itself: what an operator or `ref` makes of it is a value of its own.
+#[test]
+fn a_stored_value_holds_its_variable_only_where_it_may_give_it() {
+    use crate::model::file_analysis::format_type_shape;
+    let stored = |value: &str| {
+        let fa = build_fa(&format!("sub f {{ my $c = shift; my $h = {{}}; $h->{{k}} = {value}; return $h }}\n"));
+        format_type_shape(&fa.sub_return_type_at_arity("f", None).expect("typed"))
+    };
+    for value in ["$h", "+$h", "($h)", "[ $h ]", "{ h => $h }", "$h // 1", "$c ? $h : 1", "do { $h }", "[ ($h) x 3 ]"] {
+        assert!(stored(value).contains('μ'), "{value}: {}", stored(value));
+    }
+    for value in ["ref $h", "!$h", "\"$h\"", "$h == $c", "$h + 1", "$h . ''", "-$h", "$h & 1", "$h ? 1 : 2", "($h && $c) ? 1 : 2", "g($h)", "$c->m($h)"] {
+        assert!(!stored(value).contains('μ'), "{value}: {}", stored(value));
+    }
+}
 
 /// `$$s{a}` and `${$s}{a}` are `$s->{a}`: a write, an edit, a delete or a
 /// guard spelled one way is seen by a read spelled any other.

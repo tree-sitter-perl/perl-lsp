@@ -1146,6 +1146,21 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// Whether what `of` gives is part of what `up` does. A sub reads what it
+    /// is handed while it runs, before a store around its call; a builtin
+    /// hands it on (`bless $n, 'C'`) unless the table types what it gives
+    /// (`ref $n`).
+    fn gives_its_part(&self, up: Node<'a>, of: Node<'a>) -> bool {
+        use crate::model::builtins::{builtin_returns, is_builtin};
+        match up.kind_of() {
+            Kind::MethodCallExpression | Kind::CoderefCallExpression => false,
+            kind if crate::cst::ARGUMENT_TAKERS.contains(&kind) => {
+                self.builtin_call_name(up).is_some_and(|name| is_builtin(&name) && builtin_returns(&name).is_none())
+            }
+            _ => crate::cst::may_give_part(up, of),
+        }
+    }
+
     /// The part writes and edits `node` is evaluated for, the outermost
     /// through each name.
     fn part_writes_around(&self, node: Node<'a>) -> Option<std::rc::Rc<PartWrite>> {
@@ -1155,13 +1170,8 @@ impl<'a> Builder<'a> {
         let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
         self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
             let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
-            // A sub reads what it is handed while it runs, and it runs before
-            // a store around its call. A builtin hands it on (`bless $n, 'C'`).
-            let runs_a_sub = crate::cst::ARGUMENT_TAKERS.iter().any(|k| up.is(*k))
-                && (matches!(up.kind_of(), Kind::MethodCallExpression | Kind::CoderefCallExpression)
-                    || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
-            let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
+            let outer = outer.flatten().filter(|_| self.gives_its_part(up, below));
             let written: Vec<Node<'a>> = match up.is(Kind::AssignmentExpression) {
                 true if up.field(Field::Right) == Some(below) => {
                     let left = up.field(Field::Left);
