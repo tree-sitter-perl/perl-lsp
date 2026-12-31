@@ -497,6 +497,49 @@ sub _other {
     );
 }
 
+/// Whatever callable a route is given, however it reaches the call, its
+/// parameters hold what the router calls it with. The same call on an object
+/// that is no route leaves them as they are in any method of the class.
+#[test]
+fn a_route_types_the_parameters_of_the_callables_it_is_given() {
+    let controller = Some("Mojolicious::Controller");
+    let route = Some("Mojolicious::Routes::Route");
+    for (call, unpacks, says) in [
+        ("$r->get('/' => \\&act)", "my $x = shift;", controller),
+        ("$r->any('/m')->post('/' => [format => 0] => \\&act, 'name')", "my $x = shift;", controller),
+        ("my $do = \\&act; $r->under('/' => $do)", "my ($x) = @_;", controller),
+        ("$r->any('/x')->to(cb => \\&act)", "my $x = shift;", controller),
+        ("$r->add_condition(old => \\&act)", "my (undef, $x) = @_;", controller),
+        ("$r->add_shortcut(both => \\&act)", "my $x = shift;", route),
+        ("$cache->get('/' => \\&act)", "my ($x) = @_;", Some("App")),
+    ] {
+        let src = format!("package App;\nuse Mojo::Base 'Mojolicious';\nsub startup {{\n  my ($self, $cache) = @_;\n  my $r = $self->routes;\n  {call};\n}}\nsub act {{\n  {unpacks}\n  $x;\n}}\n1;\n");
+        let fa = build_fa(&src);
+        let held = MOJO.with(|idx| fa.variable_type_whole("$x", crate::model::witnesses::ReadPoint::position(Point::new(9, 2)), Some(idx)));
+        assert_eq!(held.as_ref().and_then(|t| t.class_name()), says, "{call}");
+    }
+}
+
+/// What the framework passes stands over the `@_` it is read off, whether or
+/// not the project has an app class of its own.
+#[test]
+fn a_plugin_hears_the_app_where_the_project_has_a_class_of_its_own() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let new = "sub new { my $class = shift; return bless @_ ? {@_} : {}, ref $class || $class }";
+    for (module, source) in [
+        ("Mojolicious", format!("package Mojolicious;\n{new}\n1;\n")),
+        ("Mojolicious::Plugin", format!("package Mojolicious::Plugin;\n{new}\n1;\n")),
+        ("Own", "package Own;\nour @ISA = ('Mojolicious');\n1;\n".to_string()),
+    ] {
+crate::index::module_index::stub_index::insert_source(&idx, module, &source);
+    }
+    for unpacks in ["my ($self, $app) = @_;", "my $self = shift; my $app = shift;"] {
+        let fa = build_fa(&format!("package My::Plug;\nour @ISA = ('Mojolicious::Plugin');\nsub register {{\n  {unpacks}\n  $app;\n}}\n1;\n"));
+        let held = fa.variable_type_whole("$app", crate::model::witnesses::ReadPoint::position(Point::new(4, 2)), Some(&idx));
+        assert_eq!(held.as_ref().and_then(|t| t.class_name()), Some("Mojolicious"), "{unpacks}");
+    }
+}
+
 /// Dotted helpers chain into namespace methods: `users.create` means
 /// `$c->users->create`. Each non-leaf segment emits a parameterless
 /// Method returning a synthetic proxy class; the leaf emits on the
