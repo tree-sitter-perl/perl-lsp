@@ -904,6 +904,8 @@ impl<'a> Builder<'a> {
     /// Says of each load the file writes whether it runs whenever the file
     /// does. Asked once the walk is over: a plugin may say only then that a
     /// callback runs where it is written.
+    /// TODO(load-after-last): one past a `last` out of a bare block counts as
+    /// always run.
     pub(super) fn settle_load_runs(&mut self) {
         // A `return` of the file's own hands control back to its loader,
         // which goes on without what is loaded past it.
