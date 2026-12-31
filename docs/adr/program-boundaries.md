@@ -196,8 +196,10 @@ workspace root, and beside the loader. The first base that
 has the file wins. When none has it, the program is started from a directory
 the source does not name, and every file whose path ends that way is taken: a
 missed edge is a page of false warnings, a spare one hides a warning. A path
-that starts with a gap takes every file that ends that way, and an absolute
-one only itself.
+whose folder is a gap (`"$dir/x.pl"`) takes every file that ends that way, and
+an absolute one only itself. A gap that begins a name (`"$os-lib.pl"`) is
+looked for as a relative path is: each of Webmin's modules has its own
+`linux-lib.pl`, and none runs another's.
 
 An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
 typing the `require` line is enough for its functions to be known.
