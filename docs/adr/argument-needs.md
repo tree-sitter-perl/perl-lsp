@@ -77,6 +77,27 @@ A body keeps at most 32 questions about other arguments: subs that pass their
 arguments round in another order make one per order. Past that a warning is
 missed, never made up.
 
+## A sub that is only maybe there
+
+`do "./$ENV{SITE}-hooks.pl"; need('ten')` finds `acme-hooks.pl` here, whose
+`need` dies on a string. Another site brings its own. So a call is held to each
+body it may run (`Declared::may_run`), and it warns only where it is sure to run
+one of them (`program-boundaries.md` §Surely there) and all of them die on the
+argument. Where only some do, or none is sure to be there, the finding is a hint
+that names the files: "'need' dies on it in acme-hooks.pl".
+
+A use reached through a hand-on that is only maybe there carries that file
+(`Solved::only_in`) up to every caller. The same use reached another way that
+holds in every run is told instead. A body whose file no program runs with the
+call is not one of them: a test's stand-in gives no hint.
+
+Where one of the files is there in every run of the project's own files, only
+such files count (`Unseen::LeftOut`). A
+file that may be there could put its own sub in the place of theirs, and that is
+left unsaid: every Webmin module brings its own `choice_input` into `main`, and
+`apache/core.pl` runs with `apache-lib.pl`'s. A sub the calling file defines
+itself is held to that body alone for the same reason.
+
 ## Another file is saved
 
 The rows are not part of the file's `Surface`. What a caller depends on is not a
@@ -106,8 +127,16 @@ calls reach and types none of its arguments.
   something else;
 - an argument written after a list, or after a call that may give more values
   than one or none, whose place is not known;
-- a method called on a string, which may name a class, or on a hash known only
-  by its reads, which may be an object.
+- a method called on a value that may be an object: a string, which may name a
+  class, or a reference known only by its uses (`$x->{k}`, `$x->()`). One the
+  code makes (`{ a => 1 }`, `[@l]`, `\@found`, `sub { … }`) is unblessed,
+  whatever it holds, until it is handed on, since whoever has it may bless it.
+  `Reads::Unblessed` is that question, and `FileAnalysis::method_verdict` the
+  one rule: `deref-shape-mismatch` (`$r->title`) and `override-breaks-parent`
+  read it too;
+- a method every class has (`can`, a `sub UNIVERSAL::dump`) called on a number,
+  which perl looks up as a class name;
+- a method call under `use autobox` (`LexicalHint::MethodsOnPlainValues`).
 
 Of a declared type, a warning needs every value the argument may be to be
 refused (`Value::is_refused`). So it says nothing of:
@@ -146,8 +175,13 @@ for the other.
 
 ## Not covered
 
-- A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
+- A reference to a scalar (`\1`, `\$x`): `TODO(scalar-references)`.
+- An operator an object overloads (`$date + 1`) is typed as a number, so a
+  method called on the result is flagged though perl runs it:
+  `TODO(overloaded-operators)`.
+- A method called on a container a sub hands back with open contents
+  (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
 - A call through a value (`TODO(needs-through-values)`), so callbacks too, and

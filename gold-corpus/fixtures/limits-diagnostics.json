@@ -63,6 +63,97 @@
       "note": "TODO(tied-variables)"
     },
     {
+      "id": "limit-perl-script-folder",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'need' dies on it, using"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(script-folder)"
+    },
+    {
+      "id": "limit-perl-load-after-last",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'more' dies on it, using"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(load-after-last)"
+    },
+    {
+      "id": "limit-perl-maybe-file-type",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "never runs",
+          " in nojobs.pl"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(maybe-file-types)"
+    },
+    {
+      "id": "limit-perl-returned-container",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'titled' dies on it"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(returned-containers)"
+    },
+    {
+      "id": "limit-perl-scalar-reference",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'authored' dies on it"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(scalar-references)"
+    },
+    {
+      "id": "limit-perl-overloaded-argument",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'told' dies on it"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(overloaded-operators)"
+    },
+    {
       "id": "limit-perl-needs-through-values",
       "difficulty": "hard",
       "semantic_area": "limits",

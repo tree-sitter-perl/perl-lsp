@@ -45,45 +45,6 @@ impl<'a> Builder<'a> {
             .extend(names.into_iter().map(|(n, _)| n.into()));
     }
 
-    /// `extends LIST` assigns `@ISA`: the parents a `use parent` or an earlier
-    /// `extends` gave are gone. A role is composed, not inherited, so the ones
-    /// `with` named stay.
-    pub(super) fn visit_extends_call(&mut self, node: Node<'a>, pkg: &str) {
-        self.extended_packages.insert(pkg.to_string());
-        let mut parents = self.named_classes(node, pkg);
-        if !parents.is_empty() {
-            parents.extend(self.composed_roles.get(pkg).into_iter().flatten().cloned());
-            self.package_parents.replace(pkg.to_string(), parents);
-        }
-    }
-
-    pub(super) fn visit_with_call(&mut self, node: Node<'a>, pkg: &str) {
-        let roles = self.named_classes(node, pkg);
-        if !roles.is_empty() {
-            self.composed_roles.entry(pkg.to_string()).or_default().extend(roles.iter().cloned());
-            self.package_parents.extend(pkg.to_string(), roles);
-        }
-    }
-
-    /// The classes an `extends` or `with` call names, each with its ref.
-    fn named_classes(&mut self, node: Node<'a>, pkg: &str) -> Vec<String> {
-        let Some(args) = node.field(Field::Arguments) else { return Vec::new() };
-        let (named, residue) = crate::cst::string_list_with_residue(args, self.source, &mut |n| self.fold_list_item(n));
-        // A parent we couldn't fold (`with ReportProxy(type => ...)` —
-        // a runtime-generated role) makes this package's ancestry
-        // incomplete: record the fact so `class_has_unresolved_ancestor`
-        // keeps inheritance-dependent consumers honest-silent.
-        if residue {
-            self.package_parents.mark_dynamic(pkg.to_string());
-        }
-        let parents: Vec<String> = named.into_iter().map(|(s, _)| s.into()).collect();
-        if !parents.is_empty() {
-            let parent_set: std::collections::HashSet<&str> = parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
-        }
-        parents
-    }
-
     /// Wire each framework base (`Moo::Object`, …) as its package's last
     /// parent, so `->new` resolves to the base's real constructor — or, with
     /// the base uninstalled, `class_has_unresolved_ancestor` keeps the
@@ -353,6 +314,7 @@ impl<'a> Builder<'a> {
         let mut builder: Option<String> = None;
         let mut kept = fill_options.is_some();
         let mut set_by: Vec<String> = Vec::new();
+        let mut named_accessors: Vec<NamedAccessor> = Vec::new();
         // The attributes of a parent respelled in part (`has '+x'`).
         let mut changed: Vec<String> = Vec::new();
         let ctor_key_option = self.current_package.as_ref().and_then(|p| self.ctor_key_options.get(p)).cloned();
@@ -425,6 +387,13 @@ impl<'a> Builder<'a> {
                 if let Some(options) = &fill_options {
                     let named = key.as_deref();
                     kept &= !options.unkept.iter().any(|o| Some(o.as_str()) == named);
+                    if let Some(option) = options.accessors.iter().find(|o| Some(o.option.as_str()) == named) {
+                        let spelled = match &value {
+                            crate::cst::Element::Node(n) => crate::cst::string_value(*n, self.source),
+                            crate::cst::Element::Word { text, span, .. } => Some((text.clone(), *span)),
+                        };
+                        named_accessors.push(NamedAccessor { method: spelled.map(|(name, at)| (name.to_string(), at)), option: option.clone() });
+                    }
                     if named.is_some_and(|k| options.set_by.iter().any(|o| o == k)) {
                         // One spelled `1` is named by the framework.
                         set_by.push(self.extract_element_string(&value).map(Into::into).unwrap_or_default());
@@ -519,54 +488,23 @@ impl<'a> Builder<'a> {
         match mode {
             FrameworkMode::Moo | FrameworkMode::Moose => {
                 let is = is_value.as_deref();
-                match is {
-                    Some("bare") => return, // no accessor
-                    None => return,         // no `is` = no accessor (Moo/Moose default)
-                    _ => {}
+                // Moo dies on a `has` that says nothing of `is`; Moose makes
+                // the attribute, with what the other options name.
+                if is.is_none() && mode == FrameworkMode::Moo {
+                    return;
                 }
-                let is_rw = matches!(is, Some("rw"));
-                let is_rwp = matches!(is, Some("rwp"));
                 let default_value = default_node.filter(|_| kept).and_then(|n| self.default_value(n));
-
-                let framework = match mode {
-                    FrameworkMode::Moo => "Moo",
-                    FrameworkMode::Moose => "Moose",
-                    FrameworkMode::MojoBase => unreachable!(),
-                };
+                let framework = if mode == FrameworkMode::Moo { "Moo" } else { "Moose" };
                 for (name, sel_span) in &attr_names {
-                    // Getter (always present for ro/rw/lazy/rwp)
-                    let getter_id = self.add_symbol(
-                        name.to_string(),
-                        SymKind::Method,
-                        node_to_span(node),
-                        *sel_span,
-                        SymbolDetail::Sub {
-                            params: vec![],
-                            is_method: true,
-                            doc: None,
-                    opaque_return: false,
-                    is_constant: false,
-                    lexical: false,
-                    returns_own_keys: false,
-                    installs: None,
-                    prototype: None,
-                        },
-                    );
-                    accessor_ids.push((name.to_string(), getter_id));
-                    if return_type.is_some() {
-                        self.symbols.edit(getter_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
+                    let accessors = accessors_of(mode, is, (name, *sel_span), &named_accessors);
+                    // `has size => (reader => 'size')` writes one name twice.
+                    for (spelled, at) in named_accessors.iter().filter_map(|n| n.method.as_ref()).filter(|(m, _)| *m == **name) {
+                        if let Some(class) = self.current_package.clone() {
+                            self.push_method_named(spelled.clone(), Self::receiver_at_node(class), *at, true);
+                        }
                     }
-                    // Moo/Moose getter: the object alone → isa-derived type
-                    // (when known). When `isa` doesn't pin a type
-                    // we still record provenance via `None` so
-                    // dump-package shows the synth origin.
-                    // A getter with no `isa` returns what the slot holds.
                     let mut set_by = set_by.clone();
-                    if is_rw {
-                        set_by.push(name.to_string());
-                    } else if is_rwp {
-                        set_by.push(format!("_set_{}", name));
-                    }
+                    set_by.extend(accessors.iter().filter(|a| a.writes).map(|a| a.name.clone()));
                     let built = builder_of(name).filter(|_| kept);
                     let class = self.current_package.clone();
                     if let (Some(class), true) = (class, fill_options.is_some()) {
@@ -588,111 +526,63 @@ impl<'a> Builder<'a> {
                             field: None,
                         });
                     }
-                    let getter_arm = match return_type.clone() {
+                    // Whatever name reads the slot answers with its declared
+                    // type, else with what the slot holds.
+                    let read = match return_type.clone() {
                         Some(t) => Some((crate::model::witnesses::ArgGuard::READER, t)),
                         None => self.slot_getter_return(name, *sel_span, default_value.clone(), built, &set_by),
                     };
-                    self.record_framework_accessor_witness(
-                        getter_id,
-                        name,
-                        getter_arm,
-                        framework,
-                        format!("{} `has '{}'` getter (isa)", framework, name),
-                    );
-                    // Setter for rw — same isa type at arity ≥ 1
-                    // (Moo/Moose writers return the new value, not
-                    // the invocant).
-                    if is_rw {
-                        let writer_id = self.add_symbol(
-                            name.to_string(),
-                            SymKind::Method,
-                            node_to_span(node),
-                            *sel_span,
-                            SymbolDetail::Sub {
-                                params: vec![ParamInfo {
-                                    name: "$val".into(),
-                                    default: None,
-                                    pass: ParamPass::Positional,
-                    key: None, invocant: crate::model::file_analysis::Invocant::No,
-                    binding_site: None,
-                                }],
-                                is_method: true,
-                                doc: None,
-                    opaque_return: false,
-                    is_constant: false,
-                    lexical: false,
-                    returns_own_keys: false,
-                    installs: None,
-                    prototype: None,
-                            },
-                        );
-                        // Same name+span as the getter — hide so the outline
-                        // shows one entry per `has` attribute, not a
-                        // reader+writer pair.
-                        self.symbols.edit(writer_id, |s| s.presentation.hide_in_outline = true);
-                        if return_type.is_some() {
-                            self.symbols.edit(writer_id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
+                    // A writer returns the value it stores.
+                    let write = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
+                    for Accessor { name: method, at, reads, writes } in accessors {
+                        if method != **name {
+                            if let Some(class) = &self.current_package {
+                                self.attr_projections.push(crate::model::file_analysis::AttrProjection::accessor(class.clone(), name.to_string(), method.clone()));
+                            }
                         }
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
-                        self.record_framework_accessor_witness(
-                            writer_id,
-                            name,
-                            writer_arm,
-                            framework,
-                            format!("{} `has '{}'` rw writer", framework, name),
-                        );
-                    }
-                    // Private writer for rwp (Moo only) — same shape
-                    // as rw writer.
-                    if is_rwp {
-                        let writer_name = format!("_set_{}", name);
-                        let writer_id = self.add_symbol(
-                            writer_name.clone(),
-                            SymKind::Method,
-                            node_to_span(node),
-                            *sel_span,
-                            SymbolDetail::Sub {
-                                params: vec![ParamInfo {
-                                    name: "$val".into(),
-                                    default: None,
-                                    pass: ParamPass::Positional,
-                    key: None, invocant: crate::model::file_analysis::Invocant::No,
-                    binding_site: None,
-                                }],
-                                is_method: true,
-                                doc: None,
-                    opaque_return: false,
-                    is_constant: false,
-                    lexical: false,
-                    returns_own_keys: false,
-                    installs: None,
-                    prototype: None,
-                            },
-                        );
-                        let writer_arm = return_type.clone().map(|t| (crate::model::witnesses::ArgGuard::WRITER, t));
-                        self.record_framework_accessor_witness(
-                            writer_id,
-                            &writer_name,
-                            writer_arm,
-                            framework,
-                            format!("{} `has '{}'` rwp private writer", framework, name),
-                        );
-                    }
-
-                    // Cross-symbol union for `Member{owner, name}`.
-                    // Moo/Moose getter and rw writer share the same
-                    // isa-derived return type, so the union is a
-                    // single-arm `(Any, Concrete(t))` when an isa
-                    // type is known. Without isa, no class-keyed
-                    // declaration — name-keyed lookups fall back
-                    // through standard inheritance walks.
-                    //
-                    // The rwp private writer (named `_set_<attr>`)
-                    // gets its own per-Symbol union but needs no
-                    // class-scoped union (its name doesn't collide
-                    // with the getter's).
-                    if let Some(t) = return_type.clone() {
-                        self.publish_class_accessor_union(getter_id, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
+                        let mut declare = |params: Vec<ParamInfo>, returns, what: &str| {
+                            let id = self.add_symbol(
+                                method.clone(),
+                                SymKind::Method,
+                                node_to_span(node),
+                                at,
+                                SymbolDetail::Sub {
+                                    params,
+                                    is_method: true,
+                                    doc: None,
+                                    opaque_return: false,
+                                    is_constant: false,
+                                    lexical: false,
+                                    returns_own_keys: false,
+                                    installs: None,
+                                    prototype: None,
+                                },
+                            );
+                            if return_type.is_some() {
+                                self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::DECLARED_RETURN);
+                            }
+                            self.record_framework_accessor_witness(id, &method, returns, framework, format!("{framework} `has '{name}'` {what}"));
+                            id
+                        };
+                        let getter = reads.then(|| declare(vec![], read.clone(), "getter (isa)"));
+                        if writes {
+                            let value = ParamInfo { name: "$val".into(), default: None, pass: ParamPass::Positional, key: None, invocant: Invocant::No, binding_site: None };
+                            let setter = declare(vec![value], write.clone(), "setter");
+                            // One entry in the outline for a name that does both.
+                            if reads {
+                                self.symbols.edit(setter, |s| s.presentation.hide_in_outline = true);
+                            }
+                        }
+                        let Some(getter) = getter else { continue };
+                        if method == **name {
+                            accessor_ids.push((method, getter));
+                        }
+                        // The getter and a writer of its name return the same
+                        // declared type, so one arm answers for the member.
+                        // With no `isa` a lookup by name finds the symbol.
+                        if let Some(t) = return_type.clone() {
+                            self.publish_class_accessor_union(getter, vec![(crate::model::witnesses::ArgGuard::Any, t)]);
+                        }
                     }
                 }
             }
@@ -965,24 +855,16 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Extract arguments from `use Mojo::Base ...` including barewords like -strict, -base.
-    /// Put `pkg` into Mojo::Base mode (accessor synthesis via `has`) and wire
-    /// `parents` into `package_parents` so the universal Mojo::Base methods
-    /// (`tap`/`attr`/`new`) resolve through inheritance. Shared by the literal
-    /// `use Mojo::Base ...` arm and the generic `use X -base` arm. Answers
-    /// the keywords it installs: `(module, package, keywords)`.
-    pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, parents: Vec<String>, node: Option<Node<'a>>) -> (String, String, Vec<String>) {
+    /// Put `pkg` into Mojo::Base mode (accessor synthesis via `has`), under
+    /// `base` where the `use` makes it a class of its own. Answers the
+    /// keywords it installs: `(module, package, keywords)`.
+    pub(super) fn apply_mojo_base_mode(&mut self, pkg: String, base: Option<String>) -> (String, String, Vec<String>) {
         self.framework_modes.insert(pkg.clone(), FrameworkMode::MojoBase);
         self.constructor_runners.insert(pkg.clone(), "Mojo::Base".to_string());
-        let installed = ("Mojo::Base".to_string(), pkg.clone(), vec!["has".to_string()]);
-        if parents.is_empty() { return installed; }
-        if let Some(node) = node {
-            let parent_set: std::collections::HashSet<&str> =
-                parents.iter().map(|s| s.as_str()).collect();
-            self.emit_refs_for_strings(node, &parent_set, RefKind::PackageRef, None);
+        if let Some(base) = base {
+            self.package_parents.push(pkg.clone(), base);
         }
-        self.package_parents.extend(pkg, parents);
-        installed
+        ("Mojo::Base".to_string(), pkg, vec!["has".to_string()])
     }
 
     /// The `use Mojo::Base ...` args as strings: `-base`/`-strict` flags
@@ -1229,6 +1111,7 @@ impl<'a> Builder<'a> {
                         nv.kind_of(),
                         Kind::RefgenExpression
                             | Kind::AnonymousSubroutineExpression
+                            | Kind::AnonymousMethodExpression
                             | Kind::UndefExpression
                             | Kind::AnonymousHashExpression
                             | Kind::Scalar
@@ -1487,4 +1370,47 @@ impl<'a> Builder<'a> {
             }
         }
     }
+}
+
+/// A `has` option that names a method on the attribute's slot, as a call
+/// gives it: `None` for a value that spells no name.
+struct NamedAccessor {
+    method: Option<(String, Span)>,
+    option: crate::build::plugin::AccessorOption,
+}
+
+/// A method a `has` makes on its attribute's slot.
+struct Accessor {
+    name: String,
+    /// Where its name is written.
+    at: Span,
+    reads: bool,
+    writes: bool,
+}
+
+/// The methods `has $attr => (is => $is, …)` makes: those its options name,
+/// and what `is` still asks for past them, under the attribute's own name.
+fn accessors_of(mode: FrameworkMode, is: Option<&str>, (attr, at): (&str, Span), named: &[NamedAccessor]) -> Vec<Accessor> {
+    let has = |reads: bool, writes: bool| named.iter().any(|n| (n.option.reads, n.option.writes) == (reads, writes));
+    let (reader, writer, both) = (has(true, false), has(false, true), has(true, true));
+    let own = |reads, writes| Accessor { name: attr.to_string(), at, reads, writes };
+    let mut made: Vec<Accessor> = match is {
+        None | Some("bare") => Vec::new(),
+        Some("rw") if both || reader && writer => Vec::new(),
+        // Moose gives the attribute's name to the half not named.
+        Some("rw") => vec![own(true, !(writer && mode == FrameworkMode::Moose))],
+        Some(_) if reader => Vec::new(),
+        Some(_) => vec![own(true, false)],
+    };
+    if is == Some("rwp") && !writer {
+        made.push(Accessor { name: format!("_set_{attr}"), at, reads: false, writes: true });
+    }
+    let spelled = named.iter().filter_map(|n| {
+        let (name, spelled) = n.method.clone()?;
+        // One of the attribute's own name is declared where that is written.
+        let at = if name == attr { at } else { spelled };
+        Some(Accessor { name, at, reads: n.option.reads, writes: n.option.writes })
+    });
+    made.extend(spelled);
+    made
 }

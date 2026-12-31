@@ -196,7 +196,11 @@ is read off the equations the receiver comes from (`Dispatched`,
 what stands first in the list, wherever a write or a read moved it from, and
 never the class of `$by`. A class met in another place would have `round` asked
 of it, and all that calls in turn. The place is kept three steps down, then
-everything below it is taken, so a loop that reads a part of itself ends.
+everything below it is taken, so a loop that reads a part of itself ends. One
+equation is read at 32 such places at most, then whole below each first step
+(`reach::MOST_DEEP`): a loop that goes into one of N keys each time round
+(`$t = $t->{$k}`, each `$k` written out) has N^3 of them. A class met too often
+is asked in vain, and answers nothing.
 
 ## What is shown
 

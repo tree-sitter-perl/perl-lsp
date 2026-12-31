@@ -214,14 +214,15 @@ impl ModuleIndex {
     /// yet is asked for: a one-shot run waits for the answer here
     /// (`reads_wait_for_landings`), a server notes it for the gather
     /// collecting them (`collect_pending`) and republishes once it lands.
-    /// Under `Acquire::Held` a miss is only a miss.
+    /// Under `Acquire::Held` a miss is only a miss, and so is one on the
+    /// language's root class.
     pub fn get_cached(&self, module_name: &str, acquire: Acquire) -> Option<Arc<CachedModule>> {
         let read = || {
             let held = self.core.cache.get(module_name).and_then(|entry| entry.clone());
             held.filter(|h| self.core.placed_now(&h.path, module_name))
         };
         let found = read();
-        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) {
+        if acquire == Acquire::Held || (found.is_some() && !self.owes_landing(module_name)) || self.is_root_class(module_name) {
             return found;
         }
         // A name answered since the first read may have landed since: read it
@@ -230,6 +231,15 @@ impl ModuleIndex {
             return read();
         }
         found
+    }
+
+    /// Whether `name` is the class every class of the served language
+    /// inherits from. The language says what that has (`RootSurface`), so no
+    /// read asks for a file of it; one a project names is asked for with the
+    /// rest of what it names (`request_demand_of`).
+    fn is_root_class(&self, name: &str) -> bool {
+        let served = crate::build::language_driver::LanguageRegistry::served().id();
+        crate::model::conventions::conventions_of(served).root.class == Some(name)
     }
 
     /// Whether `name` is held only by project files that reopen its package

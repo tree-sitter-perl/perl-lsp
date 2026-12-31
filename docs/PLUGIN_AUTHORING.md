@@ -251,6 +251,24 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there; left out, the callable runs at some later call. `catches: true` says
   a death in that body ends there and the call goes on, as an `eval` block's
   does. Neither applies to a callable held by a name.
+- New manifest `class_names()` (`[#{ at: <place>, inherits: <how> }]`):
+  where a framework takes the name of a class. Each word written there is a
+  reference to that class, so it is found, renamed and jumped from as the one
+  in `use parent` is, and the cursor there completes to classes. A place is an
+  import list, `#{ import_list: #{ "module": "Mojo::Base" } }`, or an argument
+  of a call, `#{ "call": #{ target, place } }`, a slot as above (`call` and
+  `module` are Rhai keywords, so both are quoted). A word of an
+  import list that starts with `-` is a flag; `loads_nothing: "-norequire"`
+  names the first word after which the module loads no file, and completion
+  then offers the file's own packages. `inherits` says what the class
+  becomes to the package the words are written in, and has no default: `"no"`
+  names it and nothing more, `"adds"` makes it one more parent, `"replaces"`
+  makes the classes named the parents in place of those the package had, as
+  Moo's `extends` does, and `"composes"` puts a role into the package, which a
+  later `"replaces"` leaves there. A `Method`
+  row takes only `"no"`: whose method a call runs is known once every file is
+  read, and a package's parents before that. A `Sub` row for `"Moo"` or `"Moose"` holds of every
+  module `framework_mode_makers()` gives that flavor.
 - The actions `VarType` and `NamedSubParamType` are gone: a callback's
   parameter types are a contract. `param_types()` counts `param` as `passes`
   does, the first value the sub receives first.
@@ -475,6 +493,13 @@ The most common emissions:
   package at a span, as `our` would (`frameworks/vars.rhai`). Anchor it
   on the word that names it: each entry of `ctx.args` has a `span`, and
   a `content_span` inside its quotes.
+- **`MayLoad`** — `#{ path, span }`: the files a run may load at `span`,
+  where only the framework knows which: Webmin's `do "$m.pl"` runs
+  `./mod_*.pl`. `path` starts from the folder of the file it is written in
+  and is looked for nowhere else; `*` is any part of one name. The files found join the
+  program as a `do` would bring them, so each sees the subs of the others,
+  and what they declare is only maybe there: no warning rests on it. Emit
+  one per pattern.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what
@@ -482,7 +507,9 @@ The most common emissions:
   on `no Module LIST`, so a plugin can tell `no strict` from `use strict`.
 - **`Hint`** — `#{ hint, on, span }`: the same lexical switch for any
   pragma bit. `hint` is `"RequireDeclaration"`, `"RedefinesSubs"` (a second
-  definition of a sub is meant, `frameworks/warnings.rhai`), `"VivifyStrict"`, or
+  definition of a sub is meant, `frameworks/warnings.rhai`),
+  `"MethodsOnPlainValues"` (a method called on a value that is no object
+  runs instead of dying, `frameworks/autobox.rhai`), `"VivifyStrict"`, or
   `#{ NoVivify: "Fetch" | "Store" | "Exists" | "Delete" }` — the
   `autovivification` categories (`frameworks/autovivification.rhai`).
 - **`Diagnostic`** — `#{ message, span, severity, code }`: a warning of

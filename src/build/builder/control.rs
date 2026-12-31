@@ -5,7 +5,7 @@
 use crate::build::query_extract::{Capture, CtlCap};
 use crate::build::query_run::{each_match, From, Matcher};
 use crate::cst::{Kind, NodeExt};
-use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, LabelledStatement, Leave, LeaveKind, LeaveTarget, Span};
+use crate::model::file_analysis::{Arm, ArmRole, CallableBody, Catches, Construct, ControlKind, ControlView, LabelledStatement, Leave, LeaveKind, LeaveTarget, LoadRuns, Span};
 use std::collections::HashMap;
 use tree_sitter::{Node, Point, Query};
 
@@ -682,8 +682,14 @@ pub(super) fn arm_around<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Control
 /// that runs to its end aside: no branch, handler or loop that may make no
 /// pass stands between them. A `foreach` over a list written out makes one.
 pub(super) fn always_runs<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, node: Node<'t>) -> bool {
+    let Some(start) = syn.lift(node) else { return false };
+    std::iter::successors(Some(start), |n| n.up().filter(|p| !roles.bounds(*p))).all(|n| roles.claims(syn, n).iter().all(|c| !may_skip(syn, roles, n, c)))
+}
+
+/// Whether the construct `c` names `at` an arm of may run without it.
+fn may_skip<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &ControlRoles<'t>, at: crate::cst::SyntaxNode<'_, 't>, c: &Claim<'t>) -> bool {
     use crate::cst::NodeExt;
-    let certain = |at: crate::cst::SyntaxNode<'_, 't>, c: &Claim<'t>| match c.part.construct {
+    let certain = match c.part.construct {
         Some(CtlCap::Branch) => false,
         Some(CtlCap::Loop | CtlCap::LoopThrough) => std::iter::successors(at.up(), |p| p.up()).find(|p| p.id() == c.by).is_some_and(|by| {
             roles
@@ -697,9 +703,45 @@ pub(super) fn always_runs<'t>(syn: &crate::cst::SyntaxForest<'t>, roles: &Contro
         }),
         _ => !matches!(c.part.cap, CtlCap::TryCatch),
     };
-    let Some(start) = syn.lift(node) else { return false };
-    std::iter::successors(Some(start), |n| n.up().filter(|p| !roles.bounds(*p)))
-        .all(|n| roles.claims(syn, n).iter().filter(|c| c.part.cap.is_arm()).all(|c| certain(n, c)))
+    c.part.cap.is_arm() && !certain
+}
+
+/// Whether the load at `node` runs whenever its file does. `numbered` gives
+/// the file's branch at a node its number.
+pub(super) fn load_runs<'t>(
+    syn: &crate::cst::SyntaxForest<'t>,
+    roles: &ControlRoles<'t>,
+    node: Node<'t>,
+    numbered: impl FnOnce(crate::cst::NodeId) -> u16,
+) -> LoadRuns {
+    // The innermost arm that may be passed over, and the outermost branch
+    // with one.
+    let (mut arm, mut stmt) = (None, None);
+    for n in std::iter::successors(syn.lift(node), |n| n.up()) {
+        if crate::cst::is_callable_boundary(n.kind_of()) {
+            return LoadRuns::Maybe;
+        }
+        for c in roles.claims(syn, n).iter() {
+            // A load that fails in a tried body leaves the file running.
+            if c.part.cap == CtlCap::TryBody {
+                return LoadRuns::Maybe;
+            }
+            if may_skip(syn, roles, n, c) {
+                arm = arm.or(Some(c.part.node));
+                stmt = Some(c.by);
+            }
+        }
+    }
+    let (Some(arm), Some(stmt)) = (arm, stmt) else { return LoadRuns::Always };
+    let Some(at) = std::iter::successors(syn.lift(node), |n| n.up()).find(|n| n.id() == stmt) else { return LoadRuns::Maybe };
+    let chain = branch_chain(syn, roles, at.ts());
+    let nth = chain.iter().position(|a| a.block.id() == arm.id());
+    match (nth, chain.last()) {
+        (Some(nth), Some(CondArm { cond: None, .. })) if chain.len() > 1 => {
+            LoadRuns::OnArm { of: numbered(stmt), nth: nth as u16, arms: chain.len() as u16 }
+        }
+        _ => LoadRuns::Maybe,
+    }
 }
 
 /// What a fact observed at `node` can hold over: the conditional arm around

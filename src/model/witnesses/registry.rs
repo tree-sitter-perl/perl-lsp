@@ -153,8 +153,8 @@ impl FreeAsk {
 /// fan-out is point-free).
 type FanOutKey = (FanOut, Option<String>, ArgCount, Option<super::CallDemand>);
 /// What a fan-out's answer is remembered under: its identity, the types it
-/// passes, and the programs that ask, where the answer can turn on them
-/// (the index's `programs_of`).
+/// passes, and what of the file that asks the answer can turn on
+/// (`ClassLadder::heard_by`).
 type FanOutAsk = (FanOutKey, Option<super::reducers::ArgTypes>, Option<u64>);
 
 /// Which files a class ladder asks (`class_candidates`).
@@ -212,6 +212,27 @@ struct ClassLadder<'a> {
 }
 
 impl<'a> ClassLadder<'a> {
+    /// What the answer of the files that only open the class turns on of
+    /// `asker`, as one number: the programs it runs in, and whether it is
+    /// sure to run with one of those that hold the member.
+    fn heard_by(&self, idx: &dyn crate::model::file_analysis::CrossFileLookup, asker: &std::path::Path) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        idx.programs_of(asker).hash(&mut h);
+        match self.callable {
+            Some(name) => {
+                let mut holding = idx.declaring_files(self.owner, name);
+                holding.retain(|f| !f.loads_as(self.owner));
+                for group in idx.by_program(holding) {
+                    idx.always_runs_one_of(asker, &group, crate::model::file_analysis::Unseen::MayRun).hash(&mut h);
+                }
+            }
+            // Which files hold a slot, only their text says.
+            None => asker.hash(&mut h),
+        }
+        h.finish()
+    }
+
     fn of(att: &'a WitnessAttachment) -> Option<ClassLadder<'a>> {
         Some(match att {
             // Which callables run in a method's place is told apart per class
@@ -366,7 +387,7 @@ impl<'q> CandidateAnswers<'q> {
             return std::ops::ControlFlow::Continue(());
         }
         self.group = group;
-        let v = self.group_answer(q);
+        let v = self.group_answer(ladder, q);
         self.rungs.offer(ladder, state, v)
     }
 
@@ -397,7 +418,7 @@ impl<'q> CandidateAnswers<'q> {
     }
 
     /// The open group's answer, taken: none where no file of it types one.
-    fn group_answer(&mut self, q: &ReducerQuery) -> ReducedValue {
+    fn group_answer(&mut self, ladder: &ClassLadder, q: &ReducerQuery) -> ReducedValue {
         let mut said = std::mem::take(&mut self.said);
         let untold = std::mem::take(&mut self.untold);
         let holding = std::mem::take(&mut self.holding);
@@ -405,7 +426,15 @@ impl<'q> CandidateAnswers<'q> {
         if said.is_empty() {
             return ReducedValue::None;
         }
-        let sure = |ctx: &BagContext| ctx.asked_in.zip(ctx.index.lookup()).is_none_or(|(asker, idx)| idx.always_runs_one_of(asker, &holding));
+        let sure = |ctx: &BagContext| {
+            let Some((asker, idx)) = ctx.asked_in.zip(ctx.index.lookup()) else { return true };
+            // A file that types a sub it doesn't declare passes on what a
+            // plugin says of the class, and that holds in every run. So the
+            // answer turns on the files `ClassLadder::heard_by` keys it by.
+            let declaring = ladder.callable.map(|name| idx.declaring_files(ladder.owner, name));
+            let declared = |f: &crate::model::file_analysis::CachedModule| declaring.as_ref().is_none_or(|d| d.iter().any(|d| d.path == f.path));
+            !holding.iter().all(|f| declared(f)) || idx.always_runs_one_of(asker, &holding, crate::model::file_analysis::Unseen::MayRun)
+        };
         if untold || !given && !q.context.is_none_or(sure) {
             said.push(InferredType::Unknown);
         }
@@ -413,7 +442,7 @@ impl<'q> CandidateAnswers<'q> {
     }
 
     fn rest(mut self, ladder: &ClassLadder, q: &ReducerQuery, state: &mut QueryState) -> Option<ReducedValue> {
-        let v = self.group_answer(q);
+        let v = self.group_answer(ladder, q);
         match self.rungs.offer(ladder, state, v) {
             std::ops::ControlFlow::Break(v) => v,
             std::ops::ControlFlow::Continue(()) => self.rungs.rest(),
@@ -647,6 +676,10 @@ pub enum Reads<'a> {
     /// which `Top` takes. Such a write leaves what is there as it is, but
     /// makes a container of an undef, so an undef told here may be one.
     Kind,
+    /// `Kind`, for whether a method call dies on the value
+    /// (`Part::Unblessed`): it says no more of a container the code makes
+    /// than that.
+    Unblessed,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
     /// other key, and holds the top at those it has. `WriteKey::Remove` last
@@ -662,6 +695,7 @@ impl Reads<'_> {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
             Reads::Kind => Part::Identity,
+            Reads::Unblessed => Part::Unblessed,
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -6195,7 +6229,7 @@ impl ReducerRegistry {
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
             part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
-            Part::Identity => self.query_rec(bag, &q.whole().for_identity(), state).filed(),
+            part @ (Part::Identity | Part::Unblessed) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
             Part::Whole | Part::Written => self.query_rec(bag, q, state).filed(),
         })
     }
@@ -7515,7 +7549,7 @@ impl ReducerRegistry {
         );
         let returns = q.attachment.answers_a_return().then(|| Closing::of(q));
         let asker = q.context.and_then(|c| c.asked_in).filter(|_| super::session::visible_declarers(idx, ladder.owner).turn_on_programs());
-        let programs = asker.and_then(|asker| idx.programs_of(asker));
+        let programs = asker.map(|asker| ladder.heard_by(idx, asker));
         state.fan_out_node(Some(q), key, q.keyed().args_types_key(), programs, returns, Some((self, bag, q)), |state, pos| {
             self.class_candidates(bag, q, state, idx, ladder, CandidateHop::Declarers, Some(pos))
         })
@@ -8024,9 +8058,13 @@ impl ReducerRegistry {
     fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
         let ReducedValue::Type(t) = v else { return v };
         let WitnessAttachment::Place(place) = q.attachment else { return ReducedValue::Type(t) };
-        if q.identity() {
-            return ReducedValue::Type(t);
-        }
+        let unblessed = *q.part() == Part::Unblessed;
+        // An array or hash is what the code made it, whatever it holds.
+        let t = match t.emptied_list().filter(|_| unblessed) {
+            Some(empty) => empty,
+            None if q.identity() && !unblessed => return ReducedValue::Type(t),
+            None => t,
+        };
         let writes_at = WitnessAttachment::PlaceWrites(place.clone());
         if bag.witness_count(&writes_at) == 0 {
             return ReducedValue::Type(t);
@@ -8047,7 +8085,12 @@ impl ReducerRegistry {
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
+            // Handed on by the very use that asks, nobody had it before.
+            .filter(|w| !unblessed || q.point().is_none_or(|p| p.at != w.span.start))
             .filter_map(|w| match &w.payload {
+                // Whoever holds the container itself may bless it; whoever
+                // holds a part of it can't.
+                WitnessPayload::Extend(x) if unblessed && !matches!(x.hops[..], [crate::model::file_analysis::WriteKey::Unknown]) => None,
                 WitnessPayload::Extend(x) => Some((x.hops.clone(), x.how.replaces)),
                 _ => None,
             })
@@ -9108,12 +9151,12 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         let told = |t: InferredType| match reads {
             Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
-            Reads::Keys | Reads::Top | Reads::Kind => t.classes_alone(order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => t.classes_alone(order_in(ctx)),
         };
         let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Keys | Reads::Top | Reads::Kind => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
         told(t)
@@ -10155,8 +10198,13 @@ impl ReducerRegistry {
                     let holds = !q.identity();
                     // An operand that never completes leaves the value unbuilt.
                     let unbuilt = std::cell::Cell::new(false);
+                    let unblessed = *q.part() == Part::Unblessed;
+                    let refers = matches!(&**c, super::Composite::Reference { .. });
                     let mut part_past = |att: &WitnessAttachment, past: u32| {
-                        let sub_q = q.derive(att).uncounted();
+                        let mut sub_q = q.derive(att).uncounted();
+                        if unblessed && refers {
+                            sub_q = sub_q.for_part(Part::Unblessed);
+                        }
                         let t = self.query_rec(bag, &sub_q, state).operand()?;
                         unbuilt.set(unbuilt.get() || matches!(&t, Operand::Known(t) if t.is_never()));
                         match past {
@@ -10167,6 +10215,9 @@ impl ReducerRegistry {
                     let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let given = |t: Option<Operand>| t.map(Operand::handed_on);
                     let value = match &**c {
+                        made if unblessed && made.makes_reference().is_some() => {
+                            made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
+                        }
                         super::Composite::Claimed { says, of } => {
                             let held = given(part(of)).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
@@ -12186,7 +12237,7 @@ fn ends_elsewhere(ctx: &BagContext, called: &Called) -> Option<crate::model::fil
     let WitnessAttachment::Member { owner, name, .. } = called.ends()? else { return None };
     let idx = ctx.index.lookup()?;
     Some(match idx.member_ends(&owner, &name) {
-        MemberEnds::Declared(ends) if ends != Ends::all() && !crate::model::file_analysis::surely_declared(idx, &ctx.pack.names, ctx.asked_in, &owner, &name) => {
+        MemberEnds::Declared(ends) if ends != Ends::all() && !crate::model::file_analysis::surely_declared(idx, &ctx.pack.names, ctx.asked_in, &owner, &name, crate::model::file_analysis::Unseen::MayRun) => {
             MemberEnds::Declared(Ends::all())
         }
         ends => ends,
@@ -14645,7 +14696,7 @@ impl ReducerRegistry {
                 // the empty container never answers for it alone.
                 let projected = match step {
                     ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
-                        let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
+                        let empty = crate::model::file_analysis::InferredType::empty_container(*hash, crate::model::file_analysis::ListForm::Values);
                         let present = match projected {
                             None if base_ty.receiver_is_open() => Some(crate::model::file_analysis::InferredType::Unknown),
                             p => p,

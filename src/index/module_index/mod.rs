@@ -286,6 +286,7 @@ mod package_fill;
 pub(crate) mod rereads;
 mod shared_imports;
 pub(crate) mod joined_packages;
+mod sure_loads;
 mod load_graph;
 #[cfg(test)]
 mod stale_tests;

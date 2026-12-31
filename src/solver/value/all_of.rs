@@ -139,9 +139,6 @@ impl<K: Kinds> Value<K> {
             Value::AllOf(each) => Value::all_of(each.to_vec(), order).filter(|now| now != t),
             _ => None,
         };
-        if !self.receiver_arms().iter().any(|a| matches!(a.without_hope(), Value::AllOf(_))) {
-            return self;
-        }
         self.rewrite(order, &mut |t| told(t), &mut |_| None).unwrap_or(self)
     }
 

@@ -172,7 +172,7 @@ impl<'a> CandidateSet<'a> {
             }
         }
         if let Some(r) = self.origin.ref_at(self.point) {
-            if matches!(r.kind, RefKind::PackageRef) {
+            if matches!(self.origin.resolved_kind(r, self.idx()), RefKind::PackageRef) {
                 return Some(r.target_name.clone());
             }
         }
