@@ -264,7 +264,7 @@ fn the_name_listing_spells_what_locate_answers() {
     );
     let map = read_map(Some(&root)).unwrap();
     let mut names: Vec<String> = Vec::new();
-    map.for_each_name(Some(&root), &["php"], &mut |n| names.push(n));
+    map.for_each_name(Some(&root), &["php"], &mut |n, _| names.push(n));
     names.sort();
     names.dedup();
     assert_eq!(

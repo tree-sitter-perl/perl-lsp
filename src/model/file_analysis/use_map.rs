@@ -86,7 +86,23 @@ pub enum NameTable {
     Constant,
 }
 
+/// A name a file is registered under, with the table of its language the
+/// name binds in: `None` for one that binds in none (a Perl package that is
+/// no class, a C++ variable).
+pub type FiledName = (String, Option<NameTable>);
+
 impl NameTable {
+    /// The table a declaration of `sym` binds its name in.
+    pub fn of(sym: &Symbol) -> Option<NameTable> {
+        match sym.kind {
+            _ if sym.flags.contains(super::SymbolFlags::ANONYMOUS) => None,
+            SymKind::Class => Some(NameTable::Class),
+            _ if sym.is_free_constant() => Some(NameTable::Constant),
+            SymKind::Sub => Some(NameTable::Function),
+            _ => None,
+        }
+    }
+
     /// Does `sym`, of a language that spells names as `names` says, bind in
     /// this table? A class in the class table; in the function table, a
     /// function, and where values share its names

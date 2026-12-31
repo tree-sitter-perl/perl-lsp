@@ -39,11 +39,11 @@ impl FileAnalysis {
     /// to — by its language's `FileIdentity`, given the names it is
     /// registered under. `registered` is the registration's own record,
     /// read from the whole analysis: a resident copy's symbols may be gone.
-    pub fn identity_names(&self, registered: &[(String, bool)]) -> Vec<String> {
+    pub fn identity_names(&self, registered: &[FiledName]) -> Vec<String> {
         use crate::model::conventions::FileIdentity;
         match crate::model::conventions::conventions_of(&self.language).file_identity {
             FileIdentity::Packages => registered.iter().map(|(name, _)| name.clone()).collect(),
-            FileIdentity::Classes => registered.iter().filter(|(_, class)| *class).map(|(name, _)| name.clone()).collect(),
+            FileIdentity::Classes => registered.iter().filter(|(_, table)| *table == Some(NameTable::Class)).map(|(name, _)| name.clone()).collect(),
             FileIdentity::FileModule => {
                 let sep = self.names().use_map_sep();
                 self.pack.file_module.as_ref().zip(sep).map(|(m, sep)| m.identity(sep)).into_iter().collect()

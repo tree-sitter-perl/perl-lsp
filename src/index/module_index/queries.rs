@@ -503,8 +503,8 @@ impl ModuleIndex {
         });
 
         // Tier 2: what the map lists (name only, no analysis yet)
-        for name in self.core.available_names().iter() {
-            if name.to_lowercase().starts_with(&prefix_lower) && !at.contains_key(name) {
+        for (name, table) in self.core.available_names().iter() {
+            if *table == crate::model::file_analysis::NameTable::Class && name.to_lowercase().starts_with(&prefix_lower) && !at.contains_key(name) {
                 at.insert(name.clone(), results.len());
                 results.push((name.clone(), None));
             }

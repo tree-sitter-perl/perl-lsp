@@ -10,6 +10,7 @@
 //! names it declares, its text), then each version's files (`version <v>`, `<id> <path>` lines, a blank line).
 
 use crate::build::dependency_map::HeldName;
+use crate::model::file_analysis::NameTable;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -128,10 +129,11 @@ fn held(dir: &Path) -> Option<Unpacked> {
     for (rel, declared) in rows.lines().filter_map(|l| l.split_once('\t')) {
         let file = files.len() as u32;
         files.push(dir.join(rel));
-        let (types, others) = declared.split_once(';')?;
-        for (list, loads) in [(types, true), (others, false)] {
+        let mut lists = declared.split(';');
+        for table in [NameTable::Class, NameTable::Function, NameTable::Constant] {
+            let list = lists.next()?;
             let listed = list.split(' ').filter(|n| !n.is_empty());
-            names.extend(listed.map(|n| HeldName { name: n.to_string(), file, loads }));
+            names.extend(listed.map(|n| HeldName { name: n.to_string(), file, table }));
         }
     }
     Some(Unpacked { dir: dir.to_path_buf(), index, files, names })

@@ -22,7 +22,7 @@
 //   public function modify(string $modifier): static {}
 //
 // Output: a header line and the versions it holds, then each distinct file once (`file <id> <bytes>`, a
-// line of the classes it declares, `;` and its functions and constants, its
+// line of the classes it declares, `;` its functions, `;` its constants, its
 // text), then each version with the files
 // it has (`version 8.3`, `<id> <path>` lines, a blank line).
 
@@ -65,7 +65,8 @@ final class Reader
     /** @var string[] */
     public array $classes = [];
     /** @var string[] functions and constants */
-    public array $names = [];
+    public array $functions = [];
+    public array $constants = [];
     /** @var array<string, string> alias => JetBrains attribute */
     private array $jb = [];
     private string $ns = '';
@@ -293,11 +294,6 @@ final class Reader
         $this->edit($at, $at, $doc === null ? "/**\n $tags*/\n" : $line . $tags);
     }
 
-    private function named(string $name): void
-    {
-        $this->names[] = $this->ns . $name;
-    }
-
     /** The declarations from $i to $end, members of $class when it names one. */
     private function body(int $i, int $end, ?string $class): void
     {
@@ -373,7 +369,7 @@ final class Reader
                 $word = $class === null && str_starts_with($this->t[$n]->text, PLACEHOLDER);
                 if (!$word && $this->has($attributes, $doc)) {
                     if ($class === null) {
-                        $this->named($this->t[$n]->text);
+                        $this->functions[] = $this->ns . $this->t[$n]->text;
                         $this->document($this->t[$n]->text, $start, $doc);
                     }
                     $this->parameters($open, $close - 1);
@@ -393,12 +389,12 @@ final class Reader
                 }
                 for ($n = $eq - 1; $this->t[$n]->is(SKIP); $n--);
                 $drop = !$this->has($attributes, $doc);
-                $drop || $class ?: $this->named($this->t[$n]->text);
+                $drop || $class !== null || $this->constants[] = $this->ns . $this->t[$n]->text;
             } elseif ($k->text === 'define' && $class === null) {
                 $stop = $this->until($i, ';') + 1;
                 $name = $this->t[$this->next($this->next($i + 1) + 1)]->text;
                 $drop = !$this->has($attributes, $doc);
-                $drop || $this->names[] = trim(str_replace('\\\\', '\\', $name), "'\"");
+                $drop || $this->constants[] = trim(str_replace('\\\\', '\\', $name), "'\"");
             } elseif ($class !== null && $modified && $k->is(T_VARIABLE)) {
                 $stop = $this->until($i, ';') + 1;
                 $drop = !$this->has($attributes, $doc);
@@ -447,10 +443,10 @@ foreach (VERSIONS as $v) {
             exit(1);
         }
         $said += $reader->said;
-        if (!$reader->classes && !$reader->names) {
+        $names = implode(';', array_map(fn($l) => implode(' ', array_unique($l)), [$reader->classes, $reader->functions, $reader->constants]));
+        if ($names === ';;') {
             continue;
         }
-        $names = implode(' ', array_unique($reader->classes)) . ';' . implode(' ', array_unique($reader->names));
         $key = md5($text);
         if (!isset($ids[$key])) {
             $ids[$key] = count($ids);

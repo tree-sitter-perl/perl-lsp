@@ -21,7 +21,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use dashmap::DashMap;
 use tower_lsp::Client;
 
-use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, SymKind};
+use crate::model::file_analysis::{CrossFileLookup, FileAnalysis, NameTable, SymKind};
 #[cfg(test)]
 use crate::model::file_analysis::InferredType;
 use crate::index::module_resolver;
@@ -53,9 +53,9 @@ pub fn rehydration_miss_count() -> usize {
 /// The linkage-visible feed a registration extracts from a WHOLE analysis:
 /// (name, declares-a-Class) per visible symbol. Collected before any strip
 /// so the feeds and tie-breaks never read an emptied `symbols`.
-pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool)> {
+pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<crate::model::file_analysis::FiledName> {
     let mut index: std::collections::HashMap<std::borrow::Cow<'_, str>, usize> = std::collections::HashMap::new();
-    let mut feed: Vec<(String, bool)> = Vec::new();
+    let mut feed: Vec<crate::model::file_analysis::FiledName> = Vec::new();
     for sym in analysis.symbols().every() {
         // The C-linkage surface (`FileAnalysis::is_linkage_visible`) —
         // the same predicate completion gathering uses, so every name
@@ -63,16 +63,17 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
         if !analysis.is_linkage_visible(sym) {
             continue;
         }
-        let is_class = matches!(sym.kind, SymKind::Class);
+        let table = NameTable::of(sym);
         // The key another file names it by: a namespaced function's
         // identity, never its bare leaf (`linkage_identity`).
         let key = analysis.linkage_identity(sym);
         match index.get(key.as_ref()) {
             // A file declaring both a value AND a Class under one name
             // ranks as a Class.
-            Some(&i) => feed[i].1 |= is_class,
+            Some(&i) if table == Some(NameTable::Class) => feed[i].1 = table,
+            Some(&i) => feed[i].1 = feed[i].1.or(table),
             None => {
-                feed.push((key.to_string(), is_class));
+                feed.push((key.to_string(), table));
                 index.insert(key, feed.len() - 1);
             }
         }
@@ -83,7 +84,7 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
     for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Class) {
             if let Some(&i) = index.get(sym.name.as_str()) {
-                feed[i].1 = true;
+                feed[i].1 = Some(NameTable::Class);
             }
         }
     }
@@ -95,7 +96,7 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<(String, bool
 /// leaf, keyed the way the row store keys it (`name_match_key`), where it
 /// differs from the identity. Empty for a language whose spellings are
 /// identities as written, which never widens.
-fn widening_leaves(names: &crate::model::file_analysis::NameSpellings, feed: &[(String, bool)]) -> Vec<String> {
+fn widening_leaves(names: &crate::model::file_analysis::NameSpellings, feed: &[crate::model::file_analysis::FiledName]) -> Vec<String> {
     if names.use_map_sep().is_none() {
         return Vec::new();
     }
@@ -385,19 +386,19 @@ pub struct ModuleIndex {
 /// package with the same name as `module_name` and falling back to the
 /// single-package case if only one package exists in the file.
 /// Every `package X;` / `class X` a FileAnalysis declares, in declaration
-/// order, deduped — `(name, is-class)` in the `FileRecord` names
+/// order, deduped, in the `FileRecord` names
 /// shape. Workspace registration keys the candidate tables on ALL of them:
 /// a multi-package `.pm` is ordinary Perl, and keying on the first name
 /// alone leaves every later package unreachable by name. Empty for scripts
 /// with no explicit package declaration.
-pub fn package_names(analysis: &FileAnalysis) -> Vec<(String, bool)> {
+pub fn package_names(analysis: &FileAnalysis) -> Vec<crate::model::file_analysis::FiledName> {
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     let mut out = Vec::new();
     for sym in analysis.symbols().every() {
         if matches!(sym.kind, SymKind::Package | SymKind::Class)
             && seen.insert(sym.name.as_str())
         {
-            out.push((sym.name.clone(), matches!(sym.kind, SymKind::Class)));
+            out.push((sym.name.clone(), NameTable::of(sym)));
         }
     }
     out

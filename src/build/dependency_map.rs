@@ -5,6 +5,7 @@
 //! `build::inc`, php: `build::composer`); nothing here names a language or
 //! a package manager.
 
+use crate::model::file_analysis::NameTable;
 use crate::util::canonical_path::CanonicalPath;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,9 +71,9 @@ pub struct HeldName {
     pub name: String,
     /// The file that declares it, by its place in the lane's `files`.
     pub file: u32,
-    /// Whether it is one a file is loaded for (a class) rather than one only
-    /// called or read (a function, a constant).
-    pub loads: bool,
+    /// Whether it is one a file is loaded for (a class) or one only called
+    /// or read (a function, a constant).
+    pub table: NameTable,
 }
 
 /// What a `Prefix` lane's spelling spells under its dirs.
@@ -410,13 +411,13 @@ impl DependencyMap {
         out
     }
 
-    /// Every name the map places, read off the filesystem without parsing
-    /// anything: a table's names whose file exists, and the name each file
+    /// Every name the map places, with the table it binds in, read off the
+    /// filesystem without parsing anything: a table's names whose file exists, and the name each file
     /// with one of `extensions` spells under a prefix lane's dirs or a
     /// search root, by the same spelling `locate` reads it back with (the
     /// `Ask::File` arm's). A directory the workspace sits in is never
     /// walked (`listable`).
-    pub fn for_each_name(&self, workspace: Option<&Path>, extensions: &[&str], visit: &mut dyn FnMut(String)) {
+    pub fn for_each_name(&self, workspace: Option<&Path>, extensions: &[&str], visit: &mut dyn FnMut(String, NameTable)) {
         let under = |dir: &Path, spelling: &ModuleSpelling, visit: &mut dyn FnMut(String)| {
             if !listable(dir, workspace) {
                 return;
@@ -435,27 +436,29 @@ impl DependencyMap {
             }
         };
         for lane in &self.lanes {
+            // What a file is loaded by is a class or a module.
+            let mut loaded = |name: String| visit(name, NameTable::Class);
             match lane {
                 Lane::Table(rows) => {
                     for (name, path) in rows {
                         if path.is_file() {
-                            visit(name.clone());
+                            loaded(name.clone());
                         }
                     }
                 }
-                Lane::Holds { names, .. } => names.iter().filter(|n| n.loads).for_each(|n| visit(n.name.clone())),
+                Lane::Holds { names, .. } => names.iter().for_each(|n| visit(n.name.clone(), n.table)),
                 Lane::Prefix { prefix, dirs, spelling, spells } => {
                     for dir in dirs {
                         under(dir, spelling, &mut |name| match spells {
-                            Spells::Remainder => visit(format!("{prefix}{name}")),
-                            Spells::WholeName if name.starts_with(prefix.as_str()) => visit(name),
+                            Spells::Remainder => loaded(format!("{prefix}{name}")),
+                            Spells::WholeName if name.starts_with(prefix.as_str()) => loaded(name),
                             Spells::WholeName => {}
                         });
                     }
                 }
                 Lane::SearchRoots { roots, spelling } => {
                     for root in roots {
-                        under(root, spelling, &mut *visit);
+                        under(root, spelling, &mut loaded);
                     }
                 }
                 Lane::AlwaysLoad(_) => {}

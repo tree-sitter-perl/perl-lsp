@@ -1089,7 +1089,7 @@ fn warm_stub_roundtrip_and_lane_selection() {
     // Build the stub halves the way the fresh worker does: feed + surface
     // from the WHOLE analysis, skeleton stripped.
     let whole = (*cached.analysis).clone();
-    let feed = vec![("go".to_string(), false)];
+    let feed = vec![("go".to_string(), Some(crate::model::file_analysis::NameTable::Function))];
     let specs: Vec<(String, String)> = Vec::new();
     let surface = crate::model::surface::Surface::project(&whole);
     let mut skeleton = whole;

@@ -10,7 +10,7 @@ use super::*;
 /// all present-view routing and rehydration behave identically to a
 /// full-decode-then-strip warm by construction.
 pub struct WarmStub {
-    pub feed: Vec<(String, bool)>,
+    pub feed: Vec<crate::model::file_analysis::FiledName>,
     pub specs: Vec<(String, String)>,
     pub surface: crate::model::surface::Surface,
     pub skeleton: FileAnalysis,
@@ -57,7 +57,7 @@ pub(super) fn validate_stub_version_in_txn(conn: &Connection) -> rusqlite::Resul
 /// Encode by reference (`&[T]` and `Vec<T>` share a bincode encoding) so
 /// the persist path never clones the feed/surface/skeleton it already holds.
 pub fn encode_stub(
-    feed: &[(String, bool)],
+    feed: &[crate::model::file_analysis::FiledName],
     specs: &[(String, String)],
     surface: &crate::model::surface::Surface,
     skeleton: &FileAnalysis,
@@ -69,7 +69,7 @@ pub fn encode_stub(
 pub fn decode_stub(blob: &[u8]) -> Option<WarmStub> {
     let bin = super::unzstd(blob)?;
     let (feed, specs, surface, mut skeleton): (
-        Vec<(String, bool)>,
+        Vec<crate::model::file_analysis::FiledName>,
         Vec<(String, String)>,
         crate::model::surface::Surface,
         FileAnalysis,

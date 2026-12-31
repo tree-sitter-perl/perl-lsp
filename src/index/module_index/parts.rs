@@ -763,7 +763,7 @@ impl ModuleEdgeIndexes {
 /// caller cannot hand `register_symbols_inner` a loose whole arc.
 pub(crate) struct PackRegistrationParts {
     pub(super) arc: Arc<FileAnalysis>,
-    pub(super) feed: Vec<(String, bool)>,
+    pub(super) feed: Vec<crate::model::file_analysis::FiledName>,
     pub(super) specs: Vec<(String, String)>,
     pub(super) surface: Option<crate::model::surface::Surface>,
 }
@@ -774,7 +774,7 @@ impl PackRegistrationParts {
     pub(crate) fn arc(&self) -> &Arc<FileAnalysis> {
         &self.arc
     }
-    pub(crate) fn feed(&self) -> &[(String, bool)] {
+    pub(crate) fn feed(&self) -> &[crate::model::file_analysis::FiledName] {
         &self.feed
     }
     pub(crate) fn specs(&self) -> &[(String, String)] {
@@ -841,7 +841,7 @@ pub(crate) struct WorkspaceRegistrationParts {
     /// EVERY package name the file declares (name, is-class), extracted
     /// pre-strip — Perl allows any number of packages per file, and each
     /// one must be reachable by name (`docs/adr/file-store-and-resolve.md`).
-    pub(super) names: Vec<(String, bool)>,
+    pub(super) names: Vec<crate::model::file_analysis::FiledName>,
     pub(super) surface: Option<crate::model::surface::Surface>,
 }
 
