@@ -116,3 +116,21 @@ fn mojo_base_names_a_parent() {
     let kinds: Vec<&RefKind> = fa.refs().every().filter(|r| r.target_name == "Shop::Controller").map(|r| &r.kind).collect();
     assert_eq!(kinds, [&RefKind::PackageRef], "a class, and no sub it brings in");
 }
+
+/// Type::Utils' `extends` names the libraries whose types it copies: classes,
+/// and no parents.
+#[test]
+fn a_type_library_names_the_libraries_it_extends() {
+    let fa = build_fa("package My::Types;\nuse Type::Library -base;\nuse Type::Utils -all;\nextends 'Types::Standard', 'Shop::Types';\n1;\n");
+    let mut classes: Vec<_> = fa.refs().every().filter(|r| r.kind == RefKind::PackageRef && r.span.start.row == 3).collect();
+    classes.sort_by_key(|r| r.span.start);
+    assert_eq!(classes.iter().map(|r| &*r.target_name).collect::<Vec<_>>(), ["Types::Standard", "Shop::Types"]);
+    assert_eq!(fa.declared_parents("My::Types"), ["Type::Library"]);
+}
+
+/// Jojo::Base's `-base` hands out a `with`.
+#[test]
+fn jojo_base_composes_roles() {
+    let fa = build_fa("package Shop;\nuse Jojo::Base -base;\nwith 'Shop::Priced';\n1;\n");
+    assert_eq!(fa.declared_parents("Shop"), ["Jojo::Base", "Shop::Priced"]);
+}
