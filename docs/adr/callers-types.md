@@ -61,14 +61,40 @@ same question two answers.
 Each call is read in a session of its own (`ResolutionSession::apart`). A
 session keeps answers that a cycle cut short, so in one session for all of them
 `$user->can_see_bug($bug->bug_id)` read as nothing after some calls and as a
-type after others. The fold memo, which refuses such answers, is shared.
+type after others. The fold memo, which refuses such answers, is shared by the
+calls of one file.
+
+## Only what the value turns on is asked
+
+`my $name = $bug->title` in a body waits for `$bug` and for nothing else the
+calls pass. So the value is first read once with every argument left free and
+every question to another file held (`ReducerRegistry::arguments_read`); the
+free names it still reaches are the arguments worth typing. Where it reaches
+none, no call is read. The object a method is found on is the body's to say
+where the body names it (`$self`), so a value read out of it asks nobody. A
+first parameter with another name in a class's file is a guess, and the callers
+overrule it.
+
+Before this rule, hover on one variable in Bugzilla's `Bug::update` typed the
+object of all 231 calls of `update`: 8.3 s for an answer that was the same
+without them, 0.4 s with the rule (2026-12-31).
+
+## Read on every core, kept until something moves
+
+The calls are read in parallel, a file's calls together. What each passes is
+kept with the index (`ModuleIndex::kept_calls`) for the name last asked about,
+at most a question's calls, and dropped when the next question is about another
+name or anything in the index moves. The asker's own calls are kept until the
+file is edited.
 
 In 250 parameters each of Bugzilla and Znuny (2026-12-30), no name but `new`
-has more than 500 calls. The slowest first question is 3.5 s
-(`Bugzilla::User::can_see_bug`, 60 calls on objects made far away), the median
-0.03 s and the 99th percentile 1.4 s on two cores. An argument is solved with
-all that came before it in its file, so one script passing the same variable in
-480 calls takes 3 s the first time.
+has more than 500 calls. Of 200 random parameters in Bugzilla (2026-12-31, 4
+cores), the median first hover is 9 ms, the 95th percentile 0.4 s and the 99th
+1.0 s. The slowest is `$bug_id` in `Bugzilla::User::can_see_bug`, 2 to 4 s:
+each of its 61 calls is on an object that a circle of methods makes, and the
+circle is solved again for each. An argument is solved with all that came before
+it in its file, so one script passing the same variable in 480 calls takes
+seconds the first time.
 
 ## Not counted
 

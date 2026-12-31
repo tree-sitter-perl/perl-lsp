@@ -5400,11 +5400,17 @@ fn passed_window(
 }
 
 /// What a sub's body states of the arguments its scope holds, first to last:
-/// the object a method is found on.
+/// the object a method is found on, declared or named as one (`$self`). Which
+/// class an unnamed first parameter is of is a guess, and a caller knows better.
 pub(crate) fn stated_arguments(bag: &WitnessBag, scope: crate::model::file_analysis::ScopeId) -> Vec<InferredType> {
     let window = WitnessAttachment::Place(Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope))));
+    let named = |question: &crate::model::file_analysis::Question| matches!(question, crate::model::file_analysis::Question::ReadsAsMethod(crate::model::file_analysis::InvocantSaid::Name));
     let known = bag.for_attachment(&window).into_iter().find_map(|w| match &w.payload {
-        WitnessPayload::ReturnExpr(ReturnExpr::Passed { known }) => Some(known.iter().map(|t| t.handed_on().clone()).collect()),
+        WitnessPayload::ReturnExpr(ReturnExpr::Passed { known }) if !known.is_empty() => Some(known.iter().map(|t| t.handed_on().clone()).collect()),
+        WitnessPayload::Where { question, then, .. } if named(question) => match &**then {
+            WitnessPayload::Bound { ty: BoundType::Type(ty), .. } => ty.handed_on().slot(0, &crate::model::file_analysis::Unordered).map(|object| vec![object]),
+            _ => None,
+        },
         _ => None,
     });
     known.unwrap_or_default()
@@ -13677,6 +13683,36 @@ impl ReducerRegistry {
         let (row, _) = self.edge_row(bag, &ctx, &q.derive(q.attachment), |q| ladder.keep_arity(q), &mut solved, super::solver::stored::store);
         with_scope_held(|kept: &mut stored::Kept| kept.put(id, solved.answers));
         row
+    }
+
+    /// The arguments of `sub`, of its first `places`, that what `read` holds
+    /// turns on: those its system names with each of them left free, every
+    /// question to another file held (`residual_row`). `stated`: the ones the
+    /// sub's body states itself.
+    pub(crate) fn arguments_read(&self, bag: &WitnessBag, of: &BagContext, read: super::BodyRead, sub: crate::model::file_analysis::SymbolId, places: usize, stated: &[InferredType]) -> Vec<usize> {
+        use super::solver::engine as eng;
+        let entered = super::reducers::EnteredBy::left_free(sub, places, stated);
+        let att = match read {
+            super::BodyRead::Place { place, .. } => WitnessAttachment::Place(Box::new(place.clone())),
+            super::BodyRead::Expr(at) => WitnessAttachment::Expr(at),
+        };
+        let ctx = of.reading(super::IndexReads::outside_held());
+        let mut state = QueryState::new(None);
+        // What it leaves open is read below and closed by nobody.
+        let before = state.solver_scope.with_exits(eng::Exits::default());
+        let q = ReducerQuery::new(&att, Some(&ctx)).entered_by(bag, Some(&entered)).forced();
+        let raw = match read {
+            super::BodyRead::Place { place, at } if place.path.is_empty() => self.query_variable_part(bag, &ctx, place, Some(at), Some(&q), Reads::Whole, &mut state),
+            super::BodyRead::Place { at, .. } => self.query_rec(bag, &q.at(Some(at)), &mut state).handed_on(),
+            super::BodyRead::Expr(_) => self.query_rec(bag, &q, &mut state).handed_on(),
+        };
+        let named = raw.as_ref().map(eng::free_reached).unwrap_or_default();
+        state.solver_scope.keep_exits(before);
+        match state.gave_up {
+            true => (stated.len()..places).collect(),
+            // The receiver comes first among the free.
+            false => named.into_iter().filter_map(|k| k.checked_sub(1)).map(|n| n as usize).filter(|n| *n < places).collect(),
+        }
     }
 
     /// `ask`'s system on `full`: its receiver, where it has one, and each

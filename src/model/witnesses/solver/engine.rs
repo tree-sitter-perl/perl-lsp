@@ -1860,6 +1860,8 @@ pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32)
 enum Walk {
     /// Read the names the unknown's own equation holds too.
     Into,
+    /// Read these of them.
+    To(Vec<u32>),
     Past,
     Stop,
 }
@@ -1878,6 +1880,7 @@ fn walk_names_from(mut stack: Vec<u32>, met: &mut dyn FnMut(u32) -> Walk) {
         }
         match met(n) {
             Walk::Into => with_names(n, |names| stack.extend_from_slice(names)),
+            Walk::To(names) => stack.extend(names),
             Walk::Past => {}
             Walk::Stop => return,
         }
@@ -2497,6 +2500,37 @@ pub fn aux_reached_from<'a>(ts: impl IntoIterator<Item = &'a InferredType>) -> V
         false => Walk::Past,
     });
     out
+}
+
+/// The free unknowns `t` turns on (`free`), through every equation it waits
+/// for, a question held for another file among them. One no call carries
+/// stands in a body that was passed them, and what another file reads is not
+/// in that body.
+pub fn free_reached(t: &InferredType) -> std::collections::BTreeSet<u32> {
+    let mut out = std::collections::BTreeSet::new();
+    walk_names(t, &mut |n| match (is_free(n), is_unknown(n)) {
+        (true, _) => {
+            out.insert(n - FREE_BASE);
+            Walk::Past
+        }
+        (false, true) => match with_aux(n, uncalled_terms).flatten() {
+            Some(names) => Walk::To(names),
+            None => Walk::Into,
+        },
+        (false, false) => Walk::Past,
+    });
+    out
+}
+
+/// What a read no call carries is asked of, where `a` holds one: all it names
+/// but the arguments of the body it stands in.
+fn uncalled_terms(a: &Aux) -> Option<Vec<u32>> {
+    match &a.op {
+        AuxOp::Ask(ask) if ask.arity == crate::model::witnesses::ArgCount::NoCall && matches!(ask.question, Question::Read(_)) => {
+            Some(std::iter::once(&a.base).chain(&ask.answer).chain(&ask.otherwise).flat_map(InferredType::passes_named).collect())
+        }
+        _ => None,
+    }
 }
 
 /// Whether `t` reaches a name that is `one`, or an equation with a term that

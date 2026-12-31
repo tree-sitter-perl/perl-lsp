@@ -102,6 +102,41 @@ fn a_question_reads_500_calls() {
     assert_eq!(after(500).as_deref(), Some("Regexp|…"));
 }
 
+/// Of what each call passes, only what the value asked about turns on is
+/// typed: `$name` waits for the second argument through a call of its own, and
+/// `$self` is the object the method is found on, whoever calls it.
+#[test]
+fn a_question_types_only_the_arguments_its_value_turns_on() {
+    let view = |cursor: &str| {
+        let body = "my ($self, $bug, $n) = @_;\nmy $name = $bug->title;\nmy $item = $self->{item};\nreturn 1";
+        format!("package View;\nsub new {{ return bless {{}}, shift }}\nsub show {{ {} }}\n1;\n", body.replacen(cursor, &format!("^{cursor}"), 1))
+    };
+    let files = [("Bug.pm", BUG), ("a.pl", "use View; use Bug;\nmy $v = View->new; $v->show(Bug->new(1), 3); $v->show(Bug->new(2), 4);\n")];
+    let asked = |cursor: &str| crate::util::ghost_stats::counted("callers.arguments_typed", || shown("View.pm", &view(cursor), &files));
+    assert_eq!(asked("$n)"), (Some("Numeric|…".into()), 2));
+    assert_eq!(asked("$name"), (Some("'crash'|…".into()), 2));
+    assert_eq!(asked("$item"), (None, 0));
+}
+
+/// What a call passes is worked out once, for every later question about the
+/// sub, until a file of the project changes.
+#[test]
+fn what_calls_pass_is_kept_until_a_file_changes() {
+    let (view, at) = cursor("package View;\nsub show { my (^$bug) = @_; return 1 }\nsub twice { show(5) }\n1;\n");
+    let point = tree_sitter::Point::new(at.line as usize, at.character as usize + 1);
+    let files = [("Bug.pm", BUG), ("View.pm", &view), ("a.pl", "use View; use Bug;\nView::show(Bug->new(1));\n")];
+    let (idx, _) = crate::util::ghost_stats::counted("callers.arguments_typed", || project(&files));
+    let asked = || {
+        let hover = || parsed("View.pm", &view).hover_info(point, &view, Some(&idx)).unwrap();
+        let (hover, typed) = crate::util::ghost_stats::counted("callers.arguments_typed", hover);
+        (hover.lines().last().unwrap().to_string(), typed)
+    };
+    assert_eq!(asked(), ("*type: Numeric|Bug|…*".into(), 2));
+    assert_eq!(asked(), ("*type: Numeric|Bug|…*".into(), 0));
+    idx.register_workspace_resident(path("a.pl"), std::sync::Arc::new(parsed("a.pl", "use View;\nView::show(qr{x});\n")));
+    assert_eq!(asked(), ("*type: Numeric|Regexp|…*".into(), 2));
+}
+
 #[test]
 fn a_call_in_the_same_file_counts() {
     let src = "package View;\nsub show { my (^$n) = @_; return 1 }\nsub run { show('top') }\n1;\n";
