@@ -1163,8 +1163,8 @@
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment stores) lets
 ; control past it only if it comes back (`docs/adr/cfg-tier.md` §Effects).
-(function_definition body: (compound_statement) @ctl.body)
-(method_declaration body: (compound_statement) @ctl.body)
+(function_definition body: (compound_statement) @ctl.body.hoisted)
+(method_declaration body: (compound_statement) @ctl.body.hoisted)
 (anonymous_function body: (compound_statement) @ctl.body)
 (expression_statement [(function_call_expression) (member_call_expression) (nullsafe_member_call_expression) (scoped_call_expression)] @ctl.gate)
 (assignment_expression right: [(function_call_expression) (member_call_expression) (nullsafe_member_call_expression) (scoped_call_expression)] @ctl.gate)

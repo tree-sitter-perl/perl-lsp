@@ -8197,6 +8197,31 @@ $it = $x;
     assert_eq!(Workspace::new(&[("/w/calls.php", calls), ("/w/takes.php", takes)]).held("/w/calls.php"), holds);
 }
 
+/// What one function leaves in a `global`, by a call it passes it to or by the
+/// comment that types it, every other function reading that global finds.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_holds_what_other_functions_leave_in_it() {
+    const SRC: &str = "<?php
+class Dog {}
+class Cat {}
+function leaves(&$x) { $x = new Cat; }
+/** @global Dog $pet */
+function says() { global $pet; return $pet; }
+/** @global Dog $pet */
+function says_too() { global $pet; return $pet; }
+function silent() { global $pet; return $pet; }
+function passes() { global $other; leaves($other); return $other; }
+function passes_too() { global $other; leaves($other); }
+function reads() { global $other; return $other; }
+$it = says();
+$it = silent();
+$it = passes();
+$it = reads();
+";
+    assert_eq!(Workspace::new(&[("/w/shared.php", SRC)]).held("/w/shared.php"), ["Dog", "Dog|…", "Cat", "Cat|…"]);
+}
+
 /// What a call leaves in a variable where its declaration says it
 /// (`@param-out`), and where it has no body to say.
 #[cfg(feature = "php")]
@@ -9613,6 +9638,45 @@ $it = $o->yields();
     let ws = Workspace::new(&[("/w/Owner.php", OWNER), ("/w/Use.php", USE)]);
     let filled = ["Many<Dog>", "Dog", "Rel<Dog>", "Many<Dog>", "Many<Dog>|null", "Cat|Many<Dog>", "Cat", "Dog", "Dog"];
     assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array|Traversable"]].concat());
+}
+
+/// A body is worked out for what its declared return leaves out, so where the
+/// class takes no type arguments nothing it calls is asked.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_return_that_leaves_nothing_out_asks_nothing_of_the_body() {
+    const TYPES: &str = "<?php
+class Dog {}
+/** @template T */
+class Box { /** @param T $x */ public function __construct($x) {} }
+class Kennel {
+  public function find() { return new Dog; }
+  public function boxed() { return new Box(new Dog); }
+}
+";
+    const OWNER: &str = "<?php
+class Owner {
+  public function dog(Kennel $k): Dog { return $k->find(); }
+  public function box(Kennel $k): Box { return $k->boxed(); }
+}
+";
+    const DOG: &str = "<?php
+$it = (new Owner)->dog(new Kennel);
+";
+    const BOX: &str = "<?php
+$it = (new Owner)->box(new Kennel);
+";
+    let asked = |file| {
+        crate::util::ghost_stats::counted("consult.stored_answer", || {
+            let ws = Workspace::new(&[("/w/types.php", TYPES), ("/w/Owner.php", OWNER), ("/w/dog.php", DOG), ("/w/box.php", BOX)]);
+            let _once_each = crate::model::witnesses::ResolutionSession::enter(Some(&ws.idx));
+            ws.held(file)
+        })
+    };
+    // `new Owner`, `new Kennel`, the class `Dog` that is named, and `dog`; never `find`
+    assert_eq!(asked("/w/dog.php"), (vec!["Dog".to_string()], 4));
+    // the same four for `box`, and what it runs: `boxed`, on a `Kennel`, and the `new Box` in it
+    assert_eq!(asked("/w/box.php"), (vec!["Box<Dog>".to_string()], 7));
 }
 
 /// What a callable written in a function captured is what a call of it

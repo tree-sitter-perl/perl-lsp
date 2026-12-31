@@ -10270,7 +10270,7 @@ impl ReducerRegistry {
                             made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
                         }
                         super::Composite::Claimed { says, of } => {
-                            let held = given(part(of)).filter(|t| t.is_known());
+                            let held = of.as_ref().and_then(|of| given(part(of))).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
                             match (says, held) {
                                 (Some(says), Some(held)) => Some(crate::model::file_analysis::claimed(&says, &held, class_order(q))),
@@ -13992,6 +13992,7 @@ impl ReducerRegistry {
         // Whether what is written, or guarded, is any part of the value.
         let keeps = |op: &eng::AuxOp, base: &InferredType| match op {
             eng::AuxOp::When { holds, .. } => holds.may_hold(base),
+            eng::AuxOp::Ask(_) => base.leaves_out(q),
             _ => super::mutation_extension::takes_writes(base),
         };
         // Whether a reading takes in the values nothing is known to keep: one
@@ -14100,14 +14101,21 @@ impl ReducerRegistry {
                     let by_base = turn.by_base;
                     // A value written into what keeps none of it leaves that as it
                     // was, whatever the value.
+                    // So is a stated type that leaves nothing out, whatever
+                    // would fill it in.
                     let left_as = eng::with_aux(k, |a| {
-                        let base = match &a.base {
+                        let filled = match &a.op {
+                            eng::AuxOp::Ask(ask) => ask.filled(),
+                            _ => None,
+                        };
+                        let base = match filled.unwrap_or(&a.base) {
                             InferredType::Pending { pass } => &closed.get(*pass, class_order(q))?,
                             base => base,
                         };
                         match &a.op {
-                            op @ (eng::AuxOp::Extend { .. } | eng::AuxOp::When { .. }) if !base.passes_named().is_empty() || keeps(op, base) => None,
+                            op @ (eng::AuxOp::Extend { .. } | eng::AuxOp::When { .. } | eng::AuxOp::Ask(_)) if !base.passes_named().is_empty() || keeps(op, base) => None,
                             eng::AuxOp::Extend { .. } => Some(base.clone()),
+                            eng::AuxOp::Ask(_) if filled.is_some() => Some(base.clone()),
                             eng::AuxOp::When { .. } => Some(InferredType::Never),
                             _ => None,
                         }

@@ -2855,15 +2855,13 @@ pub fn body_joins(
     }
     let body_of = bodies_by_scope(scopes, bodies);
     // The variable as it stands past an edit or a call says all this file
-    // learned of it by then. It is read from the code around the bodies, and
-    // from the named subs, whose runs are one recursion solved once. Many
-    // closures writing one variable would each wait on every other, so what a
-    // closure wrote is taken alone.
+    // learned of it by then, and is read from the code around the bodies.
+    // Many bodies writing one variable would each wait on every other, so
+    // what one of them wrote is taken alone.
     let writes: Vec<BoundWrite<'_>> = writes
         .iter()
-        .map(|w| match (w.leaves, bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).into_iter().next()) {
+        .map(|w| match (w.leaves, bodies_around(scopes, &symbols[w.sym.0 as usize], w.scope, &body_of).first()) {
             (Leaves::HeldOr(_), None) => BoundWrite { leaves: Leaves::AsItStands, ..*w },
-            (Leaves::HeldOr(_), Some((_, body))) if body.hoisted => BoundWrite { leaves: Leaves::AsItStands, ..*w },
             _ => *w,
         })
         .collect();
@@ -3400,12 +3398,20 @@ impl super::FileAnalysis {
             .chain(parts.iter().cloned())
             .collect();
         let whole = self.flow_edges.len();
+        let added: Vec<Option<crate::model::witnesses::WitnessPayload>> = self
+            .flow_edges
+            .iter()
+            .map(|fe| match fe.extraction {
+                super::Extraction::HeldOr => self.witnesses.iter_attachment(&crate::model::witnesses::WitnessAttachment::Expr(fe.source)).filter_map(|w| w.payload.added()).last(),
+                _ => None,
+            })
+            .collect();
         let writes: Vec<BoundWrite<'_>> = rows
             .iter()
             .enumerate()
             .filter_map(|(i, w)| match self.variable_binding_of(&w.name, w.at, w.scope).0 {
                 Binding::Lexical(sym) => Some(match self.flow_edges.get(i) {
-                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, leaves: Leaves::stored(fe.stored_value()), part: false },
+                    Some(fe) => BoundWrite { sym, at: w.at, scope: w.scope, target: fe.target_token.map(|t| t.start), reassigns: fe.reassigns, leaves: added[i].as_ref().map_or(Leaves::stored(fe.stored_value()), Leaves::HeldOr), part: false },
                     // A part write stores no whole value: past a
                     // later-running body the variable may be what it left.
                     None => BoundWrite { sym, at: w.at, scope: w.scope, target: None, reassigns: false, leaves: Leaves::AsItStands, part: true },

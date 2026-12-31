@@ -78,8 +78,11 @@ joins are regions too, cut at its first disturbance.
 
 A callable's body (`ControlView::bodies`: a sub, a def, a lambda, a php
 closure) runs when it is called, not where it is written (`body_joins`). A
-Perl named sub exists before its text runs (`CallableBody::hoisted`), so it
-can run anywhere its variables are bound.
+Perl named sub, a php or C++ function or method exists before the code
+around it runs (`CallableBody::hoisted`, `@ctl.body.hoisted`), so it can run
+anywhere its variables are bound. All of them that write a variable share the
+joins that say so: each asking on its own where it stands would cost the
+square of how many there are.
 
 - *Reads.* A variable bound outside the body and read inside it can have
   been written between the two: at any write from the body's making on,
@@ -105,11 +108,12 @@ can run anywhere its variables are bound.
   the variable gets one `MayBe(Join{.., Writes})` past the body's making (at
   its binding, for a hoisted body), whose arms are the value each of the
   body's writes stores (the variable after the write, for one that stores
-  no whole value). An edit in place (`$x =~ s///`, `chomp $x`) or a call
-  handed the variable leaves what it held or what the site writes; made in a
-  closure, it gives the second alone (`Leaves::HeldOr`): what it held is
-  another arm already, and reading it back through the closure's entry would
-  make every callback that edits one variable wait on every other. A `MayBe` is not windowed: every read past its site, outside the
+  no whole value). An edit in place (`$x =~ s///`, `chomp $x`), a call
+  handed the variable or a comment typing a `global` leaves what it held or
+  what the site writes (`Extraction::HeldOr`); made in a body, it gives the
+  second alone (`Leaves::HeldOr`, `WitnessPayload::added`): what it held is
+  another arm already, and reading it back through the body's entry would
+  make every body that does so to one variable wait on every other. A `MayBe` is not windowed: every read past its site, outside the
   body, joins the value standing there with it, so a later write never
   retires it, and an untyped write leaves the read open (`X|…`). That is the
   sound reading without knowing which calls run the body
@@ -251,7 +255,7 @@ the cycle; there is no other mechanism.
 | `goto` | the statement it names | `@ctl.landing` |
 | a jump or `return` out of a `try` with a `finally` | in the `finally`, then where the jump goes, as the `finally` left it | `@ctl.try.finally` |
 | a local kept between runs (`state`, a function's `static`) | past its declaration | `SymbolFlags::STATIC` |
-| a variable bound outside a sub, a closure or a recursion that writes it | the body's `Entry` | `@ctl.body` |
+| a variable bound outside a sub, a closure or a recursion that writes it | the body's `Entry` | `@ctl.body[.hoisted]` |
 
 **Jumps to a label.** A `goto` lands on a statement of its own callable,
 ahead or behind, across any construct, so a label is no construct: each one a
@@ -533,7 +537,7 @@ bitflags! { pub struct Ends: u8 { const COMPLETES = 1; const UNWINDS = 2; const 
   `f` hands back (`cst::handed_back`), and a `goto LABEL` stays in the code
   around it. What sits in a body nested inside
   it is the nested callable's. A body the parser could not read states
-  nothing. A pack document names the bodies (`@ctl.body`) and the calls
+  nothing. A pack document names the bodies (`@ctl.body[.hoisted]`) and the calls
   its statements run (`@ctl.gate`, each led out to its statement by the
   `gate` link walk, one level of store or parens per link), and every
   body it names mints;

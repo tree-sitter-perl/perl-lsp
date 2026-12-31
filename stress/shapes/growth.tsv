@@ -238,3 +238,5 @@ LongAndClassesPy	--check	joins.
 LongAndClassesPy	--check	work.steps
 LongAndClassesPy	--check	work.bytes
 LongAndClassesPy	--check	memory.peak_kb
+SharedGlobalSaidPhp	--check	work.steps
+SharedGlobalPassedPhp	--check	work.steps

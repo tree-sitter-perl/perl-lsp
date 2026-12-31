@@ -658,7 +658,7 @@ impl FileAnalysis {
                 Extraction::Positional(_) | Extraction::Slurpy(_) => return Some(HopedRead::Index),
                 Extraction::KeyOf(_) => return Some(HopedRead::Key),
                 Extraction::Cleared | Extraction::Rebind => return None,
-                Extraction::Whole => {
+                Extraction::Whole | Extraction::HeldOr => {
                     let mut copied = None;
                     for w in self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)) {
                         match &w.payload {
