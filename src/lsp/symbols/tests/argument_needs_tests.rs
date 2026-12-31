@@ -367,6 +367,91 @@ sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
     assert!(matches!(&found[..], [one] if one.ends_with("and 'list' dies on it, using it as an array reference")), "{found:?}");
 }
 
+/// A reference the code makes is no object until something blesses it. perl
+/// dies on every call flagged here and comes back from the others.
+#[test]
+fn a_method_on_a_value_that_is_no_object_is_flagged() {
+    let src = r#"use strict;
+sub show { my ($o) = @_; return $o->title }
+sub knows { my ($o) = @_; return $o->can('title') }
+sub adopt { bless $_[0], 'Kid' }
+sub Kid::title { 1 }
+sub UNIVERSAL::dump { 1 }
+sub dumps { my ($o) = @_; return $o->dump }
+my @l = (1, 2);
+show([1, 2]);
+show([]);
+show(\@l);
+show(sub { 1 });
+show(\&show);
+show(1 == 1);
+knows([1]);
+knows(sub { 1 });
+knows(5); dumps(5);
+my $blessed = bless [1], 'Kid'; show($blessed);
+my $code = sub { 1 }; bless $code, 'Kid'; show($code);
+my $adopted = [1]; adopt($adopted); show($adopted);
+my $taken = sub { 1 }; adopt($taken); show($taken);
+sub reads { my ($q, $l, $c) = @_; my $x = $l->[0]; $c->(1); show($l); show($c) }
+"#;
+    let said: Vec<String> = broken(src).iter().map(|b| b.split(": argument").next().unwrap().to_string()).collect();
+    assert_eq!(
+        said,
+        [
+            "8: [1, 2]", "9: []", "10: \\@l", "11: sub { 1 }", "12: \\&show", "13: 1 == 1", "14: [1]", "15: sub { 1 }",
+        ]
+    );
+}
+
+/// A container the code makes is no object whatever it holds, until it is
+/// blessed; one known by its uses may be.
+#[test]
+fn a_method_on_a_container_filled_as_it_goes_is_flagged() {
+    let src = r#"use strict;
+sub show { my ($o) = @_; return $o->title }
+sub fills {
+    my ($given, @l) = @_;
+    my %h = @l; my @p; push @p, $_ for @l;
+    my $kept = [@l]; push @$kept, 1;
+    show(\@p);
+    show([@l]);
+    show({ @l });
+    show([map { $_ } @l]);
+    show([split /,/, 'a,b']);
+    show(\%h);
+    show($kept);
+    show([@$given]);
+    adopt($p[0]); adopt(@l); show(\@l);
+}
+sub adopt { bless $_[0], 'Kid' }
+sub blesses {
+    my ($given, @l) = @_;
+    bless \@l, 'Kid'; show(\@l);
+    my @kid = (1); adopt(\@kid); show(\@kid);
+    my %kid; bless \%kid, 'Kid'; show(\%kid);
+    my $mine = [@l]; my $also = $mine; bless $also, 'Kid'; show($mine);
+    my $same = \@{$given}; show($same);
+    my $o = {}; $o->{$_} = 1 for @l; bless $o, 'Kid'; show($o);
+    my $either = $given; $either = [@l] if @l; show($either);
+    push @$given, 1; show($given);
+}
+sub Kid::title { 1 }
+"#;
+    let lines: Vec<String> = broken(src).iter().map(|b| b.split(':').next().unwrap().to_string()).collect();
+    assert_eq!(lines, ["6", "7", "8", "9", "10", "11", "12", "13", "14"]);
+}
+
+/// `autobox` runs a method on a plain value, to the end of its scope.
+#[test]
+fn a_method_under_autobox_is_no_need() {
+    let src = r#"{ use autobox; sub boxed { my ($l) = @_; return $l->sum } }
+sub plain { my ($l) = @_; return $l->sum }
+boxed([1, 2]);
+plain([1, 2]);
+"#;
+    assert_eq!(broken(src), ["3: [1, 2]: argument 1 is Sequence<Numeric, Numeric>, and 'plain' dies on it, calling 'sum' on it"]);
+}
+
 /// An argument stored in a part of a value leaves the variable that holds the
 /// value as it was. perl dies on 'ann' and 'bob', and
 /// on nothing else.

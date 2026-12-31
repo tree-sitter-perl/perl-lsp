@@ -361,7 +361,8 @@ impl<'a> Builder<'a> {
                 )
             }
             // `\%h` / `\@a` take a container's reference; only `\&name` is
-            // code. A `\$x` or `\(...)` is a scalar ref nothing models.
+            // code. A `\$x` or `\(...)` is a scalar ref nothing models:
+            // TODO(scalar-references).
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
                 // Which sub a name holds here is known once the file is read,
                 // what a folded name spells only as it is walked: the node
@@ -2120,6 +2121,7 @@ impl<'a> Builder<'a> {
 
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
+    /// TODO(overloaded-operators): the operands' class may say otherwise.
     pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
         match node.kind_of() {
             Kind::BinaryExpression => {
