@@ -65,7 +65,7 @@ impl<'a> Builder<'a> {
             Kind::PackageStatement => self.visit_package(node),
             Kind::ClassStatement => self.visit_class(node),
             Kind::SubroutineDeclarationStatement => self.visit_sub(node, false),
-            Kind::AnonymousSubroutineExpression => self.visit_anonymous_sub(node),
+            _ if crate::cst::is_anonymous_callable(node) => self.visit_anonymous_sub(node),
             Kind::MethodDeclarationStatement => self.visit_sub(node, true),
             Kind::VariableDeclaration => self.visit_variable_decl(node),
             Kind::ForStatement => self.visit_for(node),
@@ -123,9 +123,7 @@ impl<'a> Builder<'a> {
                 let parent_kind = parent.map(|p| p.kind_of::<Kind>());
                 // A loop's scope over two blocks is neither block's own.
                 let shares_loop = parent.is_some_and(|p| p.is(Kind::ForStatement) && p.field(Field::Continue).is_some());
-                if shares_loop || !matches!(parent_kind, Some(
-                    Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement |
-                    Kind::AnonymousSubroutineExpression |
+                if shares_loop || !parent_kind.is_some_and(crate::cst::is_callable_boundary) && !matches!(parent_kind, Some(
                     Kind::ClassStatement | Kind::ForStatement |
                     Kind::Varname // block-deref: @{expr}, %{expr}, &{expr}
                 )) {
@@ -786,22 +784,14 @@ impl<'a> Builder<'a> {
             return;
         }
 
-        // Extract params
-        let mut params = self.extract_params(node);
-
-        // A `method`'s first parameter is its invocant. A named sub's is a
-        // guess, settled post-walk (`guess_invocants`) with what the file
-        // says of it (a name that says invocant, a class package, a plain
-        // call) and asked of its body where it is read. A plugin's
-        // invocant markers (`as_invocant_params`) arrive stated through
-        // EmittedParam → ParamInfo.
-        let mut name_says_invocant = false;
-        if let Some(first) = params.first_mut() {
-            name_says_invocant = crate::model::conventions::is_conventional_invocant_name(&first.name);
-            if is_method {
-                first.invocant = Invocant::Stated;
-            }
-        }
+        // Whether a named sub's first parameter is its invocant is a guess,
+        // settled post-walk (`guess_invocants`) with what the file says of it
+        // (a name that says invocant, a class package, a plain call) and asked
+        // of its body where it is read. A plugin's invocant markers
+        // (`as_invocant_params`) arrive stated through EmittedParam →
+        // ParamInfo.
+        let params = self.extract_params(node);
+        let name_says_invocant = params.first().is_some_and(|p| crate::model::conventions::is_conventional_invocant_name(&p.name));
 
         // Extract preceding POD/comment documentation
         let doc = self.extract_preceding_doc(node, &name);
@@ -848,40 +838,11 @@ impl<'a> Builder<'a> {
         // Record signature params as Variable symbols in the sub scope
         self.record_signature_params(node, &params, Some(HashKeyOwner::named_input(package.clone(), &name)));
 
-        // Perl 5.38 methods: synthesize implicit $self with type → enclosing class
-        if is_method {
-            if let Some(pkg) = package.clone() {
-                let span = node_to_span(name_node);
-                let self_id = self.add_symbol(
-                    "$self".to_string(),
-                    SymKind::Variable,
-                    span,
-                    span,
-                    SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
-                );
-                // The receiver `method` supplies: no binding site names it,
-                // so `flag_receiver_symbols` cannot reach it.
-                self.symbols.edit(self_id, |s| *s.flags |= SymbolFlags::RECEIVER);
-                let object = crate::model::witnesses::WitnessPayload::over_invocant(StatedType::first_param(pkg));
-                self.push_value_witness("$self".to_string(), self.current_scope(), span.start, object);
-                // The object the call names, with what it holds.
-                self.push_witness(crate::model::witnesses::Witness {
-                    attachment: crate::model::witnesses::WitnessAttachment::Variable { name: "$self".to_string(), scope: self.current_scope() },
-                    source: crate::model::witnesses::WitnessSource::Builder("invocant".into()),
-                    payload: crate::model::witnesses::WitnessPayload::Projected {
-                        base: crate::model::witnesses::WitnessAttachment::Variable { name: crate::model::conventions::ARGUMENT_ARRAY.into(), scope: self.current_scope() },
-                        step: crate::model::witnesses::ProjectionStep::ArrayIndex(0),
-                    },
-                    span: Span { start: span.start, end: span.start },
-                });
-            }
-        }
-
         // `method` supplies its invocant; any other sub's first argument is
         // one only when the sub is called as a method, which is guessed
         // post-walk and decided where it is read (`guess_invocants`).
         if is_method {
-            self.detect_first_param_type(&params, node, package.clone());
+            self.hold_supplied_receiver(&params, node, name_node, package);
         } else if let Some(package) = package {
             self.method_or_helper_subs.push(MethodOrHelperSub {
                 sub_id,
@@ -931,7 +892,11 @@ impl<'a> Builder<'a> {
         self.push_callable_scope(ScopeKind::Sub { name: crate::model::conventions::ANONYMOUS_SUB.into() }, node, sub_id);
         let input = HashKeyOwner::AnonInput { callable: sub_id, slot: crate::model::file_analysis::InputSlot::Named };
         self.record_signature_params(node, &params, Some(input));
-        self.detect_first_param_type(&params, node, self.current_package.clone());
+        if let Some(keyword) = crate::cst::supplies_receiver(node).then(|| node.child(0)).flatten() {
+            self.hold_supplied_receiver(&params, node, keyword, self.current_package.clone());
+        } else {
+            self.detect_first_param_type(&params, node, self.current_package.clone());
+        }
         self.queue_children_then(node, move |b| {
             b.record_sub_tail(node);
             b.pop_scope();
@@ -1079,7 +1044,7 @@ impl<'a> Builder<'a> {
     pub(super) fn sub_keyword_span(&self, node: Node<'a>) -> Option<Span> {
         for i in 0..node.child_count() {
             if let Some(c) = node.child(i) {
-                if c.kind() == "sub" {
+                if matches!(c.kind(), "sub" | "method") {
                     return Some(node_to_span(c));
                 }
             }
@@ -1087,7 +1052,18 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// The parameters of the callable `sub_node` declares, each at the place
+    /// of the value a call gives it. A `method`'s receiver is the first, which
+    /// it holds in `$self` and does not write.
     pub(super) fn extract_params(&self, sub_node: Node<'a>) -> Vec<ParamInfo> {
+        let mut params = self.written_params(sub_node);
+        if crate::cst::supplies_receiver(sub_node) {
+            params.insert(0, ParamInfo::supplied_receiver(crate::model::conventions::SUPPLIED_RECEIVER));
+        }
+        params
+    }
+
+    fn written_params(&self, sub_node: Node<'a>) -> Vec<ParamInfo> {
         // Try signature syntax first
         for i in 0..sub_node.child_count() {
             if let Some(sig) = sub_node.child(i) {
@@ -1344,11 +1320,11 @@ impl<'a> Builder<'a> {
         for i in 0..sub_node.child_count() {
             if let Some(sig) = sub_node.child(i) {
                 if sig.is(Kind::Signature) {
-                    let mut param_idx = 0;
                     // A signature binds its positional parameters from `@_` in
-                    // order; a `method`'s own invocant sits ahead of them.
+                    // order, past the receiver a `method` is handed.
+                    let mut param_idx = params.iter().take_while(|p| p.is_supplied()).count();
                     let scope = self.current_scope();
-                    let mut slot = u32::from(matches!(self.scopes[scope.0 as usize].kind, ScopeKind::Method { .. }));
+                    let mut slot = param_idx as u32;
                     for j in 0..sig.named_child_count() {
                         if let Some(param_node) = sig.named_child(j) {
                             if param_idx < params.len() {
@@ -1426,7 +1402,12 @@ impl<'a> Builder<'a> {
         };
         let (at, passed) = (node_to_span(param), node_to_span(var));
         let payload = match param.field(Field::Default) {
-            None => window(ProjectionStep::ArrayIndex(slot as i32)),
+            // Read on the variable's own token, before the body takes
+            // anything off `@_`.
+            None => {
+                self.push_witness(w(WitnessAttachment::Expr(passed), window(ProjectionStep::ArrayIndex(slot as i32)), passed));
+                WitnessPayload::Edge(WitnessAttachment::Expr(passed))
+            }
             // `$x //= D` is `$x // D` of the argument: what was passed
             // stands on the variable's own token.
             Some(default) if matches!(crate::cst::assign_op(param), Some(AssignOp::OrElse | AssignOp::DefinedOr)) => {
@@ -1564,6 +1545,45 @@ impl<'a> Builder<'a> {
                 }
             }
         }
+    }
+
+    /// The receiver a `method` supplies: `$self` holds the object the call is
+    /// made on, taken off `@_` before the body runs. `head` is the token
+    /// that names the method (an anonymous one's keyword), where `$self` is
+    /// declared: no token of its own binds it, so `flag_receiver_symbols`
+    /// cannot reach it.
+    fn hold_supplied_receiver(&mut self, params: &[ParamInfo], node: Node<'a>, head: Node<'a>, package: Option<String>) {
+        use crate::model::conventions::ARGUMENT_ARRAY;
+        use crate::model::witnesses::{ProjectionStep, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+        let Some(receiver) = params.first().filter(|p| p.is_supplied()) else { return };
+        let (scope, span) = (self.current_scope(), node_to_span(head));
+        let id = self.add_symbol(
+            receiver.name.clone(),
+            SymKind::Variable,
+            span,
+            span,
+            SymbolDetail::Variable { sigil: '$', decl_kind: DeclKind::Param, initializer: crate::model::file_analysis::Initializer::Opaque, keys_of: None },
+        );
+        self.symbols.edit(id, |s| *s.flags |= SymbolFlags::RECEIVER);
+        // Said and not guessed, so a guard may test it: no assumed bound.
+        if let Some(package) = package {
+            let object = StatedType::first_param(package);
+            self.push_value_witness(receiver.name.clone(), scope, span.start, WitnessPayload::over_invocant(object.clone()));
+            self.arg_window_seeds.push((scope, node_to_span(node), vec![object], None));
+        }
+        // The object the call names, with what it holds, read off `@_` here,
+        // before it is taken.
+        let w = |attachment, payload, span| Witness { attachment, source: WitnessSource::Builder("invocant".into()), payload, span };
+        let object = WitnessPayload::Projected {
+            base: WitnessAttachment::Variable { name: ARGUMENT_ARRAY.into(), scope },
+            step: ProjectionStep::ArrayIndex(0),
+        };
+        self.push_witness(w(WitnessAttachment::Expr(span), object, span));
+        let held = WitnessPayload::Edge(WitnessAttachment::Expr(span));
+        self.push_witness(w(WitnessAttachment::Variable { name: receiver.name.clone(), scope }, held, Span { start: span.start, end: span.start }));
+        // A signature reads `@_` whole, as the parameters' places count it.
+        let entered = (0..node.child_count()).filter_map(|i| node.child(i)).find(|c| c.is(Kind::Signature)).unwrap_or(head);
+        self.record_named_edits(entered, ARGUMENT_ARRAY.to_string(), scope, vec![(crate::model::file_analysis::WriteKey::Shift, None)]);
     }
 
     /// `package` is the class the sub belongs to.

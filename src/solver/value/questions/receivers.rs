@@ -6,7 +6,7 @@
 //! declarations, asked through [`ClassTable`], which the model implements.
 
 use super::super::join::{match_template_pattern, substitute_type_params};
-use super::super::{Kinds, ListForm, Mark, ObjectOf, ParametricType, Value};
+use super::super::{Kinds, Mark, ObjectOf, ParametricType, Value};
 
 /// What dispatch asks of the classes in reach.
 pub trait ClassTable {
@@ -221,15 +221,6 @@ impl<K: Kinds> Value<K> {
             Value::Object { on, .. } | Value::Branded { base: on, .. } => on.exact_class(),
             _ => None,
         }
-    }
-
-    /// Whether a method call dies on every value this may be. A string may
-    /// name a class, and a hash known only by its reads (`$x->{k}`) may be an
-    /// object: only one written whole is known to be unblessed.
-    pub fn takes_no_method(&self) -> bool {
-        self.receiver_arms().iter().all(|arm| {
-            matches!(arm, Value::Undef | Value::Numeric | Value::HashWithKeys { form: ListForm::Ref, rest: None, .. })
-        })
     }
 
     /// Where a member access on this one value looks, in the order it

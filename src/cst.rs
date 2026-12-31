@@ -682,6 +682,7 @@ pub(crate) fn is_literal_value(node: Node) -> bool {
         Kind::AnonymousArrayExpression
         | Kind::AnonymousHashExpression
         | Kind::AnonymousSubroutineExpression
+        | Kind::AnonymousMethodExpression
         | Kind::QuotedRegexp
         | Kind::QuotedWordList
         | Kind::RefgenExpression
@@ -1017,10 +1018,10 @@ pub(crate) enum RefgenOperand {
     Other,
 }
 
-/// A callable as written: `sub {...}` or `\&name`.
+/// A callable as written: `sub {...}`, `method {...}` or `\&name`.
 pub(crate) fn is_written_callable(node: Node) -> bool {
     match node.kind_of() {
-        Kind::AnonymousSubroutineExpression => true,
+        _ if is_anonymous_callable(node) => true,
         Kind::RefgenExpression => matches!(refgen_operand(node), Some(RefgenOperand::Code)),
         _ => false,
     }
@@ -2703,6 +2704,18 @@ pub(crate) const CALLABLE_KINDS: &[Kind] = &[
     Kind::AnonymousSubroutineExpression,
     Kind::AnonymousMethodExpression,
 ];
+
+/// Is `node` a callable written where a value goes, `sub {...}` or
+/// `method {...}`?
+pub(crate) fn is_anonymous_callable(node: Node) -> bool {
+    matches!(node.kind_of(), Kind::AnonymousSubroutineExpression | Kind::AnonymousMethodExpression)
+}
+
+/// Does the callable `node` declares hold its receiver without writing it?
+/// Perl's `method` does, in `$self`.
+pub(crate) fn supplies_receiver(node: Node) -> bool {
+    matches!(node.kind_of(), Kind::MethodDeclarationStatement | Kind::AnonymousMethodExpression)
+}
 
 /// Does a node of `kind` open a callable body? A climb that asks what runs
 /// around a node stops here.

@@ -575,10 +575,17 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
             }
             let Some(at) = written(fa, idx, args, call.receiver, slot) else { break };
             count("needs.arguments_typed");
-            let Some(top) = fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))) else { continue };
+            let top = std::cell::LazyCell::new(|| fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))));
+            let dies = |by: &ArgumentUse| match by {
+                ArgumentUse::Method(name) => fa.method_dies_on(at, name, Some(idx)),
+                ArgumentUse::Reference(needs) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Reference(*needs), &order, &apart)),
+                ArgumentUse::Declared(bound) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Declared(bound), &order, &apart)),
+            };
             // The use each body dies on, one that holds in every run first.
-            let dies = |n: &&Need| n.slot == slot && top.dies_used(&n.by, &order, &apart);
-            let first = |needs: &'_ Vec<Need>| needs.iter().enumerate().filter(|(_, n)| dies(n)).min_by_key(|(_, n)| n.only_in.is_some()).map(|(i, _)| i);
+            let first = |needs: &'_ Vec<Need>| {
+                let among = |sure: bool| needs.iter().position(|n| n.slot == slot && n.only_in.is_none() == sure && dies(&n.by));
+                among(true).or_else(|| among(false))
+            };
             let died: Vec<(&OnlyIn, &Need)> = bodies.iter().filter_map(|(file, needs)| Some((file, &needs[first(needs)?]))).collect();
             let Some((_, need)) = died.first() else { continue };
             let proved = *sure && died.len() == bodies.len() && died.iter().all(|(_, n)| n.only_in.is_none());

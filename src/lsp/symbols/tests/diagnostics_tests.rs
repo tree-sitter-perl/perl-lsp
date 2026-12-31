@@ -1533,6 +1533,31 @@ fn deref_shape_diags(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The rule `argument-breaks-sub` holds a method call to, on the call itself.
+/// perl dies on lines 1 to 4 and comes back from the rest.
+#[test]
+fn a_method_on_a_plain_reference_or_number_dies() {
+    let src = "use strict;\n\
+        my $l = [1, 2]; $l->title;\n\
+        my $h = { a => 1 }; $h->title;\n\
+        my $c = sub { 1 }; $c->title;\n\
+        my $n = 5; $n->title;\n\
+        $n->can('title');\n\
+        my $s = 'Kid'; $s->title;\n\
+        my $o = bless [1], 'Kid'; $o->title;\n\
+        sub Kid::title { 1 }\n\
+        { use autobox; my $b = [1, 2]; $b->sum; }\n";
+    assert_eq!(
+        deref_shape_diags(src),
+        [
+            "'$l' is ArrayRef here; a method call dies at runtime",
+            "'$h' is HashRef here; a method call dies at runtime",
+            "'$c' is CodeRef here; a method call dies at runtime",
+            "'$n' is Numeric here; a method call dies at runtime",
+        ]
+    );
+}
+
 #[test]
 fn d6_hash_deref_on_arrayref_guard_fires() {
     let src = r#"
@@ -2722,6 +2747,22 @@ fn a_child_that_may_return_undef_where_the_parent_calls_a_method_is_flagged() {
     let src = "sub login { 'joe' }\nsub find { return Base->new }\nsub greet { my $self = shift; return $self->find->login }\n\
                package Cached; our @ISA = ('Base'); sub find { my ($s, $id) = @_; return undef unless $id; return Base->new }\n";
     assert_eq!(override_diags(src), ["undef: Base::greet calls a method on what find returns (`$self->find`), but this may be undef"]);
+}
+
+#[test]
+fn a_child_that_returns_a_plain_reference_where_the_parent_calls_a_method_is_flagged() {
+    let src = "sub text { 'hi' }\nsub part { return Base->new }\nsub show { my $self = shift; return $self->part(@_)->text }\n\
+               package List; our @ISA = ('Base'); sub part { my ($s, $l) = @_; return [$l] }\n\
+               package Either; our @ISA = ('Base'); sub part { my ($s, $n) = @_; return { n => $n } if $n; return Base->new }\n\
+               package Fine; our @ISA = ('Base'); sub part { my ($s, @l) = @_; return bless [@l], 'Base' }\n\
+               package Unread; our @ISA = ('Base'); sub part { my ($s, $l) = @_; $l->[0]; return $l }\n";
+    assert_eq!(
+        override_diags(src),
+        [
+            "[$l]: Base::show calls a method on what part returns (`$self->part`), but this is ArrayRef",
+            "{ n => $n }: Base::show calls a method on what part returns (`$self->part`), but this is HashRef",
+        ]
+    );
 }
 
 #[test]
