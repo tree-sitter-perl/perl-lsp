@@ -524,6 +524,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         taken_subs: Default::default(),
         name_histories: Default::default(),
         declarations_settled: false,
+        forward_declarations: Vec::new(),
         accessor_unions: Vec::new(),
         declared_constants: std::collections::HashMap::new(),
         export_member_sites: Vec::new(),
@@ -872,6 +873,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
 
     // A registered callback's keys are its registration's.
     bphase!("adopt_registered_inputs", b.adopt_registered_inputs());
+
+    b.mint_forward_declarations();
 
     // Post-pass 5: fill in tail POD docs for subs that didn't get preceding doc
     bphase!("resolve_tail_pod_docs", b.resolve_tail_pod_docs());
@@ -1527,6 +1530,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
             self.symbols.edit(id, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::FALLBACK);

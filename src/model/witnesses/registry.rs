@@ -3765,8 +3765,8 @@ impl QueryState {
                     let ret = match (send.filed.remove(&key), &send.op) {
                         (Some(ret), _) => self.settled_case(ret, q),
                         (None, eng::AuxOp::Send(call)) => match round {
-                            Some(Round::To(outer)) => self.dispatch_round(reg, bag, q, name, outer, send.name, &key, receiver, call),
-                            Some(Round::ReadOtherwise) | None => self.ask_method(reg, bag, q, name, call, receiver, call.args.clone()),
+                            Some(Round::To(outer)) => self.dispatch_round(reg, bag, q, name, outer, send.name, &key, receiver, call).answer(),
+                            Some(Round::ReadOtherwise) | None => self.ask_method(reg, bag, q, name, call, receiver, call.args.clone()).answer(),
                         },
                         (None, eng::AuxOp::Member(read)) => reg.read_step(bag, q, self, receiver, &read.step),
                         (None, eng::AuxOp::Blessed(of)) => Some(reg.object_made(q, receiver, of.made.clone())),
@@ -3834,7 +3834,7 @@ impl QueryState {
     /// lead round it. Never a value: one read before the circle is solved
     /// lacks what the circle adds to it later.
     #[allow(clippy::too_many_arguments)]
-    fn ask_method(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, fill: u32, call: &super::solver::engine::SendCall, receiver: InferredType, args: PassedArgs) -> Option<InferredType> {
+    fn ask_method(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, fill: u32, call: &super::solver::engine::SendCall, receiver: InferredType, args: PassedArgs) -> trail::Answered<Option<InferredType>> {
         use super::solver::engine as eng;
         let asking = Asking {
             bag: bag.id(),
@@ -3848,26 +3848,29 @@ impl QueryState {
         };
         let lives = |n: &u32| self.settled.contains_key(n) || eng::is_deferred(*n) || eng::is_aux(*n) || eng::frame_open(*n);
         match self.entries.get_mut(&asking) {
-            Some(Entry::Nothing) => return None,
+            Some(Entry::Nothing) => {
+                return trail::asks(&call.callee, receiver.class_name()).gives(None);
+            }
             Some(Entry::Asked { name, met }) if eng::frame_open(*name) => {
                 crate::util::ghost_stats::count("entry.met");
                 *met = true;
-                return Some(InferredType::pending(*name));
+                return trail::asks(&call.callee, receiver.class_name()).gives(Some(InferredType::pending(*name)));
             }
             Some(Entry::Named(name)) if lives(name) => {
                 crate::util::ghost_stats::count("entry.met");
                 let name = InferredType::pending(*name);
-                return self.settled_case(Some(name), q);
+                return trail::asks(&call.callee, receiver.class_name()).gives(self.settled_case(Some(name), q));
             }
             // The first to ask has the answer as it stands. From the second
             // on it goes by one name.
             Some(Entry::Answered(t)) if t.passes_named().iter().all(lives) => {
                 crate::util::ghost_stats::count("entry.met");
+                let counted = trail::asks(&call.callee, receiver.class_name());
                 let t = t.clone();
-                let answer = self.settled_case(Some(t), q)?;
+                let Some(answer) = self.settled_case(Some(t), q) else { return counted.gives(None) };
                 let name = match &answer {
                     InferredType::Pending { pass } => *pass,
-                    t if !t.names_a_pass() => return Some(answer),
+                    t if !t.names_a_pass() => return counted.gives(Some(answer)),
                     _ => {
                         let name = self.name_pass();
                         eng::defer_frame(name, answer);
@@ -3876,7 +3879,7 @@ impl QueryState {
                     }
                 };
                 self.entries.insert(asking, Entry::Named(name));
-                return Some(InferredType::pending(name));
+                return counted.gives(Some(InferredType::pending(name)));
             }
             _ => {}
         }
@@ -3884,7 +3887,7 @@ impl QueryState {
         let name = self.name_pass();
         self.entries.insert(asking.clone(), Entry::Asked { name, met: false });
         eng::frame_opens(name);
-        let ret = reg.dispatch_send(bag, q, self, call, receiver, args, call.passes);
+        let (counted, ret) = reg.dispatch_send(bag, q, self, call, receiver, args, call.passes).reopened();
         eng::frame_closes(name);
         // Whoever met the question while it was asked holds the name. And a
         // call held back may be asked again, and its answers joined: by name
@@ -3901,7 +3904,7 @@ impl QueryState {
             Some(t) => (Entry::Answered(t.clone()), Some(t)),
         };
         self.entries.insert(asking, entry);
-        answer
+        counted.gives(answer)
     }
 
     /// The round calls that may answer a call `of`, which comes back round to
@@ -3944,7 +3947,7 @@ impl QueryState {
     /// solve of the frame `name` dispatches. One round call serves every such call of a callee
     /// on a receiver while the system it is of is unsolved.
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> Option<InferredType> {
+    fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> trail::Answered<Option<InferredType>> {
         let order = class_order(q);
         match self.round_taking_in(&outer, key, call, order) {
             // It stands for what the other call gives, which may give another
@@ -3954,7 +3957,7 @@ impl QueryState {
                     Some(rest) => crate::model::file_analysis::join(&name, rest, order),
                     None => name,
                 };
-                return self.settled_case(Some(given), q);
+                return trail::asks(&call.callee, receiver.class_name()).gives(self.settled_case(Some(given), q));
             }
             Some(TakenIn::Again(with)) => return reg.dispatch_send(bag, q, self, call, receiver, with, call.passes),
             None => {}
@@ -4952,7 +4955,8 @@ impl ReducerRegistry {
                             .map(|m| (m.key.clone(), m.value.clone()))
                             .collect(),
                         // TODO(waited-marks): what marks it carries is its
-                        // system's to say, and no term lays them.
+                        // system's to say, and no term lays them. Rule: the marks are
+                        // laid on the value once that system is solved.
                         Some(Operand::Waits(_)) | None => Vec::new(),
                     };
                     if !set.is_empty() {
@@ -9718,7 +9722,9 @@ impl ReducerRegistry {
                         super::Composite::Concat(parts) => {
                             // How many values a part still waited for gives
                             // is not known, so it is any number of them.
-                            // TODO(waited-concat): no term splices one.
+                            // TODO(waited-concat): no term splices one. Rule:
+                            // the list holds the part's own values, in its
+                            // place, once its system is solved.
                             let held = |t: Option<Operand>| match t {
                                 Some(Operand::Known(t)) => t,
                                 Some(Operand::Waits(_)) | None => InferredType::Unknown,
@@ -10354,9 +10360,12 @@ impl ReducerRegistry {
 
     /// The call `send` names on `receiver`, one its system's base can be.
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_send(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, call: &super::solver::engine::SendCall, receiver: InferredType, args: super::reducers::PassedArgs, passes: ArgCount) -> Option<InferredType> {
+    fn dispatch_send(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, call: &super::solver::engine::SendCall, receiver: InferredType, args: super::reducers::PassedArgs, passes: ArgCount) -> trail::Answered<Option<InferredType>> {
         match &call.otherwise {
-            Some(rest) => Some(self.overload_gives(bag, q, state, call.site, &call.callee, receiver, args, passes, call.demand, rest)),
+            Some(rest) => {
+                let counted = trail::asks(&call.callee, receiver.class_name());
+                counted.gives(Some(self.overload_gives(bag, q, state, call.site, &call.callee, receiver, args, passes, call.demand, rest)))
+            }
             None => self.dispatch_invoke(bag, q, state, call.site, &call.callee, Some(receiver), args, passes, call.demand),
         }
     }
@@ -10630,10 +10639,10 @@ impl ReducerRegistry {
             // a receiver nothing types at all).
             (Callee::Method { lookup: Lookup::Receiver, .. } | Callee::Construct { lookup: Lookup::Receiver }, Some(t)) => {
                 t.dispatch_over_arms(class_order(q), |arm| {
-                    self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), count, demand)
+                    self.dispatch_invoke(bag, q, state, site, callee, Some(arm.clone()), arg_types.clone(), count, demand).answer()
                 })
             }
-            (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, count, demand),
+            (_, recv) => self.dispatch_invoke(bag, q, state, site, callee, recv, arg_types, count, demand).answer(),
         }
     }
 
@@ -10653,9 +10662,10 @@ impl ReducerRegistry {
         arg_types: super::reducers::PassedArgs,
         arity: ArgCount,
         demand: super::reducers::Handed,
-    ) -> Option<InferredType> {
-        let _call = state.trail.calls(bag.id(), site);
-        self.dispatch_as(bag, q, state, site, callee, recv, None, arg_types, arity, demand)
+    ) -> trail::Answered<Option<InferredType>> {
+        let counted = trail::asks(callee, recv.as_ref().and_then(|on| on.class_name()));
+        let _call = state.trail.calls(bag.id(), site, &counted);
+        counted.gives(self.dispatch_as(bag, q, state, site, callee, recv, None, arg_types, arity, demand))
     }
 
     /// [`Self::dispatch_invoke`] on one class of the object `whole`, which a
@@ -10838,7 +10848,7 @@ impl ReducerRegistry {
                     ReducedValue::Effects(_) | ReducedValue::None => None,
                 };
             }
-            Callee::Package { package, name } => {
+            Callee::Package { package, name, over } => {
                 let ctx = q.context?;
                 // An index held for its reader leaves what another file says
                 // to the reader.
@@ -10846,7 +10856,12 @@ impl ReducerRegistry {
                     let question = super::solver::engine::Question::Call(callee.clone());
                     return Some(hold_exit(q, question, recv, arg_types, arity, demand, None));
                 }
-                let (owner, remote) = package_sub(bag, ctx, package, name)?;
+                let Some((owner, remote)) = package_sub(bag, ctx, package, name) else {
+                    if demand.forwarded {
+                        q.demand();
+                    }
+                    return perls_own_value(ctx, package, name, over.as_deref()?, demand.demand).map(|kind| kind.ty());
+                };
                 vec![(looked_up(WitnessAttachment::returns_of(owner, remote)), recv.clone())]
             }
             Callee::Runs(_) | Callee::Overload { .. } => unreachable!("answered before a lookup"),
@@ -11416,7 +11431,7 @@ impl ReducerRegistry {
                 }
             }
             // A qualified call runs the package's own sub: no MRO.
-            Callee::Package { package, name } => {
+            Callee::Package { package, name, .. } => {
                 let called = looked_up(WitnessAttachment::returns_of(package.clone(), name.clone()));
                 let att = called.ends()?;
                 let WitnessAttachment::Member { space, .. } = &att else { unreachable!("effects_of is a member") };
@@ -11844,7 +11859,8 @@ fn wraps_method(ctx: &BagContext, package: &str, name: &str, nth: u32) -> bool {
 /// declares, or else what its parents run.
 // TODO(wrapper-order): a class that writes `around` above its `with` runs
 // the role's outside its own. The order is the source's; a role is taken to
-// be composed first, as the manuals write it.
+// be composed first, as the manuals write it. Rule: a class's wrappers and its
+// roles' nest in the order their statements run.
 fn wrappers_of(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Vec<(String, u32)> {
     let mut out = Vec::new();
     // Most names are wrapped nowhere, and answer here.
@@ -12015,6 +12031,15 @@ pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, nam
         return own();
     }
     ctx.declarer_of(package, name)
+}
+
+/// What a call of Perl's own `builtin` gives where the `use` that lists it
+/// brings no sub `module::name` (`use overload 'int' => …` names an operator).
+fn perls_own_value(ctx: &BagContext, module: &str, name: &str, builtin: &str, demand: Option<super::CallDemand>) -> Option<super::OneValueKind> {
+    if crate::model::file_analysis::module_has_callable(ctx.index.lookup()?, module, name) != Some(false) {
+        return None;
+    }
+    crate::model::builtins::builtin_gives(builtin, demand == Some(super::CallDemand::Scalar))
 }
 
 /// The return of the sub the class `att` asks has by importing it, where the
@@ -13281,7 +13306,7 @@ impl ReducerRegistry {
                 let rest = ask.otherwise.clone().unwrap_or(InferredType::Unknown);
                 Some(self.operand_gives(bag, q, state, Point::new(0, 0), callee, base, ask.args.clone(), ask.arity, ask.demand, rest))
             }
-            eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.arity, ask.demand),
+            eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.arity, ask.demand).answer(),
             eng::Question::Value { on } => {
                 let mut args = ask.args.clone();
                 let invocant = if *on { args.take_first() } else { None };
@@ -14176,7 +14201,7 @@ fn question_of(att: &WitnessAttachment, q: &ReducerQuery) -> super::solver::engi
         WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
             super::solver::engine::Question::Call(match q.receiver() {
                 Some(_) => super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false },
-                None => super::Callee::Package { package: owner.clone(), name: name.clone() },
+                None => super::Callee::Package { package: owner.clone(), name: name.clone(), over: None },
             })
         }
         att => super::solver::engine::Question::Read(att.clone()),

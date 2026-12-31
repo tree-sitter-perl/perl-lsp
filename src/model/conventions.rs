@@ -192,9 +192,14 @@ pub struct LanguageConventions {
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
+    /// The words that fill a position only the runtime's own closed
+    /// vocabulary does.
+    runtime_words: fn(&RuntimeVocabulary) -> &'static [&'static str],
     /// Whether a bare call of this name runs the runtime's own function even
     /// where its package declares one of that name.
     runs_over_a_sub: fn(&str) -> bool,
+    /// The slots whose words name classes.
+    class_slots: &'static [ClassSlot],
     /// The language's own word for an engine type tag (`Bool` → php
     /// `bool`); `None` keeps the engine's.
     type_display: fn(&str) -> Option<&'static str>,
@@ -218,6 +223,44 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+}
+
+/// A closed set of words the runtime reads somewhere a name cannot stand, so
+/// that no declaration spells them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeVocabulary {
+    /// What the pragma named takes in its import list (`use feature 'say'`).
+    PragmaWords(String),
+    /// The versions of the language a file can ask for (`use v5.36`).
+    Versions,
+    /// What starts a paragraph of the language's documentation (`=head1`).
+    DocCommands,
+}
+
+/// An import list whose words name classes the package inherits from, by where
+/// it is written and never by how a word in it looks. The one declaration the
+/// build makes its references and parent edges from, and the cursor its slot.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ClassSlot {
+    /// The module whose import list it is.
+    pub import_of: &'static str,
+    /// The first word after which the module loads no file, so that a class may
+    /// be a package some file at hand declares. `None` where the module finds
+    /// such a package by itself.
+    pub loads_nothing: Option<&'static str>,
+}
+
+impl ClassSlot {
+    /// Whether `word` of the list names a class: a flag (`-norequire`) is none.
+    pub fn names_class(&self, word: &str) -> bool {
+        !word.starts_with('-')
+    }
+
+    /// Whether a class of a list that starts with `first` may be a package no
+    /// file is loaded for.
+    pub fn finds_declared(&self, first: Option<&str>) -> bool {
+        self.loads_nothing.is_none_or(|flag| first == Some(flag))
+    }
 }
 
 /// What one pass of a loop over a class value binds, read from the
@@ -385,7 +428,9 @@ impl LanguageConventions {
             special_variable: no_special_variable,
             runtime_variables: &[],
             runtime_functions: no_runtime_functions,
+            runtime_words: no_runtime_words,
             runs_over_a_sub: |_| false,
+            class_slots: &[],
             type_display,
             carrier_display,
             back_reference: named_as_written,
@@ -415,11 +460,22 @@ impl LanguageConventions {
         (self.runtime_functions)(namespace)
     }
 
+    /// The words of the runtime's vocabulary `of`; empty for one the runtime
+    /// does not close.
+    pub fn runtime_words(&self, of: &RuntimeVocabulary) -> &'static [&'static str] {
+        (self.runtime_words)(of)
+    }
+
     /// Whether a bare call of `name` runs the runtime's own function even
     /// where its package declares one of that name (`push` beside a `sub
     /// push`).
     pub fn runs_over_a_sub(&self, name: &str) -> bool {
         (self.runs_over_a_sub)(name)
+    }
+
+    /// The slot `module`'s import list is, where its words name classes.
+    pub fn class_slot(&self, module: &str) -> Option<&'static ClassSlot> {
+        self.class_slots.iter().find(|slot| slot.import_of == module)
     }
 
     /// How a human surface spells the engine type tag `tag` in this
@@ -458,6 +514,10 @@ fn no_special_variable(_: &str) -> bool {
 
 fn no_runtime_functions(_: &str) -> Vec<&'static str> {
     Vec::new()
+}
+
+fn no_runtime_words(_: &RuntimeVocabulary) -> &'static [&'static str] {
+    &[]
 }
 
 /// The engine's tags are Perl's own words.
@@ -522,7 +582,12 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
     runtime_functions: perl_runtime_functions,
+    runtime_words: perl_runtime_words,
     runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
+    class_slots: &[
+        ClassSlot { import_of: "parent", loads_nothing: Some("-norequire") },
+        ClassSlot { import_of: "base", loads_nothing: None },
+    ],
     type_display: engine_type_words,
     carrier_display: perl_carriers,
     back_reference: named_as_written,
@@ -573,7 +638,9 @@ static UNREGISTERED: LanguageConventions =
         special_variable: no_special_variable,
         runtime_variables: &[],
         runtime_functions: no_runtime_functions,
+        runtime_words: no_runtime_words,
         runs_over_a_sub: |_| false,
+        class_slots: &[],
         type_display: engine_type_words,
         carrier_display: engine_carriers,
         back_reference: named_as_written,
@@ -893,20 +960,28 @@ pub enum PrototypeSlot {
 
 /// The slots of a prototype, the text between its parentheses.
 pub fn prototype_slots(proto: &str) -> Vec<PrototypeSlot> {
-    let mut chars = proto.chars().filter(|c| !c.is_whitespace() && *c != ';');
+    spelled_slots(proto).into_iter().map(|(slot, _)| slot).collect()
+}
+
+/// `prototype_slots`, each with its spelling: `\@$;$` is `\@`, `$`, `$`, and
+/// `\[$@%]` is one slot. The `;` that makes the rest optional is none.
+fn spelled_slots(proto: &str) -> Vec<(PrototypeSlot, &str)> {
     let mut out = Vec::new();
-    while let Some(c) = chars.next() {
-        out.push(match c {
+    let mut chars = proto.char_indices().filter(|(_, c)| !c.is_whitespace() && *c != ';');
+    while let Some((start, c)) = chars.next() {
+        let slot = match c {
             '\\' => {
-                if chars.next() == Some('[') {
-                    chars.by_ref().find(|c| *c == ']');
+                if chars.next().is_some_and(|(_, c)| c == '[') {
+                    chars.by_ref().find(|(_, c)| *c == ']');
                 }
                 PrototypeSlot::Reference
             }
             '+' => PrototypeSlot::ContainerReference,
             '@' | '%' => PrototypeSlot::Rest,
             _ => PrototypeSlot::Value,
-        });
+        };
+        let end = chars.clone().next().map_or(proto.len(), |(next, _)| next);
+        out.push((slot, proto[start..end].trim_end_matches(|c: char| c.is_whitespace() || c == ';')));
     }
     out
 }
@@ -932,6 +1007,23 @@ pub fn prototype_is_unary(proto: &str) -> bool {
 /// (`try_ok { … } 'name'`). `proto` is the text between the parentheses.
 pub fn prototype_takes_block(proto: &str) -> bool {
     proto.chars().find(|c| !c.is_whitespace() && *c != ';') == Some('&')
+}
+
+/// A prototype's slots as the parameters a call fills, each named as it is
+/// written: a list slot (`@`, `%`) takes every argument left.
+pub fn prototype_params(proto: &str) -> Vec<crate::model::file_analysis::ParamInfo> {
+    use crate::model::file_analysis::{Invocant, ParamInfo, ParamPass};
+    spelled_slots(proto)
+        .into_iter()
+        .map(|(slot, spelled)| ParamInfo {
+            name: spelled.to_string(),
+            pass: if slot == PrototypeSlot::Rest { ParamPass::RestPositional } else { ParamPass::Positional },
+            default: None,
+            key: None,
+            invocant: Invocant::No,
+            binding_site: None,
+        })
+        .collect()
 }
 
 /// `use strict 'vars'` exempts these from declaration on top of the special
@@ -1227,6 +1319,14 @@ fn perl_runtime_functions(namespace: &str) -> Vec<&'static str> {
         crate::model::builtins::BUILTIN_NAMESPACE_FUNCTIONS.to_vec()
     } else {
         Vec::new()
+    }
+}
+
+fn perl_runtime_words(of: &RuntimeVocabulary) -> &'static [&'static str] {
+    match of {
+        RuntimeVocabulary::PragmaWords(module) => crate::model::builtins::pragma_words(module),
+        RuntimeVocabulary::Versions => crate::model::builtins::PERL_VERSIONS,
+        RuntimeVocabulary::DocCommands => crate::model::builtins::POD_COMMANDS,
     }
 }
 
@@ -1594,6 +1694,15 @@ pub fn is_next_method_token(token: &str) -> bool {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_prototype_names_the_slots_a_call_fills() {
+        let slots = |proto: &str| super::prototype_params(proto).into_iter().map(|p| p.name).collect::<Vec<_>>();
+        assert_eq!(slots("&@"), ["&", "@"]);
+        assert_eq!(slots("\\@$;$"), ["\\@", "$", "$"]);
+        assert_eq!(slots("\\[$@%];_"), ["\\[$@%]", "_"]);
+        assert_eq!(slots(" "), [""; 0]);
+    }
 
     #[test]
     fn a_name_through_core_is_the_builtins() {

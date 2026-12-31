@@ -519,6 +519,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
         }
@@ -758,14 +759,22 @@ impl<'a> Builder<'a> {
         };
         let name = leaf.to_string();
         let selection = crate::cst::fq_tail_span(name_node, spelled);
+        let prototype = super::prototypes::stated_prototype(node, self.source).map(Box::from);
 
-        // A bodyless `sub NAME;` / `method NAME;` is a forward declaration, not
-        // a definition (ts-parser-perl 1.1.1 parses these as real decl
-        // statements). Emitting a symbol would duplicate the real definition in
-        // the outline and shadow it in goto-def with a body-less target. Skip
-        // it — the navigable symbol is the actual definition (in this file,
-        // cross-file, or installed via AUTOLOAD/XS).
+        // Nothing of a bodiless declaration runs, so it opens no scope.
         if node.field(Field::Body).is_none() {
+            let params = self.extract_params(node);
+            let doc = self.extract_preceding_doc(node, &name);
+            let lexical = node.field(Field::Lexical).is_some();
+            self.forward_declarations.push(ForwardDeclaration {
+                scope: self.current_scope(),
+                name,
+                kind: if is_method { SymKind::Method } else { SymKind::Sub },
+                span: node_to_span(node),
+                selection,
+                detail: SymbolDetail::Sub { params, is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
+                package,
+            });
             return;
         }
 
@@ -799,7 +808,7 @@ impl<'a> Builder<'a> {
             if is_method { SymKind::Method } else { SymKind::Sub },
             node_to_span(node),
             selection,
-            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None },
+            SymbolDetail::Sub { params: params.clone(), is_method, doc, opaque_return: false, is_constant: false, lexical, returns_own_keys: false, installs: None, prototype },
             Namespace::Language,
             package.clone(),
         );
@@ -1042,6 +1051,7 @@ impl<'a> Builder<'a> {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
         );
         // Not a nameable entity — resolvable, never listed.
@@ -1915,7 +1925,7 @@ impl<'a> Builder<'a> {
                         SymKind::Method,
                         node_to_span(node),
                         reader_span,
-                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None },
+                        SymbolDetail::Sub { params: vec![], is_method: true, doc: None, opaque_return: false, is_constant: false, lexical: false, returns_own_keys: false, installs: None, prototype: None },
                     );
                     self.push_witness(crate::model::witnesses::Witness {
                         attachment: crate::model::witnesses::WitnessAttachment::Symbol(reader),
@@ -1945,6 +1955,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                         },
                     );
                 }

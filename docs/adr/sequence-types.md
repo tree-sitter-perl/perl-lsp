@@ -416,14 +416,15 @@ point its key starts: the key's own span holds the key's value.
   written numbers is `ListOp::Run`, one read per step; any other
   (`@h{@names}`, `@h{keys %h}`) is `ListOp::Pick`, any number of the
   container's values, each of which may be undef.
-- **A computed key that gives one value** (`@h{$k, 'a'}`) is the read
-  `$h{$k}` makes (`structural-shapes.md` §Reads by a key's value). An index
-  in a variable keeps its place and types nothing there, as `$a[$i]` does:
-  `TODO(lookup-by-index)`.
+- **A computed key that gives one value** (`@h{$k, 'a'}`,
+  `@a[$i, 0]`) is the read `$h{$k}` or `$a[$i]` makes
+  (`structural-shapes.md` §Reads by a key's value).
 
-`delete` is its operand's own read, element or slice. It, `pop` and `shift`
-read the container as it stood before they changed it, through every level
-above it (`read_as_it_is_taken`).
+`splice` gives what it takes out, `ListOp::Cut`, never more than the array
+has. Where a number is not written it is `ListOp::Grep`, any number of the
+values. `delete` is its operand's own read, element or slice. Both, and
+`pop` and `shift`, read the container as it stood before they changed it,
+through every level above it (`read_as_it_is_taken`).
 
 ### Top-level scripts seed `current_package = Some("main")`
 

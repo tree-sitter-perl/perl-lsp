@@ -263,7 +263,7 @@ impl QueryState {
         let made = self.dispatches.enter(MetUnder::Call { call: send, on: on.clone() });
         eng::frame_opens(send);
         let asks = filling.fill.asks();
-        let ret = self.ask_method(reg, bag, q, fill, &call, receiver, question.4);
+        let ret = self.ask_method(reg, bag, q, fill, &call, receiver, question.4).answer();
         drop(asks);
         eng::frame_closes(send);
         self.dispatches.leave(made);

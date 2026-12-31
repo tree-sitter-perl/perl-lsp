@@ -984,7 +984,7 @@ fn slot_detection_dispatches_on_driver_caps_not_language_names() {
 }
 
 /// D4: the blocking decision rides the query API, not per-handler memory.
-/// Handlers reach set construction, the relational row search, and the
+/// Handlers reach set construction, the symbol search, and the
 /// rehydration readers only through `run_query`'s `QueryCx` (minted on the
 /// blocking pool) — the raw spellings appearing in the handler file mean a
 /// verb grew an inline I/O path on the reactor.
@@ -995,7 +995,7 @@ fn query_verbs_route_through_run_query() {
     let text = fs::read_to_string(&path).unwrap();
     let forbidden = [
         "index::resolve::resolve(", // set construction → QueryCx::set
-        ".sym_search(",             // relational rows → QueryCx::sym_rows
+        "symbol_search::search(",   // resident copies + rows → QueryCx::search_symbols
         ".whole_present(",          // rehydration reader → QueryCx lanes
     ];
     let mut violations = Vec::new();
@@ -1980,6 +1980,7 @@ fn language_spellings_have_one_home() {
         ("build/plugin/rhai_host.rs", 3, "a manifest signal name in an inline test fixture"),
         ("build/query_extract/extract/defs.rs", 2, "the extractor mints `anonymous` and `inline`: the minting side"),
         ("build/query_extract/vocab.rs", 19, "the closed capture vocabulary: capture suffixes, the attribute each def kind marks, and the `@mark` suffixes spelled as the attribute they mint"),
+        ("model/builtins.rs", 1, "the `deprecated` category of `warnings.pm`, a word of its own"),
         ("model/conventions.rs", 2, "Perl's own attribute spellings (`field_attribute_flag`), mapped onto the canonical names: Perl's home"),
         ("model/file_analysis/core_types.rs", 22, "the canonical attribute vocabulary (`TryFrom<&str> for SymbolFlags`): the one table every language maps its spellings onto; plus `DeclKind::label`, a decl kind rendered as outline/completion detail text"),
         ("model/file_analysis/outline.rs", 1, "outline detail text for a union container"),
@@ -2250,6 +2251,7 @@ fn query_paths_never_canonicalize() {
         ("index/module_index/lookup.rs", 5, "ref-row retrieval hands back the paths registration shredded the rows under; \
           the included-by and module-member edges and the package fill hold registered paths"),
         ("index/resolve/definitions.rs", 1, "an include target is the canonical spelling the build minted"),
+        ("index/symbol_search.rs", 1, "a stored row's file is the path registration shredded the row under"),
         ("model/witnesses/registry.rs", 1, "a right side names the file whose bag laid it by the path that file is registered under"),
     ];
     drift.extend(allowlist_drift("CanonicalPath::from_stored", &seen, allow));
@@ -2730,6 +2732,7 @@ fn tree_steps_go_through_the_syntax_tree() {
         ("build/cpp_reparse/gather.rs", 2, "std::path::Path, not a tree"),
         ("build/cpp_reparse/synthetic.rs", 1, "the C++ reparse's own trees, outside any build forest"),
         ("build/cpp_reparse/validate.rs", 3, "the C++ reparse's own trees, outside any build forest"),
+        ("build/cursor_positions.rs", 3, "cursor time: one climb per request over the finished buffer's tree"),
         ("build/cursor_sentinel.rs", 2, "cursor time: one climb per request over the sentinel reparse"),
         ("build/syntax_docs.rs", 1, "cursor time: one climb per hover request, to the token's grandparent the query runs under"),
         ("build/dependency_map.rs", 1, "std::path::Path, not a tree"),
@@ -2788,6 +2791,7 @@ fn raw_scope_climbs_are_containment_only() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("cst/syntax.rs", 4, "the syntax tree's own node parents, not scopes"),
+        ("build/cursor_positions.rs", 1, "`labels`: the finished tree's own node parents, not scopes"),
         ("build/builder/visit_use.rs", 2, "find_sub_symbol_for[_scope]: the Sub/Method body a scope sits in"),
         ("model/file_analysis/core_types.rs", 2, "scope_depth: nesting depth, the innermost-scope tie-break and the variable-completion rank; owning_callable: the first body up the tree that names its callable"),
         ("model/file_analysis/class_queries.rs", 3, "a member's declaring scope inside its class body; package_at's innermost scope that names a package; whether a member write sits inside a constructor body, its closures included"),
@@ -3359,10 +3363,8 @@ fn whole_table_reads_are_listed() {
             ("index/module_index/registration.rs", 1, "once per file landed or listed"),
             ("index/resolve/completion.rs", 1, "once per file a request reads"),
             ("index/resolve/hierarchy.rs", 1, "once per file a request reads"),
-            ("lsp/backend/server.rs", 1, "once per request or per listing"),
-            ("lsp/cli/heatmap.rs", 1, "once per request or per listing"),
             ("lsp/cli/mod.rs", 1, "once per request or per listing"),
-            ("lsp/cli/query.rs", 3, "once per request or per listing"),
+            ("lsp/cli/query.rs", 2, "once per request or per listing"),
             ("lsp/plugin_cli.rs", 3, "once per request or per listing"),
             ("lsp/symbols/checks/inputs/classes.rs", 1, "once per file checked"),
             ("lsp/symbols/checks/inputs/names.rs", 3, "once per file checked"),
@@ -3373,7 +3375,7 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/ancestry.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/callee.rs", 3, "once per file, for a pass or a listing"),
             ("model/file_analysis/class_queries.rs", 9, "once per file, for a pass or a listing"),
-            ("model/file_analysis/completion.rs", 8, "once per completion"),
+            ("model/file_analysis/completion.rs", 6, "once per completion"),
             ("model/file_analysis/control.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/cross_file.rs", 1, "once per file, for a pass or a listing"),
             ("model/file_analysis/cursor_queries.rs", 1, "once per cursor"),
@@ -3383,9 +3385,10 @@ fn whole_table_reads_are_listed() {
             ("model/file_analysis/invocants.rs", 2, "once per file, for a pass or a listing"),
             ("model/file_analysis/lifecycle.rs", 9, "once per file, as its tables are indexed and sealed"),
             ("model/file_analysis/mod.rs", 2, "once per file, for a pass or a listing"),
-            ("model/file_analysis/outline.rs", 5, "once per listing"),
+            ("model/file_analysis/outline.rs", 4, "once per listing"),
             ("model/file_analysis/queries.rs", 4, "once per file, for a pass or a listing"),
             ("model/file_analysis/ref_table.rs", 1, "its test spelling"),
+            ("model/file_analysis/sym_index.rs", 1, "once per listing"),
             ("model/file_analysis/symbol_table.rs", 9, "an index over the table, its settling, its alternates and its histories once per build, or its test spelling"),
             ("model/file_analysis/type_hints.rs", 1, "once per listing"),
             ("model/surface.rs", 5, "once per projection"),

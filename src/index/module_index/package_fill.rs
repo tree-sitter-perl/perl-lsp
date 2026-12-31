@@ -14,14 +14,25 @@ use std::sync::Arc;
 use dashmap::DashMap;
 
 /// One file's shared names by the package they land in: the callables its
-/// record files there, and what it files nowhere else (`FileEdges::fills`).
-pub(super) type Declared<'r> = BTreeMap<&'r str, [&'r [String]; 2]>;
+/// record files there, what it files nowhere else (`FileEdges::fills`), and
+/// the callables it only declares (`FileEdges::bodiless`).
+pub(super) type Declared<'r> = BTreeMap<&'r str, [&'r [String]; 3]>;
 
-/// name → the files declaring it, as indices into the package's
-/// file list.
+/// Which files of a name are asked for: a name's definitions answer before
+/// the files that only declare it, so the two are never one list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Stating {
+    /// A callable with a body, or a variable.
+    Defined,
+    /// `sub NAME;` alone.
+    Bodiless,
+}
+
+/// name → the files stating it, as indices into the package's file list.
 struct Names {
     files: Vec<PathBuf>,
-    by_name: HashMap<String, Vec<u32>>,
+    defined: HashMap<String, Vec<u32>>,
+    bodiless: HashMap<String, Vec<u32>>,
 }
 
 #[derive(Default)]
@@ -61,9 +72,9 @@ impl PackageFill {
         }
     }
 
-    /// The files declaring `name` in `package`, in path order. `record`
+    /// The files stating `name` in `package`, in path order. `record`
     /// reads one file's names of the package.
-    pub(super) fn declaring(&self, package: &str, name: &str, record: impl Fn(&Path, &mut dyn FnMut(&str))) -> Vec<PathBuf> {
+    pub(super) fn stating(&self, how: Stating, package: &str, name: &str, record: impl Fn(&Path, &mut dyn FnMut(Stating, &str))) -> Vec<PathBuf> {
         let names = match self.names.get(package) {
             Some(names) => Arc::clone(&names),
             None => {
@@ -75,15 +86,25 @@ impl PackageFill {
                 let slot = self.names.entry(package.to_string()).or_insert_with(|| {
                     crate::util::ghost_stats::count("package_fill.built");
                     let files = self.files.get(package).map(|f| f.clone()).unwrap_or_default();
-                    let mut by_name: HashMap<String, Vec<u32>> = HashMap::new();
+                    let (mut defined, mut bodiless) = (HashMap::<String, Vec<u32>>::new(), HashMap::<String, Vec<u32>>::new());
                     for (i, file) in files.iter().enumerate() {
-                        record(file, &mut |name| by_name.entry(name.to_string()).or_default().push(i as u32));
+                        record(file, &mut |how, name| {
+                            let by_name = match how {
+                                Stating::Defined => &mut defined,
+                                Stating::Bodiless => &mut bodiless,
+                            };
+                            by_name.entry(name.to_string()).or_default().push(i as u32)
+                        });
                     }
-                    Arc::new(Names { files, by_name })
+                    Arc::new(Names { files, defined, bodiless })
                 });
                 Arc::clone(&slot)
             }
         };
-        names.by_name.get(name).into_iter().flatten().map(|&i| names.files[i as usize].clone()).collect()
+        let by_name = match how {
+            Stating::Defined => &names.defined,
+            Stating::Bodiless => &names.bodiless,
+        };
+        by_name.get(name).into_iter().flatten().map(|&i| names.files[i as usize].clone()).collect()
     }
 }
