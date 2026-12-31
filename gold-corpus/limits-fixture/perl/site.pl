@@ -1,7 +1,8 @@
 use strict;
 use warnings;
+use FindBin;
 
-do "$ENV{SITE}/hooks.pl";
+require "$FindBin::Bin/acme/hooks.pl";
 need('ten');
 
 {

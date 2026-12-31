@@ -165,9 +165,10 @@ not how a load is sorted into the table above.
   That is what a proof asks (`Unseen::MayRun`). In a project with one
   `do $file` it leaves most files only maybe there, so what picks the likelier
   of several guesses leaves such files out (`Unseen::LeftOut`).
-- A path with only its directory left open (`"$dir/web-lib.pl"`) counts as the
-  files it matches. So `"$ENV{SITE}/hooks.pl"` counts as sure of the one
-  `hooks.pl` the project holds, which is too strong for a site's own.
+- A path whose folder the source leaves open is one of those:
+  `"$ENV{SITE}/hooks.pl"` may run a site's own `hooks.pl`, not the one the
+  project holds. So is `"$FindBin::Bin/hooks.pl"`, whose folder a person can
+  read and the path reader can't (`TODO(script-folder)`).
 - A plugin's `MayLoad` is a maybe wherever it is written, and is looked for
   only in the folder of the file it is written in: a written `./x.pl` nothing
   has there may be any `x.pl` of the project, since a script is started from a
