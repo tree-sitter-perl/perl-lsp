@@ -188,8 +188,7 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "The attribute has `reader => 'private_path'` and no `is`, so no accessor, constructor key or reference is minted for its name. Moose accepts that (Moo dies without `is`)."
+      "status": "gold"
     },
     {
       "id": "hover-minion-worker-return",
