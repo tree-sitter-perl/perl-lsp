@@ -195,7 +195,7 @@ the rule above, and the epics do not supersede them:
 - `docs/systems-inventory.md` — one entry per "the one X" system, with
   its owner, second-copy signature, tripwire and nets; the review agent
   reads it. Kept current by the PR that creates an owner.
-- `docs/todo-owners.md` — who closes each `TODO(<tag>)` in the code.
+- `src/model/limits.rs` — every `TODO(<tag>)`: who closes it, what it loses.
 - `gold-corpus/KNOWN-GAPS.md` — the live per-row gap tracker. Always
   current, always readable, never an epic.
 
@@ -253,8 +253,8 @@ one is landed:
    `docs/ROADMAP.md`.
 3. Refresh the slate's **Status** column and its audit date, and
    re-check the coverage map: every `docs/prompt-*.md` must have a row.
-4. Check every `TODO(<tag>)` against `docs/todo-owners.md` with the command
-   there: a marker whose rule holds is deleted, a kept one states its rule
-   and has an owner, and one with none is raised.
+4. Read `perl-lsp --limits`: a marker whose rule holds is deleted with its
+   row, a kept one states its rule, and a row nobody has taken (`Fits`) is
+   raised. The tests hold the rows and the markers to each other.
 5. Leave an epic that an open PR stack is building to that stack; it
    updates its own epic when it lands.

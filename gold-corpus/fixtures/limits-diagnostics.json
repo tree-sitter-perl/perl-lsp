@@ -1,0 +1,112 @@
+{
+  "capability": "diagnostics",
+  "rows": [
+    {
+      "id": "limit-php-unknown-constant",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "",
+      "expect": {
+        "all": [
+          "NO_SUCH_CONSTANT"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(unknown-constants)"
+    },
+    {
+      "id": "limit-perl-missing-new",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'new' is not defined in Bare"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(perl-missing-new)"
+    },
+    {
+      "id": "limit-perl-typo-past-defined",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'nmae'"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(tests-keep-nothing)"
+    },
+    {
+      "id": "limit-perl-tied",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'$v' is undef here"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(tied-variables)"
+    },
+    {
+      "id": "limit-perl-site-folder",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'need' dies on it, using"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(folder-left-open)"
+    },
+    {
+      "id": "limit-perl-load-after-last",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'more' dies on it, using"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(load-after-last)"
+    },
+    {
+      "id": "limit-perl-maybe-file-type",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "never runs",
+          " in nojobs.pl"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(maybe-file-types)"
+    }
+  ]
+}
