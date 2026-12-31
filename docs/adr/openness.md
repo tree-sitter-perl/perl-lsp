@@ -63,6 +63,8 @@ The name is read with the builder's one string reader (`string_patterns`), so
 the sub fills that package. Where it is not (`*{"${caller}::foo"} = ...`) the
 code is a helper that adds subs for its callers, and it fills the package it
 is written in; what it adds to a file that `use`s it is that import's to say.
+It may also be any class's own version of a method that class inherits
+(`docs/adr/exact-classes.md` §Which classes a call asks).
 
 A glob takes data as often as code. `*{$name} = \$x` and `*$name = 'text'`
 make no sub and are not recorded; a value that could be either

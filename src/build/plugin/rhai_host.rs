@@ -981,6 +981,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("rex", include_str!("../../../frameworks/rex.rhai")),
     ("rex-commands", include_str!("../../../frameworks/rex-commands.rhai")),
     ("monkey-patch", include_str!("../../../frameworks/monkey-patch.rhai")),
+    ("sub-install", include_str!("../../../frameworks/sub-install.rhai")),
     ("catalyst", include_str!("../../../frameworks/catalyst.rhai")),
     ("cpp-attributes", include_str!("../../../frameworks/cpp-attributes.rhai")),
 ];

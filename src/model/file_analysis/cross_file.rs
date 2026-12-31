@@ -710,6 +710,9 @@ pub trait CrossFileLookup {
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The project files that put a sub `name` into a package the source
+    /// computes (`ComputedSub::is_unplaced`), each as the classes it names.
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses>;
     /// Whether `module` was looked for wherever a load would find it and is
     /// nowhere: `false` while nobody has answered.
     fn looked_for_in_vain(&self, module: &str) -> bool;
@@ -1204,6 +1207,11 @@ macro_rules! lookup_defaults {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Held);
             files.retain(|c| c.analysis.computed_subs.iter().any(|s| s.fills() == package));
             files
+        }
+    };
+    (@one unplaced_installs) => {
+        fn unplaced_installs(&self, _name: &str) -> Vec<$crate::model::file_analysis::NamedClasses> {
+            Vec::new()
         }
     };
     (@one project_file_at) => {
@@ -2215,6 +2223,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         // The asker reads itself.
         files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
         files
+    }
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses> {
+        self.inner.unplaced_installs(name)
     }
     fn project_file_at(&self, module: &str) -> bool {
         self.inner.project_file_at(module)
