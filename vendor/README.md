@@ -65,3 +65,10 @@ reference counts use real atomics under clang, and wasip1's `malloc` is
 thread-safe; the crate's own non-thread-safe allocator shim is compiled only for
 `wasm32-unknown-unknown`. `cargo install` builds natively, where nothing
 changes.
+
+The same upstream change (tree-sitter PR 5851) makes `tree.language()` and
+`node.language()`, asked on another thread than the one that parsed the tree,
+return a copy of the grammar without its lexer and scanner: a different
+pointer, so it compares unequal to the grammar. Compare grammars by name
+(`cst::is_perl`), never by `Language` equality. Checked with wasmtime 40 on a
+wasip1-threads build, 2026-12-31.

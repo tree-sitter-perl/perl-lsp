@@ -30,6 +30,9 @@ pub(crate) mod perl;
 pub(crate) mod pod;
 mod known_text;
 mod syntax;
+#[cfg(test)]
+#[path = "cst/grouping_tests.rs"]
+mod grouping_tests;
 pub use known_text::KnownText;
 pub(crate) use known_text::{spelled, Choices};
 pub(crate) use perl::{Field, Kind};
@@ -488,10 +491,11 @@ pub(crate) fn assigns_list(assign: Node) -> bool {
 }
 
 /// Whether Perl's grammar parsed `node`: the typed view serves POD trees
-/// too, and a kind id means nothing across grammars.
+/// too, and a kind id means nothing across grammars. Asked by name, not by
+/// `Language` equality: on wasm a tree read on another thread than the one
+/// that parsed it hands out a copy of its grammar, which compares unequal.
 fn is_perl(node: Node) -> bool {
-    static PERL: std::sync::LazyLock<tree_sitter::Language> = std::sync::LazyLock::new(|| ts_parser_perl::LANGUAGE.into());
-    *node.language() == *PERL
+    node.language().name() == tree_sitter::Language::new(ts_parser_perl::LANGUAGE).name()
 }
 
 /// Declare a zero-copy typed wrapper for one grammar node kind. Generated
