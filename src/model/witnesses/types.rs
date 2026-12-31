@@ -807,6 +807,7 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
+            | WitnessPayload::RunsWith(_)
             | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
@@ -919,6 +920,7 @@ impl WitnessPayload {
                 }
                 p.args.iter_mut().for_each(|a| f(a.value_mut()));
             }
+            WitnessPayload::RunsWith(r) => f(&mut r.value),
             WitnessPayload::Parameter(p) => {
                 if let Some(default) = &mut p.default {
                     f(default);
@@ -1009,7 +1011,8 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
-            WitnessPayload::Receives { .. }
+            WitnessPayload::RunsWith(_)
+            | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
@@ -1462,6 +1465,24 @@ pub enum WitnessPayload {
     /// `has` framework's), on what the class's `new` returns. Kept at the
     /// END for bincode variant-index stability.
     Constructs(Box<Constructs>),
+    /// On a `CallableArgs` bucket: every call of a method runs the callable
+    /// a value holds too (Moose's `before`). No reducer claims it; who asks
+    /// what calls pass the callable does. Kept at the END for bincode
+    /// variant-index stability.
+    RunsWith(Box<RunsWith>),
+}
+
+/// A `WitnessPayload::RunsWith`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunsWith {
+    /// The callable is whatever this value holds.
+    pub value: WitnessAttachment,
+    /// The method whose calls run it, by the package it is looked up from.
+    pub package: String,
+    pub method: String,
+    /// How many values it is passed ahead of those the call passes the
+    /// method.
+    pub ahead: u32,
 }
 
 /// A value a condition tests, and what one outcome of the test leaves it.

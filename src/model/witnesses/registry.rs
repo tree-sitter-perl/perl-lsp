@@ -5410,6 +5410,18 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
+/// Whether `t` is `callable`, a sub of the file `bag` is of.
+fn holds_callable(t: &InferredType, callable: crate::model::file_analysis::SymbolId, bag: &WitnessBag, ctx: Option<&BagContext>) -> bool {
+    use crate::model::file_analysis::HeldCallable;
+    match t.held_callable() {
+        Some(HeldCallable::Written(held)) => bag.here(held) == Some(callable),
+        Some(HeldCallable::Named { package, name }) => {
+            ctx.and_then(|ctx| ctx.symbols.get(callable.0 as usize)).is_some_and(|s| s.name == name && s.package.as_deref() == Some(package))
+        }
+        None => false,
+    }
+}
+
 /// The question a write to `q`'s slot is read under, where that is not `q`:
 /// on another object than the one asked about, the writer's `$self` and `@_`
 /// are its own, and no call `q` came through says what they are.
@@ -9587,20 +9599,8 @@ impl ReducerRegistry {
             for site in bag.for_attachment(&WitnessAttachment::CallableArgs { callable: bucket }) {
                 let WitnessPayload::PassedIn(passed) = &site.payload else { continue };
                 let Some(Some(code)) = passed.passes.get(index as usize) else { continue };
-                // Whether a call's argument holds the callable is a question
-                // about that argument's value where the call is made: none
-                // of the parameter reader's binders (its receiver, its
-                // arguments, its point) is one of its binders, and asking
-                // under them keys one copy of the answer per reader.
-                let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
-                let value = state.asking(&site_q, |state| {
-                    if !self.passes_to(bag, &site_q, state, site, passed, callable) {
-                        return None;
-                    }
-                    let receiver = passed.receiver.as_ref().map(|(object, _)| object);
-                    let callee = Callee::Code(code.clone());
-                    self.invoke(bag, &site_q, state, site.span.start, &callee, receiver, Some(&passed.args), None)
-                });
+                let holds = |t: &InferredType| holds_callable(t, callable, bag, q.context);
+                let value = self.handed(bag, q, state, site, passed, code, &holds);
                 let Some(ty) = value else { continue };
                 found = Some(match found {
                     None => (ty, site.source.clone()),
@@ -9611,8 +9611,36 @@ impl ReducerRegistry {
         found
     }
 
-    /// Whether the argument at `site` hands `callable` to the callee its
-    /// contract names: the value holds that callable, a member call's
+    /// What `code`, one of the values `passed` says its callee passes, is
+    /// where the argument at `site` holds a callable `holds` takes.
+    fn handed(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, site: &Witness, passed: &super::types::PassedIn, code: &super::types::Code, holds: &dyn Fn(&InferredType) -> bool) -> Option<InferredType> {
+        // Whether a call's argument holds the callable is a question about
+        // that argument's value where the call is made: none of the parameter
+        // reader's binders (its receiver, its arguments, its point) is one of
+        // its binders, and asking under them keys one copy of the answer per
+        // reader.
+        let site_q = ReducerQuery::new(q.attachment, q.context).for_identity();
+        state.asking(&site_q, |state| {
+            if !self.passes_to(bag, &site_q, state, site, passed, holds) {
+                return None;
+            }
+            let receiver = passed.receiver.as_ref().map(|(object, _)| object);
+            let callee = Callee::Code(code.clone());
+            self.invoke(bag, &site_q, state, site.span.start, &callee, receiver, Some(&passed.args), None)
+        })
+    }
+
+    /// What the callee of the contract at `site` passes the callable `holds`
+    /// takes, by place: a place it says nothing of is `None`, and nothing at
+    /// all where the site hands it no such callable.
+    pub(crate) fn passed_by_contract(&self, bag: &WitnessBag, ctx: &BagContext, site: &Witness, passed: &super::types::PassedIn, holds: &dyn Fn(&InferredType) -> bool) -> Vec<Option<InferredType>> {
+        let q = ReducerQuery::new(&passed.value, Some(ctx));
+        let mut state = QueryState::for_query(&q);
+        passed.passes.iter().map(|code| self.handed(bag, &q, &mut state, site, passed, code.as_ref()?, holds)).collect()
+    }
+
+    /// Whether the argument at `site` hands a callable to the callee its
+    /// contract names: `holds` takes the value, a member call's
     /// receiver is an instance of the contract's class, and the argument
     /// sits in the slot once each call before it is counted at what it
     /// gives.
@@ -9623,9 +9651,9 @@ impl ReducerRegistry {
         state: &mut QueryState,
         site: &Witness,
         passed: &super::types::PassedIn,
-        callable: crate::model::file_analysis::SymbolId,
+        holds: &dyn Fn(&InferredType) -> bool,
     ) -> bool {
-        use crate::model::file_analysis::{HeldCallable, ListValues};
+        use crate::model::file_analysis::ListValues;
         let at = site.span.start;
         let value = self.operand(bag, q, state, at, &passed.value);
         let arms: Vec<&InferredType> = match &value {
@@ -9637,15 +9665,7 @@ impl ReducerRegistry {
         // An argument that may hold the callable hands it the contract's
         // values whenever it does (`$cb` past a call that may have written
         // it is the callable or anything).
-        let holds = arms.iter().any(|arm| match arm.held_callable() {
-            Some(HeldCallable::Written(held)) => bag.here(held) == Some(callable),
-            Some(HeldCallable::Named { package, name }) => q
-                .context
-                .and_then(|ctx| ctx.symbols.get(callable.0 as usize))
-                .is_some_and(|s| s.name == name && s.package.as_deref() == Some(package)),
-            None => false,
-        });
-        if !holds {
+        if !arms.iter().any(|arm| holds(arm)) {
             return false;
         }
         if let Some((receiver, class)) = &passed.receiver {
