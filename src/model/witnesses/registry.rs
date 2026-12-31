@@ -11507,54 +11507,71 @@ impl ReducerRegistry {
             return declared.then_some(None);
         }
         // A name a module's own import binds is declared under another one.
-        let (mut candidates, target) = match &scope {
-            Some(_) => (idx.def_candidates(name, Acquire::Land), name.to_string()),
-            None => crate::model::file_analysis::free_name_files(idx, name),
+        let crate::model::file_analysis::FreeNameFiles { mut found, maybe } = match &scope {
+            Some(_) => crate::model::file_analysis::FreeNameFiles {
+                found: vec![(name.to_string(), idx.def_candidates(name, Acquire::Land))],
+                maybe: false,
+            },
+            None => crate::model::file_analysis::free_name_files(idx, name, &order.pack.names),
         };
-        for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c, Acquire::Land)).unwrap_or_default() {
-            if !candidates.iter().any(|c| c.path == cached.path) {
-                candidates.push(cached);
+        if let Some(class) = class.filter(|c| *c != name) {
+            let files = idx.def_candidates(class, Acquire::Land);
+            match found.first_mut() {
+                Some((_, held)) => {
+                    let new = files.into_iter().filter(|f| !held.iter().any(|c| c.path == f.path)).collect::<Vec<_>>();
+                    held.extend(new);
+                }
+                None => found.push((name.to_string(), files)),
             }
         }
-        for group in idx.by_program(candidates) {
-            let (mut here, mut said) = (false, Vec::new());
-            for cached in group {
-                let p = cached.path.to_string_lossy();
-                // Reachability reads pinned fields (path + include_closure), so
-                // gate BEFORE rehydrating: an unreachable candidate never pays a
-                // bag decode.
-                let reachable = match &scope {
-                    Some((self_str, visible)) => {
-                        visible.contains(p.as_ref())
-                            || cached.analysis.pack.include_closure.contains(self_str)
+        // Which files run together picks among those that share a name; an
+        // import on the paths of a branch may bind each of its names.
+        let (mut any, mut said) = (false, Vec::new());
+        for (target, candidates) in found {
+            for group in idx.by_program(candidates) {
+                let mut here = false;
+                for cached in group {
+                    let p = cached.path.to_string_lossy();
+                    // Reachability reads pinned fields (path + include_closure), so
+                    // gate BEFORE rehydrating: an unreachable candidate never pays a
+                    // bag decode.
+                    let reachable = match &scope {
+                        Some((self_str, visible)) => {
+                            visible.contains(p.as_ref())
+                                || cached.analysis.pack.include_closure.contains(self_str)
+                        }
+                        None => true,
+                    };
+                    if !reachable {
+                        continue;
                     }
-                    None => true,
-                };
-                if !reachable {
-                    continue;
+                    if !super::session::spend_consult(idx) {
+                        state.refuse_consult();
+                        return Some(None);
+                    }
+                    let full = idx.bag_present(&cached);
+                    let Some(sym) = free.declared_in(&full, &target, first, |s| full.is_linkage_visible(s)) else {
+                        continue;
+                    };
+                    here = true;
+                    let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
+                    match t {
+                        None if short => return Some(None),
+                        Some(t) if !said.contains(&t) => said.push(t),
+                        _ => {}
+                    }
                 }
-                if !super::session::spend_consult(idx) {
-                    state.refuse_consult();
-                    return Some(None);
-                }
-                let full = idx.bag_present(&cached);
-                let Some(sym) = free.declared_in(&full, &target, first, |s| full.is_linkage_visible(s)) else {
-                    continue;
-                };
-                here = true;
-                let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
-                match t {
-                    None if short => return Some(None),
-                    Some(t) if !said.contains(&t) => said.push(t),
-                    _ => {}
+                if here {
+                    any = true;
+                    break;
                 }
             }
-            if here {
-                if said.len() > 1 {
-                    said.push(InferredType::Unknown);
-                }
-                return Some(crate::model::file_analysis::join_all(&said, order));
+        }
+        if any {
+            if said.len() > 1 || maybe && !said.is_empty() {
+                said.push(InferredType::Unknown);
             }
+            return Some(crate::model::file_analysis::join_all(&said, order));
         }
         declared.then_some(None)
     }

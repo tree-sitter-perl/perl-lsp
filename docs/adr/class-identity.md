@@ -169,6 +169,16 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    (`FileAnalysis::member_named`), for the code in the file and for whoever
    imports from it alike. `__all__` and the leading underscore are not read:
    a name they hide is one the code would fail on.
+10. **A name imported on a path of a branch may be any of them.** `try: from
+   fast import loads` / `except ImportError: from slow import loads`: each row
+   carries the innermost path it is written on (`UseRow::arm`). On that path,
+   and after an import that always runs, a call names one function. Past the
+   branch the name is the module's own, and `MemberNames` says what it may be:
+   every import back to the last one that has run for certain, and the
+   module's own `def`. Go to definition, hover and signature help show each,
+   the call is a use of each, and its type is what each gives, left open
+   (`…`), also when only one of them is found. A module that imports it from
+   there gets the same answer. A class imported so is still the first one.
 
 ## A name nothing declares
 

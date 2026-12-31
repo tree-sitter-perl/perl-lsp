@@ -133,13 +133,20 @@ impl FileAnalysis {
             return Vec::new();
         }
         let resolved = here.map_or_else(|| found.first().map(|d| d.at.module.path.to_path_buf()), |_| self.origin().map(std::path::Path::to_path_buf));
-        let files = found.iter().map(|d| Arc::clone(&d.at.module)).collect();
-        let group = index.by_program(files).into_iter().find(|g| !g.is_empty()).unwrap_or_default();
-        found
-            .into_iter()
-            .map(|d| d.at)
-            .filter(|at| Some(at.module.path.as_path()) != resolved.as_deref() && group.iter().any(|f| f.path == at.module.path))
-            .collect()
+        // Files that share one name are told apart by what runs together; two
+        // names an import may bind are both there.
+        let runs = |identity: &str| {
+            let files = found.iter().filter(|d| d.identity == identity).map(|d| Arc::clone(&d.at.module)).collect();
+            index.by_program(files).into_iter().find(|g| !g.is_empty()).unwrap_or_default()
+        };
+        let mut groups: HashMap<&str, Vec<Arc<CachedModule>>> = HashMap::new();
+        for d in &found {
+            groups.entry(&d.identity).or_insert_with(|| runs(&d.identity));
+        }
+        let shown = |d: &&super::CalleeDecl| {
+            Some(d.at.module.path.as_path()) != resolved.as_deref() && groups[d.identity.as_str()].iter().any(|f| f.path == d.at.module.path)
+        };
+        found.iter().filter(shown).map(|d| d.at.clone()).collect()
     }
 }
 

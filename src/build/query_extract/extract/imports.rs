@@ -94,6 +94,7 @@ fn name_row(st: &mut ExtractState, e: &Event) {
         reach,
         table,
         member,
+        arm: st.adorned.around(e).map(|a| &st.adorned.events()[a]).find(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm())).map(Event::span),
     };
     if row.binds_in(NameTable::Class) {
         push_import(st, &row.name.identity(sep));

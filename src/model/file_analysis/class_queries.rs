@@ -1203,16 +1203,27 @@ impl FileAnalysis {
     /// declares any (a runtime's own constant, an unindexed function); it
     /// never widens.
     pub fn free_name_declared(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<QualifiedName> {
-        let table = r.free_name_table()?;
-        let declared = |sym: &Symbol| QualifiedName::new(sym.package.as_deref().unwrap_or_default(), &sym.name);
-        if let Some(sym) = self.free_name_symbol(r) {
-            return Some(declared(sym));
+        self.free_name_symbol(r).map(declared_name).or_else(|| self.free_names_declared(r, index).into_iter().next())
+    }
+
+    /// `free_name_declared` and every other name `r` may resolve to: a module
+    /// that imports a name on the paths of a branch has it from any of them.
+    pub fn free_names_declared(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Vec<QualifiedName> {
+        let Some(table) = r.free_name_table() else { return Vec::new() };
+        let here = self.free_name_symbol(r);
+        let mut out: Vec<QualifiedName> = here.map(declared_name).into_iter().collect();
+        let Some(index) = index else { return out };
+        let named = here.map_or_else(|| self.free_name_identities(r), |sym| vec![self.linkage_identity(sym).into_owned()]);
+        let declared = |(identity, files): (String, Vec<std::sync::Arc<CachedModule>>)| {
+            files.iter().find_map(|c| index.symbols_present(c).declared_free_name(table, &identity).map(declared_name))
+        };
+        let found = named.iter().map(|identity| free_name_files(index, identity, self.names()).found.into_iter().filter_map(declared).collect::<Vec<_>>());
+        for name in found.into_iter().find(|names| !names.is_empty()).unwrap_or_default() {
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
-        let index = index?;
-        self.free_name_identities(r).iter().find_map(|identity| {
-            let (files, identity) = free_name_files(index, identity);
-            files.iter().find_map(|c| index.symbols_present(c).declared_free_name(table, &identity).map(declared))
-        })
+        out
     }
 
     /// The class a call-shaped token names, for a use-map language where
@@ -1228,8 +1239,8 @@ impl FileAnalysis {
             return Some(identity);
         }
         let index = index?;
-        let (files, declared) = free_name_files(index, &identity);
-        files.iter().any(|c| index.symbols_present(c).find_type_decl(&declared).is_some()).then_some(declared)
+        let found = free_name_files(index, &identity, self.names()).found;
+        found.into_iter().find(|(class, files)| files.iter().any(|c| index.symbols_present(c).find_type_decl(class).is_some())).map(|(class, _)| class)
     }
 
     /// This file's own Package/Class declaration filed under `identity` —
@@ -1499,18 +1510,18 @@ impl FileAnalysis {
         })
     }
 
-    /// What the name `leaf` of `module` may be where this file is `module` and
-    /// does not declare it: what an import binds it to, else that name in
-    /// each module it binds every name of, the last import's first.
-    pub fn member_named(&self, module: &str, leaf: &str) -> Vec<String> {
-        let Some(sep) = self.pack.names.use_map_sep() else { return Vec::new() };
-        let member = crate::model::conventions::join_qualified(module, leaf, sep);
-        if let Some((_, target)) = self.module_members().find(|(m, _)| *m == member) {
-            return vec![target];
+    /// What the name `leaf` of `module` may be where this file is `module`:
+    /// what its imports bind it to, else that name in each module it binds
+    /// every name of, the last import's first.
+    pub fn member_named(&self, module: &str, leaf: &str) -> MemberNames {
+        let Some(sep) = self.pack.names.use_map_sep() else { return MemberNames::default() };
+        let bound = member_rows(&self.pack.use_rows, &crate::model::conventions::join_qualified(module, leaf, sep), sep);
+        if !bound.names.is_empty() {
+            return bound;
         }
         let this = self.pack.file_module.as_ref().is_some_and(|m| m.identity(sep) == module);
         let from = self.reexport_modules.iter().rev().filter(|_| this);
-        from.map(|m| crate::model::conventions::join_qualified(m, leaf, sep)).collect()
+        MemberNames { names: from.map(|m| crate::model::conventions::join_qualified(m, leaf, sep)).collect(), any: false }
     }
 
     /// `use_map_at` for a spelling whose scope is in hand — a ref's, which
@@ -1622,4 +1633,9 @@ pub fn shared_candidates(lists: impl IntoIterator<Item = Vec<CompletionCandidate
         out.retain(|c| labels.contains(&c.label));
     }
     out
+}
+
+/// The namespace and name a function or constant is declared under.
+fn declared_name(sym: &Symbol) -> QualifiedName {
+    QualifiedName::new(sym.package.as_deref().unwrap_or_default(), &sym.name)
 }
