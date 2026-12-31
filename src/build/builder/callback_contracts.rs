@@ -64,6 +64,10 @@ impl<'a> Builder<'a> {
                 if !slot.admits(place) && !slot.reads_counted_calls(place) {
                     continue;
                 }
+                // A key or a path (`$cache->get('k')`) holds no callable.
+                if !crate::cst::may_yield_code(crate::cst::ungrouped(*el)) {
+                    continue;
+                }
                 // Only a body written here runs here: a callable held by a
                 // name may be any callable, and a named sub's body (`\&f`)
                 // runs at every other call of it too.
@@ -108,6 +112,7 @@ impl<'a> Builder<'a> {
             // The callable the argument IS, where the build names its symbol.
             let callable = match self.coderef_return_edge_for(el) {
                 Some(WitnessAttachment::Symbol(sid)) => Some(sid),
+                Some(WitnessAttachment::Member { owner, name, .. }) => self.symbols.qualified_callables(&name, &owner).next().map(|s| s.id),
                 _ => None,
             };
             self.push_witness(Witness {
@@ -160,10 +165,34 @@ impl<'a> Builder<'a> {
         Some((leaf.to_string(), ContractCallee::Free(Some(package))))
     }
 
-    /// Say of each parameter a callable binds which position it is.
+    /// The callables of this file its code takes as a value: written in place,
+    /// named by `\&name`, or taking themselves (`__SUB__`). No argument holds
+    /// another. A sub only another file takes is not among them.
+    fn callables_taken(&self) -> std::collections::HashSet<SymbolId> {
+        let mut taken: std::collections::HashSet<SymbolId> = self.anon_sub_symbols.values().copied().collect();
+        let mut names: std::collections::HashSet<String> = self.taken_subs.values().map(|(_, name)| name.clone()).collect();
+        for node in self.syntax.file_nodes_of_kind(&[Kind::RefgenExpression, Kind::Func0opCallExpression]) {
+            let node = node.ts();
+            if node.is(Kind::RefgenExpression) {
+                let leaf = |name: String| split_qualified(&name, &crate::model::conventions::PERL_SPELLINGS).1.to_string();
+                names.extend(self.extract_names_from_refgen(node).into_iter().map(leaf));
+            } else if let Some(WitnessAttachment::Symbol(own)) = self.coderef_return_edge_for(node) {
+                taken.insert(own);
+            }
+        }
+        taken.extend(self.owner_scope.keys().filter(|sid| names.contains(&self.symbols[sid.0 as usize].name)));
+        taken
+    }
+
+    /// Say of each parameter a callable that may be handed on binds which
+    /// position it is. Each reads every argument no callable is known for, so
+    /// a file of many methods and many `$cache->get($key)` must not have them
+    /// all ask.
     fn note_callable_params(&mut self) {
+        let taken = self.callables_taken();
         // Symbol order, so the bag does not depend on the map's.
-        let mut callables: Vec<(SymbolId, ScopeId)> = self.owner_scope.iter().map(|(sym, (scope, _))| (*sym, *scope)).collect();
+        let mut callables: Vec<(SymbolId, ScopeId)> =
+            self.owner_scope.iter().map(|(sym, (scope, _))| (*sym, *scope)).filter(|(sym, _)| taken.contains(sym)).collect();
         callables.sort_unstable_by_key(|(sym, _)| sym.0);
         for (callable, scope) in callables {
             let SymbolDetail::Sub { params, .. } = &self.symbols[callable.0 as usize].detail else { continue };
