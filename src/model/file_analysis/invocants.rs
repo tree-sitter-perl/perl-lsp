@@ -140,7 +140,7 @@ impl FileAnalysis {
                         return Some((sym.id, true));
                     }
                 }
-                RefKind::DispatchCall { .. } | RefKind::Bareword => {}
+                RefKind::DispatchCall { .. } | RefKind::Bareword | RefKind::ClassArg => {}
             }
         }
 

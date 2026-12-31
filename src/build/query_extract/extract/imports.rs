@@ -15,7 +15,7 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
         }
         Capture::Import(ImportCap::File) => {
             if let Some(Payload::Spelled(path)) = e.payload.as_deref().filter(|p| matches!(p, Payload::Spelled(path) if path.names_a_file())) {
-                st.out.file_loads.push(FileLoad { path: path.clone(), package: None, span: e.span() });
+                st.out.file_loads.push(FileLoad { path: path.clone(), package: None, span: e.span(), runs: Default::default() });
             }
         }
         Capture::Import(ImportCap::Name) => name_row(st, e),

@@ -138,3 +138,16 @@ fn a_typeglob_names_the_body_it_installs() {
     assert_eq!(found[0], "a|b: 0 hash");
     assert!(found[1].ends_with("|c: 0 array"), "{found:?}");
 }
+
+/// A `method`'s receiver is place 0 though it writes no parameter for it,
+/// and its body's `$_[0]` is the first argument.
+#[test]
+fn a_native_methods_arguments_start_past_its_receiver() {
+    let src = "use v5.38; use experimental 'class';\nclass C {\n\
+        method sig ($h, $l) { $h->{x}; $l->[0] }\n\
+        method taken { my $h = shift; $h->{x} }\n\
+        method placed { $_[0]->{x} }\n\
+        method own { $self->{x} }\n\
+        method on ($h) { $self->sig($h, []) }\n}\n";
+    assert_eq!(needs(src), ["sig: 1 hash, 2 array", "taken: 1 hash", "placed: 1 hash", "on: > $0->sig 1:1"]);
+}

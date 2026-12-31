@@ -78,7 +78,7 @@ pub(super) fn args_at<'e, 't>(
     place: crate::model::file_analysis::SlotPlace,
 ) -> impl Iterator<Item = (usize, Node<'t>)> + 'e {
     // A slot asks where an argument sits, never what an arrow leads to.
-    let places = places_among(elements, |_| false);
+    let places = crate::cst::value_places(elements);
     elements.iter().copied().enumerate().filter(move |(i, _)| place.admits(&places[*i]))
 }
 
@@ -2017,7 +2017,7 @@ impl<'a> Builder<'a> {
         // callee's parameters and the call decides its keys, every
         // key-shaped argument with a value after it is a candidate, and
         // the callee says at query time which are keys (`passed_key_call`).
-        let places = arg_places(self.syntax, elements);
+        let places = crate::cst::arg_places(self.syntax, elements);
         let deferred_call = match gate {
             Gate::Deferred(call) => Some(*call),
             Gate::StrictOrDefer(_, call) if params.is_none() && stated.is_none() => Some(*call),
@@ -2258,10 +2258,7 @@ impl<'a> Builder<'a> {
             return false;
         }
         if let Some(grandparent) = self.syntax.parent(parent) {
-            if !matches!(grandparent.kind_of(),
-                Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement
-                | Kind::AnonymousSubroutineExpression
-            ) {
+            if !crate::cst::is_callable_boundary(grandparent.kind_of()) {
                 return false;
             }
         } else {
@@ -2297,49 +2294,6 @@ impl ElementWrite {
     pub(super) fn reads_element(self) -> bool {
         matches!(self, ElementWrite::Compound)
     }
-}
-
-/// Where each of a call's arguments sits among the values it passes.
-pub(super) fn arg_places<'t>(syntax: &crate::cst::SyntaxForest<'t>, elements: &[Node<'t>]) -> Vec<crate::model::file_analysis::ArgPlace> {
-    places_among(elements, |call| crate::cst::follows_arrow(syntax, call))
-}
-
-fn places_among<'t>(elements: &[Node<'t>], after_arrow: impl Fn(Node<'t>) -> bool) -> Vec<crate::model::file_analysis::ArgPlace> {
-    use crate::cst::ListCount;
-    use crate::model::file_analysis::{ArgPlace, CountedCall};
-    let counts: Vec<ListCount> = elements.iter().map(|el| crate::cst::list_count(*el)).collect();
-    // Asked once a call, not once an argument.
-    let calls: Vec<(usize, bool)> = (0..elements.len())
-        .filter(|&i| counts[i] == ListCount::Call)
-        .map(|i| (i, after_arrow(elements[i])))
-        .collect();
-    let values = |cs: &[ListCount]| {
-        cs.iter().try_fold(0u32, |n, c| match c {
-            ListCount::Exactly(k) => Some(n + k),
-            ListCount::Call => Some(n + 1),
-            ListCount::Even => Some(n + 2),
-            ListCount::Unknown => None,
-        })
-    };
-    (0..elements.len())
-        .map(|i| {
-            let from_start = values(&counts[..i]);
-            let from_end = values(&counts[i + 1..]);
-            let counted = |before: bool| {
-                let on_side = move |&&(j, _): &&(usize, bool)| if before { j < i } else { j > i };
-                calls.iter().filter(on_side).map(move |&(j, after_arrow)| CountedCall { span: node_to_span(elements[j]), before, after_arrow })
-            };
-            let mut as_one: Vec<CountedCall> = Vec::new();
-            if from_start.is_some() {
-                as_one.extend(counted(true));
-            }
-            if from_end.is_some() {
-                as_one.extend(counted(false));
-            }
-            let as_one = as_one.into_boxed_slice();
-            ArgPlace { from_start, from_end, as_one }
-        })
-        .collect()
 }
 
 impl<'a> Builder<'a> {

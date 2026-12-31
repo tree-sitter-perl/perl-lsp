@@ -12,8 +12,11 @@ pub(super) fn unresolved_function(calls: &Calls, out: &mut Findings) {
         let name = call.name;
         let (message, data) = match &call.reaches {
             Reaches::MaybeMissingModule => continue,
-            Reaches::NotImported { module } => (
-                format!("'{name}' is exported by {module} but not imported"),
+            Reaches::NotImported { module, maybe_by } => (
+                match super::values::named_files(maybe_by) {
+                    None => format!("'{name}' is exported by {module} but not imported"),
+                    Some(files) => format!("'{name}' is exported by {module} but not imported here, only in {files}, which may not be loaded"),
+                },
                 Some(serde_json::json!({ "module": module, "function": name })),
             ),
             Reaches::Nothing { exporters } => (
