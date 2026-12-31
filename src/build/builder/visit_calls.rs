@@ -358,13 +358,13 @@ impl<'a> Builder<'a> {
     }
 
     pub(super) fn visit_function_call(&mut self, node: Node<'a>) {
-        // Indirect-object filehandle: `print FH LIST` / `say FH ...` /
-        // `printf FH ...` parses as the print verb whose `arguments` is a
-        // nested call with `function` = the bareword filehandle. The
-        // bareword is a filehandle, not a sub — don't emit a FunctionCall
-        // ref for it (otherwise every `print STDERR ...` flags STDERR as
-        // unresolved). Visit the real payload args; skip the verb-as-func.
-        if self.is_indirect_object_filehandle_call(node) {
+        // `print FH LIST` / `print FH (LIST)`: a word that is no sub of this
+        // file so far is a handle or another file's sub, which is
+        // resolution's to say. Its arguments are the verb's either way.
+        if let Some(word) = self.handle_word(node) {
+            if let Some(name) = word.text(self.source) {
+                self.note_bareword(word, name);
+            }
             self.queue_children(node);
             return;
         }
@@ -560,60 +560,21 @@ impl<'a> Builder<'a> {
         self.queue_children(node);
     }
 
-    /// True when `node` is the bareword-filehandle argument of a
-    /// `print`/`printf`/`say` call: `print FH LIST`. Perl parses the
-    /// leading no-paren bareword as the indirect-object filehandle, which
-    /// tree-sitter models as a nested `ambiguous_function_call_expression`
-    /// (function = the filehandle, arguments = the print list) sitting in
-    /// the verb's `arguments` slot. The parenthesized form `print foo(...)`
-    /// parses as a `function_call_expression` instead, so it's a real call
-    /// and never matches here.
-    ///
-    /// KLUDGE — works around a parser gap (docs/parser-shortcomings.md G4):
-    /// the grammar already emits an `indirect_object` node for `print $fh`
-    /// and `print {$fh}`, but NOT for the bareword form, which degrades to
-    /// the function-call shape this guard sniffs out. Once upstream extends
-    /// `indirect_object` to accept a bareword filehandle, delete this guard
-    /// and consume the `indirect_object` node directly.
-    pub(super) fn is_indirect_object_filehandle_call(&self, node: Node<'a>) -> bool {
-        if !node.is(Kind::AmbiguousFunctionCallExpression) {
-            return false;
+    /// The word of `node` that Perl reads as the handle of the verb before
+    /// it: `print FH LIST`, `print FH (LIST)`. The grammar can't know the
+    /// subs, so it parses the word as a call. Perl reads one only where a sub
+    /// of the name is known by then (toke.c), or where the parenthesis is
+    /// against the word (`print f(1)`).
+    pub(super) fn handle_word(&self, node: Node<'a>) -> Option<Node<'a>> {
+        let word = crate::cst::word_before_a_list(node, self.source)?;
+        let name = word.text(self.source)?;
+        if !crate::model::conventions::is_bareword_class_name(name, &crate::model::conventions::PERL_SPELLINGS) {
+            return None;
         }
-        // The filehandle must be a plain bareword identifier (no sigil).
-        let func = match node.field(Field::Function) {
-            Some(f) => f,
-            None => return false,
-        };
-        let fh_text = match func.utf8_text(self.source) {
-            Ok(t) => t,
-            Err(_) => return false,
-        };
-        if fh_text.is_empty()
-            || !fh_text.chars().next().map_or(false, |c| c.is_ascii_alphabetic() || c == '_')
-            || !fh_text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
-        {
-            return false;
-        }
-        // Parent must be a print-family verb, with `node` in its argument slot.
-        let parent = match self.syntax.parent(node) {
-            Some(p) => p,
-            None => return false,
-        };
-        if !matches!(
-            parent.kind_of(),
-            Kind::AmbiguousFunctionCallExpression | Kind::FunctionCallExpression
-        ) {
-            return false;
-        }
-        if parent.field(Field::Arguments).map(|a| a.id()) != Some(node.id()) {
-            return false;
-        }
-        matches!(
-            parent
-                .field(Field::Function)
-                .and_then(|f| f.utf8_text(self.source).ok()),
-            Some("print" | "printf" | "say")
-        )
+        let verb = crate::cst::verb_it_opens(&self.syntax, node)?;
+        (verb.field(Field::Function)?.text(self.source).is_some_and(crate::model::builtins::takes_a_handle_first)
+            && !self.sub_declared_before(name, node.start_position()))
+        .then_some(word)
     }
 
     /// Handle `push` / `unshift` / `splice` on an array: `@ISA` edits

@@ -661,7 +661,7 @@ pub trait CrossFileLookup {
     /// `FileAnalysis::module_members`) in the files this lookup holds; one
     /// hop — `ScopedLookup::use_map_candidates` follows a chain. Default:
     /// none, so no member resolves.
-    fn module_member_target(&self, _member: &str) -> Option<String>;
+    fn module_member_targets(&self, _module: &str, _leaf: &str, _names: &NameSpellings) -> MemberNames;
     /// `def_candidates` AS SEEN from the querying scope — the forward-
     /// resolution face of the candidate table. Raw indexes pass the full
     /// relation through; `ScopedLookup` narrows a CLOSURE-scoped origin
@@ -1135,9 +1135,9 @@ macro_rules! lookup_defaults {
             Vec::new()
         }
     };
-    (@one module_member_target) => {
-        fn module_member_target(&self, _member: &str) -> Option<String> {
-            None
+    (@one module_member_targets) => {
+        fn module_member_targets(&self, _module: &str, _leaf: &str, _names: &$crate::model::file_analysis::NameSpellings) -> $crate::model::file_analysis::MemberNames {
+            Default::default()
         }
     };
     (@one visible_def_candidates) => {
@@ -1947,7 +1947,7 @@ impl<'a> ScopedLookup<'a> {
             if !agree.is_empty() {
                 return (agree, CandidateVerdict::Exact);
             }
-            if let Some((target, cands)) = self.member_declarations(name, acquire) {
+            if let Some((target, cands)) = self.member_declarations(name, &pins.names, acquire) {
                 return (cands, CandidateVerdict::Member(target));
             }
             let verdict = if rest.is_empty() { CandidateVerdict::Exact } else { CandidateVerdict::Widened };
@@ -1999,23 +1999,34 @@ impl<'a> ScopedLookup<'a> {
 
     /// The declarations a module member names, and their identity: the
     /// member's chain followed (`flask.Response` → `flask.wrappers.Response`,
-    /// itself a class) to the first identity something indexed declares.
-    /// A cycle or a chain past its cap names nothing.
-    fn member_declarations(&self, member: &str, acquire: Acquire) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
-        const MAX_HOPS: usize = 8;
-        let mut seen: Vec<String> = vec![member.to_string()];
-        let mut at = member.to_string();
-        for _ in 0..MAX_HOPS {
-            let target = self.inner.module_member_target(&at)?;
-            if seen.contains(&target) {
-                return None;
+    /// itself a class) to the first identity something indexed declares. A
+    /// module that binds every name of several is followed into each, one
+    /// import's chain to its end before the next.
+    fn member_declarations(
+        &self,
+        member: &str,
+        names: &NameSpellings,
+        acquire: Acquire,
+    ) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
+        const MAX_NAMES: usize = 64;
+        let mut seen = std::collections::HashSet::new();
+        let mut next = vec![member.to_string()];
+        while let Some(at) = next.pop() {
+            if seen.len() == MAX_NAMES {
+                break;
             }
-            let cands = self.inner.def_candidates(&target, acquire);
-            if !cands.is_empty() {
-                return Some((target, cands));
+            if !seen.insert(at.clone()) {
+                continue;
             }
-            seen.push(target.clone());
-            at = target;
+            if at != member {
+                let cands = self.inner.def_candidates(&at, acquire);
+                if !cands.is_empty() {
+                    return Some((at, cands));
+                }
+            }
+            if let (Some(module), leaf) = split_qualified(&at, names) {
+                next.extend(self.inner.module_member_targets(module, leaf, names).names.into_iter().rev());
+            }
         }
         None
     }
@@ -2214,8 +2225,8 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
     }
-    fn module_member_target(&self, member: &str) -> Option<String> {
-        self.inner.module_member_target(member)
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &NameSpellings) -> MemberNames {
+        self.inner.module_member_targets(module, leaf, names)
     }
     /// A class whose short name alone is the asked one's stands in for it and
     /// declares nothing of it.
@@ -2501,6 +2512,61 @@ pub struct CalleeDecl {
     pub identity: String,
 }
 
+/// What a free name may be, as the files an index holds declare it.
+#[derive(Debug, Default)]
+pub struct FreeNameFiles {
+    /// The files, by the identity they declare it under: the name's own, or
+    /// the ones a module's import binds it to, in the order they are written.
+    pub found: Vec<(String, Vec<std::sync::Arc<CachedModule>>)>,
+    /// A module binds the name on a path of a branch (`MemberNames::any`), so
+    /// what is found, even one, is not known to be what a run has.
+    pub maybe: bool,
+}
+
+/// The files that may declare what the free name `identity` names.
+pub fn free_name_files(index: &dyn CrossFileLookup, identity: &str, names: &NameSpellings) -> FreeNameFiles {
+    const MAX_NAMES: usize = 64;
+    fn walk(
+        index: &dyn CrossFileLookup,
+        at: &str,
+        names: &NameSpellings,
+        seen: &mut std::collections::HashSet<String>,
+        out: &mut FreeNameFiles,
+    ) {
+        if seen.len() == MAX_NAMES || !seen.insert(at.to_string()) {
+            return;
+        }
+        let before = out.found.len();
+        let may = match split_qualified(at, names) {
+            (Some(module), leaf) => index.module_member_targets(module, leaf, names),
+            _ => MemberNames::default(),
+        };
+        out.maybe |= may.any;
+        let own = |out: &mut FreeNameFiles| {
+            if let (files, CandidateVerdict::Exact) = index.visible_def_candidates_widening(at, Acquire::Land) {
+                if !files.is_empty() {
+                    out.found.push((at.to_string(), files));
+                }
+            }
+        };
+        if !may.any {
+            own(out);
+        }
+        for name in &may.names {
+            if !may.any && out.found.len() > before {
+                return;
+            }
+            walk(index, name, names, seen, out);
+        }
+        if may.any {
+            own(out);
+        }
+    }
+    let mut out = FreeNameFiles::default();
+    walk(index, identity, names, &mut std::collections::HashSet::new(), &mut out);
+    out
+}
+
 /// Where the free name a reference names (`FileAnalysis::free_name_identities`)
 /// is declared across files, in `table` — a call's function, a constant
 /// read's constant — with the widening verdict: the declarations of the
@@ -2509,30 +2575,33 @@ pub struct CalleeDecl {
 /// language, every one of the table sharing its leaf, stamped widened, as
 /// a class identity nothing indexed declares widens
 /// (`ScopedLookup::use_map_candidates`): the over-approximation dirty code
-/// wants, said out loud by the caller.
+/// wants, said out loud by the caller. A language whose imports state the
+/// module never widens (`FreeNameLookup::widens`).
 pub fn callee_declarations(
     index: &dyn CrossFileLookup,
     table: NameTable,
     identities: &[String],
     names: &NameSpellings,
+    lookup: crate::model::conventions::FreeNameLookup,
 ) -> (Vec<CalleeDecl>, bool) {
     let declared_in = |c: std::sync::Arc<CachedModule>, matches: &dyn Fn(&std::sync::Arc<CachedModule>, &FileAnalysis) -> Option<(Declared, String)>| {
         let fa = index.symbols_present(&c);
         matches(&c, &fa).map(|(at, identity)| CalleeDecl { at, identity })
     };
     for identity in identities {
-        let found: Vec<CalleeDecl> = index
-            .visible_def_candidates(identity, Acquire::Land)
+        let found: Vec<CalleeDecl> = free_name_files(index, identity, names)
+            .found
             .into_iter()
-            .filter_map(|c| {
-                declared_in(c, &|c, fa| fa.declared_free_name(table, identity).map(|s| (Declared::new(c, fa, s), identity.clone())))
+            .flat_map(|(identity, files)| files.into_iter().map(move |c| (identity.clone(), c)))
+            .filter_map(|(identity, c)| {
+                declared_in(c, &|c, fa| fa.declared_free_name(table, &identity).map(|s| (Declared::new(c, fa, s), identity.clone())))
             })
             .collect();
         if !found.is_empty() {
             return (found, false);
         }
     }
-    let (Some(first), Some(_)) = (identities.first(), names.use_map_sep()) else {
+    let (Some(first), Some(_)) = (identities.first(), names.use_map_sep().filter(|_| lookup.widens())) else {
         return (Vec::new(), false);
     };
     let leaf = name_match_key(first, names);

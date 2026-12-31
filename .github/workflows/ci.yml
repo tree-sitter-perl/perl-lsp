@@ -76,6 +76,11 @@ jobs:
       - name: Build
         run: cargo build --features cpp,php,python
 
+      # A limit a person can see waits for Veesh's answer before it reaches
+      # `main` (docs/adr/limits.md). Elsewhere the list is only printed.
+      - name: Limits Veesh has answered
+        run: target/debug/perl-lsp --limits --unanswered || test "$GITHUB_BASE_REF" != main
+
       # The Mojo chain tests read the real Mojolicious off @INC, and fail on CI
       # when it is missing (they skip only off CI). Mojolicious is pure Perl
       # with no non-core deps, so the tarball's lib/ on PERL5LIB is the whole

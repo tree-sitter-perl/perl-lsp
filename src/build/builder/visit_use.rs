@@ -770,6 +770,11 @@ impl<'a> Builder<'a> {
                 return;
             }
         }
+        self.note_bareword(node, name);
+    }
+
+    /// The `Bareword` ref of the word `name` at `node`.
+    pub(super) fn note_bareword(&mut self, node: Node<'a>, name: &str) {
         if let (Some(qualifier), _) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
             self.add_qualifier_ref(node, name);
             let ref_span = fq_tail_span(node, name);
@@ -1437,7 +1442,8 @@ impl<'a> Builder<'a> {
             Some(right)
                 if right.is(Kind::InterpolatedStringLiteral)
                     || crate::cst::is_concat(right)
-                    || crate::cst::chosen_operands(right).is_some() =>
+                    || crate::cst::chosen_operands(right).is_some()
+                    || self.path_maker(right).is_some() =>
             {
                 let patterns = self.string_patterns(right);
                 match KnownText::all(&patterns) {

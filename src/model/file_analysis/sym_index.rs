@@ -44,7 +44,7 @@ impl FileAnalysis {
     }
 
     /// The sub of this file the free call `r` runs.
-    pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+    pub fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
         r.held_sub().or_else(|| self.callable_run_here(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref(), index))
     }
 
@@ -171,17 +171,15 @@ impl FileAnalysis {
 
     /// The key another file names linkage-visible `sym` by: a free function
     /// or constant of a language that files its free names under their
-    /// namespace (`FreeNameLookup::NamespaceThenGlobal`) is its namespace
+    /// namespace (`FreeNameLookup::files_identities`) is its namespace
     /// and name joined (`Lib\helper`, `Lib\LIMIT`), as a class's name
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
-        use crate::model::conventions::FreeNameLookup;
         let free = sym.kind == SymKind::Sub || sym.is_free_constant();
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free
-                    && crate::model::conventions::conventions_of(&self.language).free_names
-                        == FreeNameLookup::NamespaceThenGlobal =>
+                    && self.free_name_lookup().files_identities() =>
             {
                 std::borrow::Cow::Owned(crate::model::conventions::join_qualified(ns, &sym.name, sep))
             }

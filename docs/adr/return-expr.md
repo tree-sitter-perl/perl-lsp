@@ -483,14 +483,25 @@ states, exactly as before.
     over, and one that passes a wider hash at each depth has no end.
   - What a call reads of a frame asked with other arguments is not kept past
     that frame (`QueryState::assume_cut_at`): it is that call's answer, not
-    this one's. What it reads of a round call is kept where the round call
-    gives what each of its calls gets by itself (`stands_for_one`), known only
-    once their arguments are solved: they all pass the same, or one passes
-    anything, which each of them meets again in the body. Dropping it always
-    has every member of a ring of N methods walk the ring for itself.
-    It still does where each member passes something of its own, such as the
-    slot it writes (`$self->{s0} = $self->b1($h, $self->{s1})`): asking all
-    of the ring is quadratic in N, 0.7 s to 5.6 s at 48 methods (2026-12-31).
+    this one's. It is kept where what was read is its own answer: at every
+    argument the walk looked at, the call passes what the walk was made for
+    (`QueryState::looked_at`, Lean `Solver/JoinWalk.lean`), or, of a round
+    call, one of its calls passes anything, which each of them meets again in
+    the body (`stands_for_one`). What they pass is compared as it comes
+    out. Two that come out alike only by what this very walk gave, as Lean's
+    `$u = f($u)` beside `f(1)`, pass for the same; no file is known to show it
+    (`TODO(alike-by-its-own-answer)`). Compared as they are written instead,
+    as many that are alike by themselves are refused: the merge curve of
+    `stress/shapes` took 7,904 equations, not 2,200 (2026-12-31).
+    Which arguments a walk looked at is known once it has closed, from the
+    reads its effect records one argument at a time (`Binders::arg`). A frame it came back to
+    that is still open counts as looking at all it was handed.
+    Dropping it always has every member of a ring of N methods walk the ring
+    for itself. Each may pass something of its own, such as the slot it writes
+    (`$self->{s0} = $self->b1($h, $self->{s1})`), and as long as none reads it
+    the ring is walked once: at 48 methods 118,000 solver steps, where comparing
+    every argument took 1.6 million (2026-12-31). Where one does read it, each
+    walks the ring for itself still.
     An answer read from another file is kept all the same
     (`TODO(assumed-across-files)`), so between files it may still hold what
     other calls gave. Held to the same rule, each question works out the

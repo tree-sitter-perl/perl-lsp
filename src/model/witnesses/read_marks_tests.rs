@@ -153,6 +153,41 @@ fn an_answer_that_read_an_argument_is_not_shared_across_it() {
     assert_eq!(second, ReducedValue::Type(InferredType::Numeric));
 }
 
+/// An answer that read one argument is the answer to every call that passes
+/// the same there, whatever the others pass, and to none that passes another:
+/// however the body takes its arguments off `@_`.
+#[test]
+fn an_answer_that_read_one_argument_is_shared_across_the_others() {
+    let two = |x, y| Ask { args: Some(vec![x, y]), arity: ArgCount::Exactly(2), ..Ask::default() };
+    let hat = || class("Hat").unwrap();
+    for takes in ["my ($x, $y) = @_; return $y", "my $x = shift; my $y = shift; return $y", "my $x = shift; return $_[0]", "return $_[1]"] {
+        let fa = analyze(&format!("package C;\nsub second {{ {takes} }}\n1;\n"));
+        let _scope = FoldMemoScope::enter();
+        let (first, _) = solved(&fa, "C", "second", two(InferredType::String, hat()));
+        assert_eq!(first, ReducedValue::Type(hat()), "control: the second argument flows to the answer: {takes}");
+        let (second, solves) = solved(&fa, "C", "second", two(InferredType::Numeric, hat()));
+        assert_eq!((second, solves), (first, 0), "a call that differs in the first is served: {takes}");
+        let (third, _) = solved(&fa, "C", "second", two(InferredType::String, InferredType::Numeric));
+        assert_eq!(third, ReducedValue::Type(InferredType::Numeric), "a call that differs in the second is its own: {takes}");
+    }
+}
+
+/// Where the body shifts on one path alone, or once for each turn of a loop,
+/// what stands in a place turns on every argument that may.
+#[test]
+fn a_shift_that_may_not_run_reads_every_argument_that_may_stand_there() {
+    for takes in ["if ($main::x) { shift } return $_[0]", "$main::x && shift; return $_[0]", "while ($main::x) { shift } return $_[0]"] {
+        let fa = analyze(&format!("package C;\nsub front {{ {takes} }}\n1;\n"));
+        let two = |x, y| Ask { args: Some(vec![x, y]), arity: ArgCount::Exactly(2), ..Ask::default() };
+        let _scope = FoldMemoScope::enter();
+        let (first, _) = solved(&fa, "C", "front", two(class("Hat").unwrap(), InferredType::Numeric));
+        let (second, _) = solved(&fa, "C", "front", two(class("Hat").unwrap(), InferredType::String));
+        let (third, _) = solved(&fa, "C", "front", two(InferredType::Numeric, InferredType::Numeric));
+        assert_ne!(first, second, "{takes}");
+        assert_ne!(first, third, "{takes}");
+    }
+}
+
 /// An answer is never served across demands, read or not: which member of
 /// a call cycle is solved first decides the others, and sharing across
 /// demands reorders that with no read to record

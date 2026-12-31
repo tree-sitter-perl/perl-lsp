@@ -858,18 +858,23 @@ impl CrossFileLookup for ModuleIndex {
         self.core.leaf_defs.get(leaf).map(|c| c.to_vec()).unwrap_or_default()
     }
 
-    fn module_member_target(&self, member: &str) -> Option<String> {
-        let mut paths: Vec<String> =
-            self.core.edges.members.get(member).map(|b| b.to_vec()).unwrap_or_default();
-        // Smallest path first, so two files binding one member answer the
-        // same on every run.
-        paths.sort();
-        paths.iter().find_map(|p| {
-            let p = crate::util::canonical_path::CanonicalPath::from_stored(p.into());
-            let c = CrossFileLookup::cached_by_path(self, &p)?;
-            let target = c.analysis.module_members().find(|(m, _)| m == member).map(|(_, target)| target);
-            target
-        })
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &crate::model::file_analysis::NameSpellings) -> crate::model::file_analysis::MemberNames {
+        let Some(sep) = names.use_map_sep() else { return Default::default() };
+        let member = crate::model::conventions::join_qualified(module, leaf, sep);
+        // What one import binds the name to answers before what a whole
+        // module brings. Smallest path first, so two files binding one member
+        // answer the same on every run.
+        let keys = [member.as_str(), module];
+        let named = keys.into_iter().find_map(|key| {
+            let mut paths: Vec<String> = self.core.edges.members.get(key).map(|b| b.to_vec()).unwrap_or_default();
+            paths.sort();
+            paths.iter().find_map(|p| {
+                let p = crate::util::canonical_path::CanonicalPath::from_stored(p.into());
+                let named = CrossFileLookup::cached_by_path(self, &p)?.analysis.member_named(module, leaf);
+                (!named.names.is_empty()).then_some(named)
+            })
+        });
+        named.unwrap_or_default()
     }
 
     fn for_each_workspace_file(&self, f: &mut dyn FnMut(&Arc<CachedModule>)) {

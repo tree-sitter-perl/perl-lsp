@@ -19,6 +19,13 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
             }
         }
         Capture::Import(ImportCap::Name) => name_row(st, e),
+        Capture::Import(ImportCap::All) => {
+            let sep = st.pack.names.use_map_sep();
+            if let Some(module) = sep.and_then(|sep| module_prefix(st, e.match_id, sep)).filter(|m| !m.is_empty()) {
+                push_import(st, &module);
+                st.out.reexport_modules.push(module);
+            }
+        }
         Capture::Import(ImportCap::Module) => push_import(st, &e.text),
         // The statement anchors its pattern; its name carries the meaning.
         // A prefix, a level and an alias are read through their import
@@ -66,9 +73,9 @@ fn name_row(st: &mut ExtractState, e: &Event) {
     use crate::model::file_analysis::NameTable;
     let in_match = |cap: ImportCap| st.adorned.in_match(e.match_id, Capture::Import(cap));
     let table = match (in_match(ImportCap::Function), in_match(ImportCap::Constant)) {
-        (Some(_), _) => NameTable::Function,
-        (None, Some(_)) => NameTable::Constant,
-        (None, None) => NameTable::Class,
+        (Some(_), _) => Some(NameTable::Function),
+        (None, Some(_)) => Some(NameTable::Constant),
+        (None, None) => (names.imports.binds != ImportBinding::ModuleMember).then_some(NameTable::Class),
     };
     let alias = in_match(ImportCap::Alias).map(|a| a.text.to_string());
     // Only a top-level row is a member of the module: an import inside a
@@ -87,8 +94,9 @@ fn name_row(st: &mut ExtractState, e: &Event) {
         reach,
         table,
         member,
+        arm: st.adorned.around(e).map(|a| &st.adorned.events()[a]).find(|a| matches!(a.cap, Capture::Ctl(c) if c.is_arm())).map(Event::span),
     };
-    if table == NameTable::Class {
+    if row.binds_in(NameTable::Class) {
         push_import(st, &row.name.identity(sep));
     }
     st.out.use_rows.push(row);

@@ -152,7 +152,11 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         (Some(_), _) => (None, false),
         (None, Some(owner)) => (Some(owner), true),
         (None, None) if mine(Capture::DefGlobal).is_some() => (None, false),
-        (None, None) => (st.package.clone(), false),
+        // A function of a file that is a module is that module's.
+        (None, None) => {
+            let free = kind.sym_kind() == crate::model::file_analysis::SymKind::Sub && pack.free_names == FreeNameLookup::Module;
+            (st.package.clone().or_else(|| st.namespace_at(e.start).filter(|_| free).map(str::to_string)), false)
+        }
     };
     let shaped = (pack.shape_name)(&name);
     // Under a use-map a class is filed under its identity, and its package
