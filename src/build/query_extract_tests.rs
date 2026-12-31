@@ -167,6 +167,13 @@ fn python_fa(src: &str) -> (crate::model::file_analysis::FileAnalysis, Vec<Strin
     (skel.into_file_analysis(), imports)
 }
 
+/// A python file as its driver reads it: its path names its module.
+#[cfg(feature = "python")]
+fn python_module(path: &str, src: &str) -> crate::model::file_analysis::FileAnalysis {
+    let path = std::path::Path::new(path);
+    crate::build::language_driver::LanguageRegistry::compiled().for_path(path).unwrap().analyze_with_path(src, Some(path))
+}
+
 #[test]
 fn a_python_receiver_is_a_flag_the_document_mints() {
     use crate::model::file_analysis::{OutlineSymbol, SymbolFlags};
@@ -201,17 +208,18 @@ class Greeter:
     assert!(!outline.iter().any(|n| n == "cls"), "{outline:?}");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_cross_file_function_refs_through_refs_to() {
     // Two pack-built FileAnalyses in the production OpenDocs; the
     // production refs_to walks them — declaration in a.py, call in
     // b.py — with zero Perl and zero engine edits.
-    let (fa_a, _) = python_fa("def helper(x):\n    return x\n");
-    let (fa_b, _) = python_fa("from a import helper\n\nz = helper(1)\n");
+    let fa_a = python_module("/fake/py/a.py", "def helper(x):\n    return x\n");
+    let fa_b = python_module("/fake/py/b.py", "from a import helper\n\nz = helper(1)\n");
 
     let target = crate::index::resolve::TargetRef::new(
         "helper".into(),
-        crate::index::resolve::TargetKind::Sub { package: None },
+        crate::index::resolve::TargetKind::Sub { package: Some("a".into()) },
         &fa_b,
     );
     let store = crate::index::open_docs::OpenDocs::new();
@@ -370,14 +378,15 @@ fn operator_evidence_ends_at_a_rebind() {
     assert_eq!(obs[0].span.end, tree_sitter::Point { row: 2, column: 7 }, "cut where `$x = g()` lands");
 }
 
+#[cfg(feature = "python")]
 #[test]
 fn python_workspace_rename_for_free() {
     // The exact LSP rename path — resolve_symbol at the cursor, then
     // refs_to, then text edits — over two pack-built Python files.
     let src_a = "def helper(x):\n    return x\n";
     let src_b = "from a import helper\n\nz = helper(1)\n";
-    let (fa_a, _) = python_fa(src_a);
-    let (fa_b, _) = python_fa(src_b);
+    let fa_a = python_module("/fake/py/a.py", src_a);
+    let fa_b = python_module("/fake/py/b.py", src_b);
 
     let store = crate::index::open_docs::OpenDocs::new();
     let idx = crate::index::module_index::ModuleIndex::new_for_test();

@@ -1057,7 +1057,6 @@ fn driver_caps_axes_are_reviewed_exhaustively() {
             hub_enrichment,
             cursor_context,
             hover_info,
-            signature_help,
             selection_range,
             synchronous_rebuild,
             context_gather,
@@ -1066,7 +1065,6 @@ fn driver_caps_axes_are_reviewed_exhaustively() {
             file_cap,
         } = d.caps();
         assert!(file_cap > 0, "driver {} would refuse every file", d.id());
-        assert_eq!(signature_help, ["perl", "php", "python"].contains(&d.id()), "driver {}", d.id());
         // The hub lanes (enrichment, native cursor/hover/rebuild verbs) and
         // the pack lanes (invalidator, gather, bare words) are disjoint
         // architectures today — one driver never straddles both.
@@ -1084,6 +1082,31 @@ fn driver_caps_axes_are_reviewed_exhaustively() {
             d.id()
         );
     }
+}
+
+/// Whether the build's `id` driver answers signatureHelp.
+#[cfg(any(feature = "php", feature = "python", feature = "cpp"))]
+fn serves_signature_help(id: &str) -> bool {
+    LanguageRegistry::compiled().for_id(id).unwrap().serves_signature_help()
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn php_serves_signature_help() {
+    assert!(serves_signature_help("php"));
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_serves_signature_help() {
+    assert!(serves_signature_help("python"));
+}
+
+/// C++ states no argument labels.
+#[cfg(feature = "cpp")]
+#[test]
+fn cpp_serves_no_signature_help() {
+    assert!(!serves_signature_help("cpp"));
 }
 
 // A process serves one language: the lock refuses an id the build lacks,
