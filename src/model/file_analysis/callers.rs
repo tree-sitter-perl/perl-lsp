@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use rayon::prelude::*;
+
 use super::*;
 use crate::model::witnesses::{stated_arguments, BodyRead, EnteredBy, ReadPoint, Reads, ReducedValue, ReducerRegistry};
 
@@ -90,32 +92,6 @@ impl PassedIn {
         }
     }
 
-    /// What the call `site` of `caller` passes at the places `wanted`.
-    fn call(&mut self, caller: &Caller, site: &CallSite, wanted: &BTreeSet<usize>, index: &dyn CrossFileLookup) {
-        let receiver = usize::from(site.runs.passes_a_receiver());
-        let last = wanted.last().map_or(0, |last| last + 1);
-        for (nth, arg) in site.args.iter().enumerate().take(last.saturating_sub(receiver)) {
-            let place = nth + receiver;
-            if !wanted.contains(&place) {
-                // Of one nobody asks for, how many places it fills.
-                match arg.gives.is_one() || caller.kind(arg.at, index).is_some_and(|t| t.fills_one_place(arg.gives)) {
-                    true => continue,
-                    false => break,
-                }
-            }
-            let value = caller.value(arg.at, index);
-            // Past what may give several values, or none, no place is known.
-            // A call nothing types is read as the one value it is written as.
-            let one = value.as_ref().map_or(arg.gives.is_one(), |t| Top::of(t.clone()).fills_one_place(arg.gives));
-            if one || arg.gives == EntryGives::Call {
-                self.at(place, value.unwrap_or(InferredType::Unknown));
-            }
-            if !one {
-                break;
-            }
-        }
-    }
-
     /// Each place's values as one, open: another call may pass anything.
     fn joined(self, order: &dyn TypeOrder) -> Vec<InferredType> {
         // All at once: a join by twos past its width starts afresh at the
@@ -125,14 +101,50 @@ impl PassedIn {
     }
 }
 
-/// What `CrossFileLookup::with_callers` hands the files that call a name to.
-pub type ReadCallers<'a> = dyn FnMut(&dyn CrossFileLookup, Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>) + 'a;
+/// What one call passes, each value with its place in `@_`.
+type PassedAt = Vec<(usize, InferredType)>;
+
+/// What the call `site` of `caller` passes at the places `wanted`.
+fn passed_at(caller: &Caller, site: &CallSite, wanted: &BTreeSet<usize>, index: &dyn CrossFileLookup) -> PassedAt {
+    let mut passed = Vec::new();
+    let receiver = usize::from(site.runs.passes_a_receiver());
+    let last = wanted.last().map_or(0, |last| last + 1);
+    for (nth, arg) in site.args.iter().enumerate().take(last.saturating_sub(receiver)) {
+        let place = nth + receiver;
+        if !wanted.contains(&place) {
+            // Of one nobody asks for, how many places it fills.
+            match arg.gives.is_one() || caller.kind(arg.at, index).is_some_and(|t| t.fills_one_place(arg.gives)) {
+                true => continue,
+                false => break,
+            }
+        }
+        let value = caller.value(arg.at, index);
+        // Past what may give several values, or none, no place is known.
+        // A call nothing types is read as the one value it is written as.
+        let one = value.as_ref().map_or(arg.gives.is_one(), |t| Top::of(t.clone()).fills_one_place(arg.gives));
+        if one || arg.gives == EntryGives::Call {
+            passed.push((place, value.unwrap_or(InferredType::Unknown)));
+        }
+        if !one {
+            break;
+        }
+    }
+    passed
+}
+
+/// What `CrossFileLookup::with_callers` hands the files that call a name to,
+/// with the index every core may ask at once.
+pub type ReadCallers<'a> = dyn FnMut(&(dyn CrossFileLookup + Sync), Vec<(std::sync::Arc<CachedModule>, Vec<CallSite>)>) + 'a;
 
 /// How many calls one question of what callers pass reads. Only a name most
 /// classes have (`new`) is called more often, and each call on an object is
 /// typed to learn whether it runs the sub. The calls are counted, not the work
 /// they take: what the server remembers changes the work and not the count.
 const CALLS_PER_QUESTION: usize = 500;
+
+/// How many calls are read one after the other, sharing what they work out;
+/// each such run is a piece of work for one core.
+const CALLS_PER_RUN: usize = 8;
 
 /// The file a call is written in: the asker's as it stands, or one the index
 /// holds, whose stored equations answer for it.
@@ -222,10 +234,6 @@ impl FileAnalysis {
             if wanted.is_empty() {
                 return;
             }
-            // One memo for all of them: calls of one name share receivers. It
-            // keeps whole answers alone, where a session's turn on what it
-            // was asked before, so each call has a session of its own.
-            let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
             passed = self.passed_by(&callers, target, &wanted, index);
         });
         passed
@@ -234,20 +242,30 @@ impl FileAnalysis {
     /// What the first `CALLS_PER_QUESTION` calls of `target` by `callers` that
     /// reach a place `wanted` names pass it there. A call that names its sub goes first: which object a call is on is a
     /// question of its own.
-    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, wanted: &BTreeSet<usize>, index: &dyn CrossFileLookup) -> PassedIn {
+    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, wanted: &BTreeSet<usize>, index: &(dyn CrossFileLookup + Sync)) -> PassedIn {
         let mut passed = PassedIn::default();
         let first = wanted.first().copied().unwrap_or(0);
-        let mut runs: HashMap<(String, bool), bool> = HashMap::new();
         let calls = |on_an_object: bool| {
             let every = callers.iter().flat_map(|(caller, sites)| sites.iter().map(move |site| (caller, site)));
             every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object && site.places() > first)
         };
-        for (caller, site) in calls(false).chain(calls(true)).take(CALLS_PER_QUESTION) {
-            crate::model::witnesses::ResolutionSession::apart(index, || {
-                if self.site_runs(caller, &site.runs, target, index, &mut runs) {
-                    passed.call(caller, site, wanted, index);
-                }
-            });
+        let asked: Vec<_> = calls(false).chain(calls(true)).take(CALLS_PER_QUESTION).collect();
+        // Calls near each other share receivers, so a run of them is read with
+        // one memo. The memo keeps whole answers alone, where a session's turn
+        // on what it was asked before, so each call has a session of its own.
+        let run = |run: &[(&Caller, &CallSite)]| -> Vec<PassedAt> {
+            let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
+            let mut runs = HashMap::new();
+            let read = |(caller, site): &(&Caller, &CallSite)| {
+                crate::model::witnesses::ResolutionSession::apart(index, || match self.site_runs(caller, &site.runs, target, index, &mut runs) {
+                    true => passed_at(caller, site, wanted, index),
+                    false => Vec::new(),
+                })
+            };
+            run.iter().map(read).collect()
+        };
+        for (place, t) in asked.par_chunks(CALLS_PER_RUN).flat_map_iter(run).flatten_iter().collect::<Vec<_>>() {
+            passed.at(place, t);
         }
         passed
     }
