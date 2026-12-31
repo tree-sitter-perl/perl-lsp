@@ -133,7 +133,7 @@ impl FreeAsk {
             .constructs()
             .filter(|_| first)
             .into_iter()
-            .flat_map(|class| fa.symbols().types_named(class))
+            .flat_map(|class| fa.symbols().types_named(class).chain(fa.symbols().types_named(name).filter(move |_| class != name)))
             .filter(|s| s.kind == SymKind::Class);
         named.chain(constructed).filter(|s| admits(s)).map(|s| s.id).min()
     }
@@ -11377,7 +11377,7 @@ impl ReducerRegistry {
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
         let v = state.fan_out_node(None, key, CallArgs::key_of(args, arity_hint, receiver.is_some()), None, returns, None, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
-                self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
+                self.free_name_fan_out(ctx, idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
             .flatten()
             .map(ReducedValue::Type)
@@ -11391,12 +11391,12 @@ impl ReducerRegistry {
     /// The walk behind `free_name_cross_file`'s fan-out node, for one of
     /// its names (`first`: the ladder's first): `None` when nothing it can
     /// see declares `name` (the next name is asked), `Some(answer)` when
-    /// something does — an untyped or ambiguous declaration still stops the
-    /// ladder. Each file it decodes spends the session's consult budget, as
+    /// something does — an untyped declaration still stops the ladder. Each file it decodes spends the session's consult budget, as
     /// the class ladder's candidates do.
     #[allow(clippy::too_many_arguments)]
     fn free_name_fan_out(
         &self,
+        order: &BagContext,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         name: &str,
         free: &FreeAsk,
@@ -11496,53 +11496,84 @@ impl ReducerRegistry {
         // candidate includes the querying file — never a bare name match, so
         // a same-named function in an unrelated TU can't contaminate. A Flat
         // scope (a name-keyed pack) has no closure to gate by: every
-        // candidate is reachable by rule. Disagreeing candidates are a
-        // genuine ambiguity and answer nothing; a prototype and its
-        // definition agree. A host language has neither and skips the arm.
+        // candidate is reachable by rule. Those that run with the asker are
+        // asked first, together, and the others only when none of these
+        // declares the name (`by_program`). Candidates that disagree answer
+        // with what each says, open, since which one runs is not known; a
+        // prototype and its definition agree. A host language has neither
+        // and skips the arm.
         let scope = idx.include_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
         if scope.is_none() && !idx.flat_scope() {
             return declared.then_some(None);
         }
-        let mut answer: Option<InferredType> = None;
-        let mut candidates = idx.def_candidates(name, Acquire::Land);
-        for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c, Acquire::Land)).unwrap_or_default() {
-            if !candidates.iter().any(|c| c.path == cached.path) {
-                candidates.push(cached);
-            }
-        }
-        for cached in candidates {
-            let p = cached.path.to_string_lossy();
-            // Reachability reads pinned fields (path + include_closure), so
-            // gate BEFORE rehydrating: an unreachable candidate never pays a
-            // bag decode.
-            let reachable = match &scope {
-                Some((self_str, visible)) => {
-                    visible.contains(p.as_ref())
-                        || cached.analysis.pack.include_closure.contains(self_str)
+        // A name a module's own import binds is declared under another one.
+        let crate::model::file_analysis::FreeNameFiles { mut found, maybe } = match &scope {
+            Some(_) => crate::model::file_analysis::FreeNameFiles {
+                found: vec![(name.to_string(), idx.def_candidates(name, Acquire::Land))],
+                maybe: false,
+            },
+            None => crate::model::file_analysis::free_name_files(idx, name, &order.pack.names),
+        };
+        if let Some(class) = class.filter(|c| *c != name) {
+            let files = idx.def_candidates(class, Acquire::Land);
+            match found.first_mut() {
+                Some((_, held)) => {
+                    let new = files.into_iter().filter(|f| !held.iter().any(|c| c.path == f.path)).collect::<Vec<_>>();
+                    held.extend(new);
                 }
-                None => true,
-            };
-            if !reachable {
-                continue;
-            }
-            if !super::session::spend_consult(idx) {
-                state.refuse_consult();
-                return Some(None);
-            }
-            let full = idx.bag_present(&cached);
-            let Some(sym) = free.declared_in(&full, name, first, |s| full.is_linkage_visible(s)) else {
-                continue;
-            };
-            declared = true;
-            let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
-            match (t, &answer) {
-                (None, _) if short => return Some(None),
-                (Some(t), Some(existing)) if *existing != t => return Some(None),
-                (Some(t), None) => answer = Some(t),
-                _ => {}
+                None => found.push((name.to_string(), files)),
             }
         }
-        declared.then_some(answer)
+        // Which files run together picks among those that share a name; an
+        // import on the paths of a branch may bind each of its names.
+        let (mut any, mut said) = (false, Vec::new());
+        for (target, candidates) in found {
+            for group in idx.by_program(candidates) {
+                let mut here = false;
+                for cached in group {
+                    let p = cached.path.to_string_lossy();
+                    // Reachability reads pinned fields (path + include_closure), so
+                    // gate BEFORE rehydrating: an unreachable candidate never pays a
+                    // bag decode.
+                    let reachable = match &scope {
+                        Some((self_str, visible)) => {
+                            visible.contains(p.as_ref())
+                                || cached.analysis.pack.include_closure.contains(self_str)
+                        }
+                        None => true,
+                    };
+                    if !reachable {
+                        continue;
+                    }
+                    if !super::session::spend_consult(idx) {
+                        state.refuse_consult();
+                        return Some(None);
+                    }
+                    let full = idx.bag_present(&cached);
+                    let Some(sym) = free.declared_in(&full, &target, first, |s| full.is_linkage_visible(s)) else {
+                        continue;
+                    };
+                    here = true;
+                    let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
+                    match t {
+                        None if short => return Some(None),
+                        Some(t) if !said.contains(&t) => said.push(t),
+                        _ => {}
+                    }
+                }
+                if here {
+                    any = true;
+                    break;
+                }
+            }
+        }
+        if any {
+            if said.len() > 1 || maybe && !said.is_empty() {
+                said.push(InferredType::Unknown);
+            }
+            return Some(crate::model::file_analysis::join_all(&said, order));
+        }
+        declared.then_some(None)
     }
 
     /// How the first call in `gates` (each its `Expr`) that control does not
