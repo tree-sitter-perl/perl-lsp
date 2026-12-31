@@ -137,9 +137,10 @@ pub fn query_place_type(
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    entered: Option<&EnteredBy>,
     reads: Reads,
 ) -> Option<InferredType> {
-    query_place_value(bag, ctx, place, point, reads)
+    query_place_value(bag, ctx, place, point, entered, reads)
         .map(|t| t.for_reader(ctx))
         // No value where emptiness is no proof is no answer, unless the
         // name is bound to nothing there: reading that dies.
@@ -180,14 +181,16 @@ pub fn query_place_value(
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    entered: Option<&EnteredBy>,
     reads: Reads,
 ) -> Option<InferredType> {
     if place.path.is_empty() {
-        return query_variable_place_value(bag, ctx, place, point, reads);
+        return query_variable_place_value(bag, ctx, place, point, entered, reads);
     }
     let att = WitnessAttachment::Place(Box::new(place.clone()));
     let q = ReducerQuery::new(&att, Some(ctx))
-        .at(Some(point));
+        .at(Some(point))
+        .entered_by(bag, entered);
     match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::Effects(_) | ReducedValue::None => None,
@@ -199,11 +202,14 @@ fn query_variable_place_value(
     ctx: &BagContext,
     place: &crate::model::file_analysis::Place,
     point: ReadPoint,
+    entered: Option<&EnteredBy>,
     reads: Reads,
 ) -> Option<InferredType> {
     let reg = ReducerRegistry::with_defaults();
     let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
-    let t = reg.query_variable_part(bag, ctx, place, Some(point), None, reads, &mut state);
+    let att = WitnessAttachment::Place(Box::new(place.clone()));
+    let inside = entered.map(|_| ReducerQuery::new(&att, Some(ctx)).entered_by(bag, entered).for_part(reads.part()));
+    let t = reg.query_variable_part(bag, ctx, place, Some(point), inside.as_ref(), reads, &mut state);
     state
         .answer_type(t, &crate::model::file_analysis::Unordered, "Variable")
         .map(|t| reg.force_leaving(bag, Some(ctx), &mut state, t, reads))

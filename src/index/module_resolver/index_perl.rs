@@ -157,7 +157,7 @@ pub fn index_workspace_with_index(
         // (not retried by the busy handler) — silently voiding the whole
         // backfill. Row-less files stay WHOLE this session (refs resident);
         // their rows land below for the next one.
-        let mut pending_backfill: Vec<(PathBuf, crate::model::file_analysis::RowSeeds)> = Vec::new();
+        let mut pending_backfill: Vec<PathBuf> = Vec::new();
         let rows_present = module_cache::paths_with_ref_rows(conn);
         let (_n, _stale, gone) =
             module_cache::warm_cache_streaming(conn, "workspace", &mut |_name, path, fa| {
@@ -177,10 +177,7 @@ pub fn index_workspace_with_index(
                 // walk (rows name candidates; the blob rehydrates).
                 let rows_ok = rows_present.contains(path_str.as_ref());
                 if !rows_ok {
-                    pending_backfill.push((
-                        path.clone(),
-                        fa.row_seeds(),
-                    ));
+                    pending_backfill.push(path.clone());
                 }
                 idx.record_workspace_projections(&path, &fa);
                 // Registration-owned strip: the name/edge feeds read the
@@ -203,9 +200,7 @@ pub fn index_workspace_with_index(
             &pending_backfill,
             128,
             "workspace row backfill",
-            |conn, (path, seeds)| {
-                module_cache::shred_derived_rows(conn, &path.to_string_lossy(), "workspace", seeds)
-            },
+            module_cache::shred_stored_rows,
         )
         .unwrap_or_else(|failure| failure.exit());
         // Rows whose FILE is gone. The membership check above never sees
@@ -355,14 +350,14 @@ pub fn index_workspace_with_index(
                         idx.record_workspace_projections(&canon, &analysis)
                     });
                     let payload = if persist {
-                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved)).map(|(blob, surface)| {
+                        crate::util::ghost_stats::timed("walk.encode", || module_cache::encode_analysis_projected(&analysis, crate::model::surface::SurfaceDepth::Solved)).and_then(|(blob, surface)| {
                             // One tag over both seed shreds so the sample
                             // count stays one-per-file and the average reads
                             // as "seed cost per file".
                             let seeds = crate::util::ghost_stats::timed(
                                 "walk.row_seeds",
                                 || analysis.row_seeds(),
-                            );
+                            )?;
                             // MEASUREMENT-ONLY (PERL_LSP_QUAL_DUMP=<path>): the
                             // shred-time (key, kind, qual) distribution per file,
                             // for costing a class axis on the ref rows. Formatted
@@ -384,7 +379,7 @@ pub fn index_workspace_with_index(
                                 crate::util::qual_dump::append(&buf);
                             }
                             let closure = analysis.pack.include_closure.clone();
-                            ((blob, seeds, closure), surface)
+                            Some(((blob, seeds, closure), surface))
                         })
                     } else {
                         None

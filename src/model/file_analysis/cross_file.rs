@@ -879,6 +879,11 @@ pub trait CrossFileLookup {
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
+    /// Hand `read` the project's files that call `name`, in the order of their
+    /// paths, each with its calls of it, and the project's own index: what a
+    /// caller passes is read as its file sees the project, not as the asker's
+    /// does. No file is opened to find them.
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
@@ -1324,6 +1329,10 @@ macro_rules! lookup_defaults {
     (@one ref_indexed_paths) => {
         fn ref_indexed_paths(&self) -> std::collections::HashSet<$crate::util::canonical_path::CanonicalPath> {
             std::collections::HashSet::new()
+        }
+    };
+    (@one with_callers) => {
+        fn with_callers(&self, _name: &str, _read: &mut $crate::model::file_analysis::ReadCallers) {
         }
     };
     (@one cached_by_path) => {
@@ -2401,6 +2410,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath> {
         self.inner.ref_indexed_paths()
+    }
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers) {
+        self.inner.with_callers(name, read)
     }
     fn cached_by_path(
         &self,

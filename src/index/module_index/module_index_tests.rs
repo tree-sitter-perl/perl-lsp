@@ -915,6 +915,8 @@ fn enrichment_cycle_terminates_and_declines_deterministically() {
 fn enriched_present_default_is_the_raw_bag() {
     struct Bare(Arc<CachedModule>);
     impl crate::model::file_analysis::CrossFileLookup for Bare {
+        fn with_callers(&self, _: &str, _: &mut crate::model::file_analysis::ReadCallers) {
+        }
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
         bodiless_files,
@@ -2093,6 +2095,26 @@ fn a_session_memo_drops_when_the_index_moves() {
         2,
         "an index mutation must invalidate the remembered answer"
     );
+}
+
+/// A question asked in a session apart is worked out there, whatever the open
+/// session remembers, and leaves that one as it was.
+#[test]
+fn a_session_apart_hears_nothing_asked_outside_it() {
+    use crate::model::witnesses::ResolutionSession;
+    let provider = parse_source_to_cached("package Prov;\nsub make { return bless {}, 'Res' }\n1;\n", "Prov");
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached("package Caller;\nuse Prov;\n1;\n", "Caller");
+    let ask = || caller.analysis.find_method_return_type("Prov", "make", Some(&idx), None).is_some();
+    let worked_out = || ResolutionSession::stats().unwrap().consults;
+
+    let _s = ResolutionSession::enter(Some(&idx));
+    assert!(ask());
+    assert_eq!(worked_out(), 1);
+    assert_eq!(ResolutionSession::apart(&idx, || (ask(), worked_out())), (true, 1));
+    assert!(ask());
+    assert_eq!(worked_out(), 1, "remembered by the open session still");
 }
 
 /// An answer read partly before an index mutation and partly after belongs to
@@ -3579,7 +3601,7 @@ fn a_declaration_reads_back_only_the_file_declaring_it() {
     })));
     for (p, src) in sources {
         let canon = CanonicalPath::resolve(PathBuf::from(p));
-        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds()).unwrap();
+        crate::index::module_cache::shred_derived_rows(&conn, &canon.to_string_lossy(), "workspace", &build_fa(src).row_seeds().unwrap()).unwrap();
         register_stripped(&idx, PathBuf::from(p), build_fa(src));
     }
     let rows = db.clone();

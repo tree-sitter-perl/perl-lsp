@@ -3089,6 +3089,8 @@ pub struct RowSeeds {
     pub refs: Vec<RefRowSeed>,
     pub syms: Vec<SymRowSeed>,
     pub held: Vec<String>,
+    /// Its calls, by the name each writes.
+    pub calls: std::collections::BTreeMap<String, Vec<CallSite>>,
 }
 
 /// One symbol's projection into the relational store — the enumeration
