@@ -105,19 +105,28 @@ pub fn claimed<K: Kinds>(says: &Value<K>, held: &Value<K>, order: &dyn TypeOrder
     }
 }
 
-/// Whether `value` names a class (`Dog::class`), as a comment's
-/// `class-string` asks. A string nothing says the text of may.
-pub fn names_class<K: Kinds>(value: &Value<K>) -> Fit {
+/// How a test goes for `value`, `one` saying how it goes for each value it
+/// may be. Where they differ the test may go either way: unlike a bound
+/// ([`fit`]), which is broken as soon as one is out of it.
+pub fn passes<K: Kinds>(value: &Value<K>, one: impl Fn(&Value<K>) -> Fit) -> Fit {
     if !value.is_known() || value.is_open() {
         return Fit::Undecided;
     }
-    let one = |arm: &Value<K>| match arm.without_hope().bare() {
-        Value::Text(_) => Fit::No,
+    let undef = holds_undef(value).then_some(&Value::Undef);
+    let mut each = value.receiver_arms().iter().chain(undef).map(one);
+    let first = each.next().unwrap_or(Fit::Undecided);
+    if each.all(|f| f == first) { first } else { Fit::Undecided }
+}
+
+/// Whether `value`, one a value may be ([`passes`]), names a class
+/// (`Dog::class`), as a comment's `class-string` asks. A string nothing says
+/// the text of may.
+pub fn names_class<K: Kinds>(value: &Value<K>) -> Fit {
+    match value.without_hope().bare() {
+        Value::Undef | Value::Text(_) => Fit::No,
         t if t.is_string() || t.is_pending() => Fit::Undecided,
         t => yes_if(t.is_object()),
-    };
-    let null = if holds_undef(value) { Fit::No } else { Fit::Yes };
-    null.and(|| Fit::all(value.receiver_arms().iter().map(|a| one(a))))
+    }
 }
 
 /// One [`fit`] under way.

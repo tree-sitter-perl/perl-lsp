@@ -1,7 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
-use crate::model::file_analysis::{fit, names_class, EntryGives, Fit, ListForm};
+use crate::model::file_analysis::{fit, names_class, passes, EntryGives, Fit, ListForm};
 use super::*;
 
 // ---- Reducers ----
@@ -2587,21 +2587,20 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
             InferredType::all_of(objects.collect(), class_order(q))
         }
         ReturnExpr::When { of, is, then, otherwise } => {
-            let of = or_any(of, q);
-            let passes = match is {
-                ArgTest::NamesClass => names_class(&of),
+            let goes = passes(&or_any(of, q), |of| match is {
+                ArgTest::NamesClass => names_class(of),
                 // A class's name reads as the class, so which of the two a
                 // value is does not show.
                 ArgTest::Is(t) if t.handed_on().is_string() && of.is_object() => Fit::Undecided,
-                ArgTest::Is(t) => fit(&of, t.handed_on(), class_order(q)),
-                ArgTest::Among(t) => match fit(&of, t.handed_on(), class_order(q)) {
+                ArgTest::Is(t) => fit(of, t.handed_on(), class_order(q)),
+                ArgTest::Among(t) => match fit(of, t.handed_on(), class_order(q)) {
                     Fit::No => Fit::No,
                     _ => Fit::Undecided,
                 },
                 ArgTest::Unread => Fit::Undecided,
-            };
+            });
             let branch = |e: &ReturnExpr| or_any(e, q);
-            Some(match passes {
+            Some(match goes {
                 Fit::Yes => branch(then),
                 Fit::No => branch(otherwise),
                 Fit::Undecided => crate::model::file_analysis::join(&branch(then), &branch(otherwise), class_order(q)),

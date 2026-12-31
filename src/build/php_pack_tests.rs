@@ -9532,3 +9532,38 @@ $it = $q;
     let ws = Workspace::new(&[("/w/Dog.php", SRC)]);
     assert_eq!(ws.held("Dog.php"), ["Dog", "Dog|Hen", "Cat|Dog|Hen", "Cat|Hen", "Cat", "Hen"]);
 }
+
+/// A comment's condition an argument may pass or fail gives either branch:
+/// one that may be null, or one of two classes, is not one that fails.
+#[cfg(feature = "php")]
+#[test]
+fn a_condition_some_of_the_argument_passes_gives_either_branch() {
+    const SRC: &str = r#"<?php
+class Dog {} class Cat {}
+class Db {
+  /** @return ($q is string ? Dog : Cat) */
+  function of($q) {}
+  /** @return ($q is Dog ? Dog : null) */
+  function dog($q) {}
+  /** @return ($q is class-string ? Dog : Cat) */
+  function named($q) {}
+}
+/** @var Db $db */
+$db = load();
+/** @var string|null $text */
+$text = load();
+/** @var Dog|Cat $pet */
+$pet = load();
+/** @var class-string<Dog>|null $class */
+$class = load();
+$it = $db->of($text);
+$it = $db->of('x');
+$it = $db->of(null);
+$it = $db->dog($pet);
+$it = $db->dog(new Dog);
+$it = $db->dog(new Cat);
+$it = $db->named($class);
+"#;
+    let ws = Workspace::new(&[("/w/Db.php", SRC)]);
+    assert_eq!(ws.held("Db.php"), ["Cat|Dog", "Dog", "Cat", "Dog|null", "Dog", "null", "Cat|Dog"]);
+}
