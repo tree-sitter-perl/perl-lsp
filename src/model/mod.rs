@@ -7,6 +7,7 @@ pub mod checks;
 pub mod conventions;
 pub mod file_analysis;
 pub mod graph;
+pub mod limits;
 pub mod roots;
 pub mod surface;
 pub mod witnesses;

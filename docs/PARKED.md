@@ -472,7 +472,7 @@ marked otherwise; the drain re-derived each rationale against current code.
 
 ## Cross-references
 - `TODO(<tag>)` markers in the code and who closes each:
-  `docs/todo-owners.md`
+  `src/model/limits.rs` (`docs/adr/limits.md`)
 - Gap shapes behind open xfails: `gold-corpus/KNOWN-GAPS.md`
 - Open architectural forks: `docs/open-forks.md`; resolved ledger:
   `docs/forks-resolved.md`; deferred storage/residency work:
