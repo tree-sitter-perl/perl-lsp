@@ -161,8 +161,12 @@ impl FileAnalysis {
                     // never right (the `->new` / `'Users#create'` flood, the
                     // libwww untyped-receiver case).
                     match self.member_target(r, module_index) {
-                        Some(MethodTarget::Local { sym_id, .. }) => {
-                            return Some(self.symbol(sym_id).selection_span);
+                        Some(MethodTarget::Local { sym_id, invocant_class }) => {
+                            let named = MethodResolution::Local { class: invocant_class.to_string(), sym_id };
+                            return match self.method_run_by(named, module_index) {
+                                MethodResolution::Local { sym_id, .. } => Some(self.symbol(sym_id).selection_span),
+                                MethodResolution::CrossFile { .. } | MethodResolution::Root { .. } => None,
+                            };
                         }
                         Some(MethodTarget::CrossFile { .. }) | None => {
                             return None;
@@ -993,7 +997,7 @@ impl FileAnalysis {
         let named = self.package_named_by(call, module_index)?;
         let name = call.unqualified_target_name(self.names());
         // This file's own declaration needs no asking.
-        if self.package_scoped_callable(name, Some(&named)).is_some() {
+        if self.callable_run_here(name, Some(&named), module_index).is_some() {
             return Some(named);
         }
         let Some(idx) = module_index else { return Some(named) };
@@ -1009,7 +1013,8 @@ impl FileAnalysis {
     /// Perl's order: what the package it is written in declares, what that
     /// package's `use` lines bring (a renamed import is the package's own
     /// name for it), what another file of the package declares or imports.
-    /// `None` when nothing does: a builtin, or a name nobody knows. The
+    /// `None` when nothing does: a builtin, or a name nobody knows; a builtin
+    /// a `use` only lists is `CORE`'s (`use overload 'int' => …`). The
     /// last two, and a `use` without a list, take the index.
     fn package_named_by<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
         if let Some(package) = call.resolved_package() {
@@ -1021,10 +1026,15 @@ impl FileAnalysis {
         let name = call.unqualified_target_name(self.names());
         let scope = self.import_scope_at(call.span.start);
         let package = scope.package();
-        if !package.is_empty() && self.package_scoped_callable(name, Some(package)).is_some() {
+        if !package.is_empty() && self.callable_run_here(name, Some(package), module_index).is_some() {
             return Some(Cow::Borrowed(package));
         }
-        if let Some((import, symbol)) = self.imports.binding(scope, name) {
+        let listed = self.imports.binding(scope, name);
+        let perls_own = listed.as_ref().zip(module_index).is_some_and(|((import, _), idx)| super::callee::lists_no_sub(import, name, idx));
+        if perls_own {
+            return Some(Cow::Borrowed(crate::model::conventions::PERL_CORE));
+        }
+        if let Some((import, symbol)) = listed {
             return Some(if symbol.remote_name.is_some() { Cow::Borrowed(package) } else { Cow::Owned(import.module_name.clone()) });
         }
         if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, scope, idx)) {
@@ -1194,6 +1204,9 @@ impl FileAnalysis {
                     // file), recover the exporting module via the index so the
                     // target scopes to the source package, not `None`.
                     let package = self.call_package(r, module_index).map(Cow::into_owned);
+                    if package.as_deref() == Some(crate::model::conventions::PERL_CORE) {
+                        return None;
+                    }
                     return Some(RenameKind::Function {
                         name: r.unqualified_target_name(self.names()).to_string(),
                         package,
@@ -1209,7 +1222,7 @@ impl FileAnalysis {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).
                             // A construction names its class's constructor.
-                            if let Some(name) = self.called_member(r, &class, module_index) {
+                            if let Some(name) = self.called_member(r, &class, module_index).and_then(CalledMember::name) {
                                 return Some(RenameKind::Method {
                                     name: name.into_owned(),
                                     class,
@@ -1251,7 +1264,7 @@ impl FileAnalysis {
             }
         }
         if let Some(sym) = self.symbol_at(point) {
-            if NameTable::Constant.holds(sym) {
+            if sym.is_free_constant() {
                 return Some(RenameKind::Constant { name: sym.name.clone(), package: sym.package.clone() });
             }
             return match sym.kind {

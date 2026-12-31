@@ -125,6 +125,19 @@ enum EpochType {
 fn epochs() {
     let root = Path::new("cache-epochs");
     let mut out = String::new();
+    // What a language itself declares, packed (`src/build/builtins.rs`). A kept
+    // dependency map names the files one was unpacked to, so the packed
+    // bytes are part of that gate's value.
+    let mut packed = Vec::new();
+    collect(Path::new("vendored/builtins"), &mut packed);
+    packed.sort();
+    let mut builtins: u64 = 0xcbf2_9ce4_8422_2325;
+    for path in &packed {
+        println!("cargo:rerun-if-changed={}", path.display());
+        fnv(&mut builtins, path.to_string_lossy().as_bytes());
+        fnv(&mut builtins, &std::fs::read(path).unwrap_or_default());
+    }
+    out.push_str(&format!("#[cfg(feature = \"php\")]\npub const BUILTINS: &str = \"{builtins:016x}\";\n"));
     for (dir, name, ty) in EPOCH_GATES {
         let gate = root.join(dir);
         // A directory argument makes cargo rescan it, so adding or deleting
@@ -145,6 +158,9 @@ fn epochs() {
         for n in &names {
             fnv(&mut acc, b"\0");
             fnv(&mut acc, n.as_bytes());
+        }
+        if *dir == "dependency-map" {
+            fnv(&mut acc, &builtins.to_le_bytes());
         }
         match ty {
             EpochType::Int => out.push_str(&format!("pub const {name}: i64 = {};\n", acc as i64)),

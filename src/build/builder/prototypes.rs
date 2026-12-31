@@ -14,7 +14,7 @@ use tree_sitter::{InputEdit, Node, Parser, Point, Tree};
 
 use crate::build::plugin::{PluginRegistry, StubSub};
 use crate::cst::perl::{Field, Kind};
-use crate::cst::{NodeExt, SigiledArg};
+use crate::cst::{GlobWrite, NodeExt, SigiledArg};
 use crate::model::builtins::{builtin_kind, runs_over_a_sub, BuiltinKind};
 use crate::model::conventions::{
     prototype_is_unary, prototype_slots, prototype_takes_block, split_qualified, takes_by_reference, PrototypeSlot, PERL_ROOT_PACKAGE, PERL_SEP,
@@ -120,18 +120,26 @@ pub(super) enum Spelled {
 }
 
 /// The prototypes the sub declared at `sub_node` states, the text between
-/// the parentheses.
+/// the parentheses. A bare `:prototype` states none.
 pub(super) fn declared_prototypes<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Vec<(Spelled, &'t str)> {
     let parens = sub_node.elements().find(|c| c.is(Kind::Prototype)).and_then(|p| p.text(src));
     let parens = parens.map(|text| (Spelled::Parens, text.trim().trim_start_matches('(').trim_end_matches(')')));
     let attributes = sub_node.field(Field::Attributes).into_iter().flat_map(|l| l.elements()).filter(|a| a.field_text(Field::Name, src) == Some("prototype"));
-    parens.into_iter().chain(attributes.map(|a| (Spelled::Attribute, a.field_text(Field::Value, src).unwrap_or_default()))).collect()
+    parens.into_iter().chain(attributes.filter_map(|a| Some((Spelled::Attribute, a.field_text(Field::Value, src)?)))).collect()
+}
+
+/// The prototype in force for the sub declared at `sub_node`: the
+/// attribute's, which Perl lets override the parentheses.
+pub(super) fn stated_prototype<'t>(sub_node: Node<'t>, src: &'t [u8]) -> Option<&'t str> {
+    declared_prototypes(sub_node, src).last().map(|(_, slots)| *slots)
 }
 
 /// The name of the glob at `node`, where the source spells all of it: `*name`,
 /// `*{"Pkg::name"}`.
 /// TODO(glob-prototype-computed-name): `*$name = sub (&) { … }` over a list of
-/// names folds only in the walk, after this pass.
+/// names folds only in the walk, after this pass. Rule: a glob whose name is
+/// one of a list of strings the file spells gives each of them the prototype,
+/// as `*name = sub (&) { … }` does.
 fn glob_name<'t>(node: Node<'t>, src: &'t [u8]) -> Option<&'t str> {
     let head = Some(node).filter(|n| n.is(Kind::Glob))?.elements().next()?;
     let Some(inner) = head.elements().next() else { return head.text(src) };
@@ -274,10 +282,19 @@ impl<'t> PrototypeSurvey<'t> {
         }
     }
 
-    /// `*name = sub (&) { … }`, `*name = \&other`, `*name = *other`.
+    /// `*name = sub (&) { … }`, `*name = \&other`, `*name = *other`, alone or
+    /// in a list. One under `local` is gone before any later code compiles.
     fn visit_install(&mut self, assign: Node<'t>, package: &'t str, src: &'t [u8]) {
-        let Some(name) = assign.field(Field::Left).and_then(|glob| glob_name(glob, src)) else { return };
-        let Some(mut sub) = assign.field(Field::Right).and_then(|value| handed(value, package, src)) else { return };
+        for write in crate::cst::glob_writes(assign, &|n| crate::cst::entry_gives(n, &|_| None)) {
+            if !write.local {
+                self.install(&write, assign, package, src);
+            }
+        }
+    }
+
+    fn install(&mut self, write: &GlobWrite<'t>, assign: Node<'t>, package: &'t str, src: &'t [u8]) {
+        let Some(name) = glob_name(write.glob, src) else { return };
+        let Some(mut sub) = write.value.and_then(|value| handed(value, package, src)) else { return };
         // The glob takes what the other one holds here, so no chain is left
         // to follow.
         if let Handed::SameAs { package, name } = sub {
@@ -507,7 +524,9 @@ impl<'t> InForce<'_, 't, '_> {
     /// Whether the file alone says perl reads `meth Class` as a method call: it
     /// names the package above the call and has no sub `Class`.
     /// TODO(indirect-list-unnamed-class): a class only another file names keeps
-    /// the grammar's reading here.
+    /// the grammar's reading here. Rule: the build records the call, and the
+    /// file is read again where the index has the class, as it is for a
+    /// prototype another file declares (`owed_prototypes`).
     fn runs_on_its_class(&self, site: crate::cst::IndirectObjectCall<'t>, package: &str, src: &[u8]) -> bool {
         let (Some(verb), Some(class)) = (site.method.text(src), site.class.text(src)) else { return false };
         builtin_kind(verb).is_none()

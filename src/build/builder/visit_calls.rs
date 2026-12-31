@@ -2,6 +2,8 @@
 //! modeling (`push @EXPORT*`, glob installs, eval-replacement refs).
 
 use super::*;
+use super::UnreadInstall;
+use crate::cst::GlobWrite;
 use crate::cst::LiteralShape;
 
 /// What a write of a whole array or hash puts in it.
@@ -1245,17 +1247,40 @@ impl<'a> Builder<'a> {
         self.record_container_edits(write, target, scope, edits);
     }
 
+    /// One glob `assign` gives a value: what an `import` exports with it, and
+    /// the sub it puts under the glob's name.
+    pub(super) fn visit_glob_write(&mut self, write: &GlobWrite<'a>, assign: Node<'a>) {
+        // What `local` gave is gone before the caller runs.
+        if !write.local && self.enclosing_sub_name().as_deref() == Some(crate::model::conventions::IMPORT_SUB) {
+            // One installed under a condition is there for a `use`
+            // that asks (Exporter's own `import`), not for a bare one.
+            let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
+            let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
+                let nearest = self.syntax.around(assign, crate::cst::GrammarKind::id(kind)).next();
+                nearest.is_some_and(|n| Some(n.start_position()) > import)
+            });
+            for name in self.extract_glob_export_names(write) {
+                let list = if asked_for { &mut self.export_ok } else { &mut self.export };
+                if !list.contains(&name) {
+                    list.push(name);
+                }
+            }
+        }
+        self.synthesize_glob_assigned_sub(write, assign);
+        self.record_computed_glob(write, assign);
+    }
+
     /// What a glob assignment in `sub import` exports, as an export list
     /// spells it: `*{"${caller}::np"} = \&np` is `np`, `*{"${caller}::Config"} =
     /// \%Config` is `%Config`. The name is the glob's, or the sub's where the
     /// glob computes it.
-    pub(super) fn extract_glob_export_names(&self, glob_node: Node<'a>, assign_node: Node<'a>) -> Vec<String> {
-        let Some(right) = self.assignment_rhs(assign_node) else { return vec![] };
-        let names = self.extract_names_from_glob(glob_node);
-        if names.is_empty() {
-            return self.extract_names_from_refgen(right);
+    fn extract_glob_export_names(&self, write: &GlobWrite<'a>) -> Vec<String> {
+        let names = self.extract_names_from_glob(write.glob);
+        match write.value {
+            Some(value) if names.is_empty() => self.extract_names_from_refgen(value),
+            Some(value) => names.iter().map(|name| crate::cst::exported_as(value, name)).collect(),
+            None => names,
         }
-        names.iter().map(|name| crate::cst::exported_as(right, name)).collect()
     }
 
     /// `module` is whose lists this call exports (`Exporter::export 'Socket',
@@ -1278,11 +1303,11 @@ impl<'a> Builder<'a> {
     /// File::Path, Type::Tiny) never become symbols and every call site flags
     /// unresolved. Dynamic names (`*{$runtime}`, unfoldable concat) are skipped
     /// rather than guessed.
-    pub(super) fn synthesize_glob_assigned_sub(&mut self, glob_node: Node<'a>, assign_node: Node<'a>) {
+    fn synthesize_glob_assigned_sub(&mut self, write: &GlobWrite<'a>, assign_node: Node<'a>) {
         // Gate on RHS shape: only a sub-producing rvalue installs a callable.
-        let Some(right) = assign_node.field(Field::Right) else { return };
+        let GlobWrite { glob: glob_node, value: Some(right), local: under_local } = *write else { return };
         if right.is(Kind::Glob) {
-            self.alias_glob(glob_node, right, assign_node);
+            self.alias_glob(write, right, assign_node);
             return;
         }
         if !self.glob_rhs_is_sub(right) {
@@ -1324,7 +1349,7 @@ impl<'a> Builder<'a> {
             if local.is_empty() {
                 continue;
             }
-            let alias = self.add_glob_sub(local, glob_node, assign_node, target_pkg);
+            let alias = self.add_glob_sub(local, glob_node, assign_node, target_pkg, under_local);
             if let Some(source) = source {
                 let spellings = &crate::model::conventions::PERL_SPELLINGS;
                 let (pkg, sub) = match crate::model::file_analysis::split_qualified(&source, spellings) {
@@ -1341,14 +1366,17 @@ impl<'a> Builder<'a> {
     /// `*a = *Pkg::b` copies the glob, so `a` is whatever `Pkg::b` is. What
     /// that is may be declared further down (Test::Warn copies its globs above
     /// its subs), so the copy waits for the whole file (`bind_glob_copies`).
-    fn alias_glob(&mut self, glob_node: Node<'a>, right: Node<'a>, assign: Node<'a>) {
-        let sources = self.glob_install_names(right, assign);
-        let [source] = sources.as_slice() else { return };
-        let from = self.glob_named(source, assign);
+    fn alias_glob(&mut self, write: &GlobWrite<'a>, right: Node<'a>, assign: Node<'a>) {
         let to: Vec<(String, String)> =
-            self.glob_install_names(glob_node, assign).iter().map(|n| self.glob_named(n, assign)).filter(|(_, local)| !local.is_empty()).collect();
+            self.glob_install_names(write.glob, assign).iter().map(|n| self.glob_named(n, assign)).filter(|(_, local)| !local.is_empty()).collect();
+        let sources = self.glob_install_names(right, assign);
+        let [source] = sources.as_slice() else {
+            self.unread_installs.extend(to.into_iter().map(|name| UnreadInstall { name, value: None, assign }));
+            return;
+        };
+        let from = self.glob_named(source, assign);
         if !to.is_empty() {
-            self.glob_copies.push(GlobCopy { from, to, glob: glob_node, assign });
+            self.glob_copies.push(GlobCopy { from, to, glob: write.glob, assign, local: write.local });
         }
     }
 
@@ -1365,14 +1393,15 @@ impl<'a> Builder<'a> {
     /// producer (IO::Socket::SSL's `*weaken = *IO::Socket::SSL::weaken` lands
     /// on Scalar::Util). One the file declares makes a local sub, as
     /// `\&Pkg::b` does. Anything else (a scalar or array glob, a name declared
-    /// elsewhere) binds nothing: a copy takes every slot, so its name alone
-    /// does not say it is callable.
+    /// elsewhere) is an install the source does not read: a copy takes every
+    /// slot, so its name alone does not say it is callable.
     pub(super) fn bind_glob_copies(&mut self) {
-        for GlobCopy { from: (package, name), to, glob, assign } in std::mem::take(&mut self.glob_copies) {
+        for GlobCopy { from: (package, name), to, glob, assign, local: under_local } in std::mem::take(&mut self.glob_copies) {
             let scope = ImportScope::in_package(&package).parsed_before(assign.start_position());
             let imported = self.imports.binding(scope, &name).map(|(imp, sym)| (imp.module_name.clone(), sym.remote().to_string()));
             let declared = || self.symbols.callables_in(&name, Some(&package)).any(|s| s.kind == SymKind::Sub);
             if imported.is_none() && !declared() {
+                self.unread_installs.extend(to.into_iter().map(|name| UnreadInstall { name, value: None, assign }));
                 continue;
             }
             for (into, local) in to {
@@ -1382,7 +1411,7 @@ impl<'a> Builder<'a> {
                         self.imports.push(Import::new(module.clone(), row, node_to_span(assign), into));
                     }
                     None => {
-                        let alias = self.add_glob_sub(local, glob, assign, Some(into));
+                        let alias = self.add_glob_sub(local, glob, assign, Some(into), under_local);
                         self.glob_aliases.push((alias, super::GlobSource::Named(package.clone(), name.clone(), assign)));
                     }
                 }
@@ -1390,8 +1419,10 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// The sub the assignment `assign` puts under `name` in `package`.
-    fn add_glob_sub(&mut self, name: String, glob: Node<'a>, assign: Node<'a>, package: Option<String>) -> SymbolId {
+    /// The sub the assignment `assign` puts under `name` in `package`. Under
+    /// `local` the name has what it had again after, so it is there on some
+    /// paths only.
+    fn add_glob_sub(&mut self, name: String, glob: Node<'a>, assign: Node<'a>, package: Option<String>, local: bool) -> SymbolId {
         let detail = SymbolDetail::Sub {
             params: vec![],
             is_method: false,
@@ -1401,9 +1432,13 @@ impl<'a> Builder<'a> {
             lexical: false,
             returns_own_keys: false,
             installs: None,
+            prototype: None,
         };
         let sub = self.add_symbol_in_package(name, SymKind::Sub, node_to_span(assign), node_to_span(glob), detail, Namespace::Language, package);
         self.glob_installs.insert(sub);
+        if local {
+            self.symbols.edit(sub, |s| *s.flags |= crate::model::file_analysis::SymbolFlags::ON_SOME_PATHS);
+        }
         sub
     }
 
@@ -1440,15 +1475,22 @@ impl<'a> Builder<'a> {
 
     /// `*{"get_$x"} = sub {…}`, `*{$name} = make($name)`: a sub nothing names,
     /// or a value that may be one. What `synthesize_glob_assigned_sub` names
-    /// has a symbol.
-    pub(super) fn record_computed_glob(&mut self, glob: Node<'a>, assign: Node<'a>) {
-        let Some(right) = self.assignment_rhs(assign) else { return };
-        let sub = self.glob_rhs_is_sub(right);
-        if !sub && !crate::cst::may_yield_code(right) {
+    /// has a symbol; a name the file spells whole but gives a value it does not
+    /// read is an unread install too.
+    fn record_computed_glob(&mut self, write: &GlobWrite<'a>, assign: Node<'a>) {
+        let sub = write.value.is_some_and(|value| self.glob_rhs_is_sub(value));
+        if !sub && !write.value.is_none_or(crate::cst::may_yield_code) {
             return;
         }
+        // A copied glob is read once the walk ends (`bind_glob_copies`).
+        if !sub && !write.value.is_some_and(|value| value.is(Kind::Glob)) {
+            for name in self.glob_install_names(write.glob, assign) {
+                let named = self.glob_named(&name, assign);
+                self.unread_installs.push(UnreadInstall { name: named, value: write.value, assign });
+            }
+        }
         let written_in = self.import_scope_at(assign.start_position()).package().to_string();
-        for name in self.glob_patterns(glob) {
+        for name in self.glob_patterns(write.glob) {
             if name.complete().is_none() || !sub {
                 self.computed_subs.push(ComputedSub::new(&name, written_in.clone(), NamedBy::Glob, node_to_span(assign)));
             }

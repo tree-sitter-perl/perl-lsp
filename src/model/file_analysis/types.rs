@@ -5,7 +5,7 @@
 
 use super::*;
 pub use crate::solver::shared::Shared;
-pub use crate::solver::value::fit::{fit, written_under, Fit};
+pub use crate::solver::value::fit::{beside, claimed, fit, names_class, passes, refined, written_under, Fit};
 pub use crate::solver::value::join::*;
 pub use crate::solver::value::{ListForm, Mark, MarkScope, ObjectOf, RefTagFn};
 
@@ -49,6 +49,8 @@ pub type Held = crate::solver::value::Held<EngineKinds>;
 pub type KeyRest = crate::solver::value::KeyRest<EngineKinds>;
 #[cfg(test)]
 pub type UnionArms = crate::solver::value::UnionArms<EngineKinds>;
+pub use crate::solver::value::CallableForm;
+pub type Returns = crate::solver::value::Returns<EngineKinds>;
 pub type ParametricType = crate::solver::value::ParametricType<EngineKinds>;
 pub type SharedKeys = crate::solver::value::SharedKeys<EngineKinds>;
 pub type SharedSeq = crate::solver::value::SharedSeq<EngineKinds>;
@@ -78,9 +80,9 @@ impl InferredType {
     pub fn held_callable(&self) -> Option<HeldCallable<'_>> {
         use crate::model::witnesses::{MemberAspect, WitnessAttachment};
         match self {
-            InferredType::CodeRef { return_edge: Some(WitnessAttachment::HeldSub(held)) } => Some(HeldCallable::Written(*held)),
+            InferredType::CodeRef { return_edge: Some(Returns::At(WitnessAttachment::HeldSub(held))) } => Some(HeldCallable::Written(*held)),
             InferredType::CodeRef {
-                return_edge: Some(WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. }),
+                return_edge: Some(Returns::At(WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. })),
             } => Some(HeldCallable::Named { package: owner, name }),
             _ => None,
         }

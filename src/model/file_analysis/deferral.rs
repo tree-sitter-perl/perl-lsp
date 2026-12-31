@@ -19,6 +19,9 @@ pub enum Question {
     /// the invocant. Only where no caller is in hand (a call fills `@_`
     /// itself).
     ReadsAsMethod(InvocantSaid),
+    /// `class` declares the method `name`, or a class it takes methods from
+    /// does.
+    HasMethod { class: String, name: String },
 }
 
 /// What the file says of how a sub is called.
@@ -107,6 +110,8 @@ pub enum Verdict {
 pub trait DecideFacts {
     fn parents(&self) -> &dyn LocalParents;
     fn index(&self) -> Option<&dyn CrossFileLookup>;
+    /// Whether the file itself declares the callable `class::name`.
+    fn declares_here(&self, class: &str, name: &str) -> bool;
 }
 
 /// An analysis with the index it is asked under.
@@ -122,6 +127,9 @@ impl DecideFacts for InFile<'_> {
     fn index(&self) -> Option<&dyn CrossFileLookup> {
         self.index
     }
+    fn declares_here(&self, class: &str, name: &str) -> bool {
+        self.fa.has_sub_in_package(name, class)
+    }
 }
 
 impl Question {
@@ -133,6 +141,13 @@ impl Question {
             }
             Question::IndirectCall(site) => site.decide(facts.index()),
             Question::ReadsAsMethod(said) => said.verdict(),
+            Question::HasMethod { class, name } => {
+                let has = |c: &str| {
+                    facts.declares_here(c, name) || facts.index().is_some_and(|idx| declared_in_package(idx, c, name).is_some())
+                };
+                let parents = |c: &str| parents_of(c, facts.parents(), facts.index(), &[]);
+                if walk_ancestry(class, crate::model::graph::WalkBound::ISA, parents, has) { Verdict::Yes } else { Verdict::No }
+            }
         }
     }
 
@@ -141,7 +156,7 @@ impl Question {
     /// reads it.
     pub fn undecided(&self) -> Verdict {
         match self {
-            Question::Descends { .. } => Verdict::No,
+            Question::Descends { .. } | Question::HasMethod { .. } => Verdict::No,
             Question::IndirectCall(site) => site.undecided(),
             Question::ReadsAsMethod(said) => said.verdict(),
         }

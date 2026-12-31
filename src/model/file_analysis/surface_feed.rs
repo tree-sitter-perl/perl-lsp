@@ -149,6 +149,7 @@ impl FileAnalysis {
             lib_roots: _lib_roots,               // `use lib` changes what THIS file sees of @INC, never what a consumer sees of this file
             origin: _origin,                     // where the file is, which the consumer keys it by already
             referenced_identities: _referenced_identities, // what THIS file asks the dependency tier for, never what a consumer sees of it
+            referenced_free_names: _referenced_free_names, // likewise
             dynamic_dispatch_sites: _dynamic_dispatch_sites, // heatmap soundness counter, read live
             attr_projections: _attr_projections, // grouping metadata for live rename/reference queries; every member is a synthesized symbol already projected
 

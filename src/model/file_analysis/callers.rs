@@ -233,7 +233,7 @@ impl FileAnalysis {
         match at {
             CalleeAt::Here(id) => *id == target.sub.id,
             CalleeAt::There(at) => at.package.as_deref() == Some(target.package) && at.name == target.sub.name && target.path.as_ref() == Some(&at.module.path),
-            CalleeAt::Installed { .. } => false,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => false,
         }
     }
 }

@@ -3,6 +3,8 @@
 //! check.
 
 use super::*;
+use crate::model::witnesses::{Holds, ValueTest, WitnessAttachment, WitnessPayload};
+use crate::solver::graph::{KindTest, Kinds};
 use std::collections::HashMap;
 
 /// A guard subject as the walk reaches it. The narrowing attaches in the
@@ -17,10 +19,9 @@ struct Subject {
     scope: ScopeId,
     /// The subject's declared type text.
     annot: Option<String>,
-    /// A `@type.<relative>` mark on the guard's type and the class the
-    /// guard is written in, which the mark names a class through; outside
-    /// every class it names none.
-    relative: Option<(RelativeClass, Option<String>)>,
+    /// The type the guard tests for: a spelling no type is read from names
+    /// a class.
+    tested: Option<Written>,
 }
 
 #[derive(Default)]
@@ -46,11 +47,10 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
         Capture::ParamRegion => st.out.param_regions.push(e.span()),
         Capture::Narrow(NarrowCap::Var) => {
             let subject = (st.pack.shape_name)(&e.text);
-            let relative = st
-                .adorned
-                .in_match(e.match_id, Capture::Narrow(NarrowCap::Type))
-                .and_then(|t| super::defs::names_relative(st.adorned, t))
-                .map(|rel| (rel, super::scopes::enclosing_class(st).map(str::to_string)));
+            let tested = st.adorned.in_match(e.match_id, Capture::Narrow(NarrowCap::Type)).map(|t| {
+                Written::read(st.pack, &t.text, || super::scopes::enclosing_class(st).map(str::to_string))
+                    .unwrap_or_else(|| Written { ty: WrittenType::Says(StatedType::class(t.text.as_ref() as &str)), home: None })
+            });
             let n = &mut st.narrowing;
             // Innermost declaration first, so a same-named var in a sibling
             // function never supplies the declared type.
@@ -59,7 +59,7 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
                 .iter()
                 .rev()
                 .find_map(|&(_, sid)| n.annot_text_by_var.get(&(subject.clone(), sid)).cloned());
-            n.narrow_subjects.push(Subject { mid: e.match_id, name: subject, scope: st.cur_scope, annot, relative });
+            n.narrow_subjects.push(Subject { mid: e.match_id, name: subject, scope: st.cur_scope, annot, tested });
         }
         Capture::Move(MoveCap::Call) => {
             // Drop moves inside an unevaluated operand
@@ -78,8 +78,11 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
 
 /// What an atom proves of its subject.
 enum Atom {
-    /// The subject is this type where the atom holds.
-    Is(StatedType),
+    /// The subject is this type where the atom holds, which it does of
+    /// values of these kinds alone.
+    Is(StatedType, Kinds),
+    /// The subject's value is of the kinds the test tells of.
+    Kind(KindTest),
     Set,
     Unset,
     Truthy,
@@ -92,6 +95,8 @@ enum Proof {
     /// The value it held at the test, without its null. Only the query
     /// knows that value, so the region carries a projection of it.
     Defined,
+    /// Those of the values it held at the test that come out of it so.
+    Tested(KindTest),
 }
 
 impl Atom {
@@ -99,10 +104,24 @@ impl Atom {
     /// Foo" names no type, so a failed `is` proves nothing.
     fn proves(&self, holds: bool) -> Option<Proof> {
         match (self, holds) {
-            (Atom::Is(t), true) => Some(Proof::Is(t.clone())),
+            (Atom::Is(t, _), true) => Some(Proof::Is(t.clone())),
+            (Atom::Kind(test), held) => Some(Proof::Tested(KindTest { held, ..*test })),
             (Atom::Set, false) | (Atom::Unset, true) => Some(Proof::Is(StatedType::null())),
             (Atom::Set, true) | (Atom::Unset, false) | (Atom::Truthy, true) => Some(Proof::Defined),
-            (Atom::Is(_) | Atom::Truthy, false) => None,
+            (Atom::Is(..) | Atom::Truthy, false) => None,
+        }
+    }
+
+    /// What the subject's value must be for the atom to evaluate to `holds`,
+    /// where that rules any value out.
+    fn needs(&self, holds: bool) -> Option<KindTest> {
+        match (self, holds) {
+            (Atom::Is(_, passes), true) => Some(KindTest { passes: *passes, surely: Kinds::empty(), held: true }),
+            (Atom::Kind(test), held) => Some(KindTest { held, ..*test }),
+            (Atom::Set, held) => Some(KindTest::set(held)),
+            (Atom::Unset, held) => Some(KindTest::set(!held)),
+            (Atom::Truthy, true) => Some(KindTest::set(true)),
+            (Atom::Is(..) | Atom::Truthy, false) => None,
         }
     }
 }
@@ -266,12 +285,12 @@ impl<'x, 'a, 't> Conditions<'x, 'a, 't> {
         self.ad.tags.on(site).find_map(|ix| connective(&self.ad.events()[ix]))
     }
 
-    /// What runs only where `atom` evaluates to `holds`. A test under any
+    /// What runs only where the test at `site` evaluates to `holds`. A test under any
     /// other node than a connective (an argument of a call) is no part of
     /// the condition around that node.
-    fn known(&mut self, atom: &Event, holds: bool) -> Known {
+    fn known(&mut self, site: crate::cst::NodeId, holds: bool) -> Known {
         let mut below = Vec::new();
-        let (mut site, mut holds) = (atom.site, holds);
+        let (mut site, mut holds) = (site, holds);
         let mut known = loop {
             if let Some(known) = self.known.get(&(site, holds)) {
                 break known.clone();
@@ -288,6 +307,34 @@ impl<'x, 'a, 't> Conditions<'x, 'a, 't> {
             self.known.insert(at, known.clone());
         }
         known
+    }
+
+    /// The nearest connective above the test at `site` that one operand
+    /// decides alone (`A || B` holds where either does), over what `holds`
+    /// at the test makes of the operand it is in: the connective, its value,
+    /// and that operand.
+    fn either(&self, site: crate::cst::NodeId, holds: bool) -> Option<(crate::cst::NodeId, bool, crate::cst::NodeId)> {
+        let (mut site, mut holds) = (site, holds);
+        loop {
+            let up = self.ad.tree.node(site).enclosing_sites().next()?.id();
+            match self.connective(up)?.fixing(holds) {
+                Some(above) => (site, holds) = (up, above),
+                None => return Some((up, holds, site)),
+            }
+        }
+    }
+
+    /// The test of the branch that decides `d`, and how it came out there.
+    fn outcome(&self, d: Decided) -> Option<(Span, bool)> {
+        use crate::model::file_analysis::{ArmRole, ControlKind};
+        let c = self.constructs.get(&d.of).filter(|c| c.kind == ControlKind::Branch)?;
+        let went = |r: ArmRole| if let ArmRole::When(holds) = r { Some(holds) } else { None };
+        let holds = match d.arm {
+            Some(region) => c.arms.iter().find(|a| a.span.start >= region.start && a.span.end <= region.end).and_then(|a| went(a.role))?,
+            // No arm runs there, so it is the way none is for.
+            None => !c.arms.iter().find_map(|a| went(a.role))?,
+        };
+        Some((c.cond?, holds))
     }
 
     /// `above`, with what the node at `site` decides by itself, as the test
@@ -328,20 +375,56 @@ impl<'x, 'a, 't> Conditions<'x, 'a, 't> {
     }
 }
 
-/// A test that states its subject's type over the rest of a chain.
-struct TypedRest {
+/// Puts each arm of a choice (`p ? A : B`) under what the tests before it
+/// leave the values they read.
+fn test_choices(out: &mut crate::build::query_extract::SkeletonAnalysis) {
+    use crate::model::witnesses::WitnessSource;
+    let tested = crate::model::file_analysis::TestedChains::of(&out.control);
+    for w in &mut out.witnesses {
+        let (WitnessAttachment::BranchArm(_), WitnessPayload::Edge(WitnessAttachment::Expr(value))) = (&w.attachment, &w.payload) else { continue };
+        let tests = tested.on(*value);
+        if w.source == WitnessSource::Builder("branch_arm".into()) && !tests.is_empty() {
+            w.payload = std::mem::replace(&mut w.payload, StatedType::unknown().into()).under(tests);
+        }
+    }
+    for (cond, holds, tests) in tested.outcomes {
+        let any = StatedType::tuple_of(Vec::new(), crate::model::file_analysis::ListForm::Values);
+        out.witnesses.push(super::flow::skeleton_witness(WitnessAttachment::Outcome { cond, holds }, "outcome", WitnessPayload::from(any).under(tests), cond));
+    }
+}
+
+/// A test's subject: the token, and what of it a proof lands on.
+#[derive(Clone)]
+struct Tested {
     /// The subject as written, and where: two spelled alike are one.
     of: (ScopeId, String),
+    token: Span,
+    expr: ExprId,
+    /// The name the subject reads, unless it is surely a member.
+    variable: Option<String>,
+    /// The read the test makes of it.
+    value: Span,
+}
+
+/// A type one operand of a choice (`$x instanceof A || $x instanceof B`)
+/// proves of its subject where it decides the choice.
+struct Either {
+    operand: crate::cst::NodeId,
+    ty: StatedType,
+    subject: Tested,
+    test: Span,
+    /// What the subject's value must be for the operand to hold.
+    needs: Option<KindTest>,
+}
+
+/// A test that states its subject's type over the rest of a chain.
+struct TypedRest {
+    subject: Tested,
     test: Span,
     ty: StatedType,
-    /// The read the test makes of its subject.
-    value: Span,
     over: Span,
     /// Where the test's operand ends.
     tested: Point,
-    subject: ExprId,
-    /// The name the subject reads, unless it is surely a member.
-    variable: Option<String>,
 }
 
 /// Per branch, the end of the node its statement runs in: past the
@@ -512,24 +595,32 @@ pub(super) fn finish(st: &mut ExtractState) {
     let mut guards = Vec::new();
     let mut narrowings = Vec::new();
     let mut typed: Vec<TypedRest> = Vec::new();
-    for Subject { mid, name: subject, scope, annot, relative } in subjects {
-        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
+    // What each test proves of its subject where it has one value.
+    let mut decided: Vec<(Tested, Proof, Option<KindTest>, crate::cst::NodeId, Span, bool)> = Vec::new();
+    let mut choices: std::collections::BTreeMap<(crate::cst::NodeId, bool), Vec<Either>> = Default::default();
+    for Subject { mid, name: subject, scope, annot, tested } in subjects {
+        let Some((kind, at_atom)) = [NarrowCap::Is, NarrowCap::Kind, NarrowCap::Set, NarrowCap::Unset, NarrowCap::Truthy]
             .into_iter()
             .find_map(|k| ad.in_match(mid, Capture::Narrow(k)).map(|e| (k, e)))
         else {
             continue;
         };
         let atom = match kind {
-            NarrowCap::Is => match (ad.in_match(mid, Capture::Narrow(NarrowCap::Type)), &relative) {
-                (Some(_), Some((rel, class))) => {
-                    class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class)
-                }
-                (Some(t), None) => {
-                    Some((st.pack.annot_type)(&t.text).unwrap_or_else(|| StatedType::class(t.text.as_ref() as &str)))
-                }
-                (None, _) => annot.as_deref().and_then(st.pack.narrow_guard),
+            NarrowCap::Is => match tested {
+                Some(written) => written.value(out, st.pack, at_atom.start),
+                None => annot.as_deref().and_then(st.pack.narrow_guard),
             }
-            .map(Atom::Is),
+            .map(|ty| {
+                let passes = match at_atom.payload.as_deref() {
+                    Some(Payload::Kinds(test)) => test.passes,
+                    _ => Kinds::all(),
+                };
+                Atom::Is(ty, passes)
+            }),
+            NarrowCap::Kind => match at_atom.payload.as_deref() {
+                Some(Payload::Kinds(test)) => Some(Atom::Kind(*test)),
+                _ => None,
+            },
             NarrowCap::Unset => Some(Atom::Unset),
             NarrowCap::Truthy => Some(Atom::Truthy),
             _ => Some(Atom::Set),
@@ -544,104 +635,132 @@ pub(super) fn finish(st: &mut ExtractState) {
         let Some(v) = node else { continue };
         let subject_expr = expr_on(ad, &mut st.minted, out, v);
         let value = ad.in_match(mid, Capture::Narrow(NarrowCap::Value)).map_or_else(|| subject_value(ad, v), Event::span);
-        // What the atom proves of its subject where it evaluates to `holds`,
-        // read where the test leaves control (`at`).
-        use crate::model::witnesses::Unstripped;
-        let proof = |holds: bool, at: Point, unstripped: Unstripped| {
-            use crate::model::witnesses::{ProjectionStep, WitnessAttachment, WitnessPayload};
-            Some(match atom.proves(holds)? {
-                Proof::Is(t) => WitnessPayload::from(match relative {
-                    Some(_) => t,
-                    None => written_type_at(out, &st.pack.names, t, at),
-                }),
+        let token = v.span();
+        let tested = Tested { of: (scope, v.text.to_string()), token, expr: subject_expr, variable: (!member).then(|| subject.clone()), value };
+        for holds in [true, false] {
+            let Some(proves) = atom.proves(holds) else { continue };
+            let needs = atom.needs(holds);
+            if let (Proof::Is(ty), Some((choice, value, operand))) = (&proves, conditions.either(at_atom.site, holds)) {
+                let side = Either { operand, ty: ty.clone(), subject: tested.clone(), test: at_atom.span(), needs };
+                choices.entry((choice, value)).or_default().push(side);
+            }
+            decided.push((tested.clone(), proves, needs, at_atom.site, at_atom.span(), holds));
+        }
+    }
+    // Where each operand of a choice proves a type of one subject, the choice
+    // proves that it is one of them, as a test of its own. A choice is deeper
+    // than one around it, so the later node is read first.
+    while let Some(((choice, value), sides)) = choices.pop_last() {
+        let mut by_subject: std::collections::BTreeMap<(ScopeId, String), Vec<Either>> = Default::default();
+        sides.into_iter().for_each(|side| by_subject.entry(side.subject.of.clone()).or_default().push(side));
+        for sides in by_subject.into_values() {
+            if sides.iter().all(|s| s.operand == sides[0].operand) {
+                continue;
+            }
+            let Some(ty) = StatedType::any_of(sides.iter().map(|s| Some(s.ty.clone())), &st.pack.lattice) else { continue };
+            let needs = sides.iter().map(|s| s.needs).reduce(|a, b| a?.or(b?)).flatten();
+            // What is written past the first of the tests ends what it says.
+            let Either { subject, test, .. } = sides.into_iter().min_by_key(|s| s.test.start).expect("two sides");
+            if let Some((above, value, operand)) = conditions.either(choice, value) {
+                let side = Either { operand, ty: ty.clone(), subject: subject.clone(), test, needs };
+                choices.entry((above, value)).or_default().push(side);
+            }
+            decided.push((subject, Proof::Is(ty), needs, choice, test, value));
+        }
+    }
+    use crate::model::witnesses::Unstripped;
+    let mut outcomes: Vec<(Span, bool, Vec<ValueTest>)> = Vec::new();
+    for (tested_of, proves, needs, site, test, holds) in decided {
+        let class = match &proves {
+            Proof::Is(ty) if *ty != StatedType::null() => Some(ty.clone()),
+            _ => None,
+        };
+        // What the test proves of its subject.
+        let proof = |unstripped: Unstripped| {
+            use crate::model::witnesses::ProjectionStep;
+            match &proves {
+                Proof::Is(t) => WitnessPayload::from(t.clone()),
                 // The subject as the test reads it: the condition and the
                 // regions it decides are disjoint, so the projection never
                 // reads its own narrowing.
                 Proof::Defined => WitnessPayload::Projected {
-                    base: WitnessAttachment::Expr(value),
+                    base: WitnessAttachment::Expr(tested_of.value),
                     step: ProjectionStep::Defined(unstripped),
                 },
-            })
+                Proof::Tested(test) => WitnessPayload::Projected {
+                    base: WitnessAttachment::Expr(tested_of.value),
+                    step: ProjectionStep::Admits(crate::model::witnesses::Use::Kind(*test)),
+                },
+            }
         };
+        let (scope, subject_expr) = (tested_of.of.0, tested_of.expr);
         let record = |of: Span, since: Span, fact: GuardFact| GuardRecord {
-            subject: v.span(),
+            subject: tested_of.token,
             subject_expr,
-            variable: (!member).then(|| subject.clone()),
+            variable: tested_of.variable.clone(),
             scope,
             of,
             since,
             fact,
         };
-        for holds in [true, false] {
-            if atom.proves(holds).is_none() {
-                continue;
+        let Known { rest, past } = conditions.known(site, holds);
+        if let (Some(ty), Some(Decided { tested, arm: Some(over), .. })) = (class, rest) {
+            typed.push(TypedRest { subject: tested_of.clone(), test, ty, over, tested });
+        }
+        // Only what the whole condition decides, or a way past a
+        // connective, can hold past its construct: a test before the
+        // last of a chain says nothing on the ways that leave after it.
+        for (d @ Decided { of, tested, arm }, joins) in rest.into_iter().map(|d| (d, false)).chain(past.iter().map(|&d| (d, true))) {
+            if let Some((needs, (cond, went))) = needs.zip(conditions.outcome(d)) {
+                outcomes.push((cond, went, vec![(WitnessAttachment::Expr(tested_of.value), Holds::Kind(needs))]));
             }
-            let Known { rest, past } = conditions.known(at_atom, holds);
-            if let (Atom::Is(ty), true, Some(Decided { tested, arm: Some(over), .. })) = (&atom, holds, rest) {
-                typed.push(TypedRest {
-                    of: (scope, v.text.to_string()),
-                    test: at_atom.span(),
-                    ty: ty.clone(),
-                    value,
-                    over,
-                    tested,
-                    subject: subject_expr,
-                    variable: (!member).then(|| subject.clone()),
-                });
-            }
-            // Only what the whole condition decides, or a way past a
-            // connective, can hold past its construct: a test before the
-            // last of a chain says nothing on the ways that leave after it.
-            for (Decided { of, tested, arm }, joins) in rest.into_iter().map(|d| (d, false)).chain(past.iter().map(|&d| (d, true))) {
-                let since = Span { start: at_atom.span().end, end: tested };
-                let fact = match arm {
-                    Some(region) => {
-                        let Some(refined) = proof(holds, region.start, Unstripped::Silent) else { continue };
-                        narrowings.push(crate::build::query_extract::PlaceNarrowing {
-                            subject: subject_expr,
-                            refined: refined.clone(),
-                            region,
-                            since,
-                        });
-                        if !member {
-                            pending.push((subject.clone(), refined, region, since, scope));
-                        }
-                        GuardFact::Narrowed(region)
+            let since = Span { start: test.end, end: tested };
+            let fact = match arm {
+                Some(region) => {
+                    let refined = proof(Unstripped::Silent);
+                    narrowings.push(crate::build::query_extract::PlaceNarrowing {
+                        subject: subject_expr,
+                        refined: refined.clone(),
+                        region,
+                        since,
+                    });
+                    if let Some(subject) = &tested_of.variable {
+                        pending.push((subject.clone(), refined, region, since, scope));
                     }
-                    None => {
-                        let Some(payload) = proof(holds, tested, Unstripped::Itself) else { continue };
-                        GuardFact::Untaken(payload)
-                    }
-                };
-                guards.push(record(of, since, fact));
-                if joins {
-                    guards.push(record(of, Span { start: of.end, end: of.end }, GuardFact::Seed));
+                    GuardFact::Narrowed(region)
                 }
+                None => GuardFact::Untaken(proof(Unstripped::Itself)),
+            };
+            guards.push(record(of, since, fact));
+            if joins {
+                guards.push(record(of, Span { start: of.end, end: of.end }, GuardFact::Seed));
             }
         }
     }
     // Two tests that each state a type (`$x instanceof A && $x instanceof B`)
     // both stand: past the later one, the subject is also what it held there.
-    typed.sort_by(|a, b| a.of.cmp(&b.of).then(a.test.start.cmp(&b.test.start)));
+    typed.sort_by(|a, b| a.subject.of.cmp(&b.subject.of).then(a.test.start.cmp(&b.test.start)));
     // The tests around the one at hand, each with whether what stands past it
     // is its own type alone.
     let mut around: Vec<(&TypedRest, bool)> = Vec::new();
     for t in &typed {
-        while around.last().is_some_and(|(a, _)| a.of != t.of || t.test.end > a.over.end || t.test.start < a.over.start) {
+        while around.last().is_some_and(|(a, _)| a.subject.of != t.subject.of || t.test.end > a.over.end || t.test.start < a.over.start) {
             around.pop();
         }
         let alone = around.last().is_none_or(|(a, alone)| *alone && a.ty == t.ty);
         if let Some((before, _)) = around.last().filter(|_| !alone) {
-            let refined = crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(t.value));
+            let refined = crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Expr(t.subject.value));
             let since = Span { start: before.test.end, end: t.tested };
-            narrowings.push(crate::build::query_extract::PlaceNarrowing { subject: t.subject, refined: refined.clone(), region: t.over, since });
-            if let Some(name) = &t.variable {
-                pending.push((name.clone(), refined, t.over, since, t.of.0));
+            narrowings.push(crate::build::query_extract::PlaceNarrowing { subject: t.subject.expr, refined: refined.clone(), region: t.over, since });
+            if let Some(name) = &t.subject.variable {
+                pending.push((name.clone(), refined, t.over, since, t.subject.of.0));
             }
         }
         around.push((t, alone));
     }
     out.control = control;
+    out.control.tested = crate::model::file_analysis::TestedPaths::of(&out.control.constructs, outcomes);
+    test_choices(out);
     out.guards.extend(guards);
     out.place_narrowings.extend(narrowings);
     // Each region ends at the first rebind of its subject's binding, which

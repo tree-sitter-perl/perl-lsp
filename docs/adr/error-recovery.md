@@ -89,7 +89,7 @@ it, stable entries linger forever.
 When the user inserts/deletes lines, stored line numbers shift. Source-text
 validation fixes this implicitly — we re-check the line range and
 near-misses still validate. Approximate line numbers are good enough for
-range queries (`find_use_insertion_position` cares which package range
+range queries (`use_insertion_position` cares which package range
 contains the cursor, not exact rows). Don't add edit-tracking complexity for
 this.
 

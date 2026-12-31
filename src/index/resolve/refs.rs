@@ -397,6 +397,7 @@ fn site_refusal(name: &str, loc: &RefLocation) -> Option<String> {
             "rename of `{name}` would leave its constructions unchanged (they spell the \
              class, not the constructor) — refusing rather than emitting a partial edit"
         )),
+        SiteRewrite::NamedByLanguage => Some(format!("`{name}` is a name the language gives, so it can't be renamed")),
         SiteRewrite::KeyShared { sources } => {
             let source = sources.first()?;
             let owner = source.owner.display_name();

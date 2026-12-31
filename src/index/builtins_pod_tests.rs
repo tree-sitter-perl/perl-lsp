@@ -148,7 +148,7 @@ fn perlvar_variables_are_the_builtin_tables() {
     }
     let is_variable = |n: &str| n.chars().next().is_some_and(|c| matches!(c, '$' | '@' | '%')) && n.len() > 1;
     let alphabetic = |n: &str| n[1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-    let rows: Vec<&str> = PERL_VARIABLES.iter().map(|(n, _)| *n).collect();
+    let rows: Vec<&str> = PERL_VARIABLES.iter().map(|(n, ..)| *n).collect();
 
     let mut missing = Vec::new();
     let mut documented = std::collections::HashSet::new();
@@ -173,8 +173,8 @@ fn perlvar_variables_are_the_builtin_tables() {
 
     let misplaced: Vec<&str> = PERL_VARIABLES
         .iter()
-        .filter(|(n, home)| is_forced_into_main(n) != (*home == VariableHome::Main))
-        .map(|(n, _)| *n)
+        .filter(|(n, home, _)| is_forced_into_main(n) != (*home == VariableHome::Main))
+        .map(|(n, ..)| *n)
         .collect();
     assert!(misplaced.is_empty(), "rows whose home disagrees with is_forced_into_main: {misplaced:?}");
 
@@ -208,6 +208,90 @@ fn builtin_pod_functions_are_the_builtin_namespace() {
         documented.as_slice(),
         "BUILTIN_NAMESPACE_FUNCTIONS is builtin.pod's function list",
     );
+}
+
+/// `model::builtins`' pragma words against the vendored PODs that document
+/// them: `feature.pod`'s `=head2 The '...' feature` sections but those of a
+/// feature it calls unavailable, and its bundles; `warnings.pod`'s category
+/// hierarchy; `strict.pod`'s `=item C<strict ...>`; `experimental.pod`'s
+/// `=item * C<...>` but those it says a perl removed.
+#[test]
+fn pragma_words_are_the_documented_ones() {
+    use crate::model::builtins::pragma_words;
+    fn sorted<'a>(words: impl AsRef<[&'a str]>) -> Vec<&'a str> {
+        let mut words = words.as_ref().to_vec();
+        words.sort_unstable();
+        words.dedup();
+        words
+    }
+
+    const FEATURE: &str = include_str!("../../vendored/feature.pod");
+    let mut features = Vec::new();
+    for section in FEATURE.split("\n=head2 The ").skip(1) {
+        let (title, body) = section.split_once('\n').unwrap();
+        if !body.split("\n=head").next().unwrap().contains("unavailable since") {
+            features.extend(title.split('\'').skip(1).step_by(2));
+        }
+    }
+    let bundles = &FEATURE[FEATURE.find("\n=head1 FEATURE BUNDLES").expect("feature.pod lists its bundles")..];
+    features.extend(bundles.lines().filter_map(|l| l.strip_prefix("  :")?.split_whitespace().next()).map(|name| {
+        let at = bundles.find(&format!("  :{name}")).unwrap() + 2;
+        &bundles[at..at + 1 + name.len()]
+    }));
+    assert_eq!(sorted(pragma_words("feature")), sorted(features), "feature.pod's features and bundles");
+
+    const WARNINGS: &str = include_str!("../../vendored/warnings.pod");
+    let hierarchy = &WARNINGS[WARNINGS.find("The current hierarchy is:").expect("warnings.pod has the hierarchy")..];
+    let mut categories = vec!["all"];
+    categories.extend(
+        hierarchy
+            .lines()
+            .skip(2)
+            .take_while(|l| l.is_empty() || l.starts_with(' '))
+            .filter_map(|l| l.split_once("+- ")?.1.split_whitespace().next()),
+    );
+    assert_eq!(sorted(pragma_words("warnings")), sorted(categories), "warnings.pod's hierarchy");
+
+    const STRICT: &str = include_str!("../../vendored/strict.pod");
+    let kinds: Vec<&str> = STRICT.lines().filter_map(|l| l.strip_prefix("=item C<strict ")?.strip_suffix('>')).collect();
+    assert_eq!(sorted(pragma_words("strict")), sorted(kinds), "strict.pod's strictures");
+
+    const EXPERIMENTAL: &str = include_str!("../../vendored/experimental.pod");
+    let listed = EXPERIMENTAL.split("\n=item * C<").skip(1).filter_map(|item| {
+        let (name, body) = item.split_once('>')?;
+        let body = body.split("\n=").next()?;
+        (!body.contains("removed in perl")).then_some(name)
+    });
+    assert_eq!(
+        sorted(pragma_words("experimental")),
+        sorted(listed.collect::<Vec<_>>()),
+        "experimental.pod's features"
+    );
+}
+
+/// `model::builtins::PERL_VERSIONS` are the perls `feature.pod` names a
+/// bundle for, and `POD_COMMANDS` the commands `perlpod.pod` describes.
+#[test]
+fn versions_and_pod_commands_are_the_documented_ones() {
+    use crate::model::builtins::{PERL_VERSIONS, POD_COMMANDS};
+    const FEATURE: &str = include_str!("../../vendored/feature.pod");
+    let bundles = &FEATURE[FEATURE.find("\n=head1 FEATURE BUNDLES").expect("feature.pod lists its bundles")..];
+    let versions: Vec<String> = bundles
+        .lines()
+        .filter_map(|l| l.strip_prefix("  :5.")?.split_whitespace().next())
+        .map(|minor| format!("v5.{minor}"))
+        .collect();
+    assert_eq!(PERL_VERSIONS, versions, "feature.pod's version bundles");
+
+    const PERLPOD: &str = include_str!("../../vendored/perlpod.pod");
+    let mut commands: Vec<&str> = PERLPOD
+        .lines()
+        .filter_map(|l| l.strip_prefix("=item C<=")?.split([' ', '>']).next())
+        .collect();
+    let mut ours: Vec<&str> = POD_COMMANDS.iter().map(|c| c.trim_start_matches('=')).collect();
+    commands.sort_unstable();
+    ours.sort_unstable();
+    assert_eq!(ours, commands, "perlpod.pod's commands");
 }
 
 /// Each way to call `name`, as `LEAD | FIRST, SECOND, REST...`.

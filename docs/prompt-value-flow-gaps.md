@@ -139,7 +139,6 @@ Item 1 for a list in place of an object. Owner: solver follow-ups.
 
 | Shape | Answer | True | Owner |
 |---|---|---|---|
-| `my @l = split /,/, 'a,b'; $l[0]` | unknown | `String` | solver follow-ups (`list-context-builtins`) |
 | `$x` after `eval { $x = Cart->new; die if …; 1 } or do { $x = Dog->new };` | `Maybe<Cart\|Dog>` | `Cart\|Dog` | solver follow-ups |
 | `Auto->new->anything`, with `sub AUTOLOAD { return Cart->new }` | none | `Cart` | `prompt-catch-all-surface.md` |
 

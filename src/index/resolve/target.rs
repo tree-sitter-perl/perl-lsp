@@ -583,6 +583,10 @@ pub enum SiteRewrite {
     /// target: its token spells the class, so renaming the constructor
     /// would leave it calling the old name.
     Construction,
+    /// The declaration of a name its language gives (python's generated
+    /// `__init__`, a php enum's `value`): its token spells something else,
+    /// and every use would lose what it names.
+    NamedByLanguage,
     /// A union receiver's member access (`$pet->sound`, `$pet` a Cat or a
     /// Bird): renaming one class's member here breaks the call for the
     /// classes listed, which the rename would not touch.

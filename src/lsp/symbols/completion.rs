@@ -317,11 +317,13 @@ pub fn in_scope_completion(analysis: &FileAnalysis, point: Point) -> Vec<Complet
         if !top_level && !bound.contains(&sym.id) {
             continue;
         }
-        if sym.name.is_empty() || !seen.insert(sym.name.as_str()) {
+        // A closure's name is only what it is shown as.
+        let unnamed = sym.name.is_empty() || sym.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS);
+        if unnamed || !seen.insert(sym.name.as_str()) {
             continue;
         }
         items.push(CompletionItem {
-            label: sym.name.clone(),
+            label: analysis.written_at(point, sym).unwrap_or_else(|| sym.name.clone()),
             kind: Some(fa_completion_kind(&sym.kind)),
             ..Default::default()
         });
@@ -456,7 +458,7 @@ fn completion_items_native(
 
     // The slot verdict (`docs/adr/cursor-slots.md`) — Perl's detector
     // wraps `cursor_context`'s tree-then-text chain unchanged.
-    let crate::lsp::cursor_slot::DetectedSlot { slot, arm: slot_arm } = crate::lsp::cursor_slot::detect_slot(
+    let crate::lsp::cursor_slot::DetectedSlot { slot, arm: slot_arm, names: _ } = crate::lsp::cursor_slot::detect_slot(
         analysis, tree, source, point, "perl", None, Some(module_index), None);
 
     // Mid-string completion for plugin-emitted MethodCallRefs. When the
@@ -654,6 +656,22 @@ fn completion_items_native(
             }
             Vec::new()
         }
+        Slot::RuntimeWord(ref at) => {
+            let words = crate::model::conventions::conventions_of(&analysis.language).runtime_words(&at.vocabulary);
+            let items = words.iter().map(|word| replacing(keyword_item(word), at.typed, at.unquoted));
+            return (items.collect(), false);
+        }
+        Slot::Class(ref at) => {
+            let classes = cs.complete_parent_candidates(&at.prefix, at.declared_here);
+            let mut items: Vec<CompletionItem> = classes
+                .into_iter()
+                .map(|c| replacing(candidate_to_completion_item(c), at.typed, at.unquoted))
+                .collect();
+            // A flag quotes itself.
+            let flag = at.flag.filter(|flag| flag.starts_with(&at.prefix));
+            items.extend(flag.map(|flag| replacing(keyword_item(flag), at.typed, false)));
+            return finish_completion(items, &slot, false);
+        }
         Slot::ModulePath { ref prefix, .. } => {
             // `use Foo::<cursor>` → the loadable-module half; `Foo::<cursor>`
             // mid-expression → the qualified-path drill (subs + sub-packages).
@@ -661,7 +679,9 @@ fn completion_items_native(
             // so it returns directly (the global firehose is suppressed). The
             // arm (not a local field) tells the two renders apart.
             let candidates = if slot_arm == crate::lsp::cursor_slot::DetectorArm::UseModule {
-                cs.complete_module_candidates(prefix)
+                let mut loadable = cs.complete_module_candidates(prefix);
+                loadable.extend(analysis.complete_versions(prefix));
+                loadable
             } else {
                 let import_slot = cursor_context::takes_use_line(tree, point);
                 let mut drill = cs.complete_qualified_path(module_index, prefix, import_slot);
@@ -671,6 +691,30 @@ fn completion_items_native(
             let items: Vec<CompletionItem> =
                 candidates.into_iter().map(candidate_to_completion_item).collect();
             return finish_completion(items, &slot, false);
+        }
+        Slot::Variable { sigil, ref prefix, replaces: Some(replaced), .. } => {
+            let typed = format!("{sigil}{prefix}");
+            let mut variables = analysis.complete_runtime_variables(sigil, &[]);
+            variables.retain(|c| c.label.starts_with(&typed));
+            let range = span_to_range(replaced);
+            let items = variables.into_iter().map(|c| {
+                let new_text = format!("{sigil}{}", c.insert_text.as_deref().unwrap_or_default());
+                CompletionItem {
+                    text_edit: Some(CompletionTextEdit::Edit(TextEdit { range, new_text })),
+                    insert_text: None,
+                    ..candidate_to_completion_item(c)
+                }
+            });
+            return (items.collect(), false);
+        }
+        Slot::Jump { ref labels } => {
+            let items = labels.iter().enumerate().map(|(nearness, label)| CompletionItem {
+                label: label.clone(),
+                kind: Some(CompletionItemKind::REFERENCE),
+                sort_text: Some(format!("{nearness:03}{label}")),
+                ..Default::default()
+            });
+            return (items.collect(), false);
         }
         Slot::Variable { sigil, declaring, .. } => {
             let mut variables = analysis.complete_variables(point, sigil);
@@ -775,6 +819,21 @@ fn completion_items_native(
     // auto-import firehose is the workspace-scaled tier); the shared
     // finisher owns the prefix rule and the flag composition.
     finish_completion(items, &slot, held_back)
+}
+
+fn keyword_item(word: &str) -> CompletionItem {
+    CompletionItem { label: word.to_string(), kind: Some(CompletionItemKind::KEYWORD), ..Default::default() }
+}
+
+/// `item` with its label in place of the word `typed` spans, as a string
+/// where the word stands outside quotes.
+fn replacing(item: CompletionItem, typed: crate::model::file_analysis::Span, unquoted: bool) -> CompletionItem {
+    let new_text = if unquoted { format!("'{}'", item.label) } else { item.label.clone() };
+    CompletionItem {
+        text_edit: Some(CompletionTextEdit::Edit(TextEdit { range: span_to_range(typed), new_text })),
+        insert_text: None,
+        ..item
+    }
 }
 
 /// The `use Module qw(|)` "still indexing" affordance — shown while the
@@ -920,13 +979,7 @@ pub(super) fn format_imported_signature(
     sub_info: &SubInfo<'_>,
     module_index: Option<&dyn crate::model::file_analysis::CrossFileLookup>,
 ) -> String {
-    let params_str = sub_info
-        .params()
-        .iter()
-        .map(|p| p.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut sig = format!("sub {}({})", name, params_str);
+    let mut sig = crate::model::file_analysis::format_cross_file_signature(name, sub_info);
     if let Some(rt) = sub_info.return_type(None).and_then(|t| analysis.shown(t, module_index)) {
         sig.push_str(&format!(" → {}", analysis.render_type(&rt)));
     }
@@ -971,11 +1024,11 @@ mod cap_tests {
         let scalar = crate::model::conventions::Sigil::Scalar.char();
         let over: Vec<CompletionItem> =
             (0..250).map(|i| item(&format!("$var{i:03}"), 0)).collect();
-        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false };
+        let bare = Slot::Variable { sigil: scalar, prefix: String::new(), declaring: false, replaces: None };
         let (kept, incomplete) = finish_completion(over.clone(), &bare, false);
         assert!(incomplete);
         assert_eq!(kept.len(), MAX_COMPLETION_ITEMS, "cut, but never prefix-emptied");
-        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false };
+        let typed = Slot::Variable { sigil: scalar, prefix: "var1".into(), declaring: false, replaces: None };
         let (narrowed, _) = finish_completion(over, &typed, false);
         assert_eq!(narrowed.len(), 100, "`$var1` starts $var100..$var199");
     }

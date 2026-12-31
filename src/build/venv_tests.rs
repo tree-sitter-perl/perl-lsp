@@ -149,7 +149,7 @@ fn an_environment_lists_its_packages_and_modules() {
     );
     let map = read_map(Some(&root)).unwrap();
     let mut names: Vec<String> = Vec::new();
-    map.for_each_name(Some(&root), &["py"], &mut |n| names.push(n));
+    map.for_each_name(Some(&root), &["py"], &mut |n, _| names.push(n));
     names.sort();
     assert_eq!(names, ["acme", "acme.models", "acme.sub", "six"]);
 }

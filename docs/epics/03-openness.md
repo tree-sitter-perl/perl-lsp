@@ -92,7 +92,7 @@ fact, and plugin content is declared, so it answers the name lookup itself.
    PARENTS (`resolve_method_in_ancestors` starting from parents, not
    self). For `Qualified(pkg)`, resolve against `pkg`'s MRO.
 2. Resolved → no diagnostic, and the ref gains a proper goto-def
-   target if it lacks one. Check whether `resolve.rs` already answers
+   target if it lacks one. Check whether `src/index/resolve/` already answers
    these; if it does, **reuse its answer** — the CandidateSet is the one
    resolution entry point, not a place to re-resolve beside.
 3. Unresolved AND the target package is Closed → the diagnostic fires
@@ -163,7 +163,7 @@ What that means for the design:
 
 1. **The verdict (`function_may_exist` / `method_may_exist`) must not be
    reachable from a language-agnostic path that assumes Perl's causes.**
-   `Autoload` and `Computed` are Perl facts, and `UnseenParent` covers a
+   `CatchAll` and `Computed` are Perl facts, and `UnseenParent` covers a
    runtime `@ISA`. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a

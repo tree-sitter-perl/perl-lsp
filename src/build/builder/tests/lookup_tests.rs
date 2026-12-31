@@ -82,3 +82,16 @@ fn calling_one_of_several_subs_gives_what_each_returns() {
         ("my ($l) = @_; my $c = sub { R->new }; $l->later($c); return $c->()", "R|…"),
     ]);
 }
+
+/// An index in a variable reads any entry, or a missing one: a number is not
+/// known by its value.
+#[test]
+fn an_element_by_a_variable_index_gives_what_the_list_holds() {
+    each_gives(&[
+        ("my ($i) = @_; my @l = (R->new, W->new); return $l[$i]->new", "R|W"),
+        ("my ($i) = @_; my $l = [R->new, W->new]; return $l->[$i]->new", "R|W"),
+        ("my $i = 1; my @l = (R->new, W->new); return $l[$i]", "Hopefully<R|W>"),
+        ("my @l = (R->new, W->new); for my $i (0 .. $#l) { return $l[$i]->new }", "Maybe<R|W>"),
+        ("my @l = (R->new); my ($i) = @_; $l[$i] = W->new; return $l[$i]->new", "R|W"),
+    ]);
+}

@@ -6,6 +6,12 @@ mod model;
 mod solver;
 mod util;
 
+// The Linux release is a musl build. Chosen by target, so that no build
+// command can leave it out: `docs/adr/linux-allocator.md`.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[cfg(test)]
 #[path = "layering_tests.rs"]
 mod layering_tests;

@@ -197,7 +197,22 @@ impl FileAnalysis {
                     )
                 ))
             }
+            Some(MethodResolution::Root { member, .. }) => Some(member.hover(cn, &self.language)),
             Some(MethodResolution::CrossFile { at: None, .. }) | None => None,
+        }
+    }
+
+    fn call_hover_on(
+        &self,
+        cn: &str,
+        called: CalledMember<'_>,
+        via: Option<&str>,
+        source: &str,
+        module_index: Option<&dyn CrossFileLookup>,
+    ) -> Option<String> {
+        match called {
+            CalledMember::Named(name) => self.method_hover_on(cn, &name, via, source, module_index),
+            CalledMember::Root(member) => Some(member.hover(cn, &self.language)),
         }
     }
 
@@ -228,8 +243,7 @@ impl FileAnalysis {
                                 .receiver_classes(mr, module_index, ReceiverPolicy::Edge)
                                 .anywhere()
                                 .filter_map(|cn| {
-                                    let mname = self.called_member(mr, cn, module_index)?;
-                                    self.method_hover_on(cn, &mname, Some(&r.target_name), source, module_index)
+                                    self.call_hover_on(cn, self.called_member(mr, cn, module_index)?, Some(&r.target_name), source, module_index)
                                 })
                                 .collect();
                             if !sections.is_empty() {
@@ -268,8 +282,7 @@ impl FileAnalysis {
                         .receiver_classes(r, module_index, ReceiverPolicy::Edge)
                         .anywhere()
                         .filter_map(|cn| {
-                            let method = self.called_member(r, cn, module_index)?;
-                            self.method_hover_on(cn, &method, None, source, module_index)
+                            self.call_hover_on(cn, self.called_member(r, cn, module_index)?, None, source, module_index)
                         })
                         .collect();
                     if !sections.is_empty() {
@@ -282,6 +295,7 @@ impl FileAnalysis {
                         MethodResolution::Local { sym_id, .. } => {
                             Some(self.format_symbol_hover(self.symbol(sym_id), source, module_index))
                         }
+                        MethodResolution::Root { .. } => None,
                         MethodResolution::CrossFile { at, .. } => {
                             let (at, idx) = (at.filter(|at| !at.is_callable())?, module_index?);
                             let whole = idx.whole_present(&at.module);
@@ -369,6 +383,7 @@ impl FileAnalysis {
         };
         match self.resolve_member_in_ancestors(class, field, module_index, want)? {
             MethodResolution::Local { sym_id, .. } => Some(render(self, self.symbol(sym_id))),
+            MethodResolution::Root { .. } => None,
             MethodResolution::CrossFile { at, .. } => {
                 let at = at.filter(|at| !at.is_callable())?;
                 // `render` reads the field's flow type from its OWNING bag.
@@ -533,7 +548,7 @@ impl FileAnalysis {
         demanded: Option<crate::model::witnesses::Use>,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> String {
-        let line = source_line_at(source, sym.span.start.row);
+        let line = source_line_at(source, sym.selection_span.start.row);
         let mut text = format!("```perl\n{}\n```", line.trim());
 
         // Append inferred type for variables/fields (bag-routed so

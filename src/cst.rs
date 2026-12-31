@@ -181,6 +181,91 @@ pub(crate) fn edits_its_target(node: Node, src: &[u8]) -> bool {
     node.is(Kind::SubstitutionRegexp) || modifiers.contains(['d', 's']) || mapped()
 }
 
+/// The builtin whose work an operator of the grammar's own does: `<$fh>` is
+/// `readline($fh)`, `` `ls` `` is `readpipe('ls')`, `<*.c>` is `glob('*.c')`.
+pub(crate) fn builtin_written_as_operator(node: Node) -> Option<&'static str> {
+    match node.kind_of() {
+        Kind::ReadlineExpression => Some("readline"),
+        Kind::CommandString | Kind::CommandHeredocToken => Some("readpipe"),
+        Kind::FileglobExpression => Some("glob"),
+        _ => None,
+    }
+}
+
+/// The loops that test a condition before each pass.
+pub(crate) const TESTED_LOOPS: &[Kind] = &[Kind::LoopStatement, Kind::CstyleForStatement, Kind::PostfixLoopExpression];
+
+/// Whether a loop runs its body while its test fails (`until`).
+pub(crate) fn runs_until(node: Node) -> bool {
+    node.children(&mut node.walk()).any(|c| !c.is_named() && c.kind() == "until")
+}
+
+/// The test of `node` that assigns `$_` for each pass, where it is a
+/// `while` or a C-style `for` whose whole test reads one value more
+/// (`while (<$fh>)`).
+pub(crate) fn test_into_the_topic<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
+    if !TESTED_LOOPS.contains(&node.kind_of()) {
+        return None;
+    }
+    if runs_until(node) {
+        return None;
+    }
+    let test = node.field(Field::Condition)?;
+    let test = if test.is(Kind::ExpressionStatement) { nth_element(test, 0)? } else { test };
+    let name = builtin_written_as_operator(test).or_else(|| callee_word(test, src))?;
+    crate::model::builtins::LOOPS_INTO_THE_TOPIC.contains(&crate::model::conventions::core_function(name)).then_some(test)
+}
+
+/// Whether a pattern holds a group that captures. `Unsure` where part of it
+/// is a value (`/$re/`), which may bring groups of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Groups {
+    None,
+    Some,
+    Unsure,
+}
+
+/// What a pattern operator does to the text it is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PatternOp {
+    /// `m//`, or a match by a value (`$s =~ $re`): in a list its groups, all
+    /// its matches with `/g`.
+    Match { every: bool, groups: Groups },
+    /// `!~`: whether it does not match.
+    Refuses,
+    /// `s///` and `tr///`: how many it changed or found.
+    Counts,
+    /// `s///r` and `tr///r`: the changed text.
+    Copies,
+}
+
+/// The pattern operator `node` is, bound by `=~` or run on `$_`.
+pub(crate) fn pattern_op(node: Node, src: &[u8]) -> Option<PatternOp> {
+    let modifiers = |n: Node| n.field(Field::Modifiers).and_then(|m| m.text(src).map(str::to_string)).unwrap_or_default();
+    match node.kind_of() {
+        Kind::MatchRegexp => Some(PatternOp::Match { every: modifiers(node).contains('g'), groups: groups_of(node, src) }),
+        Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
+            Some(if modifiers(node).contains('r') { PatternOp::Copies } else { PatternOp::Counts })
+        }
+        Kind::BinaryExpression => match operator_token(node)? {
+            "!~" => Some(PatternOp::Refuses),
+            "=~" => Some(pattern_op(node.field(Field::Right)?, src).unwrap_or(PatternOp::Match { every: false, groups: Groups::Unsure })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The groups of the pattern the match `node` writes.
+pub(crate) fn groups_of(node: Node, src: &[u8]) -> Groups {
+    let Some(content) = node.field(Field::Content) else { return Groups::None };
+    match content.text(src) {
+        Some(text) if crate::model::conventions::pattern_captures(text) => Groups::Some,
+        Some(_) if content.elements().all(|c| c.is(Kind::EscapeSequence)) => Groups::None,
+        _ => Groups::Unsure,
+    }
+}
+
 pub(crate) fn node_to_span(node: Node) -> Span {
     Span {
         start: node.start_position(),
@@ -295,14 +380,22 @@ pub(crate) fn captured_value<'a>(parent: Option<Node<'a>>, node: Node<'a>) -> No
 
 /// `child` of `parent`, or the one value a redundant paren around it holds:
 /// `($x)` is `$x`, `((A->new))` is `A->new`. A paren holding a list, or
-/// nothing, stays what it is. Every value read goes through here
-/// ([`NodeExt::field`], [`NodeExt::elements`]), so the grouping is invisible
-/// unless the paren is itself the syntax ([`group_is_syntax`]).
+/// nothing, stays what it is. A unary plus does nothing in Perl but say an
+/// expression starts here (`+{ a => 1 }`), so it is a grouping too. Every
+/// value read goes through here ([`NodeExt::field`], [`NodeExt::elements`]),
+/// so the grouping is invisible unless the paren is itself the syntax
+/// ([`group_is_syntax`]).
 fn grouped_value<'a>(parent: Node<'a>, field: Option<u16>, child: Node<'a>) -> Node<'a> {
-    if !child.is(Kind::ParenthesizedExpression) || !is_perl(child) || group_is_syntax(parent, field) {
+    if !matches!(child.kind_of(), Kind::ParenthesizedExpression | Kind::UnaryExpression) || !is_perl(child) {
         return child;
     }
     let mut value = child;
+    while let Some(operand) = plus_operand(value) {
+        value = operand;
+    }
+    if value.is(Kind::ParenthesizedExpression) && group_is_syntax(parent, field) {
+        return value;
+    }
     while let Some(one) = sole_value(value) {
         value = one;
     }
@@ -320,8 +413,18 @@ pub(crate) fn ungrouped(node: Node) -> Node {
     value
 }
 
-/// The one value a paren holds, when it holds exactly one and no list.
+/// What a unary plus stands before: `$x` of `+$x`.
+fn plus_operand(node: Node) -> Option<Node> {
+    let plus = node.is(Kind::UnaryExpression) && operator_token(node) == Some("+");
+    plus.then(|| node.field_raw(Field::Operand)).flatten()
+}
+
+/// The one value a paren holds, when it holds exactly one and no list, or
+/// the one a unary plus stands before.
 fn sole_value(paren: Node) -> Option<Node> {
+    if let Some(operand) = plus_operand(paren) {
+        return Some(operand);
+    }
     if !paren.is(Kind::ParenthesizedExpression) {
         return None;
     }
@@ -611,7 +714,7 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
     literal_shape(node) == Some(LiteralShape::List)
 }
 
-/// The operator a binary expression is written with (`x`, `..`, `or`).
+/// The operator a binary or unary expression is written with (`x`, `..`, `or`, `+`).
 fn operator_token(node: Node) -> Option<&'static str> {
     node.field(Field::Operator).map(|o| o.kind())
 }
@@ -879,20 +982,26 @@ pub(crate) fn is_empty_list(node: Node, src: &[u8]) -> bool {
     })
 }
 
-/// Peel transparent grouping wrappers — a `parenthesized_expression` or a
-/// single-element `list_expression` — down to the expression inside.
+/// Peel transparent grouping wrappers — a `parenthesized_expression`, a
+/// unary plus or a single-element `list_expression` — down to the expression inside.
 /// These are pure grouping in Perl (`($x)` IS `$x`), so descending changes
 /// no semantics; a call/deref/element-access does, and is left alone.
 /// Loops, so nested `(($x))` collapse.
 pub(crate) fn peel_groups(mut node: Node) -> Node {
-    while is_list_literal(node) {
+    loop {
+        if let Some(operand) = plus_operand(node) {
+            node = operand;
+            continue;
+        }
+        if !is_list_literal(node) {
+            return node;
+        }
         let mut named = node.elements();
         match (named.next(), named.next()) {
             (Some(inner), None) => node = inner,
-            _ => break, // empty, or a real multi-element list
+            _ => return node, // empty, or a real multi-element list
         }
     }
-    node
 }
 
 /// What a `refgen_expression` (`\X`) takes a reference to.
@@ -941,16 +1050,21 @@ pub(crate) fn map_pass_value(call: Node) -> Option<Node> {
     last.elements().next()
 }
 
-/// The test a `grep BLOCK LIST` keeps an element by: the block's last
-/// expression. `None` for a `map`, and for `grep EXPR, LIST`, whose
-/// expression opens no scope to bind `$_` in.
-/// TODO(expression-callback-topic): `$_` in
-/// `map EXPR, LIST` and `grep EXPR, LIST` reads the `$_` around the call,
-/// where Perl reads the list's element: the expression needs a scope of its
-/// own, as the block has.
+/// The test a `grep` keeps an element by: the block's last expression, or
+/// the expression of `grep EXPR, LIST`. `None` for a `map`.
 pub(crate) fn grep_test(call: Node) -> Option<Node> {
-    let block = call.field(Field::Callback).filter(|c| is_grep(call) && c.is(Kind::Block));
-    block.and(map_pass_value(call))
+    is_grep(call).then(|| map_pass_value(call)).flatten()
+}
+
+/// The token that ends the pass of a `map`, `grep` or modifier `for`: its
+/// block's closing brace, or the comma or keyword after its expression. No
+/// expression spans it, and all the pass runs is before it.
+pub(crate) fn pass_end(syntax: &SyntaxForest, pass: Node) -> Span {
+    match pass.is(Kind::Block) {
+        true => pass.child(pass.child_count().saturating_sub(1)),
+        false => syntax.lift(pass).and_then(|n| n.next()).map(|n| n.ts()),
+    }
+    .map_or_else(|| Span { start: pass.end_position(), end: pass.end_position() }, node_to_span)
 }
 
 /// `grep BLOCK LIST` or `grep EXPR, LIST`.
@@ -1071,6 +1185,61 @@ pub(crate) fn localized_target(target: Node) -> Node {
         }
     }
     target
+}
+
+/// One glob an assignment gives a value.
+pub(crate) struct GlobWrite<'a> {
+    pub glob: Node<'a>,
+    /// What it is given, `None` where the source does not say which value of
+    /// the list that is (`(*f, *g) = @subs{qw(f g)}`).
+    pub value: Option<Node<'a>>,
+    /// Under `local`: the glob has what it had again once the block ends.
+    pub local: bool,
+}
+
+/// The globs `assign` gives a value, in order: `*f = V`, `(*f, *g) = LIST`,
+/// and either under `local`. `gives` says how many values an entry of the
+/// list gives.
+pub(crate) fn glob_writes<'a>(
+    assign: Node<'a>,
+    gives: &dyn Fn(Node<'a>) -> crate::model::file_analysis::EntryGives,
+) -> Vec<GlobWrite<'a>> {
+    let (Some(left), Some(right)) = (assign.field(Field::Left), assign.field(Field::Right)) else { return vec![] };
+    let target = localized_target(left);
+    let local = target != left;
+    if target.is(Kind::Glob) {
+        return vec![GlobWrite { glob: target, value: Some(right), local }];
+    }
+    if !is_list_literal(target) {
+        return vec![];
+    }
+    let targets = list_elements(target);
+    if !targets.iter().any(|t| localized_target(*t).is(Kind::Glob)) {
+        return vec![];
+    }
+    let mut values = list_elements_or_self(right).into_iter();
+    let mut lined_up = true;
+    let mut writes = Vec::new();
+    for slot in targets {
+        // An array or hash takes all that is left.
+        if is_flattening(slot) {
+            break;
+        }
+        let value = if lined_up { values.next() } else { None };
+        if lined_up && value.is_none() {
+            break;
+        }
+        let count = value.map(gives);
+        // `my @all` and `my ($a, $b)` take more than one.
+        let takes_one = !slot.is(Kind::VariableDeclaration) || slot.field(Field::Variable).is_some_and(|v| !is_flattening(v));
+        lined_up = takes_one && count.is_some_and(|c| c.is_one());
+        let glob = localized_target(slot);
+        if glob.is(Kind::Glob) {
+            let value = value.filter(|_| count != Some(crate::model::file_analysis::EntryGives::List));
+            writes.push(GlobWrite { glob, value, local: local || glob != slot });
+        }
+    }
+    writes
 }
 
 /// Whether a loop runs while assigning `node` to a list gives it values
@@ -1723,7 +1892,8 @@ pub(crate) enum SigiledArg {
 /// TODO(sliced-reference-argument): `f(@l[0, 1])` of `sub f(\$)` passes a
 /// reference to the slice's last element, where `\@l[0, 1]` is one to each:
 /// the slice is left as written, and so is an assignment (`f(my $x = 1)`),
-/// whose `\` needs parentheses.
+/// whose `\` needs parentheses. Rule: each is read as the reference perl passes,
+/// to the slice's last element and to the variable assigned.
 pub(crate) fn sigiled_arg(arg: Node<'_>, src: &[u8]) -> Option<SigiledArg> {
     let named = match arg.kind_of() {
         Kind::VariableDeclaration => arg.field(Field::Variable)?,
@@ -2748,12 +2918,14 @@ pub(crate) fn entry_gives<'a>(
         | Kind::AnonymousHashExpression
         | Kind::AnonymousSubroutineExpression
         | Kind::AnonymousMethodExpression
+        | Kind::Glob
         | Kind::UnaryExpression
         | Kind::LogicalNotExpression
         | Kind::PreincExpression
         | Kind::PostincExpression
         | Kind::EqualityExpression
         | Kind::RelationalExpression
+        | Kind::SubstitutionRegexp
         | Kind::TransliterationExpression
         | Kind::UndefExpression => One,
         Kind::SliceExpression | Kind::AnonymousSliceExpression if picks_one(node) => One,
@@ -2766,8 +2938,13 @@ pub(crate) fn entry_gives<'a>(
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
             Some("||" | "//" | "&&" | "or" | "and") => of(node.field(Field::Right)),
-            // A match gives its captures.
-            Some("=~" | "!~") => List,
+            // A match gives its captures; the other pattern operators one
+            // value.
+            Some("=~") => match node.field(Field::Right).map(|r| r.kind_of()) {
+                Some(Kind::SubstitutionRegexp | Kind::TransliterationExpression) => One,
+                _ => List,
+            },
+            Some("!~") => One,
             _ if makes_a_list(node) => List,
             _ => One,
         },

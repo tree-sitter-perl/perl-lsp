@@ -53,7 +53,7 @@ fn pack_completion_untyped(
     // LangPack / no dangling member access) — comes from the one
     // cursor-tier entry (`docs/adr/cursor-slots.md`); this adapter only
     // projects it onto LSP items.
-    let crate::lsp::cursor_slot::DetectedSlot { mut slot, arm } =
+    let crate::lsp::cursor_slot::DetectedSlot { mut slot, arm, names } =
         crate::lsp::cursor_slot::detect_slot(analysis, tree, source, point, language, path.map(|p| p.as_path()), Some(xidx), cursor);
     if let crate::lsp::cursor_slot::Slot::Member { receiver, prefix, .. } = &slot {
         if let Some(ty) = receiver.receiver_type.as_ref() {
@@ -122,11 +122,11 @@ fn pack_completion_untyped(
             if !members.is_empty() {
                 let mut items = symbols::in_scope_completion(analysis, point);
                 let macros_live = macro_completion(source, point, language, path, &mut items);
-                let closure_live = closure_symbol_completion(
-                    open_docs, analysis, source, point, path, module_index, &mut items);
+                let elsewhere_live = names_elsewhere(
+                    open_docs, analysis, source, point, path, module_index, names.as_ref(), &mut items);
                 rank_domain_members(&mut items, &members, enum_name);
                 return symbols::finish_completion(
-                    items, &slot, macros_live || closure_live,
+                    items, &slot, macros_live || elsewhere_live,
                 );
             }
         }
@@ -138,11 +138,11 @@ fn pack_completion_untyped(
         items.extend(labels.iter().cloned().map(symbols::candidate_to_completion_item));
     }
     let macros_live = macro_completion(source, point, language, path, &mut items);
-    let closure_live = closure_symbol_completion(
-        open_docs, analysis, source, point, path, module_index, &mut items);
+    let elsewhere_live = names_elsewhere(
+        open_docs, analysis, source, point, path, module_index, names.as_ref(), &mut items);
     // The shared finisher — the same cap, prefix rule, and flag
     // composition the Perl assembly exits through.
-    symbols::finish_completion(items, &slot, macros_live || closure_live)
+    symbols::finish_completion(items, &slot, macros_live || elsewhere_live)
 }
 
 /// Move a domain's enum members to the front of the completion list with a
@@ -171,45 +171,34 @@ fn rank_domain_members(items: &mut Vec<CompletionItem>, members: &[String], enum
     *items = ranked;
 }
 
-/// Bare-identifier cross-file completion: the file-scope symbols of every
-/// header in the file's `#include` closure — C's import surface ("C = Perl,
-/// everything exported": the closure is the import list, so enum constants,
-/// free functions, typedefs and globals from included headers are candidates
-/// exactly like imported subs are for Perl). Enumeration is gated to
-/// closure-member files (`visible_defs_with_prefix` — a file that doesn't
-/// include a header never sees its names) and prefix-gated like macros (no
-/// bare-cursor dump of a large closure). Own-file symbols win dedup; closure
-/// items sort after them (`~` sorts past every identifier char). Cross-file
-/// `#define`s arrive via `macro_completion`, which also reaches headers the
-/// workspace index never parsed; the dedup order makes its richer
-/// `#define`-body detail win for names both sources know.
+/// The names other files declare for the word typed: where the language
+/// imports by name (`names`), every one the index and the dependency map
+/// know, each with the import it still needs (`CandidateSet::complete_names`);
+/// in a file with an `#include` closure, the file-scope symbols of its
+/// headers, for the closure is C's import list. Both wait for a prefix, and
+/// a name this file declares is offered once, as its own; what comes from
+/// elsewhere sorts after it (`~` sorts past every identifier char).
+/// Cross-file `#define`s arrive via `macro_completion`, which also reaches
+/// headers the workspace index never parsed; it runs first, so its
+/// `#define`-body detail wins for names both sources know.
 ///
-/// Returns whether this source is live for the file (a non-empty closure) —
-/// the `is_incomplete` signal, independent of whether the current prefix
-/// matched anything.
-fn closure_symbol_completion(
+/// Returns whether either source is live for the file: the `is_incomplete`
+/// signal, whatever the current prefix matched.
+#[allow(clippy::too_many_arguments)]
+fn names_elsewhere(
     open_docs: &crate::index::open_docs::OpenDocs,
     analysis: &crate::model::file_analysis::FileAnalysis,
     source: &str,
     point: tree_sitter::Point,
     path: Option<&crate::util::canonical_path::CanonicalPath>,
     module_index: &ModuleIndex,
+    names: Option<&crate::build::cursor_sentinel::NameSite>,
     items: &mut Vec<CompletionItem>,
 ) -> bool {
-    if analysis.pack.include_closure.is_empty() {
+    let includes = !analysis.pack.include_closure.is_empty();
+    if !includes && names.is_none() {
         return false;
     }
-    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
-    let prefix = identifier_prefix(source, cursor);
-    if prefix.is_empty() {
-        return true; // live source, waiting for a prefix
-    }
-    let seen: std::collections::HashSet<String> =
-        items.iter().map(|i| i.label.clone()).collect();
-    // The closure-gated identifier universe is the set's completion
-    // projection (the cpp instance of `complete(prefix)`); this adapter
-    // owns slot detection (the typed prefix), dedup against in-scope
-    // items, and presentation (the past-`z` sort tier).
     let cs = crate::index::resolve::resolve(
         open_docs,
         analysis,
@@ -218,22 +207,22 @@ fn closure_symbol_completion(
         Some(module_index),
         crate::index::resolve::OverrideScope::default(),
     );
-    let candidates =
-        crate::util::timings::phase("completion.closure_symbols", || cs.complete(prefix, false));
-    for c in candidates {
-        if seen.contains(&c.label) {
-            continue;
-        }
-        let row = symbols::candidate_to_completion_item(c);
-        items.push(CompletionItem {
-            sort_text: Some(format!("~{}", row.label)),
-            label: row.label,
-            kind: row.kind,
-            detail: row.detail,
-            data: row.data,
-            ..Default::default()
-        });
+    let mut found = Vec::new();
+    if let Some(names) = names {
+        found = crate::util::timings::phase("completion.names", || cs.complete_names(names));
     }
+    let cursor = crate::build::cursor_sentinel::point_to_byte(source, point);
+    let prefix = identifier_prefix(source, cursor);
+    if includes && !prefix.is_empty() {
+        let seen: std::collections::HashSet<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        let candidates = crate::util::timings::phase("completion.closure_symbols", || cs.complete(prefix, false));
+        found.extend(candidates.into_iter().filter(|c| !seen.contains(c.label.as_str())));
+    }
+    items.extend(found.into_iter().map(|c| {
+        let mut row = symbols::candidate_to_completion_item(c);
+        row.sort_text = row.sort_text.map(|s| format!("~{s}"));
+        row
+    }));
     true
 }
 

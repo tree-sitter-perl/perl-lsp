@@ -46,12 +46,24 @@ pub struct LangPack {
     /// What a file is loaded as, registered by id with the lattice: the
     /// index reads it when it registers a project file, no file carries it.
     pub file_identity: crate::model::conventions::FileIdentity,
+    /// What the language gives every class unsaid (`model::roots`),
+    /// registered by id with the lattice: resolution reads it, no file.
+    pub root: crate::model::roots::RootSurface,
     /// The language's iteration document (`queries/<lang>/iteration`):
     /// what a loop over a class value binds. Empty for none.
     pub iteration_source: &'static str,
     /// The language's comment document (`queries/<lang>/comments.scm`):
     /// what an ignore comment is written on (`build::ignore_comments`).
     pub comments_source: &'static str,
+    /// The language's path document (`queries/<lang>/paths.scm`): how it
+    /// spells the path of a file it runs (`build::path_spelling`), read
+    /// only inside an `@import.file`. Empty for a language that captures
+    /// none.
+    pub paths_source: &'static str,
+    /// The language's import document (`queries/<lang>/imports.scm`): where
+    /// a new import goes and how one is written (`build::import_site`).
+    /// Empty for a language completion adds none in.
+    pub imports_source: &'static str,
     /// Shape a captured name token's text into the identity it is filed
     /// under (cpp canonicalizes template spellings). Applied to every
     /// captured name alike.
@@ -61,19 +73,22 @@ pub struct LangPack {
     /// kind whose instances must stay distinct spells the position in;
     /// a structure-only default (`(anon)`, `(union)`) ignores it.
     pub default_name: fn(kind: DefCap, at: Point) -> Option<String>,
+    /// The text a literal captured `@expr.lit.text` holds, its quotes and
+    /// escapes read. `None`: only that it is a string is known.
+    pub literal_text: fn(literal: &str) -> Option<String>,
     /// Map a `@type.annot` token's text to a type — the pack predicate
     /// for languages whose ring 3 is partly in the tree (`x: int`).
-    pub annot_type: fn(text: &str) -> Option<StatedType>,
+    pub annot_type: fn(text: &str) -> Option<WrittenType>,
     /// What enforces the language's own `@type.annot` declarations, minted
     /// onto each bound they state (`docs/adr/declared-bounds.md`). The
     /// declaration's default, not its last word: a C++ binding through a
     /// pointer or reference is checked where a value binding converts.
     pub annot_enforcement: crate::model::witnesses::Enforcement,
-    /// The documentation a `@doc` comment's text states (php's docblock
-    /// description, its decoration and tags stripped), or `None` when it
-    /// says nothing. Which comments document which declarations is the
-    /// document's.
-    pub doc_text: fn(comment: &str) -> Option<String>,
+    /// What a `@doc` comment says of the declaration it documents: its
+    /// description, its decoration stripped, and the types it states, read
+    /// under the names the comments around it declare. Which comments
+    /// document which declarations is the document's.
+    pub doc: fn(comment: &str, around: &DocNames) -> Doc,
     /// Module-name → workspace-relative candidate paths — the entire
     /// per-language cross-file resolution strategy ("the one executable
     /// line"). Python: `pkg.mod` → pkg/mod.py | pkg/mod/__init__.py.
@@ -147,6 +162,7 @@ impl LangPack {
             self.file_identity,
             // A bundled document is checked by `bundled_iteration_documents_read`.
             crate::model::conventions::IterationProtocol::parse(self.iteration_source).unwrap_or_default(),
+            self.root,
         )
     }
 
@@ -175,14 +191,19 @@ impl LangPack {
             member_spaces: _,
             family_reach: _,
             file_identity: _,
+            // Members no source declares, so no grammar has a word for them.
+            root: _,
             // A document, read by its own reader.
             iteration_source: _,
             comments_source: _,
+            paths_source: _,
+            imports_source: _,
             shape_name: _,
             default_name: _,
+            literal_text: _,
             annot_type: _,
             annot_enforcement: _,
-            doc_text: _,
+            doc: _,
             module_paths: _,
             narrow_guard: _,
             entrypoint_symbols,

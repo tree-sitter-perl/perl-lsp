@@ -4,8 +4,10 @@
 //! dump-autoload` generated). Nothing here runs PHP or Composer. The map
 //! is lanes in Composer's own lookup order — the generated classmap, then
 //! PSR-4 by the longest prefix, then PSR-0 — plus every package's `files`,
-//! with the vendor dir as the tier's root.
+//! with the vendor dir as the tier's root. Ahead of them all is what PHP
+//! itself declares (`build::builtins`), for the version the project runs on.
 
+use crate::build::builtins::Archive;
 use crate::build::dependency_map::{DependencyMap, Lane, ModuleSpelling, Spells};
 use crate::model::file_analysis::NameSpellings;
 use std::path::{Component, Path, PathBuf};
@@ -25,7 +27,11 @@ struct PackageAutoload {
 #[derive(Debug, Clone)]
 struct ResolvedConfig {
     vendor_dir: PathBuf,
+    /// The PHP the project must run on (`php_version`).
+    php: Option<(u32, u32)>,
     packages: Vec<PackageAutoload>,
+    /// Every package `require` names is installed.
+    complete: bool,
 }
 
 impl ResolvedConfig {
@@ -41,10 +47,14 @@ impl ResolvedConfig {
             sections.push(manifest.get("autoload-dev"));
         }
         let mut packages = vec![package(root, &sections)];
+        // A platform package (`php`, `ext-json`) has no vendor.
+        let mut wanted: std::collections::HashSet<&str> =
+            packages_of(&manifest, "require").filter(|name| name.contains('/')).collect();
         // Composer never reads a dependency's `autoload-dev`.
-        if let Ok(installed) = read_json(&installed_json(&vendor_dir)) {
+        let installed = read_json(&installed_json(&vendor_dir));
+        if let Ok(installed) = &installed {
             // v2 wraps the list as `{"packages": [...]}`; v1 is the bare list.
-            let listed = installed.get("packages").unwrap_or(&installed);
+            let listed = installed.get("packages").unwrap_or(installed);
             for p in listed.as_array().into_iter().flatten() {
                 let Some(name) = p.get("name").and_then(|n| n.as_str()) else { continue };
                 // v2 records where it installed each package, relative to
@@ -54,9 +64,58 @@ impl ResolvedConfig {
                     None => vendor_dir.join(name),
                 };
                 packages.push(package(&pkg_root, &[p.get("autoload")]));
+                for stood_for in ["replace", "provide"].iter().flat_map(|key| packages_of(p, key)).chain([name]) {
+                    wanted.remove(stood_for);
+                }
             }
         }
-        Ok(ResolvedConfig { vendor_dir, packages })
+        let complete = wanted.is_empty();
+        Ok(ResolvedConfig { vendor_dir, php: php_version(&manifest), packages, complete })
+    }
+}
+
+/// The packages the object `manifest` has under `key` names.
+fn packages_of<'m>(manifest: &'m serde_json::Value, key: &str) -> impl Iterator<Item = &'m str> {
+    manifest.get(key).and_then(|v| v.as_object()).into_iter().flat_map(|o| o.keys().map(String::as_str))
+}
+
+/// The oldest PHP the manifest lets the project run on, so what a newer one
+/// added is not taken for granted: `config.platform.php`, the version
+/// Composer is told to resolve for, else the lowest `require.php` admits.
+/// `None` when neither names one.
+fn php_version(manifest: &serde_json::Value) -> Option<(u32, u32)> {
+    let told = manifest.pointer("/config/platform/php").and_then(|v| v.as_str());
+    let constraint = told.or_else(|| manifest.pointer("/require/php").and_then(|v| v.as_str()))?;
+    constraint.split('|').filter_map(lowest).min()
+}
+
+/// The lowest version one alternative of a constraint admits: its largest
+/// lower bound. `^8.1`, `~8.1.3`, `>=8.1 <8.4`, `8.1.*` and `8.1 - 8.3` all
+/// start at 8.1; an upper bound or an exclusion alone names none.
+fn lowest(alternative: &str) -> Option<(u32, u32)> {
+    let bounds = alternative.split(" - ").next()?.replace(">= ", ">=").replace("< ", "<").replace("<= ", "<=");
+    let bound = |b: &str| {
+        let version = b.trim_start_matches(['^', '~', '>', '=', 'v']);
+        let mut parts = version.split(['.', '-']);
+        let major = parts.next()?.parse().ok()?;
+        Some((major, parts.next().and_then(|m| m.parse().ok()).unwrap_or(0)))
+    };
+    let from_below = |b: &&str| !b.starts_with(['<', '!']);
+    bounds.split([' ', ',']).filter(|b| !b.is_empty()).filter(from_below).filter_map(bound).max()
+}
+
+/// PHP's own functions, classes and constants.
+const BUILTINS: Archive = Archive {
+    lang: "php",
+    packed: include_bytes!("../../vendored/builtins/php.zst"),
+    license: include_str!("../../vendored/builtins/php.LICENSE"),
+};
+
+/// Where they are unpacked: beside the stores, shared by every project.
+fn builtins_home() -> Option<PathBuf> {
+    match cfg!(test) {
+        true => None, // a test names a folder of its own (`read_map_with`)
+        false => Some(crate::util::settings::cache_base_dir()?.join("builtins")),
     }
 }
 
@@ -183,22 +242,45 @@ fn from_rel(rel: &Path) -> Option<String> {
 }
 
 /// The map for a project at `root`; `None` with no project open. Always a
-/// map with a project, even with no `composer.json`: it then places
-/// nothing, and its inputs are still the files whose appearance would
+/// map with a project, even with no `composer.json`: it then places what PHP
+/// declares, and its inputs are still the files whose appearance would
 /// change that. The generated classmap is read here, once per map.
 pub fn read_map(root: Option<&Path>) -> Option<DependencyMap> {
+    read_map_with(root, builtins_home().as_deref())
+}
+
+/// `read_map`, PHP's own files unpacked under `builtins`; without them when
+/// there is nowhere to put them.
+pub fn read_map_with(root: Option<&Path>, builtins: Option<&Path>) -> Option<DependencyMap> {
     let root = root?;
     let config = crate::util::timings::phase("composer::manifests", || ResolvedConfig::load(root, true));
     let vendor_dir = match &config {
         Ok(c) => c.vendor_dir.clone(),
         Err(_) => vendor_dir(root, None),
     };
-    let inputs = vec![root.join("composer.json"), installed_json(&vendor_dir), autoload_classmap(&vendor_dir)];
+    let mut inputs = vec![root.join("composer.json"), installed_json(&vendor_dir), autoload_classmap(&vendor_dir)];
+    let (mut lanes, mut tier_roots) = (Vec::new(), Vec::new());
+    let mut whole = true;
+    let php = config.as_ref().ok().and_then(|c| c.php);
+    match builtins.map(|home| BUILTINS.unpacked(home, php)) {
+        Some(Ok(own)) => {
+            lanes.push(Lane::Holds { files: own.files, names: own.names, later: std::sync::Arc::new(own.later) });
+            tier_roots.push(own.dir);
+            inputs.push(own.index);
+        }
+        Some(Err(e)) => {
+            log::error!("PHP's own functions and classes are missing: {e}");
+            whole = false;
+        }
+        None => {}
+    }
+    // A map that went without them is not kept: the next run tries again.
+    let kept = |map: DependencyMap| if whole { map.with_complete_inputs() } else { map };
     let config = match config {
         Ok(c) => c,
         Err(e) => {
             log::debug!("composer: no autoload map ({e})");
-            return Some(DependencyMap::new(Vec::new(), Vec::new(), inputs).with_complete_inputs());
+            return Some(kept(DependencyMap::new(lanes, tier_roots, inputs)));
         }
     };
     let classmap = crate::util::timings::phase("composer::classmap", || {
@@ -216,6 +298,7 @@ pub fn read_map(root: Option<&Path>) -> Option<DependencyMap> {
     let mut psr_4: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut psr_0: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
+    let complete = config.complete;
     for p in config.packages {
         for (prefix, dirs) in p.psr_4 {
             merge(&mut psr_4, prefix, dirs);
@@ -229,7 +312,7 @@ pub fn read_map(root: Option<&Path>) -> Option<DependencyMap> {
     // tie keeps merge order. The empty fallback prefix sorts last.
     psr_4.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
     psr_0.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
-    let mut lanes = vec![Lane::Table(classmap)];
+    lanes.push(Lane::Table(classmap));
     lanes.extend(
         psr_4
             .into_iter()
@@ -241,10 +324,12 @@ pub fn read_map(root: Option<&Path>) -> Option<DependencyMap> {
             .map(|(prefix, dirs)| Lane::Prefix { prefix, dirs, spelling: PSR_0, spells: Spells::WholeName }),
     );
     lanes.push(Lane::AlwaysLoad(files));
-    // The three inputs are all the reader opens: the lanes' directories are
+    tier_roots.push(vendor_dir);
+    // The inputs are all the reader opens: the lanes' directories are
     // taken as written, never listed, so their stamps keep the map.
     Some(crate::util::timings::phase("composer::assemble", || {
-        DependencyMap::new(lanes, vec![vendor_dir], inputs).with_complete_inputs()
+        let map = DependencyMap::new(lanes, tier_roots, inputs);
+        kept(if complete { map } else { map.without_installed() })
     }))
 }
 
@@ -267,7 +352,7 @@ fn read_classmap(
     for m in document_matches::<ClassmapCap>(php, document, source)? {
         let (mut class, mut path) = (None, None);
         for (cap, text) in m {
-            let quoted = || single_quoted(text);
+            let quoted = || crate::build::packs::php_string(text);
             match cap {
                 ClassmapCap::Class => class = quoted(),
                 ClassmapCap::Anchor => {}
@@ -281,28 +366,6 @@ fn read_classmap(
         }
     }
     Ok(rows)
-}
-
-/// A single-quoted PHP string's value: `\\` and `\'` are its only escapes.
-/// `None` for any other spelling, which the generated file never writes.
-fn single_quoted(text: &str) -> Option<String> {
-    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => match chars.next() {
-                Some(e @ ('\\' | '\'')) => out.push(e),
-                Some(other) => {
-                    out.push('\\');
-                    out.push(other);
-                }
-                None => out.push('\\'),
-            },
-            c => out.push(c),
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]

@@ -2,10 +2,11 @@
 //! bounded isa walkers, the include-self MRO walk with its method
 //! resolution, and the family/descendant walks.
 
+use crate::model::roots::RootMember;
 use super::*;
 
 /// The REAL parent edges: the file's own `PackageFacts::parents` ∪
-/// cross-file `parents_cached`. One of `parents_of`'s two component
+/// cross-file `above_cached`. One of `parents_of`'s two component
 /// spellers — the graph's `EdgeKind::Inherits` derivation reads this
 /// directly so the rail edge stays maskable.
 pub fn real_parents_of(
@@ -13,15 +14,78 @@ pub fn real_parents_of(
     local: &dyn LocalParents,
     module_index: Option<&dyn CrossFileLookup>,
 ) -> Vec<String> {
-    let mut parents: Vec<String> = local.declared_parents(class).to_vec();
+    above(class, local, module_index).parents
+}
+
+/// The classes above `class` that are written: the file's own, then every
+/// other file's.
+pub fn above(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Above {
+    let mut out = Above::default();
+    out.add(local.declared_parents(class), local.declared_forwards(class));
     if let Some(idx) = module_index {
-        for p in idx.parents_cached(class) {
-            if !parents.contains(&p) {
-                parents.push(p);
+        let there = idx.above_cached(class);
+        out.add(&there.parents, &there.forwards);
+    }
+    out
+}
+
+/// The classes a class looks in for a member it does not have, each once and
+/// in order.
+#[derive(Debug, Clone, Default)]
+pub struct Above {
+    /// What it inherits from.
+    pub parents: Vec<String>,
+    /// What it hands a member to that nothing it inherits has (php's
+    /// `@mixin`). It is no object of these.
+    pub forwards: Vec<String>,
+}
+
+impl Above {
+    pub fn add(&mut self, parents: &[String], forwards: &[String]) {
+        for (all, more) in [(&mut self.parents, parents), (&mut self.forwards, forwards)] {
+            for class in more {
+                if !all.contains(class) {
+                    all.push(class.clone());
+                }
             }
         }
     }
-    parents
+}
+
+/// What stands above a class where a member it may not have is looked for,
+/// each class once and in order.
+#[derive(Debug, Default)]
+pub struct Line {
+    /// Everything it inherits.
+    pub inherited: Vec<String>,
+    /// What it and those forward to, looked in past all of them, the
+    /// nearest class's first.
+    pub forwards: Vec<String>,
+}
+
+/// The [`Line`] above `class`.
+pub fn line_above(class: &str, local: &dyn LocalParents, module_index: Option<&dyn CrossFileLookup>) -> Line {
+    use crate::model::graph::{bounded_dfs, WalkBound, WalkControl};
+    let mut line = Line::default();
+    let forwards = &mut line.forwards;
+    bounded_dfs(
+        class.to_string(),
+        WalkBound::GRAPH,
+        |c, out, _| {
+            let above = above(c, local, module_index);
+            out.extend(above.parents);
+            for f in above.forwards {
+                if !forwards.contains(&f) {
+                    forwards.push(f);
+                }
+            }
+        },
+        &mut |c, _| {
+            line.inherited.push(c.clone());
+            WalkControl::Continue
+        },
+    );
+    line
 }
 
 /// The rails `class` looks in, as class-graph nodes. The ONE speller of the
@@ -32,12 +96,12 @@ pub fn rails_reached_from<'a>(class: &'a str, rails: &'a [Rail]) -> impl Iterato
     rails.iter().filter(move |r| r.reached_from.iter().any(|c| c == class)).map(|r| rail_node(&r.name))
 }
 
-/// The full parent enumeration: real ancestors ∪ the rails the class looks
-/// in. Every direct parent-enumeration site
+/// The full parent enumeration: real ancestors ∪ the classes it forwards to
+/// ∪ the rails it looks in. Every direct parent-enumeration site
 /// (`collect_ancestor_methods`, the `Member` inheritance walk in
 /// `witnesses/`) routes through here so they can't drift; graph walks
 /// compose the same two spellers per edge kind. Real ancestors come
-/// first; rails are appended last so same-name overrides on a real parent
+/// first; the rest are appended last so same-name overrides on a real parent
 /// win. A rail has no parents of its own, so the walk's seen-set + depth
 /// cap bound it like any edge.
 pub fn parents_of(
@@ -46,10 +110,10 @@ pub fn parents_of(
     module_index: Option<&dyn CrossFileLookup>,
     rails: &[Rail],
 ) -> Vec<String> {
-    let mut parents = real_parents_of(class, local, module_index);
-    for rail in rails_reached_from(class, rails) {
-        if !parents.contains(&rail) {
-            parents.push(rail);
+    let Above { mut parents, forwards } = above(class, local, module_index);
+    for other in forwards.into_iter().chain(rails_reached_from(class, rails)) {
+        if !parents.contains(&other) {
+            parents.push(other);
         }
     }
     parents
@@ -58,7 +122,7 @@ pub fn parents_of(
 /// The isa family's face of THE bounded DFS (`graph::bounded_dfs` — one
 /// engine under this and `GraphView::walk`, `docs/adr/sibling-forks.md`).
 /// `parents_of` supplies the per-node parent seam (local
-/// `PackageFacts::parents` ∪ cross-file `parents_cached`); `predicate` says
+/// `PackageFacts::parents` ∪ cross-file `above_cached`); `predicate` says
 /// whether a visited class ends the walk; `bound` is the call site's declared
 /// guarantee (`WalkBound::ISA` — 200 visited classes, depth unbounded). Returns `true` iff one did; an exhausted walk answers
 /// `false`. Ancestors are visited in MRO order (left parent's line first),
@@ -79,7 +143,7 @@ pub(super) fn walk_ancestry(
     crate::model::graph::bounded_dfs(
         origin.to_string(),
         bound,
-        |cur, out| out.extend(parents_of(cur)),
+        |cur, out, _| out.extend(parents_of(cur)),
         &mut |cur, _| {
             hit = predicate(cur);
             if hit { WalkControl::Stop } else { WalkControl::Continue }
@@ -103,7 +167,7 @@ pub fn class_or_ancestor(class: &str, local: &dyn LocalParents, mut holds: impl 
 
 /// The local+cross-file parent seam for the isa walkers: the file's own
 /// declared parents first (preserving push order under a budget
-/// truncation), then the cross-file graph via `module_index.parents_cached`
+/// truncation), then the cross-file graph via `module_index.above_cached`
 /// (keyed by module name, which coincides with the class name here).
 fn isa_parents(
     cur: &str,
@@ -112,7 +176,7 @@ fn isa_parents(
 ) -> Vec<String> {
     let mut v = local.declared_parents(cur).to_vec();
     if let Some(idx) = module_index {
-        v.extend(idx.parents_cached(cur));
+        v.extend(idx.above_cached(cur).parents);
     }
     v
 }
@@ -147,20 +211,27 @@ pub fn ancestry_closed(
     module_index: Option<&dyn CrossFileLookup>,
     declared: &dyn Fn(&str) -> bool,
 ) -> bool {
-    let open = |c: &str| {
-        !declared(c)
-            || local.has_dynamic_parents(c)
-            // The packages lane is never evicted.
-            || module_index.is_some_and(|idx| {
-                idx.visible_def_candidates(c, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(c))
-            })
-    };
     !walk_ancestry(
         class,
         crate::model::graph::WalkBound::ISA,
         |cur| isa_parents(cur, local, module_index),
-        |c| open(c),
+        |c| parents_unseen(c, local, module_index, declared),
     )
+}
+
+/// Whether `class` has parents the source doesn't say, or isn't there.
+fn parents_unseen(
+    class: &str,
+    local: &dyn LocalParents,
+    module_index: Option<&dyn CrossFileLookup>,
+    declared: &dyn Fn(&str) -> bool,
+) -> bool {
+    !declared(class)
+        || local.has_dynamic_parents(class)
+        // The packages lane is never evicted.
+        || module_index.is_some_and(|idx| {
+            idx.visible_def_candidates(class, Acquire::Land).iter().any(|m| m.analysis.has_dynamic_parents(class))
+        })
 }
 
 /// Whether a class of this name is declared in the file `symbols` are of, or
@@ -258,7 +329,7 @@ impl FileAnalysis {
 
     /// Single-source-of-truth DFS ancestor walk for every per-class
     /// lookup on this file: walks `class_name` and every ancestor
-    /// (local `PackageFacts::parents` ∪ cross-file `parents_cached`),
+    /// (local `PackageFacts::parents` ∪ cross-file `above_cached`),
     /// cycle-safe via a `seen` set, depth-capped at 20 (Perl's default
     /// MRO bound). Visitor decides when to stop via `ControlFlow::Break`.
     ///
@@ -319,7 +390,8 @@ impl FileAnalysis {
         graph.walk_with_depth(
             crate::model::graph::Node::Class(class_name.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::RAIL,
+                | crate::model::graph::EdgeKindMask::RAIL
+                | crate::model::graph::EdgeKindMask::FORWARD,
             &mut |n, depth| match n {
                 crate::model::graph::Node::Class(c) => match visit(c, depth) {
                     std::ops::ControlFlow::Break(()) => crate::model::graph::WalkControl::Stop,
@@ -529,7 +601,7 @@ impl FileAnalysis {
         let (defining, widened) = match self.resolve_member_key_in_ancestors(class_name, member.into(), module_index, want) {
             Some(MethodResolution::Local { class, .. }) => (class, false),
             Some(MethodResolution::CrossFile { class, widened, .. }) => (class, widened),
-            None => return vec![class_name.to_string()],
+            Some(MethodResolution::Root { .. }) | None => return vec![class_name.to_string()],
         };
         let mut chain = Vec::new();
         self.for_each_ancestor_class(class_name, module_index, |cls| {
@@ -565,6 +637,15 @@ impl FileAnalysis {
         want: MemberKind,
     ) -> Option<MethodResolution> {
         self.member_resolution_on_class_pass(cls, member, module_index, want)
+    }
+
+    /// Whether `class` declares the member `name` here: a callable where it
+    /// is `called`, else a data member.
+    pub fn declares_member(&self, class: &str, name: &str, called: bool) -> bool {
+        match called {
+            true => !self.callables_in_class(name, class).is_empty(),
+            false => self.named_in_class(name, class).into_iter().any(|s| self.symbol_is_class_content(s)),
+        }
     }
 
     fn member_resolution_on_class_pass(
@@ -633,6 +714,8 @@ impl FileAnalysis {
             let widened = verdict.widened();
             let declared = verdict.identity(cls);
             let leaf = name_match_key(cls, self.names());
+            // `sub NAME;` with no body answers only where no file defines it.
+            let mut bodiless: Option<MethodResolution> = None;
             for cached in cands {
                 // Rows-backed pre-filter (`docs/prompt-relational-iteration.md`):
                 // skip the rehydrate when the row store PROVES this candidate
@@ -692,7 +775,11 @@ impl FileAnalysis {
                     "mroc.candidate_wasted"
                 });
                 if let Some(sym) = found {
-                    return Some(MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), at: Some(Declared::new(&cached, &whole, sym)), widened, flags: sym.flags });
+                    let here = MethodResolution::CrossFile { class: cand_cls, member: sym.name.clone(), at: Some(Declared::new(&cached, &whole, sym)), widened, flags: sym.flags };
+                    if !sym.flags.contains(SymbolFlags::BODILESS) {
+                        return Some(here);
+                    }
+                    bodiless.get_or_insert(here);
                 }
                 // A cross-file DBIC result class's column/relationship accessors
                 // are deferred plugin emissions (`GatedEmission`); the index's
@@ -706,10 +793,15 @@ impl FileAnalysis {
             // $sub} = …` inside `package DateTime::PP`).
             // The remaining lanes are keyed by name.
             let (true, Some(method_name)) = (reaches_callables, member.name()) else {
-                return None;
+                return bodiless;
             };
             if let Some(at) = declared_in_package(idx, cls, method_name) {
-                return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags: SymbolFlags::empty() });
+                let declared_only = at.is_bodiless();
+                let here = MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags: SymbolFlags::empty() };
+                if !declared_only {
+                    return Some(here);
+                }
+                bodiless.get_or_insert(here);
             }
             // Plugin-bridged method (a Mojo helper synthesized in another file,
             // bridged to `cls`).
@@ -728,6 +820,7 @@ impl FileAnalysis {
             if let Some((at, flags)) = bridged {
                 return Some(MethodResolution::CrossFile { class: cls.to_string(), member: method_name.to_string(), at: Some(at), widened: false, flags });
             }
+            return bodiless;
         }
         None
     }
@@ -790,22 +883,33 @@ impl FileAnalysis {
         match self.resolve_constructor_in_ancestors(class_name, module_index)? {
             MethodResolution::Local { class, sym_id } => Some((class, self.symbol(sym_id).name.clone())),
             MethodResolution::CrossFile { class, member, .. } => Some((class, member)),
+            // Nothing in the source is called by its name.
+            MethodResolution::Root { .. } => None,
         }
     }
 
-    /// The member `r` calls on `class`: its token's name, or the name of
-    /// the constructor a construction runs. `None` when a construction's
-    /// class declares no constructor anywhere in its MRO.
+    /// The member `r` calls on `class`: the one its token names, or the
+    /// constructor a construction runs. `None` when a construction's class
+    /// has no constructor, not even one its language gives it.
     pub fn called_member<'r>(
         &self,
         r: &'r Ref,
         class: &str,
         module_index: Option<&dyn CrossFileLookup>,
-    ) -> Option<std::borrow::Cow<'r, str>> {
+    ) -> Option<CalledMember<'r>> {
         match r.member_key(self.names()) {
-            MemberKey::Named(n) => Some(std::borrow::Cow::Borrowed(n)),
-            MemberKey::Constructor => self.constructor_of(class, module_index).map(|(_, n)| n.into()),
+            MemberKey::Named(n) => Some(CalledMember::Named(n.into())),
+            MemberKey::Constructor => self.constructor_run(class, module_index),
         }
+    }
+
+    /// The constructor a construction of `class` runs.
+    pub fn constructor_run(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> Option<CalledMember<'static>> {
+        Some(match self.resolve_constructor_in_ancestors(class, module_index)? {
+            MethodResolution::Local { sym_id, .. } => CalledMember::Named(self.symbol(sym_id).name.clone().into()),
+            MethodResolution::CrossFile { member, .. } => CalledMember::Named(member.into()),
+            MethodResolution::Root { member, .. } => CalledMember::Root(member),
+        })
     }
 
     /// `resolve_member_in_ancestors`, asking by name or by role. The
@@ -846,6 +950,24 @@ impl FileAnalysis {
                 });
                 Some((found?, HeldBy::Import))
             })
+            .or_else(|| Some((self.root_member(class_name, member, module_index, want)?, HeldBy::Declaration)))
+    }
+
+    /// What the language gives `class_name` where its whole MRO has no such
+    /// member: what source adds to the root class, else the root's own.
+    fn root_member(
+        &self,
+        class_name: &str,
+        member: MemberKey<'_>,
+        module_index: Option<&dyn CrossFileLookup>,
+        want: MemberKind,
+    ) -> Option<MethodResolution> {
+        let root = &crate::model::conventions::conventions_of(&self.language).root;
+        let added = root.class.and_then(|class| self.method_resolution_on_class(class, member, module_index, want));
+        added.or_else(|| {
+            want.admits_decl(SymKind::Method, None, self.member_spaces()).then_some(())?;
+            Some(MethodResolution::Root { class: root.class.unwrap_or(class_name).to_string(), member: root.member(member)? })
+        })
     }
 
     /// The package whose sub a call of `name` on `class_name` runs, where
@@ -856,7 +978,38 @@ impl FileAnalysis {
             (_, HeldBy::Declaration) => None,
             (MethodResolution::Local { class, sym_id }, HeldBy::Import) => (self.symbol(sym_id).name == name).then_some(class),
             (MethodResolution::CrossFile { class, member, .. }, HeldBy::Import) => (member == name).then_some(class),
+            (MethodResolution::Root { .. }, HeldBy::Import) => None,
         }
+    }
+
+    /// The declaration whose body a call of the method `found` runs: the
+    /// member it gives another name to (`Installs::Member`), else itself.
+    /// The name the call spells stays `found`'s own.
+    pub fn method_run_by(&self, found: MethodResolution, module_index: Option<&dyn CrossFileLookup>) -> MethodResolution {
+        let mut at = found;
+        // A trait may rename what it renames from another.
+        for _ in 0..crate::model::graph::WalkBound::ISA.max_visits {
+            let installs = |sym: &Symbol| match &sym.detail {
+                SymbolDetail::Sub { installs: Some(installs), .. } => match &**installs {
+                    Installs::Member(run) => Some(run.clone()),
+                    Installs::Here(_) => None,
+                },
+                _ => None,
+            };
+            let renames = match &at {
+                MethodResolution::Local { sym_id, .. } => installs(self.symbol(*sym_id)),
+                MethodResolution::CrossFile { at: Some(there), .. } => {
+                    module_index.and_then(|idx| installs(there.symbol(&idx.symbols_present(&there.module))?))
+                }
+                MethodResolution::CrossFile { at: None, .. } | MethodResolution::Root { .. } => None,
+            };
+            let source = renames.and_then(|run| run.of.iter().find_map(|c| self.resolve_method_in_ancestors(c, &run.name, module_index)));
+            match source {
+                Some(source) => at = source,
+                None => break,
+            }
+        }
+        at
     }
 
     /// The class whose own `name` a method call on `class_name` runs, where
@@ -865,6 +1018,7 @@ impl FileAnalysis {
         match self.resolve_member_key_walk(class_name, MemberKey::Named(name), Some(index), MemberKind::CALLABLE.legal())? {
             (_, HeldBy::Import) => None,
             (MethodResolution::Local { class, .. } | MethodResolution::CrossFile { class, .. }, HeldBy::Declaration) => Some(class),
+            (MethodResolution::Root { .. }, _) => None,
         }
     }
 
@@ -930,22 +1084,11 @@ impl FileAnalysis {
         }
         let import = member.name().zip(module_index).filter(|_| want.admits_decl(SymKind::Sub, None, self.member_spaces()));
         let mut result: Option<(MethodResolution, HeldBy)> = None;
-        let mut iface_fallback: Option<MethodResolution> = None;
         self.for_each_ancestor_class(class_name, module_index, |cls| {
             match self.method_resolution_on_class(cls, member, module_index, want) {
-                // An INTERFACE hit is held as fallback, never the answer
-                // while a concrete definer exists: php's MRO interleaves
-                // `implements` (header) ahead of `use Trait` (body), so the
-                // abstract stub otherwise shadows the trait method every
-                // consumer actually runs (laravel `Collection->eachSpread`).
                 Some(r) => {
-                    if self.hit_class_declared(cls, SymbolFlags::INTERFACE, &r, module_index) {
-                        iface_fallback.get_or_insert(r);
-                        std::ops::ControlFlow::Continue(())
-                    } else {
-                        result = Some((r, HeldBy::Declaration));
-                        std::ops::ControlFlow::Break(())
-                    }
+                    result = Some((r, HeldBy::Declaration));
+                    std::ops::ControlFlow::Break(())
                 }
                 None => {
                     result = import
@@ -958,7 +1101,7 @@ impl FileAnalysis {
                 }
             }
         });
-        result.or_else(|| iface_fallback.map(|r| (r, HeldBy::Declaration)))
+        result
     }
 
     /// `cls`'s own instance slot `name` (`slot_class_of`): this file's, else
@@ -1001,6 +1144,7 @@ impl FileAnalysis {
     ) -> bool {
         match r {
             MethodResolution::Local { .. } => self.declares_class_with(cls, flag),
+            MethodResolution::Root { .. } => false,
             MethodResolution::CrossFile { .. } => {
                 self.declares_class_with(cls, flag)
                     || module_index.is_some_and(|i| {
@@ -1012,10 +1156,32 @@ impl FileAnalysis {
         }
     }
 
+    /// Whether `class` is a trait or role: its methods run on an object of
+    /// the classes that take it in, never on one of its own.
+    pub fn is_composed(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let here = |f: &FileAnalysis| f.declares_class_with(class, SymbolFlags::TRAIT) || f.is_role_package(class);
+        here(self) || module_index.is_some_and(|i| i.visible_def_candidates(class, Acquire::Land).iter().any(|c| here(&c.analysis)))
+    }
+
+    /// Whether no object is of both classes: a class extends one other at
+    /// most, neither is an interface, and neither is above the other.
+    pub fn classes_apart(&self, a: &str, b: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let order = self.bag_context(module_index);
+        let is_class = |class: &str| {
+            let other = SymbolFlags::INTERFACE | SymbolFlags::TRAIT;
+            !self.declares_class_with(class, other)
+                && !module_index.is_some_and(|i| i.visible_def_candidates(class, Acquire::Land).iter().any(|c| c.analysis.declares_class_with(class, other)))
+        };
+        order.holds(Subsumption::OneParent)
+            && !order.ancestry(a).isa(b)
+            && !order.ancestry(b).isa(a)
+            && [a, b].iter().all(|class| order.ancestry_closed(class) && is_class(class))
+    }
+
     /// Does THIS file declare `class` with the flavor `flag` (an interface,
     /// a trait)? Answers on a stripped copy too.
     pub fn declares_class_with(&self, class: &str, flag: SymbolFlags) -> bool {
-        self.packages.get(class).is_some_and(|f| f.flavor.contains(flag))
+        self.packages.get(class).is_some_and(|f| f.flavor.intersects(flag))
     }
 
     /// `$self->SUPER::m` dispatch: resolve `method_name` over `enclosing`'s
@@ -1030,52 +1196,54 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<MethodResolution> {
         // SUPER:: searches the PARENTS, never the enclosing class — so
-        // it is the bare `walk`, origin-excluded by construction. A hit on
-        // an INTERFACE-marked class (php: the same SymKind::Class, told
-        // apart by the "interface" flavor attribute) is kept only as a
-        // fallback: `parent::` runs the concrete class chain, and the
-        // abstract stub is the answer only when nothing concrete defines
-        // the method.
+        // it is the bare `walk`, origin-excluded by construction.
         let mut result: Option<MethodResolution> = None;
-        let mut iface_fallback: Option<MethodResolution> = None;
         let graph = crate::model::graph::GraphView::new(self, module_index);
         graph.walk(
             crate::model::graph::Node::Class(enclosing.to_string()),
             crate::model::graph::EdgeKindMask::INHERITS
-                | crate::model::graph::EdgeKindMask::RAIL,
+                | crate::model::graph::EdgeKindMask::RAIL
+                | crate::model::graph::EdgeKindMask::FORWARD,
             &mut |n| {
                 let crate::model::graph::Node::Class(cls) = n else {
                     return crate::model::graph::WalkControl::Continue;
                 };
                 match self.method_resolution_on_class(cls, MemberKey::Named(method_name), module_index, MemberKind::CALLABLE) {
                     Some(r) => {
-                        if self.hit_class_declared(cls, SymbolFlags::INTERFACE, &r, module_index) {
-                            iface_fallback.get_or_insert(r);
-                            crate::model::graph::WalkControl::Continue
-                        } else {
-                            result = Some(r);
-                            crate::model::graph::WalkControl::Stop
-                        }
+                        result = Some(r);
+                        crate::model::graph::WalkControl::Stop
                     }
                     None => crate::model::graph::WalkControl::Continue,
                 }
             },
         );
-        result.or(iface_fallback)
+        result.or_else(|| self.root_member(enclosing, MemberKey::Named(method_name), module_index, MemberKind::CALLABLE))
     }
 
-    /// Whether `class_name` may inherit from something nobody can read
-    /// ([`ancestry_closed`]): a method found on none of its known ancestors
-    /// may then be there, so the `unresolved-method` diagnostic stays silent
-    /// rather than claim it is missing. A rail is a method
-    /// bridge, no ancestor, and leaves nothing unread.
+    /// Whether `class_name` may get methods from something nobody can read:
+    /// one it inherits from ([`ancestry_closed`]) or forwards to (php's
+    /// `@mixin`). A method found on none of the known ones may then be there,
+    /// so the `unresolved-method` diagnostic stays silent rather than claim
+    /// it is missing. A rail is a method bridge, no ancestor, and leaves
+    /// nothing unread.
     pub fn class_has_unresolved_ancestor(
         &self,
         class_name: &str,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> bool {
-        let declared = |c: &str| class_declared(c, self.symbols(), module_index);
-        !ancestry_closed(class_name, &self.packages, module_index, &declared)
+        use crate::model::graph::{EdgeKindMask, GraphView, Node, WalkControl};
+        let root = crate::model::conventions::conventions_of(&self.language).root.class;
+        let unseen = |c: &str| {
+            root != Some(c) && parents_unseen(c, &self.packages, module_index, &|c| class_declared(c, self.symbols(), module_index))
+        };
+        let mut found = unseen(class_name);
+        if !found {
+            GraphView::new(self, module_index).walk(Node::Class(class_name.to_string()), EdgeKindMask::INHERITS | EdgeKindMask::FORWARD, &mut |n| {
+                found = matches!(n, Node::Class(c) if unseen(c));
+                if found { WalkControl::Stop } else { WalkControl::Continue }
+            });
+        }
+        found
     }
 
     /// Collect methods from a class and its ancestors, deduping by name
@@ -1103,7 +1271,7 @@ impl FileAnalysis {
     /// One class's own methods for `collect_ancestor_methods`: local,
     /// bridged plugin entities, and every cross-file file declaring it.
     #[allow(clippy::too_many_arguments)]
-    fn collect_class_methods(
+    pub(super) fn collect_class_methods(
         &self,
         original_class: &str,
         class_name: &str,
@@ -1358,6 +1526,26 @@ impl<'a> NamingSite<'a> {
         let hit = fa.class_isa(declaring, class, module_index);
         self.descends.borrow_mut().insert(declaring.to_string(), hit);
         hit
+    }
+}
+
+/// What a call or a construction runs, as `FileAnalysis::called_member`
+/// answers it.
+pub enum CalledMember<'r> {
+    /// The member of this name.
+    Named(std::borrow::Cow<'r, str>),
+    /// One the language gives every class, which asking again by name may
+    /// not find (`RootReach::Construction`).
+    Root(&'static RootMember),
+}
+
+impl<'r> CalledMember<'r> {
+    /// Its name, where something in the source may declare it.
+    pub fn name(self) -> Option<std::borrow::Cow<'r, str>> {
+        match self {
+            CalledMember::Named(name) => Some(name),
+            CalledMember::Root(_) => None,
+        }
     }
 }
 

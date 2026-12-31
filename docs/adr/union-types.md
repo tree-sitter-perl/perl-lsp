@@ -24,8 +24,8 @@ reads it, through `join_all` / `join_return_arms`. It is total:
 two types; `join_all` answers `None` only for no arms. `Never` is not
 `None`: it says the expression leaves, and only an evaluation answers it
 (`WitnessAttachment::is_evaluation`). A slot that would hold only `Never`
-holds nothing, and `join_return_arms` answers `None` when the only arms
-that come back are undef (`docs/adr/cfg-tier.md` §Effects).
+holds nothing, and arms that all leave beside an undef arm are `Undef`
+(`docs/adr/cfg-tier.md` §Effects).
 
 Every language's null literal (PHP and C++ `null`/`nullptr`, Python
 `None`, R `NULL`, Perl `undef`) types as `Undef`, and each pack spells it
@@ -179,7 +179,7 @@ kind at the cap and merge to `String` past `OBJECT_CAP` of them, and they
 print as one `String`. A string that names a class is taken in by that class and by its
 ancestors.
 
-A string literal, a `qw` word or a quoted key is the text it spells
+A string literal (Perl's, PHP's), a `qw` word or a quoted key is the text it spells
 (`Value::Text`), so `$c ? 'x' : 'y'` is `'x'|'y'` and a class name in a string
 is that class to a call or a `bless`. `String` takes in every text. Texts
 merge to `String` past the same count as `RefTagOf`: sixteen, what classes
@@ -286,7 +286,7 @@ arm; a group rename refuses only a site that no member's image covers
 answers the refusal as its error, before a name is typed.
 
 Python annotations mint unions: `A | B`, `Union[A, B]`, `Optional[A]`
-(`A | None`). PHP `A|B` docblocks land with the PHP pack.
+(`A | None`). PHP's `A|B`, in code and in docblocks, does the same.
 
 Latest-wins reducers (`ExprReturn`, `SubReturnReducer`) are not joins:
 two witnesses on one attachment keep the latest, union or not.

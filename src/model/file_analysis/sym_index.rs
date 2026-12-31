@@ -45,7 +45,51 @@ impl FileAnalysis {
 
     /// The sub of this file the free call `r` runs.
     pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
-        r.held_sub().or_else(|| self.package_scoped_callable(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref()))
+        r.held_sub().or_else(|| self.callable_run_here(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref(), index))
+    }
+
+    /// The callable this file defines with a body for `sym`, a bodiless
+    /// declaration (`sub NAME;`), in the same package. `None` when `sym`
+    /// is no declaration or nothing here defines it. The in-file half of
+    /// the declaration rule; `index::symbol_search` has the half across files.
+    pub fn definition_of_declaration(&self, sym: &Symbol) -> Option<&Symbol> {
+        if !sym.flags.contains(SymbolFlags::BODILESS) {
+            return None;
+        }
+        // A name's callables come with the one that answers for it first, and a
+        // declaration never does where a definition exists.
+        self.symbols.callables_in(&sym.name, sym.package.as_deref()).next().filter(|s| !s.flags.contains(SymbolFlags::BODILESS))
+    }
+
+    /// The definition another file holds of `sym`, a callable this file only
+    /// declares: what a `use` here brings its package under that name, else
+    /// what the package has by any other file. `None` when `sym` has a body
+    /// or nothing found defines it.
+    pub fn defined_elsewhere(&self, sym: &Symbol, index: Option<&dyn CrossFileLookup>) -> Option<Declared> {
+        let index = index.filter(|_| sym.flags.contains(SymbolFlags::BODILESS))?;
+        let package = sym.package.as_deref().or(self.names().root_package.as_deref()).unwrap_or_default();
+        let imported = self.imported_callable(&sym.name, ImportScope::in_package(package), index);
+        let defined = |package: &str, name: &str| declaration_of(index, package, name).filter(|at| !at.is_bodiless());
+        imported.and_then(|(module, remote)| defined(&module, &remote)).or_else(|| defined(package, &sym.name))
+    }
+
+    /// The first of `found`, callables of this file by one name, unless this
+    /// file only declares it and another defines it: a call runs that one.
+    pub(super) fn run_here<'s>(&'s self, mut found: impl Iterator<Item = &'s Symbol>, index: Option<&dyn CrossFileLookup>) -> Option<&'s Symbol> {
+        found.next().filter(|s| self.defined_elsewhere(s, index).is_none())
+    }
+
+    /// The local callable a call of `package`'s `name` runs
+    /// (`package_scoped_callable`, `run_here`).
+    pub(super) fn callable_run_here(&self, name: &str, package: Option<&str>, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+        let held = self.package_scoped_callable(name, package).map(|id| self.symbol(id));
+        self.run_here(held.into_iter(), index).map(|s| s.id)
+    }
+
+    /// The symbols a listing (outline, completion, workspace/symbol) shows:
+    /// every symbol except a declaration this file also defines.
+    pub fn listed_symbols(&self) -> impl Iterator<Item = &Symbol> {
+        self.symbols.every().filter(|s| self.definition_of_declaration(s).is_none())
     }
 
     /// The local callable a package-scoped `FunctionCall` targets: the
@@ -91,15 +135,16 @@ impl FileAnalysis {
     /// and include-closure completion gathering, so "resolvable" and
     /// "offered" never drift apart. A def the pack named for it
     /// (`ANONYMOUS`: an anonymous class, union or sub) has no spelling
-    /// another file could write, so it is never part of the surface.
+    /// another file could write, so it is never part of the surface, unless
+    /// the engine asks for it by the name it has (`UNSPELLED`).
     pub fn is_linkage_visible(&self, sym: &Symbol) -> bool {
-        if sym.flags.contains(SymbolFlags::ANONYMOUS) {
+        if sym.flags.contains(SymbolFlags::ANONYMOUS) && !sym.flags.contains(SymbolFlags::UNSPELLED) {
             return false;
         }
         // A free constant binds in its namespace's table wherever its
         // declaration is written: a braced namespace's body, the function
         // that calls `define`.
-        if super::NameTable::Constant.holds(sym) {
+        if sym.is_free_constant() {
             return true;
         }
         match sym.kind {
@@ -117,6 +162,13 @@ impl FileAnalysis {
         }
     }
 
+    /// Is `sym` filed in the index by name? What another file can name, and
+    /// a method only the engine names: no lookup finds the method by it, but
+    /// whether any file has one is asked before its receiver is typed.
+    pub fn is_filed_by_name(&self, sym: &Symbol) -> bool {
+        sym.kind == SymKind::Method && sym.flags.contains(SymbolFlags::UNSPELLED) || self.is_linkage_visible(sym)
+    }
+
     /// The key another file names linkage-visible `sym` by: a free function
     /// or constant of a language that files its free names under their
     /// namespace (`FreeNameLookup::NamespaceThenGlobal`) is its namespace
@@ -124,7 +176,7 @@ impl FileAnalysis {
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
         use crate::model::conventions::FreeNameLookup;
-        let free = sym.kind == SymKind::Sub || super::NameTable::Constant.holds(sym);
+        let free = sym.kind == SymKind::Sub || sym.is_free_constant();
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free

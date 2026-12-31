@@ -62,7 +62,7 @@ fn code_of(spelling: &StringPattern, interpolates: bool) -> String {
                 }
             }
             Piece::Text(text) => code.push_str(text),
-            Piece::Gap => code.push_str(UNKNOWN_PART),
+            Piece::Gap | Piece::Here => code.push_str(UNKNOWN_PART),
         }
     }
     code

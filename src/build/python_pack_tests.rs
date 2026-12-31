@@ -1008,6 +1008,17 @@ fn an_attribute_default_leaves_what_its_annotation_says() {
     }
 }
 
+/// A parameter whose default is `None` takes `None` whatever its annotation
+/// says, so a test for it leaves `None`.
+#[test]
+fn a_parameter_that_defaults_to_none_takes_none() {
+    let fa = py_in("def f(x: str = None):\n    return x\ndef g(x: str = None):\n    if x is None:\n        return x\n    return 1\ndef h(x: str = 'a'):\n    return x\n", None);
+    let ret = |f: &str| fa.sub_return_type_at_arity(f, None).map(|t| fa.render_type(&t));
+    assert_eq!(ret("f").as_deref(), Some("String|None"));
+    assert_eq!(ret("g").as_deref(), Some("Numeric|None"), "the string is tested away");
+    assert_eq!(ret("h").as_deref(), Some("String"));
+}
+
 /// The first write through a method's receiver declares an instance slot
 /// on the receiver's class; later writes declare nothing, a write through
 /// an untyped name declares nothing, a write of a class-body name declares
@@ -2599,10 +2610,10 @@ fn a_def_states_how_each_parameter_is_reached() {
             ("a", Positional, None, None, false),
             ("b", Positional, None, Some("1"), false),
             ("c", Either, Some("c"), Some("2"), false),
-            ("args", RestPositional, None, None, false),
+            ("*args", RestPositional, None, None, false),
             ("d", Named, Some("d"), None, false),
             ("e", Named, Some("e"), Some("3"), false),
-            ("kw", RestNamed, None, None, false),
+            ("**kw", RestNamed, None, None, false),
         ]
     );
 }
@@ -2772,6 +2783,22 @@ C(timeout=1)
         !fa.symbols().iter().any(|s| s.name == "limit" && matches!(s.kind, SymKind::HashKeyDef)),
         "a ClassVar is no field"
     );
+}
+
+/// A name the pattern gives a def is the language's: nothing at the class's
+/// name spells `__init__`, so a rename of it refuses instead of writing the
+/// new name over the class's.
+#[test]
+fn a_generated_constructor_is_not_renamed() {
+    use crate::index::resolve::{resolve, OverrideScope};
+    let src = "from dataclasses import dataclass\n@dataclass\nclass A:\n    timeout: int\nclass B(A):\n    def go(self):\n        A.__init__(self, 1)\n";
+    let fa = py_in(src, Some(&module(&["m"], false)));
+    let docs = crate::index::open_docs::OpenDocs::new();
+    let key = crate::index::open_docs::FileKey::Path(crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from("/w/m.py")));
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/m.py".into(), py_in(src, Some(&module(&["m"], false))));
+    let set = resolve(&docs, &fa, key, Point::new(6, 12), Some(&idx), OverrideScope::default());
+    assert_eq!(set.rename_edits("setup").unwrap_err(), "`__init__` is a name the language gives, so it can't be renamed");
 }
 
 /// A call the user has not closed completes the labels it would have
@@ -3275,6 +3302,7 @@ by_name_only = only(k=B())
 handed = hand(1, B())
 handed_named = hand(1, b=B())
 starred = second(*(1, B()))
+name_within = second(same(x=A()), B())
 recursive = again(B(), 3)
 end = 0
 ";
@@ -3283,6 +3311,7 @@ end = 0
     for (var, holds) in [
         ("place", "A"),
         ("method", "A"),
+        ("name_within", "B"),
         ("default", "A"),
         ("passed", "B"),
         ("named", "B"),
@@ -3345,4 +3374,202 @@ fn a_call_asks_the_children_only_where_the_object_may_be_one() {
         let held = fa.sub_return_type_at_arity("f", None).map(|t| fa.render_type(&t));
         assert_eq!(held.as_deref(), Some(reads), "{body}");
     }
+}
+
+/// A conditional expression is one of its arms, and `a or b` is `a` where
+/// that is true.
+#[test]
+fn a_python_choice_gives_one_of_its_arms() {
+    for (value, shown) in [("B() if n else C()", "B|C"), ("(B() if n else None) or C()", "B|C")] {
+        let fa = py_in(&format!("class B: pass\nclass C: pass\ndef t(n):\n    return {value}\n"), None);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{value}");
+    }
+}
+
+/// A target tuple or list hands each name the slot its place names, however
+/// deep; `*rest` holds a list of the values, and what stands after it is any
+/// of them. A tuple is one with or without its parens.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_value_is_taken_apart_into_names() {
+    for (body, shown) in [
+        ("x, y = B(), C()\n    return y", "C"),
+        ("[x, (y, z)] = B(), (B(), C())\n    return z", "C"),
+        ("x, y = B(), C()\n    x, y = y, x\n    return x", "C"),
+        ("x, *y = B(), B(), B()\n    return y[1]", "Hopefully<B>"),
+        ("*x, y = [C(), C()]\n    return y", "C"),
+        ("for i, (x, y) in [(1, (B(), C()))]:\n        return y", "C"),
+        ("return [y for x, [y, z] in [(1, [B(), C()])]][0]", "Hopefully<B>"),
+    ] {
+        let fa = py_in(&format!("class B: pass\nclass C: pass\ndef t(n):\n    {body}\n"), None);
+        assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some(shown), "{body}");
+    }
+}
+
+/// An attribute written in a tuple is the class's, as one written alone is.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_value_is_taken_apart_into_places() {
+    let src = "class B: pass\nclass C: pass\nclass P:\n    def __init__(self):\n        self.x, self.y = B(), C()\n    def t(self):\n        return self.y\ndef u():\n    d = {}\n    d['k'], d['m'] = B(), C()\n    return d['m']\n";
+    let fa = py_in(src, None);
+    let returns = |name| fa.sub_return_type_at_arity(name, None).map(|t| fa.render_type(&t));
+    assert_eq!(returns("t").as_deref(), Some("C|…"));
+    assert_eq!(returns("u").as_deref(), Some("C"));
+    assert!(fa.symbols().every().any(|s| s.name == "y" && s.package.as_deref() == Some("P")), "`self.y` is declared on P");
+}
+
+/// The arm an element's write ends with is part of the value written, so
+/// the element holds nothing it held before.
+#[cfg(feature = "python")]
+#[test]
+fn a_python_element_written_with_a_choice_is_replaced() {
+    let fa = py_in("class B: pass\nclass C: pass\ndef t(n):\n    x = {'a': 1}\n    x['a'] = B() if n else C()\n    return x['a']\n", None);
+    assert_eq!(fa.sub_return_type_at_arity("t", None).map(|t| fa.render_type(&t)).as_deref(), Some("B|C"));
+}
+
+#[test]
+fn an_assert_proves_what_it_tests() {
+    let src = "\
+class Foo:
+    def run(self):
+        pass
+class A:
+    def go(self):
+        self.pet.run()
+        assert isinstance(self.pet, Foo), 'why'
+        self.pet.run()
+";
+    assert_eq!(run_receivers(src), vec![(5, None), (7, Some("Foo".to_string()))]);
+}
+
+/// A call through a value runs the callable it holds: a lambda under a
+/// name, in a table or written at the call, never a function that only
+/// shares the name of the variable called.
+#[cfg(feature = "python")]
+#[test]
+fn a_call_through_a_value_runs_what_it_holds() {
+    let returned = |body: &str| {
+        let src = format!("class Dog: pass\nclass Cat: pass\ndef pick(): return Dog()\ndef f():\n{body}");
+        let fa = py_in(&src, None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("    g = lambda x: x\n    return g(Cat())\n"), "Cat");
+    assert_eq!(returned("    h = {'a': lambda: Cat()}\n    return h['a']()\n"), "Cat");
+    assert_eq!(returned("    return (lambda x, y: y)(Dog(), Cat())\n"), "Cat");
+    assert_eq!(returned("    pick = lambda: Cat()\n    return pick()\n"), "Cat");
+    assert_eq!(returned("    return pick()\n"), "Dog");
+}
+
+/// `-> list` says a list and nothing of what is in it: the body does. A
+/// declaration that says all of it is read alone.
+#[cfg(feature = "python")]
+#[test]
+fn a_body_fills_in_what_its_declared_return_leaves_out() {
+    let returned = |f: &str| {
+        let fa = py_in(&format!("class Dog: pass\nclass Puppy(Dog): pass\n{f}"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("def f() -> dict:\n    return {'a': Dog()}\n"), "{ a: Dog }");
+    assert_eq!(returned("def f() -> list:\n    return [Dog()]\n"), "tuple[Dog]");
+    assert_eq!(returned("def f() -> Dog:\n    return Puppy()\n"), "Dog");
+}
+
+#[test]
+fn a_callable_annotation_says_what_its_call_gives() {
+    let returned = |annotation: &str| {
+        let fa = py_in(&format!("class Cat: pass\ndef f(g: {annotation}):\n    return g(1)\n"), None);
+        fa.sub_return_type_at_arity("f", Some(1)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("Callable[[int, str], Cat]"), "Cat");
+    assert_eq!(returned("Callable[..., Cat]"), "Cat");
+    assert_eq!(returned("typing.Callable[[], Cat | None]"), "Cat|None");
+    assert_eq!(returned("Callable"), "");
+}
+
+/// A lambda passed to another file's function is run in the file it is in.
+#[cfg(feature = "python")]
+#[test]
+fn a_lambda_passed_to_another_file_is_run() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/lib.py".into(), py_in("class Lib:\n    def apply(self, f, v):\n        return f(v)\n", Some(&module(&["lib"], false))));
+    let src = "from lib import Lib\nclass Cat: pass\ndef made():\n    return Lib().apply(lambda v: Cat(), 1)\ndef passed():\n    return Lib().apply(lambda v: v, Cat())\n";
+    let fa = py_in(src, Some(&module(&["use"], false)));
+    let scope = crate::index::resolve::origin_scope(&idx, &fa, None);
+    let returned = |name: &str| fa.sub_return_type_at_arity_ctx(name, crate::model::witnesses::ArgCount::Exactly(0), Some(&scope)).map(|t| fa.render_type(&t));
+    assert_eq!(["made", "passed"].map(returned), [Some("use.Cat".to_string()), Some("use.Cat".to_string())]);
+}
+
+/// Calling an object runs its class's `__call__`; calling a class makes one.
+#[cfg(feature = "python")]
+#[test]
+fn calling_an_object_runs_its_call_method() {
+    let returned = |body: &str| {
+        let fa = py_in(&format!("class Cat: pass\nclass Same:\n    def __call__(self, x):\n        return x\ndef f():\n    {body}\n"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("return Same()(Cat())"), "Cat");
+    assert_eq!(returned("s = Same(); return s(Cat())"), "Cat");
+    assert_eq!(returned("return Same()"), "Same");
+}
+
+/// A tested member returned is what the test left of it.
+#[cfg(feature = "python")]
+#[test]
+fn a_tested_member_returned_is_what_the_test_left() {
+    let returned = |body: &str| {
+        let fa = py_in(&format!("class Dog: pass\nclass C:\n    pet: Dog | None\n    def f(self):\n        {body}\n"), None);
+        fa.sub_return_type_at_arity("f", Some(0)).map(|t| fa.render_type(&t)).unwrap_or_default()
+    };
+    assert_eq!(returned("return self.pet"), "Dog|None");
+    assert_eq!(returned("return self.pet if self.pet is not None else Dog()"), "Dog");
+}
+
+/// A `match` runs one case: each starts from the value the `match` was
+/// entered with, and past it stands what each left, or, with no `case _`,
+/// what stood before it.
+#[test]
+fn a_python_case_starts_from_the_match() {
+    const SRC: &str = "class Dog: pass
+class Cat: pass
+class Hen: pass
+def second(a):
+    q = Dog()
+    match a:
+        # why
+        case 1:
+            q = Cat()
+        case [x, y] if x:
+            return q
+def third(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case 2:
+            q = Hen()
+        case Dog():
+            return q
+def past(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case 2:
+            q = Hen()
+    return q
+def every(a):
+    q = Dog()
+    match a:
+        case 1:
+            q = Cat()
+        case _:
+            q = Hen()
+    return q
+";
+    let fa = py_in(SRC, None);
+    let ret = |f: &str| fa.sub_return_type_at_arity(f, Some(1)).map(|t| fa.render_type(&t));
+    assert_eq!(ret("second").as_deref(), Some("Dog"));
+    assert_eq!(ret("third").as_deref(), Some("Dog"));
+    assert_eq!(ret("past").as_deref(), Some("Cat|Dog|Hen"));
+    assert_eq!(ret("every").as_deref(), Some("Cat|Hen"));
 }

@@ -81,7 +81,7 @@ pub fn query_sub_return_type(
     let ctx = context?;
     let ask = super::registry::FreeAsk::Returns { constructs: None };
     let mut state = QueryState::new(ctx.index.lookup().map(super::session::AsOf::now));
-    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed { demand: None, forwarded: false }, receiver, &super::reducers::PassedArgs::default(), &mut state);
+    let t = reg.free_name_cross_file(ctx, &[sub_name], &ask, arity_hint, super::reducers::Handed::NONE, receiver, &super::reducers::PassedArgs::default(), &mut state);
     state.answer_type(t, &crate::model::file_analysis::Unordered, "FreeName")
 }
 
@@ -121,15 +121,13 @@ pub fn query_declared_bound(bag: &WitnessBag, ctx: &BagContext, att: &WitnessAtt
         WitnessPayload::Bound { ty, evidence: Evidence::Declared(_), .. } => Some(ty),
         _ => None,
     })?;
-    let edge = match ty {
-        BoundType::Type(t) => return Some(t.handed_on().clone()),
-        BoundType::Edge(edge) => edge,
-    };
-    let q = ReducerQuery::new(edge, Some(ctx));
-    match ReducerRegistry::with_defaults().query(bag, &q) {
-        ReducedValue::Type(t) => Some(t),
-        ReducedValue::Effects(_) | ReducedValue::None => None,
-    }
+    ty.read(super::reducers::class_order(&ReducerQuery::new(att, Some(ctx))), &mut |edge| {
+        match ReducerRegistry::with_defaults().query(bag, &ReducerQuery::new(edge, Some(ctx))) {
+            ReducedValue::Type(t) => Some(BagType::of(t)),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        }
+    })
+    .map(|t| t.handed_on().clone())
 }
 
 /// What `place` holds at `point`. The place names its storage, so there
