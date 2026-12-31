@@ -2258,10 +2258,7 @@ impl<'a> Builder<'a> {
             return false;
         }
         if let Some(grandparent) = self.syntax.parent(parent) {
-            if !matches!(grandparent.kind_of(),
-                Kind::SubroutineDeclarationStatement | Kind::MethodDeclarationStatement
-                | Kind::AnonymousSubroutineExpression
-            ) {
+            if !crate::cst::is_callable_boundary(grandparent.kind_of()) {
                 return false;
             }
         } else {

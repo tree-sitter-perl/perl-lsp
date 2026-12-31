@@ -489,7 +489,9 @@ The most common emissions:
   on `no Module LIST`, so a plugin can tell `no strict` from `use strict`.
 - **`Hint`** — `#{ hint, on, span }`: the same lexical switch for any
   pragma bit. `hint` is `"RequireDeclaration"`, `"RedefinesSubs"` (a second
-  definition of a sub is meant, `frameworks/warnings.rhai`), `"VivifyStrict"`, or
+  definition of a sub is meant, `frameworks/warnings.rhai`),
+  `"MethodsOnPlainValues"` (a method called on a value that is no object
+  runs instead of dying, `frameworks/autobox.rhai`), `"VivifyStrict"`, or
   `#{ NoVivify: "Fetch" | "Store" | "Exists" | "Delete" }` — the
   `autovivification` categories (`frameworks/autovivification.rhai`).
 - **`Diagnostic`** — `#{ message, span, severity, code }`: a warning of

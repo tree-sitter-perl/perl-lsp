@@ -107,6 +107,36 @@
       },
       "status": "xfail",
       "note": "TODO(maybe-file-types)"
+    },
+    {
+      "id": "limit-perl-returned-container",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'titled' dies on it"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(returned-containers)"
+    },
+    {
+      "id": "limit-perl-scalar-reference",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [
+          "'authored' dies on it"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(scalar-references)"
     }
   ]
 }

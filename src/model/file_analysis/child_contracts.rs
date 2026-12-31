@@ -60,6 +60,16 @@ pub enum ContractGives {
     Undef { always: bool },
 }
 
+impl ContractGives {
+    fn where_it_dies(verdict: UseVerdict) -> Option<Self> {
+        match verdict {
+            UseVerdict::Dies(arms) => Some(ContractGives::Arms { arms, all: true }),
+            UseVerdict::MayDie(arms) => Some(ContractGives::Arms { arms, all: false }),
+            UseVerdict::Takes | UseVerdict::NeverRuns => None,
+        }
+    }
+}
+
 /// A call a method makes on the object it runs on.
 struct OwnCall<'a> {
     object: &'a str,
@@ -74,6 +84,8 @@ struct OwnUse {
     /// The whole use.
     site: Span,
     needs: ContractNeed,
+    /// The method it calls on the value, where it calls one.
+    calls: Option<String>,
     value: String,
 }
 
@@ -210,7 +222,7 @@ impl FileAnalysis {
 
     fn breaks_on(&self, u: &OwnUse, class: &str, idx: Option<&dyn CrossFileLookup>) -> Option<ContractGives> {
         use crate::solver::value::questions::verdicts::Undefness;
-        let held = self.value_run_on(u.subject, class, idx)?;
+        let held = self.whole_run_on(u.subject, class, idx)?;
         if held.is_never() || !held.is_known() {
             return None;
         }
@@ -220,31 +232,39 @@ impl FileAnalysis {
             Undefness::MayBeUndef if dies_on_undef => return Some(ContractGives::Undef { always: false }),
             _ => {}
         }
-        let ContractNeed::Reference(rep) = u.needs else { return None };
         if held.receiver_is_open() {
             return None;
         }
         let at = u.subject.start;
+        let ContractNeed::Reference(rep) = u.needs else {
+            return self.arms_no_method_runs_on(u, u.subject, class, idx);
+        };
         let strings = self.hint_at(self.scope_at(at).unwrap_or(ScopeId(0)), at, LexicalHint::SymbolicRefs);
-        let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
-        let all = held.receiver_arms();
-        let arms: Vec<InferredType> = all.iter().filter(|a| a.admitted(needs, &Unordered).is_never()).cloned().collect();
-        let all = arms.len() == all.len();
-        (!arms.is_empty()).then_some(ContractGives::Arms { arms, all })
+        ContractGives::where_it_dies(held.where_it_dies(UsedAs::Reference(UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true })))
+    }
+
+    /// What the expression at `span` may be that the method `u` calls dies
+    /// on, and whether it is nothing else.
+    fn arms_no_method_runs_on(&self, u: &OwnUse, span: Span, class: &str, idx: Option<&dyn CrossFileLookup>) -> Option<ContractGives> {
+        let at = u.subject.start;
+        let boxed = self.hint_at(self.scope_at(at).unwrap_or(ScopeId(0)), at, LexicalHint::MethodsOnPlainValues);
+        let Some(method) = u.calls.as_deref().filter(|_| !boxed) else { return None };
+        ContractGives::where_it_dies(self.method_verdict(method, idx, &|reads| self.value_run_on(span, class, idx, reads).as_type().cloned().map(Top::of)))
     }
 
     /// The value of the expression at `span` when the method around it runs
     /// on an object of `class`.
-    fn value_run_on(&self, span: Span, class: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+    fn value_run_on(&self, span: Span, class: &str, idx: Option<&dyn CrossFileLookup>, reads: Reads) -> ReducedValue {
         let att = WitnessAttachment::Expr(span);
         let ctx = self.bag_context(idx);
         let q = ReducerQuery::new(&att, Some(&ctx))
             .at(Some(ReadPoint::position(span.start)))
             .with_receiver(Some(InferredType::ClassName(ObjectOf::exactly(class))));
-        match ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, Reads::Whole) {
-            ReducedValue::Type(t) => Some(t),
-            ReducedValue::Effects(_) | ReducedValue::None => None,
-        }
+        ReducerRegistry::with_defaults().query_reading(&self.witnesses, &q, reads)
+    }
+
+    fn whole_run_on(&self, span: Span, class: &str, idx: Option<&dyn CrossFileLookup>) -> Option<InferredType> {
+        self.value_run_on(span, class, idx, Reads::Whole).as_type().cloned()
     }
 
     /// The spans of this file that hand the caller what it dies on.
@@ -265,8 +285,11 @@ impl FileAnalysis {
         let mut at: Vec<Span> = Vec::new();
         for w in self.witnesses.return_arms(sym.id) {
             let (span, gave) = match w.payload.written() {
-                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => (*span, match (self.value_run_on(*span, class, idx), gives) {
+                WitnessPayload::Edge(WitnessAttachment::Expr(span)) => (*span, match (self.whole_run_on(*span, class, idx), gives) {
                     (Some(t), ContractGives::Undef { .. }) => matches!(t.undefness(), Undefness::Undef | Undefness::MayBeUndef),
+                    (Some(_), ContractGives::Arms { arms, .. }) if u.needs == ContractNeed::Object => {
+                        matches!(self.arms_no_method_runs_on(u, *span, class, idx), Some(ContractGives::Arms { arms: here, .. }) if here.iter().any(|a| arms.contains(a)))
+                    }
                     (Some(t), ContractGives::Arms { arms, .. }) => t.receiver_arms().iter().any(|a| arms.contains(a)),
                     (None, _) => false,
                 }),
@@ -313,6 +336,7 @@ impl FileAnalysis {
         }
         let mut out = Vec::new();
         for w in self.witnesses.all() {
+            let mut calls_on = None;
             let (subject, needs) = match &w.payload {
                 WitnessPayload::Projected { base: WitnessAttachment::Expr(b), step } => {
                     let rep = match step {
@@ -324,11 +348,17 @@ impl FileAnalysis {
                     (*b, ContractNeed::Reference(rep))
                 }
                 WitnessPayload::Invoke { callee: Callee::Value(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Reference(RefRep::Code)),
-                WitnessPayload::Invoke { callee: Callee::Method { .. } | Callee::Held { .. }, receiver: Some(WitnessAttachment::Expr(b)), .. } => (*b, ContractNeed::Object),
+                WitnessPayload::Invoke { callee: callee @ (Callee::Method { .. } | Callee::Held { .. }), receiver: Some(WitnessAttachment::Expr(b)), .. } => {
+                    calls_on = match callee {
+                        Callee::Method { name, .. } => Some(name.to_string()),
+                        _ => None,
+                    };
+                    (*b, ContractNeed::Object)
+                }
                 _ => continue,
             };
             let Some((call, value)) = self.came_from_call(subject, &calls) else { continue };
-            out.push(OwnUse { method: calls[&call].method.to_string(), subject, site: w.span, needs, value });
+            out.push(OwnUse { method: calls[&call].method.to_string(), subject, site: w.span, needs, calls: calls_on, value });
         }
         out.sort_by_key(|u| (u.site.start, u.site.end));
         crate::util::ghost_stats::count_by("child_contract.uses", out.len() as u64);
