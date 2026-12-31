@@ -3196,6 +3196,10 @@ impl Dispatched {
         }
         let news = r.all.iter().filter(|b| r.told.0.get(b / 64).is_none_or(|w| w >> (b % 64) & 1 == 0));
         let mut out: Receivers = news.map(|b| self.receivers[b].clone()).collect();
+        // A case for a class the code states is the case for the same class
+        // supposed too (`graph::Core::guard_may_hold`).
+        let stated = |c: &crate::model::file_analysis::ObjectOf| r.all.iter().any(|b| matches!(&self.receivers[b].0, Receiver::Class(o) if o.states(c)));
+        out.retain(|on, _| !matches!(on, Receiver::Class(c) if c.supposed && stated(c)));
         r.told = r.all.clone();
         with_aux(send, |a| {
             if calls && a.base.passes_named().is_empty() {
@@ -4822,6 +4826,30 @@ mod tests {
         let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
         assert_eq!(classes(&on.of(pass_of(&d), &InHand { frame: Some((frame, &body)), filling: &filling }).1), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
+    }
+
+    /// The class a constructor was called on asks no case where the same class
+    /// stated is asked one, whichever of the two is met first: that case is
+    /// read for both. Met first, it had its own already.
+    #[test]
+    fn a_class_supposed_is_asked_only_where_it_is_not_stated() {
+        let _scope = Scope::enter();
+        let exactly = crate::model::file_analysis::ObjectOf::exactly("Kid");
+        let supposed = InferredType::ClassName(crate::model::file_analysis::ObjectOf { supposed: true, ..exactly.clone() });
+        let stated = InferredType::ClassName(exactly);
+        let made = send_on(InferredType::ClassName("Lib".into()), vec![]);
+        let read = send_on(made.clone(), vec![]);
+        let asked = |answers: &[&InferredType]| {
+            let mut on = Dispatched::following();
+            let filling = |k: u32| (k == pass_of(&made)).then(|| answers.to_vec());
+            let hand = InHand { frame: None, filling: &filling };
+            let out = on.of(pass_of(&read), &hand).1;
+            out.keys().filter_map(|r| match r { Receiver::Class(o) => Some((o.class.clone(), o.supposed)), _ => None }).collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&[&supposed]), vec![("Kid".to_string(), true)]);
+        assert_eq!(asked(&[&supposed, &stated]), vec![("Kid".to_string(), false)]);
+        assert_eq!(asked(&[&stated, &supposed]), vec![("Kid".to_string(), false)]);
+        forget_aux(&[pass_of(&made), pass_of(&read)]);
     }
 
     /// A class put before a list still being solved: what is at the front, and

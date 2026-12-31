@@ -92,6 +92,27 @@ fn a_join_keeps_every_class() {
     assert_eq!(order.1.get(), 0);
 }
 
+/// The class a constructor was called on, beside the same class stated, is one
+/// entry, stated: two would be asked every question twice. It stays beside any
+/// other entry, the class or a child of it among them. An object that says
+/// what it holds may then hold anything beside that.
+#[test]
+fn a_class_supposed_is_the_same_class_stated() {
+    let order = Tree::of(&[("Leaf", &["Node"])]);
+    let supposed = |c: &str| InferredType::ClassName(crate::solver::value::ObjectOf { supposed: true, ..crate::solver::value::ObjectOf::exactly(c) });
+    let holding = |t: InferredType, inside: InferredType| InferredType::Object { on: Box::new(t), inside: crate::solver::value::Held::new(inside) };
+    for (held, want) in [
+        (vec![supposed("Leaf"), exactly("Leaf")], vec![exactly("Leaf")]),
+        (vec![supposed("Leaf"), exactly("Leaf"), supposed("Node")], vec![exactly("Leaf"), supposed("Node")]),
+        (vec![supposed("Leaf"), object("Leaf"), exactly("Node")], vec![supposed("Leaf"), object("Leaf"), exactly("Node")]),
+        (vec![supposed("Leaf"), holding(exactly("Leaf"), InferredType::HashRef)], vec![holding(exactly("Leaf"), InferredType::Open(Box::new(InferredType::HashRef)))]),
+    ] {
+        let mut want = want;
+        want.sort();
+        assert_eq!(left(&held, &order), want, "{held:?}");
+    }
+}
+
 /// The answer a reader gets: `exactly Twig` and `ref` of a `Leaf` say no more
 /// than `Node or a child` does, and `exactly Node` beside a child it is not
 /// says something the child does not.

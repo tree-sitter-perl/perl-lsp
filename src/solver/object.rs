@@ -1,7 +1,8 @@
 //! One entry of a value's classes: an object of exactly a class, or of the
 //! class or any below it.
 //!
-//! A join keeps every entry it meets. `Kid|Lib` is never folded to `Lib`:
+//! A join keeps every entry it meets, but one supposed beside the same one
+//! stated ([`ObjectOf::states`]). `Kid|Lib` is never folded to `Lib`:
 //! what is made as a `Lib` is no `Kid`, and what one entry covers of another
 //! is the class order's to say, so it is left out where a value is asked or
 //! shown and not where it is stored (`docs/adr/exact-classes.md`; Lean
@@ -35,6 +36,25 @@ impl<N> ObjectOf<N> {
     /// The same entry of another class, or the class kept another way.
     pub fn named<M>(&self, f: impl FnOnce(&N) -> M) -> ObjectOf<M> {
         ObjectOf { class: f(&self.class), exact: self.exact, supposed: self.supposed }
+    }
+
+    /// The same entry stated where this one is supposed, and the other way
+    /// round.
+    pub fn told_otherwise(&self) -> Self
+    where
+        N: Clone,
+    {
+        ObjectOf { supposed: !self.supposed, ..self.clone() }
+    }
+
+    /// Whether this entry says all `other` does and more: the same entry,
+    /// stated where `other` is supposed. It is the one entry a join drops
+    /// (Lean `Entries.lean`: `drop_same`).
+    pub fn states(&self, other: &Self) -> bool
+    where
+        N: PartialEq,
+    {
+        !self.supposed && other.supposed && self.class == other.class && self.exact == other.exact
     }
 }
 

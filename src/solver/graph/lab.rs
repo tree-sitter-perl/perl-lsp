@@ -551,8 +551,8 @@ impl Store {
         match (x, y) {
             _ if x == y => true,
             // of one class, the one whose inside sits where the other's does
-            (Arm::Object { on: a, inside: i }, Arm::Object { on: b, inside: j }) => a == b && self.slot_le(*i, *j, assumed),
-            (Arm::Object { .. }, y @ (Arm::Atom(_) | Arm::Class(_))) => *x.bare() == *y,
+            (Arm::Object { on: a, inside: i }, Arm::Object { on: b, inside: j }) => (a == b || self.name_under(&a.bare(), &b.bare())) && self.slot_le(*i, *j, assumed),
+            (Arm::Object { .. }, y @ (Arm::Atom(_) | Arm::Class(_))) => *x.bare() == *y || self.name_under(&x.bare(), y),
             (Arm::Atom(_) | Arm::Class(_), Arm::Atom(_) | Arm::Class(_)) => self.name_under(x, y),
             // the join's own absorptions, read as order: a bare container is
             // the one it spells. A class and a hash overlap, neither under
