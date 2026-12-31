@@ -65,6 +65,8 @@ word trait-string class-string
 word enum-string class-string
 some callable-string string
 some numeric-string string
+some decimal-int-string string
+some non-decimal-int-string string
 some literal-string string
 some lowercase-string string
 some uppercase-string string
@@ -86,6 +88,7 @@ word open-resource mixed
 word closed-resource mixed
 word non-empty-mixed mixed
 some callable-object object
+word class-string-map array
 word key-of mixed
 word value-of mixed
 word no-return never

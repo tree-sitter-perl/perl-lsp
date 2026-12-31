@@ -9,7 +9,7 @@ use crate::model::file_analysis::CallableForm;
 /// A declared type (`int`, `?Foo`, `(A&B)|null`, `static|false`), read whole
 /// or not at all: one it can't read types nothing.
 pub(super) fn declared(text: &str) -> Option<WrittenType> {
-    let mut spelling = Spelling { rest: text, names: None, depth: 0, read_as: ReadAs::Whole, classes: Vec::new() };
+    let mut spelling = Spelling { rest: text, names: None, depth: 0, read_as: ReadAs::Whole, classes: Vec::new(), of_number: false };
     let read = spelling.union();
     spelling.space();
     spelling.rest.is_empty().then_some(read).flatten()
@@ -18,7 +18,7 @@ pub(super) fn declared(text: &str) -> Option<WrittenType> {
 /// The type a docblock's text starts with, under the `names` in force there,
 /// and the text after it. Each class it spells joins `classes`.
 pub(super) fn documented<'s>(text: &'s str, names: &DocNames, classes: &mut Vec<&'s str>) -> (Option<WrittenType>, &'s str) {
-    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0, read_as: ReadAs::Whole, classes: Vec::new() };
+    let mut spelling = Spelling { rest: text, names: Some(names), depth: 0, read_as: ReadAs::Whole, classes: Vec::new(), of_number: false };
     let read = spelling.union();
     classes.append(&mut spelling.classes);
     // A bracket or an operator left over is a spelling this can't read, so
@@ -54,6 +54,10 @@ struct Spelling<'s, 'n> {
     read_as: ReadAs,
     /// The class names passed so far, as written.
     classes: Vec<&'s str>,
+    /// In the arguments of a number (`int<0, max>`,
+    /// `int-mask-of<SORT_ASC|SORT_DESC>`), whose words are bounds and
+    /// constants.
+    of_number: bool,
 }
 
 /// What a name heads.
@@ -206,7 +210,7 @@ impl<'s> Spelling<'s, '_> {
         let word = self.word();
         self.read_as = self.read_as.max(read_as(word, self.names));
         let head = head(word, self.names);
-        if matches!(head, Head::Class(c) if c == word) {
+        if matches!(head, Head::Class(c) if c == word) && !self.of_number {
             self.classes.push(word);
         }
         self.headed(head)
@@ -260,14 +264,23 @@ impl<'s> Spelling<'s, '_> {
 
     /// What `head` is with what is written right after it: type arguments, a
     /// shape's keys, a signature, the constant of a class.
-    fn headed(&mut self, head: Head) -> Option<WrittenType> {
+    fn headed(&mut self, head: Head<'s>) -> Option<WrittenType> {
         let docblock = self.names.is_some();
         if docblock && self.next("::") {
+            if let (Head::Class(c), true) = (&head, self.of_number) {
+                self.classes.push(c);
+            }
             self.rest = self.rest.trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '*'));
             return None;
         }
         let mut args = match docblock && self.next("<") {
-            true => self.arguments()?,
+            true => {
+                let of_number = matches!(&head, Head::Is(Some(WrittenType::Says(t))) if *t == StatedType::number());
+                let around = std::mem::replace(&mut self.of_number, of_number);
+                let args = self.arguments();
+                self.of_number = around;
+                args?
+            }
             false => Vec::new(),
         };
         let shape = match docblock && self.next("{") {
@@ -310,6 +323,9 @@ impl<'s> Spelling<'s, '_> {
     fn arguments(&mut self) -> Option<Vec<WrittenType>> {
         let mut args = Vec::new();
         loop {
+            // `Box<covariant Dog>`: how it may be used, of which nothing is
+            // read.
+            let _ = self.eat("covariant ") || self.eat("contravariant ");
             args.push(self.union().unwrap_or_else(unknown));
             let more = self.eat(",");
             if self.eat(">") {
@@ -469,6 +485,8 @@ fn head<'w>(word: &'w str, names: Option<&DocNames>) -> Head<'w> {
         "array" => Head::Array,
         "iterable" => Head::Iterable,
         "" | "object" | "mixed" | "void" | "never" => Head::Is(None),
+        // One of a tool's own that the vocabulary lacks: no class has a `-`.
+        _ if word.contains('-') => Head::Is(None),
         _ => Head::Class(word),
     }
 }

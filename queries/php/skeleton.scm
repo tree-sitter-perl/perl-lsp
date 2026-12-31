@@ -154,7 +154,8 @@
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]
    arguments: (arguments
-     . (argument (string (string_content) @def.var.name @mark.constant @flow.target))
+     . (argument [(string . (string_content) @def.var.name @mark.constant @flow.target .)
+                  (encapsed_string . (string_content) @def.var.name @mark.constant @flow.target .)])
      . (argument (_) @flow.source))) @def.var @def.global
  (#eq? @_fn "define")
  (#match? @def.var.name "^[A-Za-z_][A-Za-z0-9_]*$"))
@@ -711,8 +712,10 @@
    match_conditional_expression match_default_expression))
 ([(binary_expression operator: ["==" "!=" "<>" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "and" "or" "xor" "instanceof"])
   (unary_op_expression "!")
-  (cast_expression type: (cast_type) @_to)] @expr.lit.bool
+  (cast_expression type: (cast_type) @_to)
+  (function_call_expression function: (name) @_test)] @expr.lit.bool
  (#any-of? @_to "bool" "boolean")
+ (#match? @_test "^(?i:isset|empty)$")
  (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element static_variable_declaration
    parenthesized_expression array_element_initializer arrow_function conditional_expression
@@ -1171,14 +1174,19 @@
 ; argument list rides the callee's match. `...$xs` passes any number of
 ; values. A named argument (`f(a: 1)`) is one more argument in its written
 ; place, and its name is a key the callee takes, written `a: `.
-(function_call_expression
-  function: (name) @ref.call
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+; The words the language reserves are none, though the grammar reads them as
+; calls: `isset` and `empty` test what they are given, and no function has
+; the name of one.
+((function_call_expression
+   function: (name) @ref.call
+   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+ (#not-match? @ref.call "^(?i:isset|empty|eval|die|exit)$"))
 ; A qualified function is named by its whole spelling and rewritten at its
 ; leaf.
-(function_call_expression
-  function: (qualified_name (name) @ref.call) @ref.spelled
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+((function_call_expression
+   function: (qualified_name (name) @ref.call) @ref.spelled
+   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+ (#not-match? @ref.call "^(?i:die|exit)$"))
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.

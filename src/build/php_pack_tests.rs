@@ -6180,7 +6180,7 @@ fn a_construction_hovers_its_class_and_constructor() {
 #[test]
 fn a_free_constant_is_a_def_in_both_spellings() {
     use crate::model::file_analysis::SymbolFlags;
-    let fa = php("<?php\nnamespace App;\nconst LIMIT = 3;\ndefine('MAX', 'x');\nclass C { const INNER = 1; }\n");
+    let fa = php("<?php\nnamespace App;\nconst LIMIT = 3;\ndefine('MAX', 'x');\ndefine(\"MIN\", 1);\nclass C { const INNER = 1; }\n");
     let constants: Vec<_> = fa
         .symbols()
         .iter()
@@ -6192,9 +6192,40 @@ fn a_free_constant_is_a_def_in_both_spellings() {
         [
             ("LIMIT".to_string(), Some("App".to_string()), "App\\LIMIT".to_string()),
             ("MAX".to_string(), None, "MAX".to_string()),
+            ("MIN".to_string(), None, "MIN".to_string()),
         ]
     );
     assert!(fa.symbols().iter().filter(|s| s.flags.contains(SymbolFlags::CONSTANT)).all(|s| s.variable_decl().is_none()));
+}
+
+/// `isset`, `empty`, `eval` and `die` are words of the language, in any case: none
+/// calls a function of that name, and the first two are a yes or a no.
+#[cfg(feature = "php")]
+#[test]
+fn a_reserved_word_calls_no_function() {
+    let src: &'static str = "<?php\nif (isset($a) && ISSET($b)) { eval($c); }\n$it = empty($a);\nf($it) or die(1);\n";
+    let calls: Vec<_> = php(src).refs().iter().filter(|r| r.kind == crate::model::file_analysis::RefKind::FunctionCall).map(|r| r.target_name.clone()).collect();
+    assert_eq!(calls, ["f"]);
+    assert_eq!(Workspace::new(&[("/w/a.php", src)]).held("a.php"), ["bool"]);
+}
+
+/// A number's arguments are bounds and constants, a hyphenated word is one of
+/// a tool's own, and a variance says how an argument may be used: a docblock
+/// names no class by any of them.
+#[cfg(feature = "php")]
+#[test]
+fn a_docblock_word_that_is_no_class_is_no_reference() {
+    let src = "<?php
+/**
+ * @param int<0, max> $a
+ * @param int-mask-of<SORT_ASC|Flags::*> $b
+ * @param array<some-new-string, Dog> $c
+ * @param Box<covariant Cat> $d
+ */
+function f($a, $b, $c, $d) {}
+";
+    let named: Vec<_> = php(src).refs().iter().filter(|r| r.kind == crate::model::file_analysis::RefKind::PackageRef).map(|r| r.target_name.clone()).collect();
+    assert_eq!(named, ["Flags", "Dog", "Box", "Cat"]);
 }
 
 /// Within a file a constant's uses — bare and `\`-qualified — land on it, hover with its value's type, and
