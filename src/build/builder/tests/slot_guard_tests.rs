@@ -144,6 +144,6 @@ my $early = $h->{d};
 return if ref $h->{e} eq 'HASH';
 $h->{e}{s} = 5;
 my $refused = $h->{e};",
-        &[("$falsy", filled), ("$undefined", filled), ("$before", "unknown"), ("$pushed", "[Numeric|…, …]"), ("$early", filled), ("$refused", filled)],
+        &[("$falsy", filled), ("$undefined", filled), ("$before", "unknown"), ("$pushed", "Sequence<(Numeric|…)…>"), ("$early", filled), ("$refused", filled)],
     );
 }
