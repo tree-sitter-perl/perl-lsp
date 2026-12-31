@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
-use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, Importer, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
 use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -483,8 +483,12 @@ impl LoadGraph {
     /// (`docs/adr/program-boundaries.md` §Surely there). A file the graph
     /// doesn't hold is one it says nothing of.
     pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
-        let Some(asker) = self.id_of(asker) else { return true };
         let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
+        self.surely_with(asker, ids, unseen)
+    }
+
+    fn surely_with(&self, asker: &Path, ids: Vec<u32>, unseen: Unseen) -> bool {
+        let Some(asker) = self.id_of(asker) else { return true };
         self.surely.runs_one_of(asker, ids, unseen, &self.loads, |file| self.programs.starts(file))
     }
 
@@ -572,6 +576,24 @@ impl crate::model::file_analysis::Program for ProgramOf {
             *path != self.file && self.runs(path)
         };
         self.graph.imports.bring(package, name, index, runs).or_else(|| self.from_joined(name, index))
+    }
+
+    fn importer(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<Importer> {
+        let path = |id: u32| &self.graph.files[id as usize];
+        let mut writers = self.graph.imports.writers(package, name, index);
+        writers.retain(|(id, _)| *path(*id) != self.file && self.runs(path(*id)));
+        if writers.is_empty() {
+            return None;
+        }
+        // What is left out is a guess at a mistake, so a file nobody has
+        // shown us is no reason to make it.
+        let always: Vec<u32> = writers.iter().filter(|(_, always)| *always).map(|(id, _)| *id).collect();
+        if !always.is_empty() && self.graph.surely_with(&self.file, always, Unseen::LeftOut) {
+            return Some(Importer::SurelyThere);
+        }
+        writers.sort_unstable();
+        writers.dedup_by_key(|(id, _)| *id);
+        Some(Importer::MaybeThere(writers.iter().map(|(id, _)| Arc::from(path(*id).as_path())).collect()))
     }
 }
 

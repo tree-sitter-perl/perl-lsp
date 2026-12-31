@@ -1121,6 +1121,46 @@ fn a_jump_completes_the_labels_it_reaches() {
     assert!(!labels("OUTER: for (1) { $h->next |; }").iter().any(|l| l == "OUTER"), "a method, not the jump");
 }
 
+/// A call completes to classes where what it runs takes one, in quotes. The
+/// package it is written in is offered where it does not inherit from the
+/// class. Elsewhere a string is a string.
+#[test]
+fn an_argument_that_takes_a_class_offers_classes() {
+    let idx = ModuleIndex::new_for_test();
+    idx.set_workspace_root(None);
+    idx.insert_cache("Shop::Base", Some(module_at("/w/lib/Shop/Base.pm", "Shop::Base")));
+    let anywhere = &["Shop::Base", "Shop::Child", "Shop::Local"][..];
+    let parent = &["Shop::Base", "Shop::Local"][..];
+    for (line, offered) in [
+        ("$x->isa('Shop::|');", anywhere),
+        ("$x->isa('Shop::|", anywhere),
+        ("$x->DOES(\"Shop::|\");", anywhere),
+        ("UNIVERSAL::isa($x, 'Shop::|');", anywhere),
+        ("UNIVERSAL::isa('Shop::|', 'Shop::Base');", &[]),
+        ("$x->isa($y, 'Shop::|');", &[]),
+        ("$x->can('Shop::|');", &[]),
+        ("use Moo; extends 'Shop::|';", parent),
+        ("use Moo; extends('Shop::|');", parent),
+        ("use Moo; with 'Shop::Base', 'Shop::|';", parent),
+        ("use Moo; with qw(Shop::Base Shop::|);", parent),
+        ("use Moo::Role; with 'Shop::|';", parent),
+        ("use Moo; with 'Shop::Base' => { -excludes => 'Shop::|' };", &[]),
+        ("use Moo; has 'Shop::|';", &[]),
+        ("with 'Shop::|';", &[]),
+        // Mojo::Base loads no file for a class that has a `new` already.
+        ("use Mojo::Base 'Shop::|';", parent),
+    ] {
+        let file = format!("package Shop::Local;\nsub new {{}}\npackage Shop::Child;\n{line}\n");
+        let mut labels: Vec<String> = accepted_at_bar_with(&idx, &file).into_iter().map(|(label, _)| label).collect();
+        labels.retain(|l| anywhere.contains(&l.as_str()));
+        labels.sort();
+        assert_eq!(labels, offered, "{line:?}");
+    }
+    let accepted = accepted_at_bar_with(&idx, "my $x;\n$x->isa('Shop::B|');\n");
+    let base = accepted.iter().find(|(label, _)| label == "Shop::Base").expect("offered");
+    assert_eq!(base.1, "my $x;\n$x->isa('Shop::Base');\n");
+}
+
 /// `use parent '|'` and `use base '|'` offer classes: the modules in reach,
 /// and a package of this file where the pragma finds one it did not load,
 /// which `parent` does only after `-norequire`. The package written in is no
