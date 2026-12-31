@@ -58,7 +58,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### False warnings
 
-`element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
+`element-receiver-lints`, `enabled-features`,
 `glob-prototype-computed-name`, `indirect-list-unnamed-class`,
 `kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
 `tied-variables`
