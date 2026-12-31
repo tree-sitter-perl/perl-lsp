@@ -967,6 +967,9 @@ pub trait CrossFileLookup {
     /// places unread (`None`). Order and repeats are the tables'; `f` must
     /// not ask the index. Default: none.
     fn for_each_filed_name(&self, _f: &mut dyn FnMut(&str, NameTable, Option<FileRole>));
+    /// What of the names a file may reach this index can list. Default:
+    /// nothing, so a missing name proves nothing.
+    fn names_seen(&self) -> NamesSeen;
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -1370,6 +1373,11 @@ macro_rules! lookup_defaults {
             &self,
             _f: &mut dyn FnMut(&str, $crate::model::file_analysis::NameTable, Option<$crate::model::file_analysis::FileRole>),
         ) {
+        }
+    };
+    (@one names_seen) => {
+        fn names_seen(&self) -> $crate::model::file_analysis::NamesSeen {
+            Default::default()
         }
     };
     (@one visible_defs_with_prefix) => {
@@ -2005,6 +2013,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn for_each_filed_name(&self, f: &mut dyn FnMut(&str, NameTable, Option<FileRole>)) {
         self.inner.for_each_filed_name(f)
     }
+    fn names_seen(&self) -> NamesSeen {
+        self.inner.names_seen()
+    }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)
     }
@@ -2425,14 +2436,49 @@ pub fn callee_declarations(
     (widened, stood_in)
 }
 
-/// A class or function reference answered by widening: the identity the
-/// file names, which nothing indexed declares, and the same-leaf one that
-/// stood in.
+/// Which names an index can list, so that one it lacks is known to be
+/// missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamesSeen {
+    /// Those the language itself declares, where they are: what only a newer
+    /// version of it than the project's has.
+    pub language: Option<std::sync::Arc<Vec<(String, NameTable)>>>,
+    /// Those of every package the project asks for.
+    pub installed: bool,
+}
+
+/// The names that share a leaf.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Namesakes {
+    #[default]
+    None,
+    One(String),
+    Several,
+}
+
+/// A reference no declaration answers, and the names it may denote.
+pub(super) struct Missing<'a> {
+    pub(super) r: &'a Ref,
+    pub(super) table: NameTable,
+    pub(super) named: Vec<String>,
+}
+
+/// A reference to a name nothing indexed declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WidenedRef {
+pub struct UndeclaredRef {
     pub span: Span,
+    /// The table it is looked up in.
+    pub table: NameTable,
+    /// The identity the file names.
     pub named: String,
-    pub resolved: String,
+    /// The same-leaf one that resolution answers with instead (widening).
+    pub stands_in: Option<String>,
+    /// With none, those of the same name in other namespaces.
+    pub namesakes: Namesakes,
+    /// Only a comment names it.
+    pub in_comment: bool,
+    /// It is a name of the global namespace.
+    pub global: bool,
 }
 
 /// A same-leaf class standing in for `identity` in a file `index` holds.

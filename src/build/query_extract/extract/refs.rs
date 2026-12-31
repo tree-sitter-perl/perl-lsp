@@ -27,7 +27,34 @@ pub(super) fn flatten_spelled<'t>(
     }
 }
 
+/// The name a string literal spells, which is asked for. A name in a string
+/// is whole: no `use` row and no namespace has a say in it. One that spells
+/// no name (`Dog::bark`) refers to nothing here.
+fn asked(st: &mut ExtractState, literal: &Event, table: crate::model::file_analysis::NameTable) {
+    let (pack, Some(text)) = (st.pack, (st.pack.literal_text)(&literal.text)) else { return };
+    let Some(sep) = pack.names.use_map_sep() else { return };
+    let name = text.trim_start_matches(sep);
+    if !name.split(sep).all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        return;
+    }
+    let (namespace, leaf) = crate::model::conventions::split_qualified(name, &pack.names);
+    let mut places = super::docs::Places::of(literal);
+    let end = literal.text.len() - 1;
+    let (start, token, end) = (places.point(1), places.point(end - leaf.len()), places.point(end));
+    let spelled = namespace.map(|_| Span { start, end });
+    let kind = match table {
+        crate::model::file_analysis::NameTable::Class => RefCap::Type,
+        crate::model::file_analysis::NameTable::Function => RefCap::Import,
+        crate::model::file_analysis::NameTable::Constant => RefCap::Constant,
+    };
+    let row = super::docs::refer(st, kind, &format!("{sep}{name}"), Span { start: token, end }, spelled);
+    st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+}
+
 pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
+    if let Capture::Asked(table) = e.cap {
+        return asked(st, e, table);
+    }
     let Capture::Ref(ref_kind) = e.cap else { return };
     let pack = st.pack;
     if ref_kind == RefCap::Label {
@@ -89,6 +116,12 @@ pub(super) fn drop_declarations(st: &mut ExtractState) {
         }
     }
     let ad = st.adorned;
+    // A name asked for where it is a token has its reference already.
+    for e in ad.events().iter().filter(|e| matches!(e.cap, Capture::Asked(_))) {
+        for row in ad.on_ixs(e).filter_map(|on| st.minted[on].ref_row) {
+            st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+        }
+    }
     let mut keep = vec![true; st.out.refs.len()];
     for (ix, e) in ad.events().iter().enumerate() {
         let Some(row) = st.minted[ix].ref_row else { continue };

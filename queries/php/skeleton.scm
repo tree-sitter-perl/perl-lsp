@@ -1187,6 +1187,27 @@
    function: (qualified_name (name) @ref.call) @ref.spelled
    arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
  (#not-match? @ref.call "^(?i:die|exit)$"))
+; A question whether a name is declared refers to it, declared or not: a
+; string spells it whole, and `Dog::class` as the file does.
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.class)))
+ (#match? @_asks "^(?i:class_exists|interface_exists|trait_exists|enum_exists)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (class_constant_access_expression
+     . [(name) @asked.class (qualified_name (name) @asked.class)]
+       (name) @_class .))))
+ (#match? @_asks "^(?i:class_exists|interface_exists|trait_exists|enum_exists)$")
+ (#eq? @_class "class"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.function)))
+ (#match? @_asks "^(?i:function_exists|is_callable)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.constant)))
+ (#match? @_asks "^(?i:defined)$"))
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.
@@ -1226,13 +1247,22 @@
    throw_expression yield_expression exit_statement
    assignment_expression augmented_assignment_expression reference_assignment_expression
    parenthesized_expression conditional_expression unary_op_expression cast_expression
-   clone_expression error_suppression_expression subscript_expression sequence_expression
+   clone_expression error_suppression_expression sequence_expression
    array_element_initializer variadic_unpacking dynamic_variable_name arrow_function
    case_statement match_condition_list match_conditional_expression match_default_expression
    for_statement foreach_statement
    include_expression include_once_expression require_expression require_once_expression
    simple_parameter property_element property_promotion_parameter static_variable_declaration)
  (#not-any-of? @_value "die" "exit"))
+; A key in a string is a constant's name between braces (`"{$a[ID]}"`) and
+; its own text without them (`"$a[ID]"`).
+((subscript_expression
+   . (_) [(name) @ref.constant
+          (qualified_name (name) @ref.constant) @ref.spelled]) @_read
+ (#not-has-parent? @_read encapsed_string heredoc_body shell_command_expression))
+[(encapsed_string "{" . (subscript_expression . (_) (name) @ref.constant))
+ (heredoc_body "{" . (subscript_expression . (_) (name) @ref.constant))
+ (shell_command_expression "{" . (subscript_expression . (_) (name) @ref.constant))]
 (argument
   !name
   [(name) @ref.constant

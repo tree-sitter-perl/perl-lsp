@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::witnesses::ArgCount;
+use std::collections::HashMap;
 
 impl FileAnalysis {
     /// What this file states `Symbol(sym_id)` returns at this arity, no
@@ -1203,45 +1204,147 @@ impl FileAnalysis {
         self.symbols().types_with_leaf(leaf, self.names()).find(|s| s.kind == SymKind::Class)
     }
 
-    /// The class, function and constant references in this file whose
-    /// identity nothing indexed declares, answered instead by a same-leaf
-    /// one of another namespace — the widened answers the
-    /// `resolved-by-widening` lane says out loud. `index` is this file's own
-    /// scoped view; a scope that never widens (every language but a use-map
-    /// one) yields nothing. A name this file declares itself is never
-    /// widened, indexed or not.
-    pub fn widened_references(&self, index: &dyn CrossFileLookup) -> Vec<WidenedRef> {
+    /// Each class, function and constant this file names that nothing here or
+    /// in the index declares under the names it may denote, with the one of
+    /// the same leaf that stands in for it, where there is one. With none,
+    /// it is said only where the name would be known ([`Self::settle_missing`]).
+    pub fn undeclared_references(&self, index: &dyn CrossFileLookup) -> Vec<UndeclaredRef> {
         if self.names().use_map_sep().is_none() {
             return Vec::new();
         }
-        let mut verdicts: std::collections::HashMap<(NameTable, Vec<String>), Option<(String, String)>> =
-            std::collections::HashMap::new();
-        let mut out = Vec::new();
+        let mut verdicts: HashMap<(NameTable, Vec<String>), Option<Option<String>>> = HashMap::new();
+        let (mut out, mut missing, mut asked) = (Vec::new(), Vec::new(), Vec::new());
         for r in self.refs().every() {
-            let key = match (r.kind == RefKind::PackageRef, r.free_name_table()) {
+            let (table, named) = match (r.kind == RefKind::PackageRef, r.free_name_table()) {
                 (true, _) => (NameTable::Class, vec![self.spelled_identity(r)]),
                 (false, Some(table)) => (table, self.free_name_identities(r)),
                 (false, None) => continue,
             };
-            let verdict = verdicts.entry(key).or_insert_with_key(|(table, named)| {
-                let first = named.first()?.clone();
-                if *table == NameTable::Class {
+            if r.access == AccessKind::Test {
+                asked.extend(named.into_iter().map(|name| (table, name)));
+                continue;
+            }
+            let Some(first) = named.first().cloned() else { continue };
+            let verdict = verdicts.entry((table, named.clone())).or_insert_with(|| {
+                if table == NameTable::Class {
                     if self.find_type_decl(&first).is_some() {
                         return None;
                     }
-                    return widened_class_stand_ins(index, &first, self.names()).into_iter().next().map(|w| (first, w.class));
+                    let stands_in = widened_class_stand_ins(index, &first, self.names()).into_iter().next().map(|w| w.class);
+                    return match stands_in.is_none() && index.holds_class(&first, Acquire::Land) {
+                        true => None,
+                        false => Some(stands_in),
+                    };
                 }
-                if named.iter().any(|id| self.declared_free_name(*table, id).is_some()) {
+                if named.iter().any(|id| self.declared_free_name(table, id).is_some()) {
                     return None;
                 }
-                let (decls, widened) = callee_declarations(index, *table, named, self.names());
-                widened.then(|| decls.into_iter().next().map(|d| (first, d.identity))).flatten()
+                let (decls, widened) = callee_declarations(index, table, &named, self.names());
+                match (decls.into_iter().next(), widened) {
+                    (Some(_), false) => None,
+                    (Some(d), true) => Some(Some(d.identity)),
+                    (None, _) => Some(None),
+                }
             });
-            if let Some((named, resolved)) = verdict {
-                out.push(WidenedRef { span: r.span, named: named.clone(), resolved: resolved.clone() });
+            match verdict {
+                Some(Some(stands_in)) => out.push(UndeclaredRef {
+                    span: r.span,
+                    table,
+                    named: first,
+                    stands_in: Some(stands_in.clone()),
+                    namesakes: Namesakes::None,
+                    in_comment: r.access == AccessKind::Mention,
+                    global: false,
+                }),
+                // TODO(unknown-constants): a constant is often declared under
+                // a computed name (`define($name, …)`), which nothing records.
+                Some(None) if table == NameTable::Constant => {}
+                Some(None) => missing.push(Missing { r, table, named }),
+                None => {}
             }
         }
+        if !missing.is_empty() {
+            self.settle_missing(missing, &asked, index, &mut out);
+        }
         out
+    }
+
+    /// Those of `missing` that are missing for certain. A name is not said
+    /// to be where this file asks if it is there (one of `asked`); where its
+    /// namespace has no known name, so what declares it is not installed;
+    /// in the global namespace, unless all that is installed is known; for
+    /// its case alone; where a newer version of the language has it, which
+    /// code for both asks first; where it is a namespace (`use
+    /// Doctrine\ORM\Mapping;`); or where a comment means a constant.
+    fn settle_missing(
+        &self,
+        missing: Vec<Missing<'_>>,
+        asked: &[(NameTable, String)],
+        index: &dyn CrossFileLookup,
+        out: &mut Vec<UndeclaredRef>,
+    ) {
+        let seen = index.names_seen();
+        let Some(later) = seen.language else { return };
+        let names = self.names();
+        let parts = |name: &str| {
+            let (namespace, leaf) = split_qualified(name, names);
+            (namespace.unwrap_or_default().to_lowercase(), leaf.to_lowercase())
+        };
+        let mut there: HashMap<(NameTable, String), bool> = HashMap::new();
+        let mut namespaces: HashMap<String, bool> = HashMap::new();
+        let mut namesakes: HashMap<(NameTable, String), Namesakes> = HashMap::new();
+        for m in &missing {
+            for name in &m.named {
+                let (namespace, leaf) = parts(name);
+                there.insert((m.table, name.to_lowercase()), false);
+                there.insert((NameTable::Constant, leaf.clone()), false);
+                namespaces.insert(namespace, false);
+                namespaces.insert(name.to_lowercase(), false);
+                namesakes.insert((m.table, leaf), Namesakes::None);
+            }
+        }
+        for (table, name) in asked.iter().map(|(t, n)| (t, n)).chain(later.iter().map(|(n, t)| (t, n))) {
+            there.entry((*table, name.to_lowercase())).and_modify(|t| *t = true);
+        }
+        let mut meet = |mut name: &str| {
+            while let (Some(namespace), _) = split_qualified(name, names) {
+                if let Some(known) = namespaces.get_mut(&namespace.to_lowercase()) {
+                    *known = true;
+                }
+                name = namespace;
+            }
+        };
+        for section in self.namespace_ranges.iter() {
+            meet(&format!("{}{}", section.namespace, names.use_map_sep().unwrap_or_default()));
+        }
+        index.for_each_filed_name(&mut |name, table, _| {
+            there.entry((table, name.to_lowercase())).and_modify(|t| *t = true);
+            meet(name);
+            let leaf = split_qualified(name, names).1.to_lowercase();
+            namesakes.entry((table, leaf)).and_modify(|held| match held {
+                Namesakes::None => *held = Namesakes::One(name.to_string()),
+                Namesakes::One(one) if one != name => *held = Namesakes::Several,
+                _ => {}
+            });
+        });
+        namespaces.insert(String::new(), seen.installed);
+        out.extend(missing.into_iter().filter_map(|m| {
+            let in_comment = m.r.access == AccessKind::Mention;
+            let is_there = |table, name: &str| there.get(&(table, name.to_lowercase())).is_some_and(|t| *t);
+            let imports = self.pack.use_row_covering(&m.r.span).is_some();
+            let missing = m.named.iter().all(|name| {
+                let (namespace, leaf) = parts(name);
+                namespaces[&namespace]
+                    && !is_there(m.table, name)
+                    && !(imports && namespaces[&name.to_lowercase()])
+                    && !(in_comment && is_there(NameTable::Constant, &leaf))
+            });
+            // The name it falls back to is the one missing everywhere.
+            let named = m.named.last().filter(|_| missing)?.clone();
+            let namesakes = namesakes[&(m.table, parts(&named).1)].clone();
+            let global = parts(&named).0.is_empty();
+            Some(UndeclaredRef { span: m.r.span, table: m.table, named, stands_in: None, namesakes, in_comment, global })
+        }));
     }
 
     /// The namespace this file's own `class LEAF` declaration carries

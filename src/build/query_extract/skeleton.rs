@@ -1943,7 +1943,8 @@ impl SkeletonAnalysis {
                             _ => (RefKind::FunctionCall, crate::model::file_analysis::NameTable::Function),
                         };
                         let named = free_name(table, &r.name, span);
-                        if let (RefKind::Constant, Some((named, _))) = (&kind, named.as_ref()) {
+                        let read = r.access != crate::model::file_analysis::AccessKind::Test;
+                        if let (RefKind::Constant, Some((named, _)), true) = (&kind, named.as_ref(), read) {
                             use crate::model::witnesses::{WitnessAttachment as WA, WitnessPayload as WP};
                             let value = r.spelled.unwrap_or(span);
                             let payload = match named.local {

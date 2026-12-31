@@ -45,7 +45,7 @@ pub enum Lane {
     /// of them declares a name. An ask for one lands its file by path, under
     /// everything it declares. No package can declare such a name again, so
     /// no later lane is asked. `names` is kept sorted by name.
-    Holds { files: Vec<PathBuf>, names: Vec<HeldName> },
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Arc<Vec<(String, NameTable)>> },
     /// A name under `prefix` is a file under one of `dirs`, spelled by
     /// `spelling` from what `spells` says.
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: ModuleSpelling, spells: Spells },
@@ -60,7 +60,7 @@ pub enum Lane {
 impl Lane {
     /// The language's own file that declares `name`.
     fn held(&self, name: &str) -> Option<&Path> {
-        let Lane::Holds { files, names } = self else { return None };
+        let Lane::Holds { files, names, .. } = self else { return None };
         files.get(named(names, name, |n| &n.name)?.file as usize).map(PathBuf::as_path).filter(|p| p.is_file())
     }
 }
@@ -152,12 +152,13 @@ struct Persisted {
     search_roots: Vec<PathBuf>,
     tier_roots: Vec<PathBuf>,
     inputs: Vec<PathBuf>,
+    installed_unseen: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum PersistedLane {
     Table(Vec<(String, PathBuf)>),
-    Holds { files: Vec<PathBuf>, names: Vec<HeldName> },
+    Holds { files: Vec<PathBuf>, names: Vec<HeldName>, later: Vec<(String, NameTable)> },
     Prefix { prefix: String, dirs: Vec<PathBuf>, spelling: String, spells: Spells },
     SearchRoots { roots: Vec<PathBuf>, spelling: String },
     AlwaysLoad(Vec<PathBuf>),
@@ -205,11 +206,22 @@ impl DependencyMap {
         DependencyMap { lanes, search_roots: Arc::new(search), tier_roots, inputs, inputs_complete: false, installed_unseen: false }
     }
 
-    /// Nobody could say where the installed modules are (no `perl` to ask for
-    /// its `@INC`): a name this map places nowhere may still be installed.
+    /// Not everything the project uses could be found: nobody could say where
+    /// the installed modules are (no `perl` to ask for its `@INC`), or a
+    /// package it asks for is not installed. A name this map places nowhere
+    /// may still be one of theirs.
     pub fn without_installed(mut self) -> Self {
         self.installed_unseen = true;
         self
+    }
+
+    /// Whose names this map lists.
+    pub fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        let language = self.lanes.iter().find_map(|lane| match lane {
+            Lane::Holds { later, .. } => Some(Arc::clone(later)),
+            _ => None,
+        });
+        crate::model::file_analysis::NamesSeen { language, installed: self.sees_installed() }
     }
 
     pub fn sees_installed(&self) -> bool {
@@ -250,7 +262,9 @@ impl DependencyMap {
             .iter()
             .map(|lane| match lane {
                 Lane::Table(rows) => PersistedLane::Table(rows.clone()),
-                Lane::Holds { files, names } => PersistedLane::Holds { files: files.clone(), names: names.clone() },
+                Lane::Holds { files, names, later } => {
+                    PersistedLane::Holds { files: files.clone(), names: names.clone(), later: later.to_vec() }
+                },
                 Lane::Prefix { prefix, dirs, spelling, spells } => PersistedLane::Prefix {
                     prefix: prefix.clone(),
                     dirs: dirs.clone(),
@@ -268,6 +282,7 @@ impl DependencyMap {
             search_roots: self.search_roots.to_vec(),
             tier_roots: self.tier_roots.clone(),
             inputs: self.inputs.clone(),
+            installed_unseen: self.installed_unseen,
         };
         bincode::serialize(&kept).ok()
     }
@@ -285,7 +300,7 @@ impl DependencyMap {
             .map(|lane| {
                 Some(match lane {
                     PersistedLane::Table(rows) => Lane::Table(rows),
-                    PersistedLane::Holds { files, names } => Lane::Holds { files, names },
+                    PersistedLane::Holds { files, names, later } => Lane::Holds { files, names, later: Arc::new(later) },
                     PersistedLane::Prefix { prefix, dirs, spelling: id, spells } => {
                         Lane::Prefix { prefix, dirs, spelling: spelling(&id)?, spells }
                     }
@@ -302,7 +317,7 @@ impl DependencyMap {
             tier_roots: kept.tier_roots,
             inputs: kept.inputs,
             inputs_complete: true,
-            installed_unseen: false,
+            installed_unseen: kept.installed_unseen,
         })
     }
 
@@ -529,7 +544,7 @@ impl DependencyMap {
                 Lane::Prefix { prefix, dirs, spells, .. } => (1u8, prefix, dirs, spells).hash(&mut h),
                 Lane::SearchRoots { roots, .. } => (2u8, roots).hash(&mut h),
                 Lane::AlwaysLoad(files) => (3u8, files).hash(&mut h),
-                Lane::Holds { files, names } => (4u8, files, names).hash(&mut h),
+                Lane::Holds { files, names, later } => (4u8, files, names, later).hash(&mut h),
             }
         }
         self.tier_roots.hash(&mut h);

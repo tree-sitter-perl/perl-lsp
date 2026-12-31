@@ -91,7 +91,7 @@ inputs! {
     key_reads: KeyReads = "key-reads";
     pair_lists: PairLists = "pair-lists";
     arrow_uses: ArrowUses = "arrow-uses";
-    widened_names: WidenedNames = "widened-names";
+    undeclared_names: UndeclaredNames = "undeclared-names";
     member_writes: MemberWrites = "member-writes";
     moved_reads: MovedReads = "moved-reads";
 }

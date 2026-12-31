@@ -6228,6 +6228,110 @@ function f($a, $b, $c, $d) {}
     assert_eq!(named, ["Flags", "Dog", "Box", "Cat"]);
 }
 
+/// Each unknown name of `src`, a file of a project whose packages are all
+/// installed, under a PHP that has `strlen` and `Closure` and whose next version
+/// adds `later`: `line: severity: message`.
+#[cfg(feature = "php")]
+fn unknown_names(others: &[(&'static str, &'static str)], src: &'static str) -> Vec<String> {
+    use crate::build::dependency_map::{DependencyMap, HeldName, Lane};
+    use crate::model::file_analysis::NameTable;
+    let mine = "/fake/php/App/mine.php";
+    let files: Vec<_> = others.iter().copied().chain([(mine, src)]).collect();
+    let idx = php_indexed(&files);
+    let names = [
+        ("Closure", NameTable::Class),
+        ("strlen", NameTable::Function),
+        ("class_exists", NameTable::Function),
+        ("function_exists", NameTable::Function),
+        ("E_ALL", NameTable::Constant),
+    ];
+    let names = names.map(|(name, table)| HeldName { name: name.into(), file: 0, table }).into();
+    let later = std::sync::Arc::new(vec![("later".to_string(), NameTable::Function)]);
+    idx.publish_map_for_test(DependencyMap::new(vec![Lane::Holds { files: vec!["/none.php".into()], names, later }], vec![], vec![]));
+    let fa = idx.workspace_file_for_test(std::path::Path::new(mine)).unwrap();
+    crate::lsp::symbols::collect_diagnostics(&fa, &idx, Default::default())
+        .into_iter()
+        .filter(|d| matches!(&d.code, Some(tower_lsp::lsp_types::NumberOrString::String(c)) if c.starts_with("unresolved-")))
+        .map(|d| format!("{}: {:?}: {}", d.range.start.line, d.severity.unwrap(), d.message))
+        .collect()
+}
+
+/// A class or a function that nothing declares is said, in the namespace the
+/// file looks for it in, with the one other class it may have meant.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_nothing_declares_is_said() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php\nnamespace Lib;\nclass Cart {}\nfunction pack() {}\n");
+    let src = "<?php
+namespace App;
+use Lib\\Crat;
+new Crat;
+new Cat;
+new \\Lib\\Cart;
+strln('a');
+\\Lib\\pack();
+strlen('a');
+/** @param Dgo $d */
+function f(\\Closure $c, $d) {}
+";
+    assert_eq!(
+        unknown_names(&[lib], src),
+        [
+            "2: Warning: nothing declares the class `Lib\\Crat`",
+            "3: Warning: nothing declares the class `Lib\\Crat`",
+            "4: Warning: nothing declares the class `App\\Cat`",
+            "9: Information: nothing declares the class `App\\Dgo`",
+            "6: Warning: nothing declares the function `strln`",
+        ]
+    );
+}
+
+/// What may be there after all is not said to be missing: a name the file
+/// asks for, one of a namespace no file here declares into, one written in
+/// another case, one a newer PHP has, a namespace, and a constant a comment
+/// names.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_that_may_be_there_is_not_said_to_be_missing() {
+    let lib = ("/fake/php/Lib/lib.php", "<?php\nnamespace Lib\\Deep;\nclass Cart {}\n");
+    let src = "<?php
+namespace App;
+use Lib\\Deep;
+use Vendor\\Thing;
+if (class_exists('App\\\\Extra')) { new Extra; }
+if (class_exists(Other::class)) { new Other; }
+if (\\function_exists('fast')) { fast(); }
+new Thing;
+new Deep\\CART;
+later();
+/** @param E_ALL $level */
+function f($level) {}
+";
+    assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
+}
+
+/// A string that asks for a name refers to what it names.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_asked_for_in_a_string_is_a_reference() {
+    let lib = ("/w/lib.php", "<?php\nnamespace Lib;\nclass Dog {}\nfunction run() {}\n");
+    let ask = ("/w/ask.php", "<?php\nnamespace App;\nclass_exists('Lib\\Dog');\nfunction_exists(\"\\\\Lib\\\\run\");\nis_callable('Dog::bark');\n");
+    let w = Workspace::new(&[lib, ask]);
+    assert_eq!(w.defs("ask.php", "Dog');", 0), [site("lib.php", 2, 6)]);
+    assert_eq!(w.renames("lib.php", "Dog", 0), [site("ask.php", 2, 18), site("lib.php", 2, 6)]);
+    assert_eq!(w.renames("lib.php", "run", 0), [site("ask.php", 3, 24), site("lib.php", 3, 9)]);
+}
+
+/// A key in a string is its own text, and a constant's name between braces.
+#[cfg(feature = "php")]
+#[test]
+fn a_bare_key_in_a_string_is_no_constant() {
+    use crate::model::file_analysis::RefKind;
+    let read = |src| php(src).refs().iter().filter(|r| r.kind == RefKind::Constant).map(|r| r.span.start.column).collect::<Vec<_>>();
+    assert_eq!(read("<?php\necho \"$a[ID] {$a[ID]}\";\n"), [17]);
+    assert_eq!(read("<?php\necho $a[ID];\n"), [8]);
+}
+
 /// Within a file a constant's uses — bare and `\`-qualified — land on it, hover with its value's type, and
 /// rename together; `$LIMIT` is another name, and a function of the same
 /// name is another table.

@@ -517,6 +517,10 @@ impl CrossFileLookup for IndexReads<'_> {
             i.for_each_filed_name(f)
         }
     }
+    fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        self.asked("names_seen", &[]);
+        self.inner().map_or_else(Default::default, |i| i.names_seen())
+    }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.asked("complete_module_names", &[prefix]);
         self.inner().map_or_else(Vec::new, |i| i.complete_module_names(prefix))

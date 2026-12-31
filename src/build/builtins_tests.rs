@@ -35,7 +35,16 @@ fn a_version_unpacks_to_its_own_files_and_their_names() {
     assert_eq!(got.files, [got.dir.join("time/clock.php"), got.dir.join("time/later.php")]);
     let named = |name: &str, file, table| HeldName { name: name.into(), file, table };
     assert_eq!(got.names, [named("Clock", 0, NameTable::Class), named("now", 0, NameTable::Function), named("LATER", 1, NameTable::Constant)]);
+    assert_eq!(got.later, [], "it is the newest");
     assert_eq!(std::fs::read_to_string(&got.files[0]).unwrap(), "<?php class A {}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_version_says_what_only_a_newer_one_has() {
+    let home = home("later");
+    let got = archive().unpacked(&home, Some((7, 4))).unwrap();
+    assert_eq!(got.later, [("LATER".to_string(), NameTable::Constant)]);
     let _ = std::fs::remove_dir_all(&home);
 }
 

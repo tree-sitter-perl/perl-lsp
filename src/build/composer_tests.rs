@@ -371,6 +371,21 @@ fn php_s_own_names_are_those_of_the_php_the_project_asks_for() {
     let _ = std::fs::remove_dir_all(&bare);
 }
 
+/// A package the manifest asks for and no installed one is, or stands for,
+/// leaves names unseen. PHP and its extensions are no packages.
+#[test]
+fn a_package_that_is_not_installed_leaves_names_unseen() {
+    let installed = r#"{"packages": [{"name": "a/a", "replace": {"a/part": "*"}}]}"#;
+    let seen = |tag: &str, manifest: &str| {
+        let root = project(tag, &[("composer.json", manifest), ("vendor/composer/installed.json", installed)]);
+        let map = read_map_with(Some(&root), None).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        map.names_seen().installed
+    };
+    assert!(seen("whole", r#"{"require": {"php": ">=8", "ext-json": "*", "a/a": "1", "a/part": "1"}}"#));
+    assert!(!seen("part", r#"{"require": {"a/a": "1", "b/b": "1"}}"#));
+}
+
 #[test]
 fn the_php_version_is_the_oldest_the_manifest_admits() {
     let of = |json: &str| php_version(&serde_json::from_str(json).unwrap());

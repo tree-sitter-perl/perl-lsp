@@ -19,7 +19,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         let (start, token) = (places.point(class.start), places.point(class.end - leaf));
         let end = places.point(class.end);
         let spelled = (start != token).then_some(Span { start, end });
-        refer(st, written, Span { start: token, end }, spelled);
+        let row = refer(st, RefCap::Type, written, Span { start: token, end }, spelled);
+        st.out.refs[row].access = crate::model::file_analysis::AccessKind::Mention;
     }
     claims(st, e, &doc);
     #[cfg(any(test, feature = "php"))]
@@ -314,11 +315,11 @@ pub(super) fn name_parameters(st: &mut ExtractState, def: usize, body: ScopeId) 
     }
 }
 
-/// A reference to the class `name` at `token`, `spelled` where it is
-/// qualified.
-fn refer(st: &mut ExtractState, name: &str, token: Span, spelled: Option<Span>) {
+/// A reference to `name` at `token`, `spelled` where it is qualified, and
+/// its row.
+pub(super) fn refer(st: &mut ExtractState, kind: RefCap, name: &str, token: Span, spelled: Option<Span>) -> usize {
     st.out.refs.push(SkelRef {
-        kind: RefCap::Type,
+        kind,
         name: (st.pack.shape_name)(name),
         start: token.start,
         end: token.end,
@@ -333,22 +334,23 @@ fn refer(st: &mut ExtractState, name: &str, token: Span, spelled: Option<Span>) 
         access: crate::model::file_analysis::AccessKind::Read,
         arg_keys: Vec::new(),
     });
+    st.out.refs.len() - 1
 }
 
-/// Where the bytes of a comment stand in the file, asked in the order they
+/// Where the bytes of a comment or a literal stand in the file, asked in the order they
 /// come: one pass over it however many names it holds.
-struct Places<'e, 's> {
+pub(super) struct Places<'e, 's> {
     comment: &'e Event<'s>,
     byte: usize,
     at: Point,
 }
 
 impl<'e, 's> Places<'e, 's> {
-    fn of(comment: &'e Event<'s>) -> Self {
+    pub(super) fn of(comment: &'e Event<'s>) -> Self {
         Places { comment, byte: 0, at: comment.start }
     }
 
-    fn point(&mut self, byte: usize) -> Point {
+    pub(super) fn point(&mut self, byte: usize) -> Point {
         let passed = &self.comment.text[self.byte..byte];
         self.at = match passed.rfind('\n') {
             Some(line) => Point { row: self.at.row + passed.matches('\n').count(), column: passed.len() - line - 1 },

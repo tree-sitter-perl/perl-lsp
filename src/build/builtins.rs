@@ -33,6 +33,21 @@ pub struct Unpacked {
     /// The files, and what each declares.
     pub files: Vec<PathBuf>,
     pub names: Vec<HeldName>,
+    /// What only a newer version of the language declares.
+    pub later: Vec<(String, NameTable)>,
+}
+
+/// The tables a list of names is in, `;` between them.
+const TABLES: [NameTable; 3] = [NameTable::Class, NameTable::Function, NameTable::Constant];
+
+/// Each name `lists` spells, with its table. `None` when a list is missing.
+fn listed(lists: &str) -> Option<Vec<(&str, NameTable)>> {
+    let mut lists = lists.split(';');
+    let mut names = Vec::new();
+    for table in TABLES {
+        names.extend(lists.next()?.split(' ').filter(|n| !n.is_empty()).map(|n| (n, table)));
+    }
+    Some(names)
 }
 
 const INDEX: &str = "names";
@@ -99,15 +114,24 @@ impl Archive {
             rest = after.get(bytes + 1..).unwrap_or_default();
         }
         let mut index = format!("{}\n", crate::util::cache_epochs::BUILTINS);
-        let rows = rest.lines().skip_while(|l| l.strip_prefix("version ") != Some(version)).skip(1);
-        for row in rows.take_while(|l| !l.is_empty()) {
+        let mut rows = rest.lines().skip_while(|l| l.strip_prefix("version ") != Some(version)).skip(1);
+        let mut have = std::collections::HashSet::new();
+        for row in rows.by_ref().take_while(|l| !l.is_empty()) {
             let (id, rel) = row.split_once(' ').ok_or_else(|| broken("a version row without a path"))?;
             let (names, source) = files.get(id).ok_or_else(|| broken("a version row without its file"))?;
             let path = dir.join(rel);
             std::fs::create_dir_all(rel.rsplit_once('/').map_or(dir.to_path_buf(), |(folder, _)| dir.join(folder)))?;
             std::fs::write(&path, source)?;
             index.push_str(&format!("{rel}\t{names}\n"));
+            have.extend(listed(names).unwrap_or_default());
         }
+        // The versions stand oldest first.
+        let mut later = std::collections::BTreeSet::new();
+        for (names, _) in rows.filter_map(|row| files.get(row.split_once(' ')?.0)) {
+            later.extend(listed(names).unwrap_or_default().into_iter().filter(|n| !have.contains(n)).map(|(n, t)| (t as u8, n)));
+        }
+        let later = TABLES.map(|t| later.iter().filter(|(of, _)| *of == t as u8).map(|(_, n)| *n).collect::<Vec<_>>().join(" "));
+        index.push_str(&format!("\t{}\n", later.join(";")));
         std::fs::write(dir.join("LICENSE"), self.license)?;
         std::fs::write(dir.join(INDEX), index)
     }
@@ -125,18 +149,19 @@ fn held(dir: &Path) -> Option<Unpacked> {
     let index = dir.join(INDEX);
     let text = crate::util::text::read_source(&index).ok()?;
     let rows = text.strip_prefix(crate::util::cache_epochs::BUILTINS)?.strip_prefix('\n')?;
-    let (mut files, mut names) = (Vec::new(), Vec::new());
+    let (mut files, mut names, mut later) = (Vec::new(), Vec::new(), None);
     for (rel, declared) in rows.lines().filter_map(|l| l.split_once('\t')) {
+        let declared = listed(declared)?.into_iter().map(|(n, table)| (n.to_string(), table));
+        // The row of no file.
+        if rel.is_empty() {
+            later = Some(declared.collect());
+            continue;
+        }
         let file = files.len() as u32;
         files.push(dir.join(rel));
-        let mut lists = declared.split(';');
-        for table in [NameTable::Class, NameTable::Function, NameTable::Constant] {
-            let list = lists.next()?;
-            let listed = list.split(' ').filter(|n| !n.is_empty());
-            names.extend(listed.map(|n| HeldName { name: n.to_string(), file, table }));
-        }
+        names.extend(declared.map(|(name, table)| HeldName { name, file, table }));
     }
-    Some(Unpacked { dir: dir.to_path_buf(), index, files, names })
+    Some(Unpacked { dir: dir.to_path_buf(), index, files, names, later: later? })
 }
 
 /// Drop what another binary's archive unpacked, and what a process that died

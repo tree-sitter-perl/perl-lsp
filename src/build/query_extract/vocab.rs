@@ -1059,6 +1059,10 @@ pub enum Capture {
     /// spelling nests (`a::b::f` is `a::(b::f)`), the `spelled` walk carries
     /// the reference from the node the document tagged down to that leaf.
     RefSpelled,
+    /// A name asked for (php's `class_exists('Lib\Dog')`,
+    /// `class_exists(Dog::class)`): a reference that nothing need declare.
+    /// On a string literal it is the name the text spells whole.
+    Asked(crate::model::file_analysis::NameTable),
     Scope(ScopeCap),
     /// A variable the callable around it takes from outside
     /// (`Scope::captures`): `@closure.capture` from the code around it by
@@ -1253,6 +1257,9 @@ impl Capture {
             ["def", k, "of", "class"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::OfClass },
             ["def", k, "receiver"] => C::Def { kind: DefCap::parse(k)?, part: DefPart::Receiver },
             ["ref", "spelled"] => C::RefSpelled,
+            ["asked", "class"] => C::Asked(crate::model::file_analysis::NameTable::Class),
+            ["asked", "function"] => C::Asked(crate::model::file_analysis::NameTable::Function),
+            ["asked", "constant"] => C::Asked(crate::model::file_analysis::NameTable::Constant),
             ["ref", rest @ ..] => C::Ref(RefCap::parse(&rest.join("."))?),
             ["scope"] => C::Scope(ScopeCap::Block),
             ["scope", "sub", "implicit_receiver"] => C::Scope(ScopeCap::SubImplicitReceiver),
@@ -1359,6 +1366,9 @@ impl fmt::Display for Capture {
             C::Def { kind, part: DefPart::Receiver } => write!(f, "def.{kind}.receiver"),
             C::Ref(k) => write!(f, "ref.{k}"),
             C::RefSpelled => f.write_str("ref.spelled"),
+            C::Asked(crate::model::file_analysis::NameTable::Class) => f.write_str("asked.class"),
+            C::Asked(crate::model::file_analysis::NameTable::Function) => f.write_str("asked.function"),
+            C::Asked(crate::model::file_analysis::NameTable::Constant) => f.write_str("asked.constant"),
             C::Scope(k) => family(f, "scope", k.spelling()),
             C::Context(k) => write!(f, "context.{k}"),
             C::Parent => f.write_str("parent"),

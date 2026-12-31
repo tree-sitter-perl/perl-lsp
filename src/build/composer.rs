@@ -30,6 +30,8 @@ struct ResolvedConfig {
     /// The PHP the project must run on (`php_version`).
     php: Option<(u32, u32)>,
     packages: Vec<PackageAutoload>,
+    /// Every package `require` names is installed.
+    complete: bool,
 }
 
 impl ResolvedConfig {
@@ -45,10 +47,14 @@ impl ResolvedConfig {
             sections.push(manifest.get("autoload-dev"));
         }
         let mut packages = vec![package(root, &sections)];
+        // A platform package (`php`, `ext-json`) has no vendor.
+        let mut wanted: std::collections::HashSet<&str> =
+            packages_of(&manifest, "require").filter(|name| name.contains('/')).collect();
         // Composer never reads a dependency's `autoload-dev`.
-        if let Ok(installed) = read_json(&installed_json(&vendor_dir)) {
+        let installed = read_json(&installed_json(&vendor_dir));
+        if let Ok(installed) = &installed {
             // v2 wraps the list as `{"packages": [...]}`; v1 is the bare list.
-            let listed = installed.get("packages").unwrap_or(&installed);
+            let listed = installed.get("packages").unwrap_or(installed);
             for p in listed.as_array().into_iter().flatten() {
                 let Some(name) = p.get("name").and_then(|n| n.as_str()) else { continue };
                 // v2 records where it installed each package, relative to
@@ -58,10 +64,19 @@ impl ResolvedConfig {
                     None => vendor_dir.join(name),
                 };
                 packages.push(package(&pkg_root, &[p.get("autoload")]));
+                for stood_for in ["replace", "provide"].iter().flat_map(|key| packages_of(p, key)).chain([name]) {
+                    wanted.remove(stood_for);
+                }
             }
         }
-        Ok(ResolvedConfig { vendor_dir, php: php_version(&manifest), packages })
+        let complete = wanted.is_empty();
+        Ok(ResolvedConfig { vendor_dir, php: php_version(&manifest), packages, complete })
     }
+}
+
+/// The packages the object `manifest` has under `key` names.
+fn packages_of<'m>(manifest: &'m serde_json::Value, key: &str) -> impl Iterator<Item = &'m str> {
+    manifest.get(key).and_then(|v| v.as_object()).into_iter().flat_map(|o| o.keys().map(String::as_str))
 }
 
 /// The oldest PHP the manifest lets the project run on, so what a newer one
@@ -249,7 +264,7 @@ pub fn read_map_with(root: Option<&Path>, builtins: Option<&Path>) -> Option<Dep
     let php = config.as_ref().ok().and_then(|c| c.php);
     match builtins.map(|home| BUILTINS.unpacked(home, php)) {
         Some(Ok(own)) => {
-            lanes.push(Lane::Holds { files: own.files, names: own.names });
+            lanes.push(Lane::Holds { files: own.files, names: own.names, later: std::sync::Arc::new(own.later) });
             tier_roots.push(own.dir);
             inputs.push(own.index);
         }
@@ -283,6 +298,7 @@ pub fn read_map_with(root: Option<&Path>, builtins: Option<&Path>) -> Option<Dep
     let mut psr_4: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut psr_0: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut files: Vec<PathBuf> = Vec::new();
+    let complete = config.complete;
     for p in config.packages {
         for (prefix, dirs) in p.psr_4 {
             merge(&mut psr_4, prefix, dirs);
@@ -312,7 +328,8 @@ pub fn read_map_with(root: Option<&Path>, builtins: Option<&Path>) -> Option<Dep
     // The inputs are all the reader opens: the lanes' directories are
     // taken as written, never listed, so their stamps keep the map.
     Some(crate::util::timings::phase("composer::assemble", || {
-        kept(DependencyMap::new(lanes, tier_roots, inputs))
+        let map = DependencyMap::new(lanes, tier_roots, inputs);
+        kept(if complete { map } else { map.without_installed() })
     }))
 }
 

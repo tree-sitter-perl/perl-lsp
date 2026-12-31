@@ -102,7 +102,7 @@ commitment.
 `cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
 `generator-elements`, `implicit-receiver-nav`, `mandatory-space-tags`,
 `module-functions`, `pack-pure-calls`, `pack-returned-moves`,
-`python-container-escape`, `python-stdlib-roots`,
+`python-container-escape`, `python-stdlib-roots`, `unknown-constants`,
 `walrus-evaluation-order`, `write-capture-declarations`
 
 ### Would fit: Epic 15 (query paths)

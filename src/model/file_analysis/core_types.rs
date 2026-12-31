@@ -3551,6 +3551,8 @@ pub enum AccessKind {
     /// `ref $x eq 'Foo'`): perl never loads the class, and a name nothing
     /// declares fails the test without a word.
     Test,
+    /// A name in a comment: no code runs it, and none breaks without it.
+    Mention,
 }
 
 impl AccessKind {

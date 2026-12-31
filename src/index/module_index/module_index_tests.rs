@@ -9,6 +9,10 @@ use super::*;
 impl ModuleIndex {
     /// Register `fa` as a project file through its language's front door
     /// (whole copy, every name feed).
+    pub(crate) fn publish_map_for_test(&self, map: crate::build::dependency_map::DependencyMap) {
+        self.core.publish_dependency_map(Arc::new(map));
+    }
+
     pub(crate) fn insert_workspace_for_test(&self, path: PathBuf, fa: FileAnalysis) -> Arc<FileAnalysis> {
         let arc = Arc::new(fa);
         self.insert_workspace_arc_for_test(path, Arc::clone(&arc));
@@ -954,7 +958,7 @@ fn enriched_present_default_is_the_raw_bag() {
             is_scoped,
             include_scope,
             flat_scope,
-            for_each_cached_file, for_each_class_name, for_each_filed_name,
+            for_each_cached_file, for_each_class_name, for_each_filed_name, names_seen,
             for_each_workspace_file,
             for_each_entity_bridged_to_named,
             for_each_handler_bridged_to,

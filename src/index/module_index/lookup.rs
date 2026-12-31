@@ -986,6 +986,10 @@ impl CrossFileLookup for ModuleIndex {
         self.core.for_each_filed_name(f)
     }
 
+    fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        self.core.current_map().0.names_seen()
+    }
+
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {
         self.complete_module_names(prefix)
     }
