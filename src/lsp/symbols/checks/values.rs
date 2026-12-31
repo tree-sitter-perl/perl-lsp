@@ -66,6 +66,7 @@ pub(super) fn list_in_pairs(lists: &PairLists, out: &mut Findings) {
 
 /// A warning where every run dies, and a hint that names the files where only
 /// a run that has one of them does: an install may bring another.
+/// TODO(maybe-file-types): the checks that rest on a type say nothing there.
 pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Findings) {
     for b in &arguments.broken {
         let there = named_files(&b.only_in).map_or_else(String::new, |files| format!(" in {files}"));
