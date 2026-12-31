@@ -162,6 +162,9 @@ not how a load is sorted into the table above.
 - A load whose file name the source leaves open (`do $file`,
   `do "./$os-lib.pl"`) may run a file that isn't in the project, and that file
   may load any file. It is an edge to every file, as a maybe.
+  That is what a proof asks (`Unseen::MayRun`). In a project with one
+  `do $file` it leaves most files only maybe there, so what picks the likelier
+  of several guesses leaves such files out (`Unseen::LeftOut`).
 - A path with only its directory left open (`"$dir/web-lib.pl"`) counts as the
   files it matches. So `"$ENV{SITE}/hooks.pl"` counts as sure of the one
   `hooks.pl` the project holds, which is too strong for a site's own.
@@ -170,6 +173,10 @@ not how a load is sorted into the table above.
 - `last` out of a bare block isn't followed, so a load after one still counts
   as always.
 - A program's loads in PHP are all maybe: a namespace is closed, so nobody asks.
+
+What an unsure file says is a hint at most, and the hint names the file: a
+reader can weigh it, and a review of one file goes stale when another changes
+(`argument-needs.md` §A sub that is only maybe there).
 
 What it answers is kept per set of files asked about, on the graph, and goes
 with the graph when a load changes.

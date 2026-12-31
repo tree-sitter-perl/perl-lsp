@@ -222,3 +222,13 @@ pub enum LoadRuns {
     #[default]
     Maybe,
 }
+
+/// What a question of which files run together says of a file the project does
+/// not hold, one a `do "./$os-lib.pl"` may find on another install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unseen {
+    /// It may be there, and may load any file that is: what a proof asks.
+    MayRun,
+    /// Only the project's own files run: what tells a guess from a better one.
+    LeftOut,
+}

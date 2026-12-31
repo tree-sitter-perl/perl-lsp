@@ -222,7 +222,7 @@ impl<'a> ClassLadder<'a> {
                 let mut holding = idx.declaring_files(self.owner, name);
                 holding.retain(|f| !f.loads_as(self.owner));
                 for group in idx.by_program(holding) {
-                    idx.always_runs_one_of(asker, &group).hash(&mut h);
+                    idx.always_runs_one_of(asker, &group, crate::model::file_analysis::Unseen::MayRun).hash(&mut h);
                 }
             }
             // Which files hold a slot, only their text says.
@@ -431,7 +431,7 @@ impl<'q> CandidateAnswers<'q> {
             // answer turns on the files `ClassLadder::heard_by` keys it by.
             let declaring = ladder.callable.map(|name| idx.declaring_files(ladder.owner, name));
             let declared = |f: &crate::model::file_analysis::CachedModule| declaring.as_ref().is_none_or(|d| d.iter().any(|d| d.path == f.path));
-            !holding.iter().all(|f| declared(f)) || idx.always_runs_one_of(asker, &holding)
+            !holding.iter().all(|f| declared(f)) || idx.always_runs_one_of(asker, &holding, crate::model::file_analysis::Unseen::MayRun)
         };
         if untold || !given && !q.context.is_none_or(sure) {
             said.push(InferredType::Unknown);

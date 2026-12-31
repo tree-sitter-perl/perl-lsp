@@ -9,12 +9,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use crate::model::file_analysis::LoadRuns;
+use crate::model::file_analysis::{LoadRuns, Unseen};
 
 use super::load_graph::Loads;
 
-/// The files one load may run, sorted.
-type OneOf = Box<[u32]>;
+/// The files of the project one load may run.
+#[derive(Clone, PartialEq)]
+struct OneOf {
+    files: Box<[u32]>,
+    /// Or one the project does not hold.
+    open: bool,
+}
 
 /// What one file is sure to load whenever it runs.
 #[derive(Clone, Default, PartialEq)]
@@ -28,8 +33,9 @@ pub(super) struct SureLoads {
 
 impl SureLoads {
     /// Whether the file is sure to load one of `files`.
-    fn brings(&self, files: &HashSet<u32>) -> bool {
-        self.choices.iter().any(|arms| arms.iter().all(|loads| loads.iter().any(|one_of| one_of.iter().all(|f| files.contains(f)))))
+    fn brings(&self, files: &HashSet<u32>, unseen: Unseen) -> bool {
+        let one_of_them = |load: &OneOf| (!load.open || unseen == Unseen::LeftOut) && load.files.iter().all(|f| files.contains(f));
+        self.choices.iter().any(|arms| arms.iter().all(|loads| loads.iter().any(one_of_them)))
     }
 }
 
@@ -60,7 +66,7 @@ impl SureLoadsBuilder {
         let mut branches: HashMap<u16, usize> = HashMap::new();
         for (_, runs, mut files, open) in self.loads {
             // One that names no file here says nothing of the ones that are.
-            if open || files.is_empty() {
+            if files.is_empty() {
                 continue;
             }
             files.sort_unstable();
@@ -79,19 +85,22 @@ impl SureLoadsBuilder {
                     (choice, nth.into())
                 }
             };
-            choices[choice][nth].push(files.into());
+            choices[choice][nth].push(OneOf { files: files.into(), open });
         }
         choices.retain(|arms| arms.iter().all(|loads| !loads.is_empty()));
         SureLoads { choices, open }
     }
 }
 
+/// Some files, sorted, and what is said of those that aren't here.
+type Asked = (Box<[u32]>, Unseen);
+
 /// The questions one graph was asked. A copy of it is made to change its
 /// loads, so it starts with none.
 #[derive(Default)]
 pub(super) struct SurelyRun {
     /// By the files asked about, those that may run without any of them.
-    without: RwLock<HashMap<Box<[u32]>, Arc<Bits>>>,
+    without: RwLock<HashMap<Asked, Arc<Bits>>>,
     /// file → the files some sure load of which may run it.
     loaders: OnceLock<Vec<Vec<u32>>>,
 }
@@ -104,18 +113,19 @@ impl Clone for SurelyRun {
 
 impl SurelyRun {
     /// Whether every run that has `asker` has one of `files`.
-    pub(super) fn runs_one_of(&self, asker: u32, mut files: Vec<u32>, loads: &[Loads], starts: impl Fn(u32) -> bool) -> bool {
+    pub(super) fn runs_one_of(&self, asker: u32, mut files: Vec<u32>, unseen: Unseen, loads: &[Loads], starts: impl Fn(u32) -> bool) -> bool {
         files.sort_unstable();
         files.dedup();
-        if let Some(without) = self.without.read().unwrap_or_else(|e| e.into_inner()).get(&*files) {
+        let asked = (files.into_boxed_slice(), unseen);
+        if let Some(without) = self.without.read().unwrap_or_else(|e| e.into_inner()).get(&asked) {
             return !without.has(asker);
         }
         let without = Arc::new(crate::util::ghost_stats::timed("load_graph.surely", || {
             let loaders = self.loaders.get_or_init(|| sure_loaders(loads));
-            runs_without(&files, loads, loaders, starts)
+            runs_without(&asked, loads, loaders, starts)
         }));
         let sure = !without.has(asker);
-        self.without.write().unwrap_or_else(|e| e.into_inner()).insert(files.into(), without);
+        self.without.write().unwrap_or_else(|e| e.into_inner()).insert(asked, without);
         sure
     }
 }
@@ -123,21 +133,21 @@ impl SurelyRun {
 fn sure_loaders(loads: &[Loads]) -> Vec<Vec<u32>> {
     let mut out = vec![Vec::new(); loads.len()];
     for (by, l) in loads.iter().enumerate() {
-        let files: HashSet<u32> = l.sure.choices.iter().flatten().flatten().flat_map(|one_of| one_of.iter().copied()).collect();
+        let files: HashSet<u32> = l.sure.choices.iter().flatten().flatten().flat_map(|one_of| one_of.files.iter().copied()).collect();
         files.into_iter().for_each(|f| out[f as usize].push(by as u32));
     }
     out
 }
 
 /// The files some run has while it has none of `files`.
-fn runs_without(files: &[u32], loads: &[Loads], loaders: &[Vec<u32>], starts: impl Fn(u32) -> bool) -> Bits {
+fn runs_without((files, unseen): &Asked, loads: &[Loads], loaders: &[Vec<u32>], starts: impl Fn(u32) -> bool) -> Bits {
     let mut bringing: HashSet<u32> = files.iter().copied().collect();
     // A file sure to load one of them brings it, and so does one sure to
     // load that.
     let mut taken = files.to_vec();
     while let Some(file) = taken.pop() {
         for &by in &loaders[file as usize] {
-            if !bringing.contains(&by) && loads[by as usize].sure.brings(&bringing) {
+            if !bringing.contains(&by) && loads[by as usize].sure.brings(&bringing, *unseen) {
                 bringing.insert(by);
                 taken.push(by);
             }
@@ -148,7 +158,7 @@ fn runs_without(files: &[u32], loads: &[Loads], loaders: &[Vec<u32>], starts: im
     next.iter().for_each(|f| without.set(*f));
     while let Some(file) = next.pop() {
         let loads_of = &loads[file as usize];
-        if loads_of.sure.open {
+        if loads_of.sure.open && *unseen == Unseen::MayRun {
             // A file that is not here may load any that is.
             (0..loads.len() as u32).filter(|f| !bringing.contains(f)).for_each(|f| without.set(f));
             return without;

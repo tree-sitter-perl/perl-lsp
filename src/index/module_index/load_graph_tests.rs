@@ -183,7 +183,7 @@ fn held_files_drop_the_graph_when_a_load_changes() {
 
 fn surely(g: &LoadGraph, asker: &str, files: &[&str]) -> bool {
     let files: Vec<_> = files.iter().map(|f| Arc::new(CachedModule::new(file(f), Arc::new(parsed(""))))).collect();
-    g.always_runs_one_of(&file(asker), &files)
+    g.always_runs_one_of(&file(asker), &files, Unseen::MayRun)
 }
 
 #[test]
@@ -253,6 +253,12 @@ fn a_name_the_source_leaves_open_may_be_a_file_that_is_not_here() {
     // An install's own `solaris-lib.pl` may load `cron.pl` too.
     assert!(!surely(&g, "/p/cron.pl", &["/p/linux-lib.pl"]));
     assert!(surely(&g, "/p/cron.pl", &["/p/a.pl"]));
+    // With the project's own files alone, one of the two it is.
+    let held = |path: &str| Arc::new(CachedModule::new(file(path), Arc::new(parsed(""))));
+    let known = |asker: &str, files: &[_]| g.always_runs_one_of(&file(asker), files, Unseen::LeftOut);
+    assert!(known("/p/a.pl", &[held("/p/bsd-lib.pl"), held("/p/linux-lib.pl")]));
+    assert!(!known("/p/a.pl", &[held("/p/linux-lib.pl")]));
+    assert!(known("/p/cron.pl", &[held("/p/linux-lib.pl")]));
 }
 
 #[test]

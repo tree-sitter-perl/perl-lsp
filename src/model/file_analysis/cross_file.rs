@@ -665,7 +665,7 @@ pub trait CrossFileLookup {
     /// `files` declare is a guess there: a test's stand-in for a sub says
     /// nothing of the sub the rest of the project runs. True of a file no
     /// program is known for, an installed one say.
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>]) -> bool;
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>], unseen: Unseen) -> bool;
     /// The programs `asker` runs in, as one number: two files with the same
     /// run beside the same files (`by_program`). Which of those are sure to
     /// be there is each file's own (`always_runs_one_of`).
@@ -1141,7 +1141,7 @@ macro_rules! lookup_defaults {
         }
     };
     (@one always_runs_one_of) => {
-        fn always_runs_one_of(&self, _asker: &std::path::Path, _files: &[std::sync::Arc<$crate::model::file_analysis::CachedModule>]) -> bool {
+        fn always_runs_one_of(&self, _asker: &std::path::Path, _files: &[std::sync::Arc<$crate::model::file_analysis::CachedModule>], _unseen: $crate::model::file_analysis::Unseen) -> bool {
             true
         }
     };
@@ -1499,7 +1499,7 @@ pub trait Program: Send + Sync {
     /// loads with all it reaches.
     fn shared(&self, path: &crate::util::canonical_path::CanonicalPath) -> usize;
     /// Whether every program that runs this file runs one of `files`.
-    fn always_runs_one_of(&self, files: &[std::sync::Arc<CachedModule>]) -> bool;
+    fn always_runs_one_of(&self, files: &[std::sync::Arc<CachedModule>], unseen: Unseen) -> bool;
     /// The programs that run this file (`CrossFileLookup::programs_of`).
     fn number(&self) -> Option<u64>;
     /// Whether a project file loads this one.
@@ -2280,7 +2280,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>> {
         match &self.program {
-            Some(program) if files.len() > 1 => {
+            Some(program) if !files.is_empty() => {
                 let (near, far) = files.into_iter().partition(|f| program.runs(&f.path));
                 vec![near, far]
             }
@@ -2288,10 +2288,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         }
     }
     // The scope's own file runs in the program its text says now.
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>]) -> bool {
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>], unseen: Unseen) -> bool {
         match &self.program {
-            Some(program) if self.self_path.as_deref() == Some(asker) => program.always_runs_one_of(files),
-            _ => self.inner.always_runs_one_of(asker, files),
+            Some(program) if self.self_path.as_deref() == Some(asker) => program.always_runs_one_of(files, unseen),
+            _ => self.inner.always_runs_one_of(asker, files, unseen),
         }
     }
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {

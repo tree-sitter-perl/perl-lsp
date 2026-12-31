@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
-use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
 use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -481,10 +481,10 @@ impl LoadGraph {
     /// whichever of the loads that may be passed over it makes
     /// (`docs/adr/program-boundaries.md` §Surely there). A file the graph
     /// doesn't hold is one it says nothing of.
-    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>]) -> bool {
+    pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
         let Some(asker) = self.id_of(asker) else { return true };
         let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
-        self.surely.runs_one_of(asker, ids, &self.loads, |file| self.programs.starts(file))
+        self.surely.runs_one_of(asker, ids, unseen, &self.loads, |file| self.programs.starts(file))
     }
 
     /// The programs that run `asker`, as one number.
@@ -546,8 +546,8 @@ impl crate::model::file_analysis::Program for ProgramOf {
         self.graph.programs_shared(&self.file, path)
     }
 
-    fn always_runs_one_of(&self, files: &[Arc<CachedModule>]) -> bool {
-        self.graph.always_runs_one_of(&self.file, files)
+    fn always_runs_one_of(&self, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
+        self.graph.always_runs_one_of(&self.file, files, unseen)
     }
 
     fn number(&self) -> Option<u64> {
