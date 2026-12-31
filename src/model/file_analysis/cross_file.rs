@@ -1509,6 +1509,9 @@ pub trait Program: Send + Sync {
     fn tied(&self, files: &[crate::util::canonical_path::CanonicalPath]) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
     /// What `name` is in `package` by a `use` in another file.
     fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::SharedImport>;
+    /// How sure it is that a `use` in another file has brought `name` into
+    /// `package`. `None` where no file run with this one has such a `use`.
+    fn importer(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::Importer>;
 }
 
 /// A `CrossFileLookup` decorator scoped to ONE querying file's include-closure
@@ -1776,6 +1779,12 @@ impl VisibilityAxis {
 }
 
 impl<'a> ScopedLookup<'a> {
+    /// How sure it is that another file's `use` has brought `name` into the
+    /// asker's `package` (`Program::importer`).
+    pub fn importer(&self, package: &str, name: &str) -> Option<super::Importer> {
+        self.program.as_ref()?.importer(package, name, self)
+    }
+
     /// The scope `origin` resolves names through: its visibility axis
     /// (`VisibilityAxis::for_origin`, THE derivation) over `inner`. The only
     /// constructor — a scope can't be built with an axis its origin didn't
