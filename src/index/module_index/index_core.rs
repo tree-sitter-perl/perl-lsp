@@ -459,6 +459,19 @@ impl IndexCore {
             || self.records.placed_at(path, name, self.map_generation())
     }
 
+    /// `CrossFileLookup::for_each_filed_name`. A dependency an older map
+    /// placed is left out (`placed_now`).
+    pub(crate) fn for_each_filed_name(
+        &self,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, Option<crate::model::file_analysis::FileRole>),
+    ) {
+        let moving = self.map_moving.load(std::sync::atomic::Ordering::Acquire).then(|| self.map_generation());
+        self.records.for_each_filed_name(moving, &mut |name, table, role| f(name, table, Some(role)));
+        for (name, table) in self.available_names().iter() {
+            f(name, *table, None);
+        }
+    }
+
     /// Mint a fresh monotonic registration generation for `path`. The
     /// enrichment key's ABA-proof identity token: a re-registration (or an
     /// @INC re-resolve) bumps the gen, moving every consumer's key — where a

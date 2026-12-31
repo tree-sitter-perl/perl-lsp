@@ -22,6 +22,8 @@ pub mod cpp_reparse;
 // zero-config toolchain probe: shell out to cc for stdlib
 // include roots + predefined macros + resource dir (spike)
 pub mod cpp_toolchain;
+// where a new import goes
+pub mod import_site;
 // sentinel re-parse for member-access cursor context
 pub mod cursor_sentinel;
 // the dependency tier's map: lanes as data, read per language

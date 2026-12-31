@@ -1290,6 +1290,58 @@ impl FileAnalysis {
         UseMap::at(&self.pack.use_rows, &self.namespace_ranges, &self.scopes, &self.pack.names, site, &self.symbols)
     }
 
+    /// How code at `site` writes `name` of `table`, where `declared` says
+    /// which other names of the table exist.
+    pub fn spelling_at(
+        &self,
+        site: Point,
+        table: NameTable,
+        name: &QualifiedName,
+        declared: &dyn Fn(&QualifiedName) -> bool,
+    ) -> SpelledAt {
+        let Some(map) = self.use_map_at(site) else { return SpelledAt::As(name.leaf.clone()) };
+        if let Some(bound) = map.bound_as(table, name) {
+            return SpelledAt::As(bound.to_string());
+        }
+        let lookup = crate::model::conventions::conventions_of(&self.language).free_names;
+        let ladder = map.ladder(table, &name.leaf, lookup);
+        let means = ladder.iter().find(|q| *q == name || declared(q));
+        if means == Some(name) {
+            return SpelledAt::As(name.leaf.clone());
+        }
+        // Bound to another name, or meaning one this file declares or reads
+        // by it: an import would change what that code says.
+        let taken = map.binds(table, &name.leaf)
+            || means.is_some_and(|q| {
+                self.declared_free_name(table, &q.identity(map.sep)).is_some()
+                    || self.refs_named(&name.leaf).any(|r| {
+                        r.target_name == name.leaf
+                            && !contains_point(&r.span, site)
+                            && r.free_name_table().unwrap_or(NameTable::Class) == table
+                            && (table != NameTable::Class || r.kind == RefKind::PackageRef)
+                    })
+            });
+        match taken {
+            true => SpelledAt::As(format!("{}{}", map.sep, name.identity(map.sep))),
+            false => SpelledAt::Imported,
+        }
+    }
+
+    /// How code at `site` writes `sym` of this file, where it is a class or
+    /// a free name a spelling there reaches.
+    pub fn written_at(&self, site: Point, sym: &Symbol) -> Option<String> {
+        let sep = self.names().use_map_sep()?;
+        let table = NameTable::of(sym)?;
+        let identity = self.linkage_identity(sym);
+        let (namespace, leaf) = crate::model::conventions::split_qualified(&identity, self.names());
+        let name = QualifiedName::new(namespace.unwrap_or_default(), leaf);
+        let declared = |q: &QualifiedName| self.declared_free_name(table, &q.identity(sep)).is_some();
+        match self.spelling_at(site, table, &name, &declared) {
+            SpelledAt::As(written) => Some(written),
+            SpelledAt::Imported => None,
+        }
+    }
+
     /// The names this file's module gives what it imports, each with the
     /// identity it names (`click.Group` → `click.core.Group`): what another
     /// file reaches through this module. A row naming the module itself

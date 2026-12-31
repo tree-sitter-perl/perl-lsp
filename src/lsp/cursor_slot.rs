@@ -161,6 +161,9 @@ pub enum DetectorArm {
 pub struct DetectedSlot {
     pub slot: Slot,
     pub arm: DetectorArm,
+    /// The name typed here, where another file may declare it. Pack
+    /// languages only.
+    pub names: Option<crate::build::cursor_sentinel::NameSite>,
 }
 
 impl Slot {
@@ -247,6 +250,7 @@ pub fn detect_slot(
     let bare_identifier = || DetectedSlot {
         slot: Slot::Identifier { prefix: identifier_prefix(source, cursor).to_string() },
         arm: DetectorArm::General,
+        names: None,
     };
     let Some(driver) = reg.for_id(language) else {
         return bare_identifier();
@@ -278,6 +282,7 @@ pub fn detect_slot(
                 prefix: identifier_prefix(source, cursor).to_string(),
             },
             arm: DetectorArm::Member,
+            names: None,
         };
     }
     // `fmtx::|` / `fmtx::f|` — a `::`-qualified path names its OWNER
@@ -290,14 +295,16 @@ pub fn detect_slot(
         return DetectedSlot {
             slot: Slot::ModulePath { prefix: owner.to_string(), typed: identifier_prefix(source, cursor).to_string() },
             arm: DetectorArm::QualifiedPath,
+            names: None,
         };
     }
     // `use Vendor\Pa|` / `new \Vend|` / `import os.pa|` — an identity spelled
     // whole (an import, or a reference written absolute) names a module the
     // dependency map may place unparsed, so it completes from the listing.
     if let Some(prefix) = sp.as_ref().and_then(|sp| crate::build::cursor_sentinel::identity_prefix(sp, &lang_pack)) {
-        return DetectedSlot { slot: Slot::ModulePath { prefix, typed: String::new() }, arm: DetectorArm::UseModule };
+        return DetectedSlot { slot: Slot::ModulePath { prefix, typed: String::new() }, arm: DetectorArm::UseModule, names: None };
     }
+    let names = sp.as_ref().and_then(|sp| crate::build::cursor_sentinel::name_site(sp, &lang_pack));
     // `f(ti|` — a bare word in a call's arguments may be a label; the
     // identifier universe still answers, the callee's named inputs join it.
     if let Some(labels) = sp
@@ -307,6 +314,7 @@ pub fn detect_slot(
         return DetectedSlot {
             slot: Slot::Label { prefix: identifier_prefix(source, cursor).to_string(), labels },
             arm: DetectorArm::CallLabel,
+            names,
         };
     }
     // `field == |` — the equality's field operand carries an enum DOMAIN.
@@ -320,9 +328,10 @@ pub fn detect_slot(
         return DetectedSlot {
             slot: Slot::ArgPosition { callee: None, index: 0, expected: Some(expected) },
             arm: DetectorArm::DomainCompare,
+            names,
         };
     }
-    bare_identifier()
+    DetectedSlot { names, ..bare_identifier() }
 }
 
 /// The `cursor_context` arm: slots read off the LIVE document tree, with the
@@ -381,7 +390,7 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
         }
         CursorContext::General => (Slot::Identifier { prefix: typed.to_string() }, DetectorArm::General),
     };
-    DetectedSlot { slot, arm }
+    DetectedSlot { slot, arm, names: None }
 }
 
 /// The enclosing call's arg-position slot, when the cursor sits inside
@@ -394,6 +403,7 @@ pub fn detect_call_slot(tree: &Tree, source: &[u8], point: Point) -> Option<Dete
     Some(DetectedSlot {
         slot: Slot::ArgPosition { callee: Some(call_ctx), index, expected: None },
         arm: DetectorArm::CallArg,
+        names: None,
     })
 }
 

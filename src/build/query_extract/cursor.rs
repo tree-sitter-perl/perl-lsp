@@ -5,7 +5,7 @@
 //! sentinel asks here instead of keeping a table of node kinds.
 
 use super::*;
-use crate::model::file_analysis::{MemberMode, MemberOp, MemberReach, SpaceAsk, SpaceSet, Span};
+use crate::model::file_analysis::{NameTable, MemberMode, MemberOp, MemberReach, SpaceAsk, SpaceSet, Span};
 use std::cell::OnceCell;
 use tree_sitter::Node;
 
@@ -211,6 +211,30 @@ impl<'t> CursorDocument<'t, '_> {
             return None;
         }
         Some(if absolute { &typed[sep.len()..] } else { typed }.to_string())
+    }
+
+    /// The name reference being typed at byte `at`: how much of it is
+    /// written, and the tables its place in the source looks it up in. A
+    /// word standing alone may yet become any of them (`Dog::`, `dog()`,
+    /// `DOG`).
+    pub fn name_at(&self, at: usize) -> Option<(String, &'static [NameTable])> {
+        let mut found: Option<(Node<'t>, &'static [NameTable])> = None;
+        self.each_match(self.root, Some(at..at + 1), |_, caps| {
+            for (n, cap) in caps.iter().filter(|(n, _)| n.start_byte() <= at && at < n.end_byte()) {
+                let Some(table) = cap.name_table() else { continue };
+                let whole = caps.iter().find(|(s, c)| *c == Capture::RefSpelled && s.start_byte() <= n.start_byte() && n.end_byte() <= s.end_byte());
+                let tables = match table {
+                    NameTable::Class => &NameTable::ALL[..1],
+                    NameTable::Function => &NameTable::ALL[1..2],
+                    NameTable::Constant => &NameTable::ALL[..],
+                };
+                if found.is_none_or(|(_, seen)| seen.len() < tables.len()) {
+                    found = Some((whole.map_or(*n, |(s, _)| *s), tables));
+                }
+            }
+        });
+        let (node, tables) = found?;
+        Some((std::str::from_utf8(self.source.get(node.start_byte()..at)?).ok()?.to_string(), tables))
     }
 
     /// The call whose argument list holds byte `at`: the innermost

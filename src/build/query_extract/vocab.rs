@@ -1226,6 +1226,15 @@ impl Capture {
         }
     }
 
+    /// The table a name read through this capture's token is looked up in.
+    pub fn name_table(&self) -> Option<crate::model::file_analysis::NameTable> {
+        match self {
+            Capture::Ref(RefCap::Call) => Some(crate::model::file_analysis::NameTable::Function),
+            Capture::Ref(RefCap::Constant) => Some(crate::model::file_analysis::NameTable::Constant),
+            _ => (self.identity_spelling() == Some(IdentitySpelling::Reference)).then_some(crate::model::file_analysis::NameTable::Class),
+        }
+    }
+
     pub fn parse(name: &str) -> Result<Capture, UnknownCapture> {
         Self::parse_segments(name).ok_or_else(|| UnknownCapture(name.to_string()))
     }

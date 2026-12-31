@@ -31,6 +31,33 @@ first written further down the body is offered at its top too, where a
 later pass carries it: the loop's head join for the local is a write that
 reaches there (`docs/adr/cfg-tier.md` §Loops).
 
+### Names other files declare
+
+Where a language imports by name (`LangPack::imports_source` is not empty;
+php today), the word typed is also completed from every other file:
+`CandidateSet::complete_names`. Three parts answer, each with what it
+already knows:
+
+- **Which names may stand here** is the document's: the reference capture
+  the finished buffer mints at the cursor (`CursorDocument::name_at`). A
+  `@ref.type` token takes classes, a `@ref.call` functions, a
+  `@ref.constant` any of the three tables, since a word alone may yet
+  become `Dog::` or `dog()`. A declared name and a variable mint none of
+  them and get nothing.
+- **Which names there are** is the index's (`for_each_filed_name`): each
+  held file's names with their table, minted at registration, then what the
+  dependency map places unread. Nothing lands and nothing is parsed.
+- **How the name is written** is the use-map's
+  (`FileAnalysis::spelling_at`): as whatever already reaches it (its
+  namespace, a `use` row, that row's alias), else by its leaf with a new
+  import, else, where the leaf already means something this file declares or
+  reads, whole (`\Zoo\Dog`). An import never changes what other code in the
+  file says.
+
+Where the import goes and how it is spelled is `queries/<lang>/imports.scm`,
+read by `build::import_site`: under the last import before the cursor, or
+under what opens the file or the namespace section the cursor is in.
+
 ## Half 2: member access — the crux is the erased operator
 
 At the instant a user triggers completion the buffer reads `box.` /

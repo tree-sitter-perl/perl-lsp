@@ -57,6 +57,10 @@ pub struct LangPack {
     /// only inside an `@import.file`. Empty for a language that captures
     /// none.
     pub paths_source: &'static str,
+    /// The language's import document (`queries/<lang>/imports.scm`): where
+    /// a new import goes and how one is written (`build::import_site`).
+    /// Empty for a language completion adds none in.
+    pub imports_source: &'static str,
     /// Shape a captured name token's text into the identity it is filed
     /// under (cpp canonicalizes template spellings). Applied to every
     /// captured name alike.
@@ -187,6 +191,7 @@ impl LangPack {
             iteration_source: _,
             comments_source: _,
             paths_source: _,
+            imports_source: _,
             shape_name: _,
             default_name: _,
             literal_text: _,

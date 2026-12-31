@@ -456,6 +456,34 @@ pub fn identity_prefix(sp: &SentinelParse<'_>, cfg: &crate::build::query_extract
     crate::build::query_extract::CursorDocument::new(&sp.tree, sp.patched.as_bytes(), cfg)?.identity_prefix_at(sp.cursor, cfg)
 }
 
+/// A name being typed that another file may declare.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameSite {
+    /// What is written of it up to the cursor, qualifier and all.
+    pub written: String,
+    /// The tables its place looks it up in.
+    pub tables: &'static [crate::model::file_analysis::NameTable],
+    /// Where an import of it would go.
+    pub import: Option<crate::build::import_site::ImportSite>,
+}
+
+/// The name typed at the cursor, in a language that says how to import one
+/// (`LangPack::imports_source`). It is read in the finished buffer; where
+/// the import goes lies before the cursor, so it is the same in the written
+/// one.
+pub fn name_site(sp: &SentinelParse<'_>, cfg: &crate::build::query_extract::LangPack) -> Option<NameSite> {
+    if cfg.imports_source.is_empty() {
+        return None;
+    }
+    use crate::build::import_site::{import_site, unfinished_name};
+    let root = sp.tree.root_node();
+    let (written, tables) = crate::build::query_extract::CursorDocument::new(&sp.tree, sp.patched.as_bytes(), cfg)?
+        .name_at(sp.cursor)
+        .or_else(|| unfinished_name(root, &sp.patched, cfg.imports_source, sp.cursor))?;
+    let import = import_site(root, &sp.patched, cfg.imports_source, sp.cursor);
+    Some(NameSite { written, tables, import })
+}
+
 /// The call argument being written at the cursor as a bare word, where a
 /// label may go (`CursorDocument::label_site_at`): `f(ti|`, `f(a: 1, |`.
 pub fn label_site(

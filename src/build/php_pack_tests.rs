@@ -5495,6 +5495,124 @@ fn completion_items_in(path: &str, lang: &str, src: &str) -> Vec<tower_lsp::lsp_
     items
 }
 
+/// `/w/main.php`, `src` with the item `label` picked at its `|` (the one
+/// whose detail starts with `from`), beside a shop and a zoo that both
+/// declare a `Dog`.
+#[cfg(feature = "php")]
+fn picked(src: &str, label: &str, from: &str) -> Option<String> {
+    let shop = "<?php\nnamespace Shop;\nclass Dog {}\nclass Ledger {}\nfunction shop_open() {}\nconst SHOP_SIZE = 3;\n";
+    let zoo = "<?php\nnamespace Zoo;\nclass Dog {}\n";
+    let at = src.find('|').expect("a cursor");
+    let src = src.replacen('|', "", 1);
+    let offset = |p: tower_lsp::lsp_types::Position| {
+        src.split_inclusive('\n').take(p.line as usize).map(str::len).sum::<usize>() + p.character as usize
+    };
+    let row = src[..at].matches('\n').count();
+    let point = tree_sitter::Point { row, column: at - src[..at].rfind('\n').map_or(0, |n| n + 1) };
+    let reg = crate::build::language_driver::LanguageRegistry::compiled();
+    let driver = reg.for_id("php").unwrap();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    for (path, text) in [("/w/shop.php", shop), ("/w/zoo.php", zoo), ("/w/main.php", src.as_str())] {
+        idx.insert_workspace_for_test(path.into(), driver.analyze(text));
+    }
+    let path = std::path::PathBuf::from("/w/main.php");
+    let fa = idx.workspace_file_for_test(&path).unwrap();
+    let tree = driver.make_parser().parse(&src, None).unwrap();
+    let store = crate::index::open_docs::OpenDocs::new();
+    let canon = crate::util::canonical_path::CanonicalPath::fixture(path);
+    let (items, _) = crate::lsp::backend::pack_completion(&store, &fa, &src, &tree, point, "php", Some(&canon), &idx, None, crate::lsp::symbols::MethodTypes::InList);
+    let item = items.into_iter().find(|i| i.label == label && i.detail.as_deref().unwrap_or_default().starts_with(from))?;
+    let word = src[..at].rfind(|c: char| !c.is_alphanumeric() && c != '_').map_or(0, |n| n + 1);
+    let mut out = format!("{}{}{}", &src[..word], item.insert_text.as_ref().unwrap_or(&item.label), &src[at..]);
+    for edit in item.additional_text_edits.into_iter().flatten() {
+        assert_eq!(edit.range.start, edit.range.end);
+        out.insert_str(offset(edit.range.start), &edit.new_text);
+    }
+    Some(out)
+}
+
+#[cfg(feature = "php")]
+#[test]
+fn a_name_from_another_file_brings_its_use_line() {
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\nnew Led|;\n", "Ledger", "Shop\\Ledger").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse Shop\\Ledger;\n\nnew Ledger;\n")
+    );
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\nshop_o|();\n", "shop_open", "Shop").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse function Shop\\shop_open;\n\nshop_open();\n")
+    );
+    assert_eq!(
+        picked("<?php\nnamespace App;\n\necho SHOP|;\n", "SHOP_SIZE", "Shop").as_deref(),
+        Some("<?php\nnamespace App;\n\nuse const Shop\\SHOP_SIZE;\n\necho SHOP_SIZE;\n")
+    );
+}
+
+/// What already reaches a name is what is written: its namespace, a `use`
+/// line, an alias, a qualifier typed. A leaf that means another name here
+/// is left to it, and the new one is written whole.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_from_another_file_is_written_as_the_file_reaches_it() {
+    for (src, from, after) in [
+        ("<?php\nnamespace Shop;\nnew Do|;", "Shop\\Dog", "<?php\nnamespace Shop;\nnew Dog;"),
+        ("<?php\nuse Shop\\Dog;\nnew Do|;", "Shop\\Dog", "<?php\nuse Shop\\Dog;\nnew Dog;"),
+        ("<?php\nuse Shop\\Dog as Pup;\nnew Do|;", "Shop\\Dog", "<?php\nuse Shop\\Dog as Pup;\nnew Pup;"),
+        ("<?php\nuse Shop\\Dog;\nnew Do|;", "Zoo\\Dog", "<?php\nuse Shop\\Dog;\nnew \\Zoo\\Dog;"),
+        ("<?php\nnamespace Shop;\nnew Dog;\nnew Do|;", "Zoo\\Dog", "<?php\nnamespace Shop;\nnew Dog;\nnew \\Zoo\\Dog;"),
+        ("<?php\nnamespace Shop;\nnew Do|;", "Zoo\\Dog", "<?php\nnamespace Shop;\n\nuse Zoo\\Dog;\n\nnew Dog;"),
+        ("<?php\nnew Shop\\Do|;", "Shop\\Dog", "<?php\nnew Shop\\Dog;"),
+    ] {
+        assert_eq!(picked(src, "Dog", from).as_deref(), Some(after), "{src}");
+    }
+}
+
+/// `new` takes a class and a call a function; a name being declared and a
+/// variable take none.
+#[cfg(feature = "php")]
+#[test]
+fn a_place_is_offered_only_the_names_it_can_read() {
+    assert_eq!(picked("<?php\nnew shop_o|;", "shop_open", "Shop"), None);
+    assert_eq!(picked("<?php\nLed|();", "Ledger", "Shop"), None);
+    assert_eq!(picked("<?php\nclass Led| {}", "Ledger", "Shop"), None);
+    assert_eq!(picked("<?php\n$Led|;", "Ledger", "Shop"), None);
+    assert!(picked("<?php\nLed|;", "Ledger", "Shop").is_some());
+    assert!(picked("<?php\nif (is_a($x, Led|::class)) {}", "Ledger", "Shop").is_some());
+}
+
+/// A line half typed, with code below it, reads the name all the same.
+#[cfg(feature = "php")]
+#[test]
+fn a_name_still_being_typed_is_completed() {
+    for (src, class, function) in [
+        ("<?php\nshop|\n$x = 1;", false, true),
+        ("<?php\n$y = shop|\n$x = 1;", false, true),
+        ("<?php\nif (Led|", true, false),
+        ("<?php\n$y = new Led|\n$x = 1;", true, false),
+        ("<?php\n$y = new shop|\n$x = 1;", false, false),
+        ("<?php\nclass Kennel { private Led|\n}", true, false),
+        ("<?php\nfunction shop|", false, false),
+        ("<?php\nclass Led|", false, false),
+    ] {
+        let got = (picked(src, "Ledger", "Shop").is_some(), picked(src, "shop_open", "Shop").is_some());
+        assert_eq!(got, (class, function), "{src}");
+    }
+}
+
+/// A closure is no name to write.
+#[cfg(feature = "php")]
+#[test]
+fn a_closure_is_not_offered() {
+    assert!(!labels("<?php\n$f = function () {};\nclo|;").iter().any(|l| l.contains("closure")));
+}
+
+/// A file's own class is listed by the leaf its code writes.
+#[cfg(feature = "php")]
+#[test]
+fn a_files_own_class_is_listed_by_its_leaf() {
+    assert_eq!(picked("<?php\nnamespace App;\nclass Kennel {}\nnew Ken|;", "Kennel", "").as_deref(), Some("<?php\nnamespace App;\nclass Kennel {}\nnew Kennel;"));
+}
+
 /// Every pack's member item replaces the member as written up to the
 /// cursor, not only php's: a C++ `w.wi|` item's edit covers `wi`.
 #[cfg(feature = "cpp")]

@@ -16,6 +16,7 @@ pub fn r_pack() -> LangPack {
         iteration_source: "",
         comments_source: include_str!("../../../queries/r/comments.scm"),
         paths_source: "",
+        imports_source: "",
         // A logical is a number in arithmetic (`TRUE + 1` is 2).
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("NULL"),

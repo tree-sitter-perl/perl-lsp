@@ -248,6 +248,26 @@ impl FileRecords {
         })
     }
 
+    /// Every name a held file declares in a name table, with its role.
+    /// `map_gen`: during a map's move, the generation a dependency must be
+    /// placed at.
+    pub(crate) fn for_each_filed_name(
+        &self,
+        map_gen: Option<u64>,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, FileRole),
+    ) {
+        for r in self.0.iter() {
+            if r.role == FileRole::Dependency && map_gen.is_some_and(|g| r.loads_as.iter().all(|p| p.map_gen != g)) {
+                continue;
+            }
+            for (name, table) in &r.names {
+                if let Some(table) = table {
+                    f(name, *table, r.role);
+                }
+            }
+        }
+    }
+
     /// Every name a held file loads as: a workspace file's identities and a
     /// dependency's identity placements, never a member either declares.
     /// A name two files load as is given once per file.

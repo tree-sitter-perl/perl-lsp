@@ -16,6 +16,7 @@ pub fn cmake_pack() -> LangPack {
         iteration_source: "",
         comments_source: include_str!("../../../queries/cmake/comments.scm"),
         paths_source: "",
+        imports_source: "",
         lattice: crate::model::file_analysis::LatticeRules::new(&[]),
         type_display: |_| None,
         carrier_display: crate::model::conventions::engine_carriers,

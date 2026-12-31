@@ -55,6 +55,7 @@ pub fn python_pack() -> LangPack {
         iteration_source: include_str!("../../../queries/python/iteration"),
         comments_source: include_str!("../../../queries/python/comments.scm"),
         paths_source: "",
+        imports_source: "",
         // `bool` is a subclass of `int`.
         lattice: PYTHON_LATTICE,
         type_display: |tag| (tag == "Undef").then_some("None"),

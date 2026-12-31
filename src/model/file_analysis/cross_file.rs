@@ -962,6 +962,11 @@ pub trait CrossFileLookup {
     /// is a lead, not a declaration (`class_declared` says that). Order and
     /// repeats are the tables'. Default: none.
     fn for_each_class_name(&self, _f: &mut dyn FnMut(&str));
+    /// Every name the files held declare in one of their language's name
+    /// tables, with the role of the file, then every name the dependency map
+    /// places unread (`None`). Order and repeats are the tables'; `f` must
+    /// not ask the index. Default: none.
+    fn for_each_filed_name(&self, _f: &mut dyn FnMut(&str, NameTable, Option<FileRole>));
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -1359,6 +1364,13 @@ macro_rules! lookup_defaults {
     };
     (@one for_each_class_name) => {
         fn for_each_class_name(&self, _f: &mut dyn FnMut(&str)) {}
+    };
+    (@one for_each_filed_name) => {
+        fn for_each_filed_name(
+            &self,
+            _f: &mut dyn FnMut(&str, $crate::model::file_analysis::NameTable, Option<$crate::model::file_analysis::FileRole>),
+        ) {
+        }
     };
     (@one visible_defs_with_prefix) => {
         fn visible_defs_with_prefix(
@@ -1989,6 +2001,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         self.inner.for_each_class_name(f)
+    }
+    fn for_each_filed_name(&self, f: &mut dyn FnMut(&str, NameTable, Option<FileRole>)) {
+        self.inner.for_each_filed_name(f)
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)

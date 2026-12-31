@@ -25,7 +25,7 @@ use tree_sitter::Point;
 /// A class name as the parts its producer holds — the namespace (the
 /// global one is `""`) and the leaf. The joined identity is formed only
 /// where a string key is needed (`identity`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct QualifiedName {
     pub namespace: String,
     pub leaf: String,
@@ -91,7 +91,19 @@ pub enum NameTable {
 /// no class, a C++ variable).
 pub type FiledName = (String, Option<NameTable>);
 
+/// How a place in a file writes a name (`FileAnalysis::spelling_at`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpelledAt {
+    /// As this, the file as it is.
+    As(String),
+    /// By its leaf, once an import binds it.
+    Imported,
+}
+
 impl NameTable {
+    /// Every table, classes first.
+    pub const ALL: [NameTable; 3] = [NameTable::Class, NameTable::Function, NameTable::Constant];
+
     /// The table a declaration of `sym` binds its name in.
     pub fn of(sym: &Symbol) -> Option<NameTable> {
         match sym.kind {
@@ -305,6 +317,27 @@ impl<'a> UseMap<'a> {
             .find(|r| r.alias.as_deref() == Some(head))
             .or_else(|| rows().find(|r| r.alias.is_none() && r.name.leaf == head))
             .map(|r| r.name.clone())
+    }
+
+    /// Whether a row of `table` that reaches the site binds a bare `leaf`.
+    pub fn binds(&self, table: NameTable, leaf: &str) -> bool {
+        self.row_binding(table, leaf).is_some()
+    }
+
+    /// The name a row of `table` that reaches the site gives `name`: its
+    /// alias, or its leaf.
+    pub fn bound_as(&self, table: NameTable, name: &QualifiedName) -> Option<&'a str> {
+        let row = self.rows.iter().find(|r| r.table == table && r.name == *name && self.site.is_none_or(|p| r.binds_at(p)))?;
+        Some(row.alias.as_deref().unwrap_or(&row.name.leaf))
+    }
+
+    /// The names a bare `leaf` looked up in `table` may denote, first one
+    /// first.
+    pub fn ladder(&self, table: NameTable, leaf: &str, lookup: crate::model::conventions::FreeNameLookup) -> Vec<QualifiedName> {
+        match table {
+            NameTable::Class => vec![self.resolve(leaf)],
+            _ => self.free_name_ladder(table, leaf, lookup),
+        }
     }
 
     /// The names a function or constant spelling may denote, in the order

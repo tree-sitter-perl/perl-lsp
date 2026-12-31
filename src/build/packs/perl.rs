@@ -17,6 +17,7 @@ pub fn perl_pack() -> LangPack {
         iteration_source: "",
         comments_source: include_str!("../../../queries/perl/comments.scm"),
         paths_source: "",
+        imports_source: "",
         lattice: crate::model::conventions::PERL_CONVENTIONS.lattice.clone(),
         type_display: |_| None,
         carrier_display: crate::model::conventions::perl_carriers,
