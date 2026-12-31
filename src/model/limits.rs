@@ -172,6 +172,7 @@ limits! {
     NamedArgBinding = "named-arg-binding", Taken(WholeProgram), ShippedUnread;
     NamedParameterDefault = "named-parameter-default", Taken(WholeProgram), ShippedUnread;
     NamesClassPredicate = "names-class-predicate", Waits("a cleanup with no change in answers; the coverage map in `docs/epics/README.md` has the row"), ShippedUnread;
+    NeedsThroughValues = "needs-through-values", Taken(Callables), Loses { example: Gold("limit-perl-needs-through-values"), loses: "`my $f = \\&first_of; $f->({})` is not held to what `first_of` needs, as `first_of({})` is", veesh: NotAsked };
     NestedModifierSkips = "nested-modifier-skips", Fits(Solver), ShippedUnread;
     NextMethodSiblings = "next-method-siblings", Fits(WholeProgram), ShippedUnread;
     NoArityCaseTerms = "no-arity-case-terms", Taken(Solver), ShippedUnread;
