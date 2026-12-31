@@ -81,7 +81,8 @@ impl<'a> File<'a> {
                 // The file's own `use` says it is left out, so another file
                 // answers for it only where it is sure to be there.
                 let package = scope.package();
-                if surely_declared(scoped, analysis.names(), analysis.origin(), package, name, Unseen::LeftOut) {
+                let declared = !scoped.declaring_files(package, name).is_empty();
+                if declared && surely_declared(scoped, analysis.names(), analysis.origin(), package, name, Unseen::LeftOut) {
                     return None;
                 }
                 let maybe_by = match scoped.importer(package, name) {
