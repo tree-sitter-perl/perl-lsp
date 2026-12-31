@@ -15,6 +15,7 @@
 //! whose name they handle: nothing in the model assumes a separator or a
 //! sigil (CLAUDE.md rule #12).
 
+use super::roots::{RootMember, RootReach, RootSurface};
 use crate::model::file_analysis::{ClassSpelling, ConstructionKey, FamilyReach, LatticeRules, MemberSpaces, NameSpellings, Subsumption};
 
 /// Perl's namespace separator. Source-side Perl code (the builder, the CST
@@ -178,6 +179,12 @@ pub const PERL_SPELLINGS: NameSpellings = NameSpellings {
     instance_slots: crate::model::file_analysis::InstanceSlots::Apart,
     // A method's receiver is `$_[0]`, whatever the sub names it.
     receiver: crate::model::file_analysis::ReceiverParam::First,
+    // `use overload '&{}'` names the sub, class by class.
+    called_object: None,
+    called_missing: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("AUTOLOAD")]),
+    calls_ignore_case: false,
+    // `&$name` runs the sub a string names only without `strict 'refs'`.
+    called_name: None,
 };
 
 /// Perl's language id: the native builder's, and `FileAnalysis::language`'s
@@ -195,7 +202,10 @@ pub struct LanguageConventions {
     special_variable: fn(&str) -> bool,
     /// The variables the runtime defines, sigil-led, as source spells them:
     /// what a bare sigil completes to besides the file's own.
-    runtime_variables: &'static [(&'static str, crate::model::builtins::VariableHome)],
+    runtime_variables: crate::model::builtins::RuntimeVariables,
+    /// What the runtime keeps in a variable of its own, by its sigil-led
+    /// name.
+    pub variable_holds: fn(&str) -> Option<crate::model::builtins::Holds>,
     /// The functions the runtime defines under a namespace no file declares,
     /// by the namespace's name: what a qualified path into it completes to.
     runtime_functions: fn(&str) -> Vec<&'static str>,
@@ -230,6 +240,8 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+    /// What every class has without anyone declaring it.
+    pub root: RootSurface,
 }
 
 /// A closed set of words the runtime reads somewhere a name cannot stand, so
@@ -429,11 +441,13 @@ impl LanguageConventions {
         family_reach: FamilyReach,
         file_identity: FileIdentity,
         iteration: IterationProtocol,
+        root: RootSurface,
     ) -> Self {
         LanguageConventions {
             lattice,
             special_variable: no_special_variable,
             runtime_variables: &[],
+            variable_holds: |_| None,
             runtime_functions: no_runtime_functions,
             runtime_words: no_runtime_words,
             runs_over_a_sub: |_| false,
@@ -447,6 +461,7 @@ impl LanguageConventions {
             family_reach,
             file_identity,
             iteration,
+            root,
         }
     }
 
@@ -457,7 +472,7 @@ impl LanguageConventions {
     }
 
     /// The variables the runtime defines (`$_`, `@ARGV`, `${^MATCH}`).
-    pub fn runtime_variables(&self) -> &'static [(&'static str, crate::model::builtins::VariableHome)] {
+    pub fn runtime_variables(&self) -> crate::model::builtins::RuntimeVariables {
         self.runtime_variables
     }
 
@@ -588,6 +603,7 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     lattice: LatticeRules::new(&[Subsumption::BoolIntoNumeric]),
     special_variable: is_special_variable,
     runtime_variables: crate::model::builtins::PERL_VARIABLES,
+    variable_holds: crate::model::builtins::variable_holds,
     runtime_functions: perl_runtime_functions,
     runtime_words: perl_runtime_words,
     runs_over_a_sub: crate::model::builtins::runs_over_a_sub,
@@ -607,6 +623,26 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
     iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
+    root: PERL_ROOT,
+};
+
+/// Every class inherits from `UNIVERSAL`, searched after all of `@ISA`.
+const PERL_ROOT: RootSurface = {
+    const fn method(name: &'static str, params: &'static [&'static str], doc: &'static str) -> RootMember {
+        RootMember { name, reach: RootReach::Name, params, doc }
+    }
+    RootSurface {
+        class: Some("UNIVERSAL"),
+        members: &[
+            method("can", &["$method"], "The code reference a call of `$method` runs, or undef."),
+            method("isa", &["$class"], "Whether this is a `$class`, or a class that inherits from it."),
+            method("DOES", &["$role"], "Whether this takes the role `$role`. The same as `isa` unless the class says otherwise."),
+            method("VERSION", &["$at_least"], "The package's `$VERSION`. Dies when it is below `$at_least`."),
+            // `use` and `no` call these on every module, and skip a missing one.
+            method("import", &["@names"], "Called by `use`. Does nothing in a class that declares none."),
+            method("unimport", &["@names"], "Called by `no`. Does nothing in a class that declares none."),
+        ],
+    }
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -644,6 +680,7 @@ static UNREGISTERED: LanguageConventions =
         lattice: LatticeRules::new(&[]),
         special_variable: no_special_variable,
         runtime_variables: &[],
+        variable_holds: |_| None,
         runtime_functions: no_runtime_functions,
         runtime_words: no_runtime_words,
         runs_over_a_sub: |_| false,
@@ -657,6 +694,7 @@ static UNREGISTERED: LanguageConventions =
         family_reach: FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
         iteration: IterationProtocol::NONE,
+        root: RootSurface::NONE,
     };
 
 fn registered_conventions(language: &str) -> Option<&'static LanguageConventions> {
@@ -712,6 +750,12 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
         Some((pkg, base)) => (Some(pkg), base),
         None => (None, name),
     }
+}
+
+/// The class and the method a string that is called names, in a language
+/// where one can (`NameSpellings::called_name`).
+pub fn called_member<'a>(text: &'a str, names: &NameSpellings) -> Option<(&'a str, &'a str)> {
+    text.split_once(names.called_name.as_deref()?)
 }
 
 /// Whether `other` is `name` but for case, or has its first part, its last
@@ -884,12 +928,64 @@ pub const UNNAMED_PARAM: &str = "$";
 /// The rest of the arguments, taken but kept in no variable (`sub f ($x, @)`).
 pub const UNNAMED_REST_PARAM: &str = "@";
 
+/// What a handle read ends each line at; undef reads all that is left as one.
+pub const RECORD_SEPARATOR: &str = "$/";
+
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
 pub const TOPIC_VARIABLE: &str = "$_";
 
 /// What a `sort` block binds to the two elements it compares.
 pub const SORT_OPERANDS: [&str; 2] = ["$a", "$b"];
+
+/// Whether `name` is a numbered capture (`$1`, `$12`; not `$0`).
+pub fn names_a_capture(name: &str) -> bool {
+    name.strip_prefix('$').is_some_and(|d| !d.is_empty() && !d.starts_with('0') && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether the pattern `text` writes a group that captures: a `(` that is
+/// not escaped, not in a character class or a comment, and opens neither an
+/// extended group (`(?:`, `(?=`) nor a verb (`(*SKIP)`), or a named one
+/// (`(?<year>`, `(?'year'`, `(?P<year>`).
+pub fn pattern_captures(text: &str) -> bool {
+    let mut rest = text;
+    let mut in_class = false;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        rest = match c {
+            '\\' => after.chars().next().map_or("", |e| &after[e.len_utf8()..]),
+            // A `]` that opens a class is one of its characters.
+            '[' if !in_class => {
+                in_class = true;
+                let body = after.strip_prefix('^').unwrap_or(after);
+                body.strip_prefix(']').unwrap_or(body)
+            }
+            // `[[:alpha:]]`: the inner brackets are the class's own.
+            '[' if after.starts_with(':') => after.split_once(":]").map_or(after, |(_, r)| r),
+            ']' => {
+                in_class = false;
+                after
+            }
+            '(' if !in_class => match after.strip_prefix('?') {
+                Some(ext) => {
+                    let named = ext.strip_prefix('P').unwrap_or(ext);
+                    let named = named.strip_prefix('<').is_some_and(|n| !n.starts_with(['=', '!'])) || ext.starts_with('\'');
+                    if named {
+                        return true;
+                    }
+                    match ext.strip_prefix('#') {
+                        Some(comment) => comment.split_once(')').map_or("", |(_, r)| r),
+                        None => ext,
+                    }
+                }
+                None if after.starts_with('*') => after,
+                None => return true,
+            },
+            _ => after,
+        };
+    }
+    false
+}
 
 /// A variable Perl itself defines (perlvar): punctuation (`$_`, `$@`, `@_`),
 /// digit (`$0`, `$1`), caret (`${^W}`) and the identifiers Perl forces into
@@ -1690,6 +1786,24 @@ pub fn wrapper_name(method: &str, nth: u32) -> String {
     format!("(around {nth} {method})")
 }
 
+/// The name of the callable that says what `callable` passes to parameter
+/// `nth` (from 0) of the callback it takes as `argument`: a place (from 0),
+/// or the name a call may pass it by. A declaration that says so has one,
+/// returning that type, so whoever makes the call reads it as it reads what
+/// `callable` itself returns. No call spells it. A constructor's is under
+/// `None`, for a construction never names it.
+pub fn handed_name(callable: Option<&str>, argument: &str, nth: usize) -> String {
+    format!("(argument {nth} of {argument} to {})", callable.unwrap_or("(construction)"))
+}
+
+/// The name of the callable that says what `callable` leaves in the variable
+/// it takes by reference as `argument`, spelled as [`handed_name`] spells its
+/// own. A parameter taken by value has none, so a call finds nothing there and
+/// its variable keeps what it held.
+pub fn left_name(callable: Option<&str>, argument: &str) -> String {
+    format!("(left in {argument} by {})", callable.unwrap_or("(construction)"))
+}
+
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which
 /// the token never names.
@@ -1701,6 +1815,17 @@ pub fn is_next_method_token(token: &str) -> bool {
 mod tests {
     use super::{is_bareword_class_name, InvocantText, MethodToken, PERL_SPELLINGS};
     use crate::model::file_analysis::{ClassSpelling, NameSpellings};
+
+    #[test]
+    fn a_pattern_captures_where_perl_opens_a_group() {
+        use super::pattern_captures;
+        for text in ["(a)", "a|(b)", "(?<n>a)", "(?'n'a)", "(?P<n>a)", "(?:a(b))", "[(](a)", "[]](a)", "[[:alpha:](](a)", "(?#x)(a)", "\\\\(a)"] {
+            assert!(pattern_captures(text), "{text}");
+        }
+        for text in ["a", "\\(a\\)", "(?:a)", "(?=a)", "(?<=a)", "(?<!a)", "(?i)a", "[(a)]", "[](a)]", "[^](a)]", "(*SKIP)", "(?#(a)"] {
+            assert!(!pattern_captures(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_prototype_names_the_slots_a_call_fills() {
@@ -1806,12 +1931,7 @@ mod tests {
             namespace_sep: Some(std::borrow::Cow::Borrowed("\\")),
             sigils: std::borrow::Cow::Borrowed(&['$']),
             class_spelling: ClassSpelling::UseMap,
-            root_package: None,
-            imports: NameSpellings::NONE.imports,
-            class_call: NameSpellings::NONE.class_call,
-            enclosing_class: NameSpellings::NONE.enclosing_class,
-            instance_slots: NameSpellings::NONE.instance_slots,
-            receiver: NameSpellings::NONE.receiver,
+            ..NameSpellings::NONE
         };
         assert_eq!(super::split_qualified("App\\Models\\User", &php), (Some("App\\Models"), "User"));
         assert_eq!(super::name_match_key("App\\Models\\User", &php), "User");

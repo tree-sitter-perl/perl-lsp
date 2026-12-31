@@ -5,6 +5,9 @@
 pub mod builder;
 pub mod core_pods;
 pub mod cpanfile;
+// what a language itself declares, packed as source
+#[cfg(feature = "php")]
+pub mod builtins;
 // Composer's autoload data: php's reader of the dependency map
 #[cfg(feature = "php")]
 pub mod composer;
@@ -19,6 +22,8 @@ pub mod cpp_reparse;
 // zero-config toolchain probe: shell out to cc for stdlib
 // include roots + predefined macros + resource dir (spike)
 pub mod cpp_toolchain;
+// where a new import goes
+pub mod import_site;
 // sentinel re-parse for member-access cursor context
 pub mod cursor_positions;
 pub mod cursor_sentinel;
@@ -32,6 +37,7 @@ pub mod language_driver;
 pub mod inc;
 // `perl-lsp: ignore(...)` comments, for every language
 pub mod ignore_comments;
+pub mod path_spelling;
 pub mod plugin;
 pub mod pod;
 pub mod packs;

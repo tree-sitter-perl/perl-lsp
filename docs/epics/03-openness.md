@@ -163,7 +163,7 @@ What that means for the design:
 
 1. **The verdict (`function_may_exist` / `method_may_exist`) must not be
    reachable from a language-agnostic path that assumes Perl's causes.**
-   `Autoload` and `Computed` are Perl facts, and `UnseenParent` covers a
+   `CatchAll` and `Computed` are Perl facts, and `UnseenParent` covers a
    runtime `@ISA`. A C++ class is Open for entirely different
    reasons — virtual dispatch through a base pointer, a member injected
    by a macro the extractor blanked, a symbol declared only in a

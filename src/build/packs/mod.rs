@@ -25,7 +25,7 @@ pub use cpp::cpp_pack;
 #[cfg(test)]
 pub use perl::perl_pack;
 #[cfg(any(test, feature = "php"))]
-pub use php::php_pack;
+pub use php::{php_pack, php_string};
 #[cfg(any(test, feature = "python"))]
 pub use python::{python_file_module, python_pack, PACKAGE_MARKER as PYTHON_PACKAGE_MARKER};
 #[cfg(any(test, feature = "r"))]

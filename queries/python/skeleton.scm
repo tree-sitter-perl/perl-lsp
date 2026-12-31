@@ -134,12 +134,10 @@
   left: (identifier) @flow.rebind
   right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.unpack
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.unpack
   right: (_) @flow.element_or_key)
 (for_in_clause
-  left: [(identifier) @def.assigned.name @def.assigned
-         (pattern_list (identifier) @def.assigned.name @def.assigned)
-         (tuple_pattern (identifier) @def.assigned.name @def.assigned)])
+  left: (identifier) @def.assigned.name @def.assigned)
 
 ; `nonlocal x` makes the function's `x` the variable of the function
 ; around it; `global x` makes it the module's.
@@ -175,6 +173,9 @@
   left: (attribute
     object: (identifier) @def.slot.receiver
     attribute: (identifier) @def.slot.name) @def.slot)
+[(pattern_list (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)
+ (tuple_pattern (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)
+ (list_pattern (attribute object: (identifier) @def.slot.receiver attribute: (identifier) @def.slot.name) @def.slot)]
 
 ; An assignment writes the place its left side denotes, whatever that is; a
 ; compound one writes it too, with a value it does not name.
@@ -208,6 +209,11 @@
 (parameters
   [(list_splat_pattern (identifier) @def.var.name)
    (dictionary_splat_pattern (identifier) @def.var.name)] @def.var)
+(lambda_parameters
+  (identifier) @def.var.name @def.var)
+(lambda_parameters
+  [(list_splat_pattern (identifier) @def.var.name)
+   (dictionary_splat_pattern (identifier) @def.var.name)] @def.var)
 (typed_parameter . (identifier) @def.var.name @def.var)
 (default_parameter name: (identifier) @def.var.name @def.var)
 (typed_default_parameter name: (identifier) @def.var.name @def.var)
@@ -235,6 +241,8 @@
    (typed_default_parameter value: (_) @arity.default)] @arity.optional @arity.either)
 (parameters [(list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.variadic @arity.rest_places)
 (parameters [(dictionary_splat_pattern) (typed_parameter (dictionary_splat_pattern))] @arity.variadic @arity.rest_names)
+(list_splat_pattern "*" @arity.mark)
+(dictionary_splat_pattern "**" @arity.mark)
 (parameters [(keyword_separator) (list_splat_pattern) (typed_parameter (list_splat_pattern))] @arity.by_name)
 (parameters (positional_separator) @arity.by_place)
 
@@ -261,6 +269,8 @@
 ; assignment's target does.
 (typed_parameter . (identifier) @flow.target type: (type) @type.annot)
 (typed_default_parameter name: (identifier) @flow.target type: (type) @type.annot)
+; One whose default is `None` takes `None`, whatever its annotation says.
+(typed_default_parameter type: (type) @type.nullable value: (none))
 ; A starred parameter's annotation is each value it collects: `*args: int`
 ; holds a list of them, `**kw: int` a map from their keys.
 (typed_parameter . (list_splat_pattern (identifier) @flow.target) type: (type) @type.annot.places)
@@ -331,6 +341,25 @@
   left: (identifier) @def.assigned.name @flow.target
   right: (_) @flow.source) @def.assigned @flow.assign
 
+; A tuple or list that is written takes its value apart: each element takes
+; the slot its place names, a `*rest` a list of them, one nested in it
+; takes its slot apart in turn, and all of them are written where the whole
+; is.
+(assignment
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.unpack
+  right: (_) @flow.source) @flow.assign
+([(pattern_list [(tuple_pattern) (list_pattern)] @flow.unpack)
+  (tuple_pattern [(tuple_pattern) (list_pattern) (pattern_list)] @flow.unpack)
+  (list_pattern [(tuple_pattern) (list_pattern) (pattern_list)] @flow.unpack)] @flow.slots)
+([(pattern_list [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
+  (tuple_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])
+  (list_pattern [(identifier) @flow.rebind @def.assigned.name @def.assigned (list_splat_pattern (identifier) @flow.rebind @def.assigned.name @def.assigned)])] @flow.slots)
+[(pattern_list [(attribute) (subscript)] @flow.place)
+ (tuple_pattern [(attribute) (subscript)] @flow.place)
+ (list_pattern [(attribute) (subscript)] @flow.place)] @flow.slots
+[(pattern_list "," @flow.slot_next) (tuple_pattern "," @flow.slot_next) (list_pattern "," @flow.slot_next)] @flow.slots
+[(pattern_list (list_splat_pattern) @flow.slot_rest) (tuple_pattern (list_splat_pattern) @flow.slot_rest) (list_pattern (list_splat_pattern) @flow.slot_rest)] @flow.slots
+
 ; Annotated assignment: `x: int = ...` — ring 3 is partly IN the tree
 ; here; the annotation emits a direct type witness via the pack's
 ; annot_type predicate. With a value it is a write, landing once the value
@@ -352,9 +381,9 @@
 (for_statement
   left: (identifier) @flow.rebind @flow.assign
   right: (_) @flow.element_or_key)
-; `for k, v in pairs:` — each name holds its slot of the element.
+; `for k, v in pairs:` takes the element apart.
 (for_statement
-  left: [(pattern_list (identifier) @flow.rebind) (tuple_pattern (identifier) @flow.rebind)] @flow.assign @flow.unpack
+  left: [(pattern_list) (tuple_pattern) (list_pattern)] @flow.assign @flow.unpack
   right: (_) @flow.element_or_key)
 
 ; ---- calls: a call's value is an Invoke of its callee on its arguments. The
@@ -363,6 +392,10 @@
 ; generator argument (`f(x for x in xs)`) is one value, not a list. ----
 (call
   function: (identifier) @ref.call
+  arguments: [(argument_list) @arity.args (generator_expression)]) @expr.call
+; Any other callee is a value the call runs (`handlers['a'](x)`, `make()(x)`).
+(call
+  function: [(call) (subscript) (parenthesized_expression)] @expr.callee
   arguments: [(argument_list) @arity.args (generator_expression)]) @expr.call
 ; every argument of every list, the list tagged too so a list nested in an
 ; argument holds its own
@@ -420,6 +453,11 @@
 ((assignment right: (_) @expr.wrapper.inner) @expr.wrapper
  (#not-has-parent? @expr.wrapper expression_statement))
 (named_expression value: (_) @expr.wrapper.inner) @expr.wrapper
+; A choice gives one of its parts; `a or b` gives `a` where that is true.
+(conditional_expression (_) @expr.choice.arm . "if") @expr.choice
+(conditional_expression "else" . (_) @expr.choice.arm) @expr.choice
+(boolean_operator left: (_) @expr.choice.set operator: "or") @expr.choice
+(boolean_operator operator: "or" right: (_) @expr.choice.floor) @expr.choice
 (string) @expr.lit.string
 (integer) @expr.lit.number
 (float) @expr.lit.number
@@ -427,10 +465,12 @@
 
 ; ---- container literals: one match per entry (`@expr.shape.*`) ----
 ; A list or tuple's entries are positions; `*xs` splices its values in.
-[(list) (tuple)] @expr.shape.list
-([(list (_) @shape.element) (tuple (_) @shape.element)] @expr.shape.list
+; `a, b` is the tuple it is with parens around it.
+[(list) (tuple) (expression_list)] @expr.shape.list
+([(list (_) @shape.element) (tuple (_) @shape.element) (expression_list (_) @shape.element)] @expr.shape.list
  (#not-is-kind? @shape.element list_splat comment))
-[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
+[(list (list_splat (_) @shape.value) @shape.spread) (tuple (list_splat (_) @shape.value) @shape.spread)
+  (expression_list (list_splat (_) @shape.value) @shape.spread)] @expr.shape.list
 ; A dict's string keys are its keys; any other key is computed, and `**d`
 ; merges keys the literal can't name.
 (dictionary) @expr.shape.map
@@ -567,6 +607,15 @@
 (if_statement condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch
 (elif_clause condition: (_) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later
 (if_statement (else_clause body: (_) @ctl.else) @ctl.branch.later)
+; A `match` runs the first case that fits: a chain, `case _:` its `else`.
+(match_statement body: (block . (case_clause) @tag.first_case))
+(match_statement body: (block . (case_clause . (case_pattern) @ctl.cond consequence: (_) @ctl.then)) @ctl.branch)
+((match_statement body: (block (case_clause . (case_pattern) @ctl.cond consequence: (_) @ctl.then) @ctl.branch.later))
+ (#not-tagged? @ctl.branch.later "first_case")
+ (#not-eq? @ctl.cond "_"))
+((match_statement body: (block (case_clause . (case_pattern) @_fits consequence: (_) @ctl.else) @ctl.branch.later))
+ (#not-tagged? @ctl.branch.later "first_case")
+ (#eq? @_fits "_"))
 ; TODO(walrus-evaluation-order): `c` runs before `a` in `a if c else b`;
 ; once `:=` is a write, a read in `c` must skip `a` (`EvaluatedBefore`).
 (conditional_expression
@@ -611,8 +660,8 @@
 ; follows in the body reaches no handler.
 (block (_) @ctl.raise)
 (call) @ctl.raise
-; TODO(python-assert-narrowing): `assert G` leaves where G fails, but no node
-; of it leaves; it needs a position whose failing arm is implicit.
+; `assert G` raises where G fails.
+(assert_statement . (_) @ctl.cond) @ctl.branch @ctl.else.throws
 
 ; A statement that leaves its block: nothing after it there runs, and
 ; whether a chain of arms falls through follows from its arms' statements
@@ -644,6 +693,8 @@
 ; `return EXPR` — the returned expression carries its own witness; this marks
 ; the site, an arm of the enclosing def's return when the def declares none.
 (return_statement (_) @expr.return.value)
+; A lambda returns its body.
+(lambda body: (_) @expr.return.value)
 ; A def that yields returns a generator, whatever its `return` says.
 ((yield) @expr.return.class
  (#set! return.class "typing.Generator"))

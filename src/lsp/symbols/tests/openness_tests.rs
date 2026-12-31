@@ -100,7 +100,7 @@ fn an_open_package_states_why() {
     let causes = |fa: &crate::model::file_analysis::FileAnalysis| -> Vec<String> {
         fa.open_causes("P", Some(&index as &dyn CrossFileLookup)).iter().map(|c| c.to_string()).collect()
     };
-    assert_eq!(causes(&analysis), ["P has an AUTOLOAD", "P installs subs named get_…"]);
+    assert_eq!(causes(&analysis), ["P has AUTOLOAD, which answers any name", "P installs subs named get_…"]);
     index.insert_workspace_for_test("/p/lib/M.pm".into(), parse_analysis("package M;\nour @EXPORT = names();\n1;\n"));
     assert_eq!(causes(&parse_analysis("package P;\nuse M;\n1;\n")), ["M exports names that can't be read"]);
 }

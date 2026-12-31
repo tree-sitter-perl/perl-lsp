@@ -126,7 +126,7 @@ fn a_table_keeps_a_name_s_first_row() {
 
 fn listed(map: &DependencyMap, workspace: Option<&Path>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    map.for_each_name(workspace, &["pm", "txt"], &mut |n| out.push(n));
+    map.for_each_name(workspace, &["pm", "txt"], &mut |n, _| out.push(n));
     out.sort();
     out
 }

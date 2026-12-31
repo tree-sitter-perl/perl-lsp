@@ -347,7 +347,7 @@ fn a_lane_to_be_thrown_away_starts_no_other() {
     let (_, effect, _) = ask_returns(&fa, "Web", "f1", work(700));
     assert!(effect.cut, "f1 is cut in the cycle: whole, it costs 3,734");
     let cuts = budget::cuts() - before;
-    assert_eq!(cuts, 9, "walks run to the budget");
+    assert_eq!(cuts, 11, "walks run to the budget");
 }
 
 /// A sub whose answer leaves right sides to force once it is answered, and
@@ -466,6 +466,25 @@ fn an_answer_asked_again_after_a_cut_is_charged_its_whole_walk() {
     assert_eq!(ask_returns(&fa, "Tree", "again", Budgets::UNBOUNDED).2.work, whole);
 }
 
+/// A call inside a recursion, cut while what it is passed is still being
+/// solved, stays with the question that is solving it. Asked again by itself
+/// it left equations nobody solves, and the question panicked as it ended.
+#[test]
+fn a_cut_inside_a_recursion_leaves_nothing_unsolved() {
+    let fa = analyze(WRAPPED);
+    let whole = {
+        let _scope = FoldMemoScope::enter();
+        ask_returns(&fa, "Tree", "outer", Budgets::UNBOUNDED).2.work
+    };
+    let _scope = FoldMemoScope::enter();
+    let (_, effect, _) = ask_returns(&fa, "Tree", "outer", work(whole / 3));
+    assert!(effect.cut);
+    let (value, effect, _) = ask_returns(&fa, "Tree", "outer", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    let ReducedValue::Type(t) = value else { panic!("{value:?}") };
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&t), "Sequence<Sequence<String, String, String>, μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>>");
+}
+
 /// Whether a cut frame is asked again on a lane of its own may not turn on the
 /// walk that reached it. Subs that call each other are left out:
 /// `TODO(cut-answer-order)`.
@@ -526,7 +545,7 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!((some - few, many - some), (3_248, 3_248));
+    assert_eq!((some - few, many - some), (3_984, 3_984));
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.
@@ -550,8 +569,8 @@ fn a_loop_head_read_from_every_arm_is_answered_once() {
             .collect();
         heads.into_iter().map(fold_memo_entries).max()
     };
-    assert_eq!(filed(3), Some(4));
-    assert_eq!(filed(24), Some(4));
+    assert_eq!(filed(3), Some(5));
+    assert_eq!(filed(24), Some(5));
 }
 
 /// `writes` below one slot, and a read of the whole slot.

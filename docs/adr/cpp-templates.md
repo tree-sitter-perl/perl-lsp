@@ -41,7 +41,7 @@ first type parameter*." Two halves:
   base, partial specs by canonical spelling). The writeback translates a
   param-mentioning member return into a deferred `ReturnExpr` on `Symbol(sid)`:
   a bare param → `Operator(ParamOf { index, of: Receiver })`; a param one hop
-  under a template spelling (`vector<T>`) → `Operator(InstanceOf { base, args })`.
+  under a template spelling (`vector<T>`) → `Operator(InstanceOf { of, args })`.
   Trailing returns (`auto f() -> T*`) extract via sibling skeleton patterns with
   rettype-preferring dedup.
 - **Reducer side.** `ParamOf` evaluates in `eval_return_expr` —

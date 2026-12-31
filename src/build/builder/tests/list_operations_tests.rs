@@ -442,17 +442,33 @@ sub f {{ my $k = shift; my $h = {{ a => 1, b => 'x' }}; {calls}; return $h->{{{r
     }
 }
 
-/// A guard that takes away all that was known of a value leaves it unknown:
-/// what stood before the test does not come back.
+/// A guard that takes away all that was known of a value leaves what the
+/// test proves: what stood before it does not come back.
 #[test]
-fn a_guard_that_leaves_nothing_known_says_so() {
+fn a_failed_ref_test_leaves_any_plain_value() {
     for body in [
         "if (ref $x) { die } else { my $y = $x; return $y }",
         "unless (ref $x) { my $y = $x; return $y } die",
         "die if ref $x; my $y = $x; return $y",
     ] {
         let src = format!("sub f {{ my $x = $_[0] ? {{ a => 1 }} : foo(); {body} }}");
-        assert_eq!(returns(&src, "f"), "unknown", "{body}");
+        assert_eq!(returns(&src, "f"), "Maybe<Numeric|String>", "{body}");
+    }
+}
+
+/// An object known by what it holds, or a regexp, is always a reference. A
+/// value typed by its class alone may be the class's name, which `ref` gives
+/// nothing for.
+#[test]
+fn a_failed_ref_test_leaves_no_object() {
+    let subs = "\
+package P; sub make { my ($k, $v) = @_; my $s = bless { v => $v }, ref($k) || $k; return $s }
+package main; sub plain { my ($x) = @_; die if ref $x; return $x }";
+    for (value, left) in [("P->make(3)", "'x'"), ("qr/a/", "'x'"), ("P->new", "P|'x'")] {
+        let src = format!("{subs}\nsub f {{ my $x = $_[0] ? {value} : 'x'; return plain($x) }}");
+        assert_eq!(returns(&src, "f"), left, "{value}");
+        let src = format!("{subs}\nsub f {{ my ($n) = @_; my $x = $n ? f($n - 1) : $_[1] ? {value} : 'x'; die if ref $x; return $x }}");
+        assert_eq!(returns(&src, "f"), left, "round a circle: {value}");
     }
 }
 

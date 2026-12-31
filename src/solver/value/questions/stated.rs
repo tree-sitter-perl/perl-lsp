@@ -1,7 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
-use super::super::{join::join_all, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Value};
+use super::super::{join::join_all, CallableForm, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Returns, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
 /// A value as a source site states it, the one thing a pack or an extractor
@@ -58,7 +58,12 @@ impl<K: Kinds> Stated<K> {
     /// A callable, its body where one is written (`returns`: where what it
     /// returns is read).
     pub fn callable(returns: Option<K::Attachment>) -> Self {
-        Stated(Value::CodeRef { return_edge: returns })
+        Stated(Value::CodeRef { return_edge: returns.map(Returns::At) })
+    }
+
+    /// A callable of the type that takes these and returns this.
+    pub fn callable_type(takes: Vec<Self>, form: CallableForm, returns: Self) -> Self {
+        Stated(Value::callable_type(takes.into_iter().chain([returns]).map(|t| t.0).collect(), form))
     }
 
     pub fn regexp() -> Self {
@@ -146,11 +151,7 @@ impl<K: Kinds> Stated<K> {
 
     /// This, or the null value.
     pub fn maybe_undef(self) -> Self {
-        Stated(match self.0 {
-            t @ Value::Optional(_) => t,
-            Value::Hopefully(inner) => Value::Optional(inner),
-            t => Value::Optional(Box::new(t)),
-        })
+        Stated(self.0.or_undef())
     }
 
     /// What a slot holds that may be missing, which null in it is not.
@@ -214,6 +215,14 @@ impl<K: Kinds> Stated<K> {
         }
     }
 
+    /// An object that is of every class `facts` name (`A&B`), a class another
+    /// stands below left out. One nothing reads, or that is no class, leaves
+    /// the whole unread.
+    pub fn all_of(facts: impl IntoIterator<Item = Option<Self>>, order: &dyn TypeOrder) -> Option<Self> {
+        let all: Vec<Value<K>> = facts.into_iter().map(|a| a.map(|s| s.0)).collect::<Option<_>>()?;
+        all.iter().all(|f| f.class_name().is_some()).then(|| Value::all_of(all, order)).flatten().map(Stated)
+    }
+
     /// What a constraint value admits, `None` for a type that is no
     /// constraint or one whose constraint names nothing expressible.
     pub fn constrained_inner(&self) -> Option<Self> {
@@ -236,6 +245,12 @@ impl<K: Kinds> Stated<K> {
     /// The type says something of the value it types.
     pub fn is_known(&self) -> bool {
         self.0.is_known()
+    }
+
+    /// One of the values it may be is a list or a map it says nothing in, or
+    /// a class it gives no type arguments.
+    pub fn may_leave_out(&self) -> bool {
+        self.0.receiver_arms().iter().any(|a| matches!(a, Value::HashRef | Value::ArrayRef | Value::ClassName(_)))
     }
 
     /// The value may be the null value.

@@ -1,7 +1,7 @@
 //! What PHP, Python, C and C++ code writes that their own checks look at.
 
 use super::*;
-use crate::model::file_analysis::{MemberOpMismatch, MemberOpPeel, MisplacedWrite, WidenedRef};
+use crate::model::file_analysis::{MemberOpMismatch, MemberOpPeel, MisplacedWrite, UndeclaredRef};
 
 /// Each member access whose operator does not fit what the receiver is.
 pub(in super::super) struct ArrowUses {
@@ -17,13 +17,12 @@ impl ArrowUses {
     }
 }
 
-/// Each class or function name nothing indexed declares, that one of the same
-/// last part in another namespace answers.
-pub(in super::super) struct WidenedNames(pub(in super::super) Vec<WidenedRef>);
+/// Each class, function or constant name nothing indexed declares.
+pub(in super::super) struct UndeclaredNames(pub(in super::super) Vec<UndeclaredRef>);
 
-impl WidenedNames {
+impl UndeclaredNames {
     pub(super) fn work_out(file: &File) -> Self {
-        WidenedNames(file.analysis.widened_references(&file.scoped))
+        UndeclaredNames(file.analysis.undeclared_references(&file.scoped))
     }
 }
 

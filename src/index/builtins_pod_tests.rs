@@ -148,7 +148,7 @@ fn perlvar_variables_are_the_builtin_tables() {
     }
     let is_variable = |n: &str| n.chars().next().is_some_and(|c| matches!(c, '$' | '@' | '%')) && n.len() > 1;
     let alphabetic = |n: &str| n[1..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
-    let rows: Vec<&str> = PERL_VARIABLES.iter().map(|(n, _)| *n).collect();
+    let rows: Vec<&str> = PERL_VARIABLES.iter().map(|(n, ..)| *n).collect();
 
     let mut missing = Vec::new();
     let mut documented = std::collections::HashSet::new();
@@ -173,8 +173,8 @@ fn perlvar_variables_are_the_builtin_tables() {
 
     let misplaced: Vec<&str> = PERL_VARIABLES
         .iter()
-        .filter(|(n, home)| is_forced_into_main(n) != (*home == VariableHome::Main))
-        .map(|(n, _)| *n)
+        .filter(|(n, home, _)| is_forced_into_main(n) != (*home == VariableHome::Main))
+        .map(|(n, ..)| *n)
         .collect();
     assert!(misplaced.is_empty(), "rows whose home disagrees with is_forced_into_main: {misplaced:?}");
 

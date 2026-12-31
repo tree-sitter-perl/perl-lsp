@@ -119,12 +119,12 @@ sub parse_option {
     my $o = $self->{options};
     if ($opt =~ /^-s(.*)$/) {
         warn($o->{style}) if $o->{style} ne 'X';
-        $o->{style} = $1;
+        $o->{style} = style_of($opt);
     }
 }
 1;
 "#;
-    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style?: 'X'|…, … }");
+    assert_eq!(shown(src, "$o", "$o->{style} = style_of($opt)"), "{ style?: 'X'|…, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the
@@ -1196,4 +1196,113 @@ $first = mk();
 $all{first} = $first;
 "#;
     reads_from_either_end(src, r#"mk("Kid")"#, Some(InferredType::Optional(Box::new(an("Kid")))));
+}
+
+/// `make` calls itself for a `Kid`, from the top of the file and from its own
+/// body: the call gives a `Kid`, not what the call around it gives. The same
+/// with a third argument the sub never reads. From Unicode::UCD's `SWASHNEW`.
+#[test]
+fn a_recursive_call_gives_what_its_own_arguments_give() {
+    for (unknown, kid) in [("make($t, 1)", r#"make("Kid", 2)"#), (r#"make($t, "", 0)"#, r#"make("Kid", $c, 0)"#)] {
+        let src = format!(
+            r#"package Folk;
+sub make {{
+    my ($class, $list) = @_;
+    for ($extras) {{
+        my $sub;
+        if ($c) {{ $sub = {unknown} }}
+        elsif ($name) {{ $sub = {kid} }}
+        if ($sub) {{ return }}
+        $defined = $sub->{{DEFINED}};
+    }}
+    bless {{ LIST => $list, DEFINED => $defined }}, $class;
+}}
+{{
+    my $swash = make();
+    $kept{{''}} = $swash;
+}}
+"#
+        );
+        reads_from_either_end(&src, kid, Some(InferredType::Optional(Box::new(an("Kid")))));
+    }
+}
+
+/// Two calls of one recursion whose answers go into each other: each gives
+/// both classes, though the answer of one was read while the other was open.
+#[test]
+fn two_recursive_calls_give_what_either_gives() {
+    let src = r#"package Folk;
+sub make {
+    my ($class) = @_;
+    my $sub;
+    if ($c) { $sub = make($name); }
+    elsif ($d) { $sub = make("Kid"); }
+    return $sub if $e;
+    return bless {}, $class;
+}
+"#;
+    let either = InferredType::Optional(Box::new(join_all(&[InferredType::ClassName("Folk".into()), an("Kid")], &Unordered).expect("a type")));
+    reads_from_either_end(src, "make($name)", Some(either.clone()));
+    reads_from_either_end(src, r#"make("Kid")"#, Some(either));
+}
+
+/// Two subs that walk a list and a hash call back the one that called them.
+/// A call that comes round once more, after its arguments were read, still
+/// gives what the walks give. From Test::More's `_deep_check`.
+#[test]
+fn a_call_that_comes_round_after_its_arguments_were_read_is_answered() {
+    let src = r#"my $none = bless [], 'None';
+sub outer {
+    if (deep($got, $expected)) { }
+}
+sub in_list {
+    my $ok = 1;
+    for (0 .. $max) {
+        my $two = $_ > $#$list ? $none : $list->[$_];
+        $ok = deep($one, $two);
+    }
+    return $ok;
+}
+sub deep {
+    my ($one, $two) = @_;
+    if ($type eq 'ARRAY') { $ok = in_list($one, $two); }
+    elsif ($type eq 'HASH') { $ok = in_hash($one, $two); }
+}
+sub in_hash {
+    my ($x, $y) = @_;
+    my $ok = 1;
+    foreach my $k (keys %$bigger) {
+        my $two = exists $y->{$k} ? $y->{$k} : $none;
+        $ok = deep($one, $two);
+    }
+    return $ok;
+}
+"#;
+    reads_from_either_end(src, "deep($one, $two)", Some(InferredType::Optional(Box::new(InferredType::Numeric))));
+}
+
+/// `find` calls itself on the list it was passed, and `info` has it search two
+/// lists, one after the other. What it finds in the second is not what it
+/// found in the first. From Unicode::UCD's `_search`.
+#[test]
+fn a_recursion_that_finished_answers_no_later_call() {
+    let src = r#"package Table;
+my (@names, @sizes);
+sub info {
+    push @names, [1, "Unknown"];
+    my $name = find(\@names);
+    my $size = size_of($code);
+    return { name => $name, size => $size };
+}
+sub size_of {
+    push @sizes, [1, 2];
+    return find(\@sizes);
+}
+sub find {
+    my ($table) = @_;
+    if ($table->[0]->[0] < 5) { return find($table); }
+    return $table->[0]->[1];
+}
+"#;
+    reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric))));
 }

@@ -139,6 +139,7 @@ impl<K: Kinds> Value<K> {
             T::Branded { base, .. } => base.for_each_slot(f),
             T::Object { inside, .. } => f(inside),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|a| a.for_each_slot(f)),
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.parts.iter().for_each(|a| a.for_each_slot(f)),
             _ => {}
         }
     }
@@ -184,6 +185,9 @@ impl<K: Kinds> Value<K> {
             T::Object { on, inside } => f(inside).map(|inside| T::object_with((**on).clone(), inside)),
             T::Parametric(v::ParametricType::Instance { base, args }) => {
                 all(args, f).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
+            }
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => {
+                all(&sig.parts, f).map(|parts| T::callable_type(parts, sig.form.clone()))
             }
             _ => None,
         }

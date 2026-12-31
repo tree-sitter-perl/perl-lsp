@@ -62,6 +62,13 @@ impl<'a> Builder<'a> {
         *self.scope_stack.last().expect("scope stack empty")
     }
 
+    /// The scope a declaration written here lands in: a pass declares
+    /// nothing of its own (`ScopeKind::Pass`).
+    pub(super) fn declaring_scope(&self) -> ScopeId {
+        let declares = |id: &&ScopeId| !matches!(self.scopes[id.0 as usize].kind, ScopeKind::Pass);
+        *self.scope_stack.iter().rev().find(declares).expect("scope stack empty")
+    }
+
     /// A `shift` or `pop` with no argument takes an end off `@_`, as the
     /// one that names it does (`record_list_edit`).
     pub(super) fn take_arg_end(&mut self, call: Node<'a>, end: i32) {
@@ -319,7 +326,7 @@ impl<'a> Builder<'a> {
         namespace: Namespace,
         package: Option<String>,
     ) -> SymbolId {
-        let scope = self.current_scope();
+        let scope = self.declaring_scope();
         self.add_symbol_in_scope(scope, name, kind, span, selection_span, detail, namespace, package)
     }
 

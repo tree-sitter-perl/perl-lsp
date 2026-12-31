@@ -532,7 +532,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
-        export_tag_lists: Vec::new(),
+        export_tag_takes: Vec::new(),
         export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
@@ -589,6 +589,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         escape_recorded: std::collections::HashMap::new(),
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
+        separator_writes: std::cell::OnceCell::new(),
         cond_ways: Default::default(),
         one_texts: Default::default(),
         past_exits: Default::default(),
@@ -776,6 +777,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // proves the query path before it subsumes the manual minting.
     bphase!("alias_groups", b.close_alias_groups());
     bphase!("flow_query", b.mint_flow_edges_via_query());
+    b.mint_topic_reads();
 
     // Narrowing cutoffs: now that the FlowEdges exist, truncate each recognized
     // narrowed region at the first edge that rebinds its subject (the
@@ -1166,13 +1168,10 @@ impl<'a> Builder<'a> {
             };
             let Some(source) = source else { continue };
             // A source that is an install itself hands on what it was handed.
-            let body = match self.symbols[source.0 as usize].detail {
-                SymbolDetail::Sub { installs: Some(body), .. } => body,
-                _ => source,
-            };
+            let body = self.symbols[source.0 as usize].detail.installed_here().unwrap_or(source);
             self.symbols.edit(*alias, |s| {
                 if let SymbolDetail::Sub { installs, .. } = s.detail {
-                    *installs = (body != *alias).then_some(body);
+                    *installs = (body != *alias).then(|| Box::new(Installs::Here(body)));
                 }
             });
             let span = self.symbols[alias.0 as usize].span;

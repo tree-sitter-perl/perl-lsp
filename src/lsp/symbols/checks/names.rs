@@ -74,10 +74,13 @@ fn missing_methods(calls: &MethodCalls, seen: Seen, out: &mut Findings) {
             continue;
         }
         let (method, classes) = (call.method, missing.join(" or "));
-        out.at(call.span, match call.classes.is_one_value() {
+        let message = match call.classes.is_one_value() {
             true => format!("'{method}' is not defined in {classes}"),
             false => format!("'{method}' is not defined in {classes}, which {} may be", call.receiver()),
-        });
+        };
+        // The call may still run on something that has it.
+        let sure = || !call.classes.is_open() && call.classes.anywhere().all(|c| missing.contains(&c)) && !call.may_reach_another(&missing);
+        out.with(call.span, message, |f| f.hint_unless(sure));
     }
 }
 

@@ -13,6 +13,8 @@ pub enum Piece {
     /// Text the source does not fix: a parameter, a call, an environment
     /// variable. Any length, none included.
     Gap,
+    /// The directory of the file it is written in (PHP's `__DIR__`).
+    Here,
 }
 
 /// How many bytes of a string put together from parts are kept. A string
@@ -33,6 +35,19 @@ impl StringPattern {
 
     pub fn gap() -> Self {
         StringPattern(vec![Piece::Gap])
+    }
+
+    pub fn here() -> Self {
+        StringPattern(vec![Piece::Here])
+    }
+
+    /// The file it is the path of, written in a file of `dir`: `None` where
+    /// the source leaves any of it open, or starts it anywhere else.
+    pub fn file_from(&self, dir: &std::path::Path) -> Option<std::path::PathBuf> {
+        match self.0.as_slice() {
+            [Piece::Here, Piece::Text(rest)] => rest.strip_prefix('/').map(|rest| dir.join(rest)),
+            _ => None,
+        }
     }
 
     /// Whether some part of the string is fixed.
@@ -67,6 +82,37 @@ impl StringPattern {
         out
     }
 
+    /// The path these parts name, one inside the other: `/` between them, and
+    /// never two in a row.
+    pub fn joined_path(parts: &[StringPattern]) -> StringPattern {
+        let slash = StringPattern::text("/");
+        let whole = parts.iter().enumerate().fold(StringPattern::default(), |path, (i, part)| match i {
+            0 => part.clone(),
+            _ => path.then(&slash).then(part),
+        });
+        let mut out = StringPattern::default();
+        for piece in whole.0 {
+            match piece {
+                Piece::Text(text) => {
+                    let mut one = String::with_capacity(text.len());
+                    text.chars().for_each(|c| if c != '/' || !one.ends_with('/') { one.push(c) });
+                    out.push(Piece::Text(one));
+                }
+                gap => out.push(gap),
+            }
+        }
+        out
+    }
+
+    /// The same path from the root: a relative one starts in a directory the
+    /// source does not say.
+    pub fn absolute_path(self) -> StringPattern {
+        match self.0.first() {
+            Some(Piece::Text(text)) if !text.starts_with('/') => StringPattern::joined_path(&[StringPattern::gap(), self]),
+            _ => self,
+        }
+    }
+
     /// The bytes the source fixes.
     pub fn spelled_len(&self) -> usize {
         self.0.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()
@@ -90,7 +136,7 @@ impl StringPattern {
     pub fn around_last(&self, separator: &str) -> Option<(StringPattern, StringPattern)> {
         let (i, at) = self.0.iter().enumerate().rev().find_map(|(i, piece)| match piece {
             Piece::Text(t) => t.rfind(separator).map(|at| (i, at)),
-            Piece::Gap => None,
+            Piece::Gap | Piece::Here => None,
         })?;
         let Piece::Text(text) = &self.0[i] else { return None };
         let mut before = StringPattern(self.0[..i].to_vec());
@@ -106,6 +152,8 @@ impl StringPattern {
             match pieces {
                 [] => text.is_empty(),
                 [Piece::Text(t), rest @ ..] => text.strip_prefix(t.as_str()).is_some_and(|tail| at(rest, tail)),
+                // Which directory that is, the text alone doesn't say.
+                [Piece::Here, ..] => false,
                 [Piece::Gap] => true,
                 // The next piece is text: try each place it occurs.
                 [Piece::Gap, rest @ ..] => match rest.first() {
@@ -139,20 +187,22 @@ impl std::fmt::Display for StringPattern {
             match piece {
                 Piece::Text(t) => f.write_str(t)?,
                 Piece::Gap => f.write_str("…")?,
+                Piece::Here => f.write_str("<here>")?,
             }
         }
         Ok(())
     }
 }
 
-/// One file run by path. `do FILE` and `require FILE` compile the file into
-/// the package that runs it, so a file with no `package` line of its own
-/// fills `package`.
+/// One file run by path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileLoad {
     pub path: StringPattern,
-    /// The package in force at the load.
-    pub package: String,
+    /// The package in force at the load, where the file run joins it: Perl's
+    /// `do FILE` and `require FILE` compile the file into the package that
+    /// runs it, so one with no `package` line of its own fills that. `None`
+    /// where a file's names are its own whoever runs it (PHP).
+    pub package: Option<String>,
     /// The path expression.
     pub span: Span,
 }

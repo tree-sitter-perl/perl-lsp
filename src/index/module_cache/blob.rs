@@ -211,7 +211,7 @@ fn encode_whole(
     let mut owned;
     let (bagless, bag) = {
         owned = fa.clone();
-        let bag = std::mem::take(&mut owned.witnesses);
+        let bag = owned.witnesses.take_facts();
         (&owned, bag)
     };
     let bin = bincode::serialize(bagless).ok()?;

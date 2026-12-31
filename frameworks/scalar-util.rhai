@@ -21,6 +21,12 @@ fn ref_tag_functions() {
     ]
 }
 
+// `looks_like_number($x)` is true of a number, of text that reads as one,
+// and of an object that overloads one.
+fn number_tests() {
+    [#{ "module": "Scalar::Util", name: "looks_like_number" }]
+}
+
 // Scalar::Util's one-argument functions are written in C, so no Perl source
 // states their prototype. `blessed $x && $x->isa('Foo')` is `blessed($x) && …`.
 fn stubs() {

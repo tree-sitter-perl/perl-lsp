@@ -430,7 +430,7 @@ impl FileAnalysis {
     fn returned_term(&self, call: &Ref, asking: &mut Asking) -> Option<Term> {
         match self.callee_of(call, asking.index)?.at? {
             // No source states what an installed keyword returns.
-            CalleeAt::Installed { .. } => None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => None,
             CalleeAt::Here(sid) => Some(asking.here(Ask::Returned(sid))),
             CalleeAt::There(at) => {
                 let fa = asking.index?.refs_present(&at.module);

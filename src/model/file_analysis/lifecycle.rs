@@ -118,6 +118,7 @@ impl FileAnalysis {
             name_guards,
             origin: None,
             referenced_identities: Vec::new(),
+            referenced_free_names: Vec::new(),
             type_provenance,
             witnesses,
             bag_evicted: false,
@@ -143,7 +144,7 @@ impl FileAnalysis {
             export_lookup: HashSet::new(),
         };
         fa.build_indices();
-        fa.referenced_identities = fa.mint_referenced_identities();
+        (fa.referenced_identities, fa.referenced_free_names) = fa.mint_referenced_names();
         fa
     }
 
@@ -175,7 +176,7 @@ impl FileAnalysis {
     /// dominated by `bag_present` (measured: ~400 witnesses moved per return-type
     /// query answered).
     pub(super) fn evict_witness_bag(&mut self) {
-        self.witnesses = crate::model::witnesses::WitnessBag::default();
+        self.witnesses.take_facts();
         self.bag_evicted = true;
         self.settle_bag(false);
     }
@@ -310,6 +311,7 @@ impl FileAnalysis {
             lattice: _,
             member_spaces: _,
             iteration: _,
+            variable_holds: _,
         } = self.bag_context(None);
         // Order-free: each table is a map.
         let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
@@ -1037,7 +1039,7 @@ impl FileAnalysis {
         h.cpp_extras += vcap(&self.provisional_dispatches)
             + vcap(&self.guard_sites)
             + vcap(&self.sub_needs)
-            + self.sub_needs.iter().map(|s| std::mem::size_of_val(&*s.uses) + std::mem::size_of_val(&*s.hands) + s.hands.iter().map(|h| std::mem::size_of_val(&*h.args)).sum::<usize>() + std::mem::size_of_val(&*s.names)).sum::<usize>()
+            + self.sub_needs.iter().map(|s| std::mem::size_of_val(&*s.uses) + s.uses.iter().filter(|(_, by)| matches!(by, ArgumentUse::Declared(_))).count() * std::mem::size_of::<crate::model::witnesses::BagType>() + std::mem::size_of_val(&*s.hands) + s.hands.iter().map(|h| std::mem::size_of_val(&*h.args)).sum::<usize>() + std::mem::size_of_val(&*s.names)).sum::<usize>()
             + vcap(&self.arrow_deref_sites)
             + self.attr_projections.heap_bytes()
             + vcap(&self.flow_edges)
@@ -1056,6 +1058,7 @@ impl FileAnalysis {
             + vcap(&self.export_ok)
             + vcap(&self.reexport_modules)
             + vcap(&self.referenced_identities)
+            + vcap(&self.referenced_free_names)
             + vcap(&self.unrowed_attachment_names);
 
         h

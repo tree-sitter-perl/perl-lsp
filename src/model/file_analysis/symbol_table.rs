@@ -1051,7 +1051,7 @@ impl SymbolTable {
     pub fn fact_of_declaration(&self, name: &str, scope: ScopeId, at: Point) -> ScopeHolds {
         let ids = self.variables_in(name, scope, None);
         let sym = |id: SymbolId| &self[id.0 as usize];
-        let declares = |s: &Symbol| !super::NameTable::Constant.holds(s) && !is_package_variable(s);
+        let declares = |s: &Symbol| !s.is_free_constant() && !is_package_variable(s);
         let mut read = 0;
         let mut shadowed = false;
         let fields_end = ids.partition_point(|&id| in_force(sym(id)) <= InForce::Field);
@@ -1316,10 +1316,7 @@ impl FileAnalysis {
     /// The symbol whose body a call to `sym` runs: the sub a typeglob hands
     /// its name, else `sym` itself.
     pub fn body_of<'s>(&'s self, sym: &'s Symbol) -> &'s Symbol {
-        match sym.detail {
-            SymbolDetail::Sub { installs: Some(sub), .. } => self.symbol(sub),
-            _ => sym,
-        }
+        sym.detail.installed_here().map_or(sym, |sub| self.symbol(sub))
     }
 
     /// What `sym` stands for as a value: a key declared with a variable or

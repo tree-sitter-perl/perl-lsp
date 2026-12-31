@@ -23,6 +23,13 @@ pub enum ReturnExpr {
     Operator(ParametricOp),                 // ParamOf, InstanceOf: read off the receiver's type arguments
     UnionOnArgs { branches: Vec<(ArgGuard, ReturnExpr)> },
     Arg(u32),                               // n-th call argument, the positional mirror of Receiver
+    AnyOf(Vec<ReturnExpr>),                 // one of the arms' values (php `static|false`, `?static`)
+    AllOf(Vec<ReturnExpr>),                 // an object of every one of them (`MockObject&T`)
+    Given { takes, default },               // what the call gives a parameter, by place or name, else its default
+    Read(ValueRead, Box<ReturnExpr>),       // a value's element, key, itself without null, or the class it names
+    Picked { picks, otherwise },            // a callable's own type parameter
+    When { of, is, then, otherwise },       // `($x is T ? A : B)`
+    Run { of: Box<ReturnExpr>, with: Vec<ReturnExpr> }, // what calling the callable a value is gives, passed `with`
 }
 
 pub enum ArgGuard { Empty, Exact(u32), AtLeast(N), AtMost(N), Any }
@@ -45,6 +52,55 @@ side projection problem the parametric ADR solved: every reader
 of `InferredType::Foo(ReturnExpr)` would need to ask "is this
 fully-evaluated?" before consuming, and a missed projection
 would silently surface as a type the analyzer can't name.
+
+### A callable's own type parameter is what its arguments say
+
+`@template T`, `@param class-string<T> $id`, `@return T` is no type of its
+own: each place a `@param` names `T` is a path from an argument to it
+(`Read(Object, Given)` for `class-string<T>`, `Read(Element, Given)` for
+`T[]`, `Run` of the `Given` for `callable(TIn): T`, passed what the call says of `TIn`), and `Picked` joins what the paths give. A result that says nothing, or
+that steps outside the parameter's bound, leaves the bound, and with no bound
+any value: never what the body gives, which the comment is there to replace.
+
+A path is left out where the argument does not show it. `T|string` leaves open
+which arm a value is, so it picks nothing; `T|class-string<T>` reads as the
+object either way.
+
+`When` has three answers. A test a value may pass or fail gives both branches,
+and so does one that asks more than the type we read it as: `ArgTest::Among`
+for `non-empty-string` or a literal, whose pass shows nothing and whose
+failure does. A class's name reads as the class, so `is string` on one stays
+open.
+
+What a site says where no call is (`StatedReturn::OfCall::at_site`, the type of
+`$x` in the body of a callable with `@param T $x`) is the bound.
+
+### A class's own type parameter is what the object asked is one of
+
+In a class documented `@template T`, `T` is the argument of the object the
+member is asked on: `ParamOf(i, As(C, Receiver))`, held to its bound like a
+callable's own. `As` sees a value as an object of a class: a `C<Dog>` is
+itself, and an object of a class below answers what that class states of `C`.
+
+`@extends C<Dog>`, `@implements` and `@use` state it. Each is a witness on a
+member of the class below that no source can name (`WitnessAttachment::seen_as`),
+so the class that states it is found as any inherited member's is: past
+classes that say nothing, and in other files. What it states may name the
+class's own parameters (`@template V`, `@extends C<V>`), which are read on the
+same object, so a chain of generic classes needs no rule of its own. Nothing
+stated leaves the bound.
+
+`new C($dog)` gives a `C<Dog>` where the constructor's documentation says which
+argument is `T`. The constructor states it on another member no source can name
+(`WitnessAttachment::made_of`), and a construction asks for it. The member's
+name holds the class, so a child that declares no constructor inherits no
+answer. Where the arguments decide nothing the value is the class alone, which
+keeps that it is exactly that class.
+
+The registry resolves `As` before a reducer sees it, since it asks the index.
+A parameter written `C<T>` picks `T` the same way (`As(C, Given)`), and a loop
+over an object asks it for the classes its language iterates by their arguments
+(`IteratorAggregate<int, Dog>`) before it runs the protocol's methods.
 
 ### `Receiver` is a placeholder, evaluated at the consumer
 
@@ -197,7 +253,16 @@ edge exactly like named subs.
 A value travels to other files and a `SymbolId` counts within one, so
 the value holds the sub as `HeldSub`: the id with a mark of the file's
 source. Only that file's bag hands the id out (`WitnessBag::here`);
-in any other file, calling the value has no known type.
+a call in any other file runs the sub there
+(`ReducerRegistry::run_in_its_file`), on what the call passes.
+
+`CrossFileLookup::file_of_source` finds the file by its mark. The files the
+question is being read through come first: each chase hands the next file its
+own handle as the index (`IndexReads::within`), so an open document with
+unsaved text, which the index does not hold, answers for the closures it
+passes. Then the index's files, by a table kept beside them (`HeldFiles`): one
+entry per file, dropped with it. A file whose text moved on has another mark,
+so an old value finds nothing instead of another sub.
 
 ### A constant returns what it was declared with
 
@@ -262,6 +327,25 @@ about: the question would stay open in every stored answer that reads it. A
 module of one word is asked about, because it may export a sub of its own
 name (`use boolean; boolean->isTrue`).
 
+### What a callback is given is its caller's callee's to say
+
+In `$users->map(function ($u) { … })` the documentation of `map` says what `$u`
+is: `callable(TValue, TKey): TMade`. That type is read as a return type is, by
+the object and the arguments of the call, so it is one: beside `map` stands a
+callable no source can name (`conventions::handed_name`, one per value a
+callback is given) that returns it. A callback written as an argument carries
+the same call under that name on each of its parameters (`Parameter::handed`),
+so inheritance, other files and stored rows need no rule of their own.
+
+A parameter reads it where no call of the callback says what it was given, and
+under its own declared type like any value. A callback held in a variable is
+given nothing: the same variable may be passed anywhere. What it returns to
+the call that runs it is still read under what that call passes
+(`ReturnExpr::Run`), so `$users->map($f)` types as if `$f` stood there. A type
+parameter such a callback both takes and returns (`TNext` in a fold) is read
+off its return once, and stands open in what it takes (`Picking`): one turn of
+a loop is not all of them.
+
 ## Parameters
 
 A read of a callee's parameter answers the argument the call passed, when
@@ -311,7 +395,8 @@ states, exactly as before.
   which is which, so two calls that write their names in another order share
   an answer and a name never counts toward the arity. A spread fills places,
   names or whichever its keys say (`Unpacked`); one whose keys are not all
-  proven leaves both open.
+  proven leaves both open. A list of unknown length still fills the places
+  of what it surely starts with (`known_start`).
   What a file answers is told to other files by place, so its surface says
   which place each name fills (`MethodSurface::names`), and asks once with
   nothing passed where a parameter has a default (`edge_systems::Shapes`).
@@ -334,10 +419,11 @@ states, exactly as before.
   keeps each argument a free unknown (`docs/adr/stored-equations.md`), so
   an argument-dependent answer is solved per reader, never stored as a value.
 - **A recursion on other arguments.** A call that comes back round to its own
-  callee reads the call it is in only where that one was walked for
-  arguments that take in its own, place by place (`takes_in`). `$n + 1`
-  under a number does; `$self->wrap([$x])` under a string does not, and
-  reading the outer call there answers `String` for a sub that returns the
+  callee reads the call it is in only where that one was walked for the very
+  arguments it passes. A call the solver dispatches, which has left the path,
+  reads one whose arguments take in its own, place by place (`takes_in`):
+  `$n + 1` under a number does; `$self->wrap([$x])` under a string does not,
+  and reading the outer call there answers `String` for a sub that returns the
   array. Such a call reads the callee's **round call** (`registry.rs`,
   `RoundCall`): one more walk of the callee, whose arguments are unknowns,
   each equal to the join of what every call that comes back round passes
@@ -385,18 +471,50 @@ states, exactly as before.
     asked after a call of another count, so the answer went by what was asked
     first (Math::BigFloat's `bpow`; and 663 of Math::BigInt's 673 answers that
     differed, 2026-12-29).
-  - One call reads the top whole: one inside a round call whose arguments a
-    question of the body has already closed. It can turn on the order
-    questions come in; no file of the core corpus shows it.
+  - A question asked for no call (what a slot holds, what a body states)
+    stands on its own: a call met beneath it is asked afresh, and comes back
+    round to nothing open above that question (`QueryState::asked_afresh`,
+    `MetUnder::Afresh`). Read from above, its answer went by who had asked
+    for the slot. What is asked afresh may be the question a frame above
+    already is, with other arguments; it opens a frame beside that one
+    (`QueryState::path_key`). Not so a call that passes something still being
+    solved, which reads what is open above whoever asks: a body of N lines
+    that each call it with what the lines before gave would be walked N times
+    over, and one that passes a wider hash at each depth has no end.
+  - What a call reads of a frame asked with other arguments is not kept past
+    that frame (`QueryState::assume_cut_at`): it is that call's answer, not
+    this one's. What it reads of a round call is kept where the round call
+    gives what each of its calls gets by itself (`stands_for_one`), known only
+    once their arguments are solved: they all pass the same, or one passes
+    anything, which each of them meets again in the body. Dropping it always
+    has every member of a ring of N methods walk the ring for itself.
+    It still does where each member passes something of its own, such as the
+    slot it writes (`$self->{s0} = $self->b1($h, $self->{s1})`): asking all
+    of the ring is quadratic in N, 0.7 s to 5.6 s at 48 methods (2026-12-31).
+    An answer read from another file is kept all the same
+    (`TODO(assumed-across-files)`), so between files it may still hold what
+    other calls gave. Held to the same rule, each question works out the
+    slots of the other file's classes again: a warm check of Type::Tiny took
+    20 to 65 million solver steps, not 3.4 (2026-12-31).
+  - A round call that has answered was walked for what its recursion passes,
+    so the calls of that recursion read it (`RoundMet::of`), and `find(\@b)`
+    after `find(\@a)` is none of them. One that passes something unsolved reads
+    it for as long as the circle the recursion is part of goes on
+    (`QueryState::goes_on`). Any other call reads it only where it was walked
+    for that call's own arguments, or for anything (`rounds_met_for`).
+  - A frame types the right sides its solve left at the top of the answer, and
+    one of those may come back round to the frame. It is still on the path, so
+    it is named and solved again, for as long as that happens.
+  - A call that meets a round call whose arguments a question of the body has
+    already closed asks another, wider one. `Rounds::widened` counts the open
+    ones too, so there is an end of them.
   - Proved in Lean (formalisms, `Solver/OtherArgs.lean`): one solution for
     the join of all the arguments is an answer for each of them
     (`joined_sound`), reading the outer call is sound where its arguments
     take in the inner ones (`round_sound`) and false otherwise
     (`round_wrong`), and the top is always sound (`top_sound`).
 - **Limits.** A closure reading its outer sub's parameter does not get the
-  outer call's arguments: the call binds the closure. A pack's call through a
-  value (`$fn(new A())`, a lambda in a variable) has no type at all, so its
-  parameters are never asked (`TODO(callable-values)`). Slurpy signature
+  outer call's arguments: the call binds the closure. Slurpy signature
   parameters (`@rest`, `%opts`) are not minted (`TODO(slurpy-parameter)`:
   a `Tail` read of `@_`), nor is a write that reaches the caller's
   variable through an element of `@_`.
@@ -473,8 +591,9 @@ set is closed: there is one arm type, and a demand the set lacks is no arm.
 ## Tests
 
 An arm of a choice whose condition tests a value runs only where the value
-may be what that outcome leaves. The build records two kinds of test, where
-each stands (`builder::value_tests`):
+may be what that outcome leaves. The build records these kinds of test, where
+each stands (`builder::value_tests`, and for the pack languages
+`narrowing::finish`):
 
 - a list the condition counts (`@_ == 1 ? $_[0] : {@_}`, `@$x > 2`, `!@_`,
   `1 < @x`), with the lengths that outcome leaves (`Holds::Length`);
@@ -482,7 +601,11 @@ each stands (`builder::value_tests`):
   `'x' ne $h->{k}`), with that text or with every other one
   (`Holds::Text`). The string `ref $x` gives is one such
   (`ref $x eq 'HASH'`), and by itself it asks for any text but `''`
-  (`ref $x`, `!ref $x`).
+  (`ref $x`, `!ref $x`);
+- the kind of a value, in a pack language: `$x instanceof Dog`, `$x === null`,
+  `is_array($x)`, with how the test came out (`Holds::Kind`). The query
+  document says which kinds pass (`#set! narrow.passes`), and the same marks
+  narrow the variable, so a test that narrows also rules out.
 
 Of an `&&` that holds and of an `||` that fails, both sides say so. The
 other outcome either side may have decided. Where both sides test one
@@ -563,6 +686,14 @@ question with no call behind it knows no count, and reads every arm.
 
 What this does not say:
 
+- which class passes `$x instanceof Dog`: any object may, so a call that
+  hands a `Cat` reads that branch, and one that hands a `Dog` reads the other
+  too (`TODO(class-tests-by-argument)`: the solver's guards do not read the
+  class order);
+- a kind test in Perl (`$x->isa('Dog')`, `defined $x`): it narrows, and rules
+  no branch out (`TODO(perl-kind-tests)`);
+- in a pack language, an `||` whose sides test different kinds
+  (`is_array($x) || $x === null`) or different values;
 - below a block, that a `return` inside a test in it was not taken
   (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2` standing below);
 - that a call dies when no way out takes its text: `open_it('nope')` types

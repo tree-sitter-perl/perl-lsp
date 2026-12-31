@@ -1317,6 +1317,37 @@ pub struct RefTagFunction {
     pub tag: crate::model::file_analysis::RefTagFn,
 }
 
+/// A library function that is true where its argument reads as a number
+/// (Scalar::Util's `looks_like_number`): a passed test leaves the argument a
+/// number, or an object that overloads one. Fires only where the file
+/// imported the name or called it fully qualified, like [`RefTagFunction`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct NumberTest {
+    pub module: String,
+    pub name: String,
+}
+
+/// A library function that gives a path back from the ones it is passed
+/// (File::Spec's `catfile`), so `require File::Spec->catfile($dir, 'x.pl')`
+/// loads what `require "$dir/x.pl"` does. Called as a method of `module`, or
+/// as a function where the file imported the name or called it fully
+/// qualified, like [`RefTagFunction`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PathFunction {
+    pub module: String,
+    pub name: String,
+    pub gives: PathMade,
+}
+
+/// The path a [`PathFunction`] gives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PathMade {
+    /// Its arguments, each inside the one before.
+    Joined,
+    /// Its first argument, from the root.
+    Absolute,
+}
+
 /// What a module's own source leaves unsaid, written as its source would say
 /// it: `package Types::Standard; sub ArrayRef(;$);` for a sub built at
 /// import, or one written in C. A file that `use`s the module parses a
@@ -1877,6 +1908,18 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// Library functions that ask whether a value reads as a number — see
+    /// [`NumberTest`]. Default empty.
+    fn number_tests(&self) -> &[NumberTest] {
+        &[]
+    }
+
+    /// Library functions that make a path of others — see [`PathFunction`].
+    /// Default empty.
+    fn path_functions(&self) -> &[PathFunction] {
+        &[]
+    }
+
     /// What modules' own sources leave unsaid — see [`Stub`]. Default empty.
     fn stubs(&self) -> &[Stub] {
         &[]
@@ -2419,6 +2462,16 @@ impl PluginRegistry {
     /// Union of ref-tag functions across the registry.
     pub fn ref_tag_functions<'a>(&'a self) -> impl Iterator<Item = &'a RefTagFunction> + 'a {
         self.plugins.iter().flat_map(|p| p.ref_tag_functions().iter())
+    }
+
+    /// Union of number tests across the registry.
+    pub fn number_tests(&self) -> impl Iterator<Item = &NumberTest> {
+        self.plugins.iter().flat_map(|p| p.number_tests())
+    }
+
+    /// The path `name` of `module` makes, if a plugin declares one.
+    pub fn path_function(&self, module: &str, name: &str) -> Option<PathMade> {
+        self.plugins.iter().flat_map(|p| p.path_functions()).find(|f| f.name == name && f.module == module).map(|f| f.gives)
     }
 
     /// The type-check method named `name`, if any plugin declares one.
