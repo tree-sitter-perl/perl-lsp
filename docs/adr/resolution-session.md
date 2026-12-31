@@ -225,6 +225,37 @@ answer incomplete, and the answer is byte-identical anyway — a user told
 "possibly incomplete" about a complete answer will learn to discount the
 signal, and that cost is accepted rather than traded for silence.
 
+## A walk over many files is read on every core
+
+`refs.rs::read_candidate_files` lists a walk's files in order and
+`on_every_core` reads them in runs of four over the global Rayon pool, putting
+what each run found back in that order. A session keeps answers a cycle cut
+short, so what it answers can turn on what was asked in it before. Sharing one
+session between threads would let chance pick the answer. So each run has a
+session and an answer memo of its own, and which files make a run depends on
+the list alone.
+
+- `SharedWalk` carries the walk's budget. Every run ends at the walk's one
+  deadline and starts with the fuel the walk had left when it split; it does
+  not get a share, which would turn on the number of runs. A run that was
+  refused marks the walk's answer as short.
+- `ReadTerms` carries what the asking thread set for its reads: whether they
+  wait for a module that has not landed, and whether something gathers the
+  names they went without. A new thread-local setting for reads belongs there.
+- A walk already on a pool worker reads its files itself. Heatmap workers wait
+  for each other's walks, and a waiting worker that took up another's file
+  could end up waiting for itself.
+
+The price is work done once per run that one session would have done once.
+Runs of four files keep it down. Find references on Laravel's slowest method,
+500 places, two runs each (2026-12-31, 4 cores):
+
+| | one thread | every core |
+|---|---|---|
+| nothing stored | 6.3 to 7.0 s | 3.3 to 3.7 s |
+| an earlier search's work on disk | 2.8 to 2.9 s | 1.0 to 1.2 s |
+| processor time, nothing stored | 6.7 to 7.6 s | 8.7 to 9.5 s |
+
 ## Where policy goes
 
 A new cross-cutting axis belongs in the session or in CandidateSet

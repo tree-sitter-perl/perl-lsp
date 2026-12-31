@@ -104,7 +104,7 @@ pub(super) enum Under {
     Any,
     /// A bare word naming no class: a member's only where the member's name
     /// hoists out of its class, so filed apart, by file.
-    Bare(u32),
+    Bare,
 }
 
 /// A class a site may dispatch on, with the classes the member is looked
@@ -197,7 +197,6 @@ struct Declared {
 /// One site of a name in one file.
 #[derive(Debug, Clone)]
 pub(super) struct Site {
-    file: u32,
     /// Position in its file: 0 for a declaration, else the use's in ref
     /// order. Two sites starting at one point (a chain's outer call and its
     /// receiver) are listed in this order.
@@ -250,7 +249,7 @@ impl Space {
 impl Fact {
     /// What this site is filed under: everything `reached_by` could compare
     /// it by. The other half is `TargetRef::looks_under`.
-    fn under(&self, names: &NameSpellings, lane: Lane, file: u32) -> Vec<Under> {
+    fn under(&self, names: &NameSpellings, lane: Lane) -> Vec<Under> {
         let mut out = Vec::new();
         let named = |r: &Reached, out: &mut Vec<Under>| {
             out.push(Under::Named(r.class.clone()));
@@ -283,12 +282,12 @@ impl Fact {
             Fact::ClassToken { identity } => out.push(match lane {
                 Lane::Class => Under::Named(identity.clone()),
                 Lane::FileValue => Under::Any,
-                _ => Under::Bare(file),
+                _ => Under::Bare,
             }),
             Fact::Constant { landed } => out.extend(landed.clone().map(Under::Named)),
             Fact::Read { of } => match of {
                 _ if lane == Lane::FileValue => out.push(Under::Any),
-                None => out.push(Under::Bare(file)),
+                None => out.push(Under::Bare),
                 Some(of) => out.extend(of.class_content_of.clone().map(Under::Named)),
             },
             Fact::Key { owners, above } => {
@@ -572,7 +571,6 @@ struct SiteReader<'a> {
     index: Option<&'a dyn CrossFileLookup>,
     callees: &'a CalleeScope<'a>,
     asked: &'a Asked,
-    file: u32,
     /// The rename chain of each class a receiver may be, for the name and
     /// for the constructor: a file calls one method on one class many times.
     chains: HashMap<(String, bool), Arc<Vec<String>>>,
@@ -583,13 +581,12 @@ struct SiteReader<'a> {
 }
 
 impl<'a> SiteReader<'a> {
-    fn new(analysis: &'a FileAnalysis, callees: &'a CalleeScope<'a>, asked: &'a Asked, file: u32) -> Self {
+    fn new(analysis: &'a FileAnalysis, callees: &'a CalleeScope<'a>, asked: &'a Asked) -> Self {
         SiteReader {
             analysis,
             index: callees.index,
             callees,
             asked,
-            file,
             chains: HashMap::new(),
             above: HashMap::new(),
             relative: !analysis.pack.include_closure.is_empty(),
@@ -701,7 +698,7 @@ impl<'a> SiteReader<'a> {
 
     fn site(&mut self, out: &mut Vec<Site>, order: u32, span: Span, access: AccessKind, fact: Fact) {
         let literal = self.literal(span);
-        out.push(Site { file: self.file, order, span, access, literal, spells_no_name: false, folded_from: None, fact });
+        out.push(Site { order, span, access, literal, spells_no_name: false, folded_from: None, fact });
     }
 
     fn uses(&mut self, out: &mut Vec<Site>) {
@@ -941,12 +938,47 @@ pub(super) struct SiteFile {
     pub(super) held: Option<HeldFile>,
 }
 
+/// One file's sites, each with what it is filed under. The file has no number
+/// until its sites are filed.
+pub(super) struct FileSites {
+    file: SiteFile,
+    sites: Vec<(Site, Vec<Under>)>,
+}
+
+impl FileSites {
+    /// `view`'s sites of every name in `asked`.
+    pub(super) fn read(file: SiteFile, view: &FileAnalysis, module_index: Option<&dyn CrossFileLookup>, asked: &[Asked]) -> FileSites {
+        let scoped = scanned_file_scope(module_index, view, &file.path);
+        let index = scoped.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
+        // The sites of one file share most of what types their receivers.
+        let _pass = view.query_pass(index);
+        let callees = CalleeScope::new(index, scoped.is_none().then_some(&file.path));
+        let mut out = Vec::new();
+        for asked in asked {
+            let mut reader = SiteReader::new(view, &callees, asked);
+            let mut sites = Vec::new();
+            if asked.declares(view.names()) {
+                reader.declarations(&mut sites);
+            }
+            reader.uses(&mut sites);
+            out.extend(sites.into_iter().map(|site| {
+                let under = site.fact.under(view.names(), asked.lane);
+                (site, under)
+            }));
+        }
+        FileSites { file, sites: out }
+    }
+}
+
 /// Every site of some names in a set of files, filed by what each names.
 #[derive(Default)]
 pub(super) struct NameSites {
     files: Vec<SiteFile>,
-    sites: Vec<Site>,
+    /// Each with the number of its file.
+    sites: Vec<(u32, Site)>,
     under: HashMap<Under, Vec<u32>>,
+    /// The bare words of each file.
+    bare: HashMap<u32, Vec<u32>>,
 }
 
 /// What a target asks of a file its sites are in.
@@ -961,43 +993,27 @@ pub(super) trait AsksOfFile {
 pub(super) type Hit = (u32, RefLocation);
 
 impl NameSites {
-    /// Read `view`'s sites of every name in `asked`.
-    pub(super) fn read(
-        &mut self,
-        file: SiteFile,
-        view: &FileAnalysis,
-        module_index: Option<&dyn CrossFileLookup>,
-        asked: &[Asked],
-    ) {
+    /// File what one file's reading found.
+    pub(super) fn add(&mut self, FileSites { file, sites }: FileSites) {
+        if sites.is_empty() {
+            return;
+        }
         let id = self.files.len() as u32;
-        let scoped = scanned_file_scope(module_index, view, &file.path);
-        let index = scoped.as_ref().map(|s| s as &dyn CrossFileLookup).or(module_index);
-        // The sites of one file share most of what types their receivers.
-        let _pass = view.query_pass(index);
-        let callees = CalleeScope::new(index, scoped.is_none().then_some(&file.path));
-        let before = self.sites.len();
-        for asked in asked {
-            let mut reader = SiteReader::new(view, &callees, asked, id);
-            let mut sites = Vec::new();
-            if asked.declares(view.names()) {
-                reader.declarations(&mut sites);
-            }
-            reader.uses(&mut sites);
-            for site in sites {
-                let at = self.sites.len() as u32;
-                for under in site.fact.under(view.names(), asked.lane, id) {
-                    let filed = self.under.entry(under).or_default();
-                    if filed.last() != Some(&at) {
-                        filed.push(at);
-                    }
+        crate::util::ghost_stats::add_n("rows.sites", sites.len() as u64);
+        for (site, under) in sites {
+            let at = self.sites.len() as u32;
+            for under in under {
+                let filed = match under {
+                    Under::Bare => self.bare.entry(id).or_default(),
+                    under => self.under.entry(under).or_default(),
+                };
+                if filed.last() != Some(&at) {
+                    filed.push(at);
                 }
-                self.sites.push(site);
             }
+            self.sites.push((id, site));
         }
-        if self.sites.len() > before {
-            crate::util::ghost_stats::add_n("rows.sites", (self.sites.len() - before) as u64);
-            self.files.push(file);
-        }
+        self.files.push(file);
     }
 
     /// `target`'s sites among these.
@@ -1013,7 +1029,7 @@ impl NameSites {
         if member {
             for (at, file) in self.files.iter().enumerate() {
                 let at = at as u32;
-                if let Some(bare) = self.under.get(&Under::Bare(at)) {
+                if let Some(bare) = self.bare.get(&at) {
                     if asks.sees(file) && asks.hoists(file) {
                         hoisting.insert(at);
                         found.extend_from_slice(bare);
@@ -1025,17 +1041,17 @@ impl NameSites {
         found.dedup();
         crate::util::ghost_stats::add_n("rows.sites", found.len() as u64);
         let mut gate: Option<(u32, bool)> = None;
-        for site in found.into_iter().map(|i| &self.sites[i as usize]) {
-            let hoists = member && hoisting.contains(&site.file);
+        for (in_file, site) in found.into_iter().map(|i| &self.sites[i as usize]) {
+            let hoists = member && hoisting.contains(in_file);
             if member && is_bare(site) && !hoists {
                 continue;
             }
-            let file = &self.files[site.file as usize];
+            let file = &self.files[*in_file as usize];
             let seen = match gate {
-                Some((f, seen)) if f == site.file => seen,
+                Some((f, seen)) if f == *in_file => seen,
                 _ => asks.sees(file),
             };
-            gate = Some((site.file, seen));
+            gate = Some((*in_file, seen));
             if !seen {
                 continue;
             }
@@ -1053,6 +1069,6 @@ pub(super) fn declares(target: &TargetRef, lane: Lane, analysis: &FileAnalysis, 
         lane,
     };
     let mut sites = Vec::new();
-    SiteReader::new(analysis, &CalleeScope::new(module_index, None), &asked, 0).declarations(&mut sites);
+    SiteReader::new(analysis, &CalleeScope::new(module_index, None), &asked).declarations(&mut sites);
     sites.iter().any(|s| matches!(&s.fact, Fact::Declares(d) if d.declares(target)))
 }

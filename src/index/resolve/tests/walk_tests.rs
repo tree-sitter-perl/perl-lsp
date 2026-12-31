@@ -51,6 +51,7 @@ fn a_perl_bareword_types_its_receiver_without_the_bag_unless_a_sub_has_its_name(
 /// Class names are identities in every php file, so what `Maker::make`
 /// returns is worked out for the first file that asks and read by the rest,
 /// which is asked nothing more: `Made` takes no type arguments to fill in.
+/// On a worker of the pool the walk reads all its files itself.
 #[cfg(all(feature = "php", feature = "python"))]
 #[test]
 fn a_walk_over_php_files_works_out_a_shared_receiver_once() {
@@ -64,11 +65,14 @@ fn a_walk_over_php_files_works_out_a_shared_receiver_once() {
         ("B.php", "<?php\nnamespace B;\nuse L\\Maker;\nMaker::make()->go();\n"),
         ("C.php", "<?php\nnamespace C;\nuse L\\Maker;\nMaker::make()->go();\n"),
     ]);
-    let _session = ResolutionSession::enter(Some(&ws.idx));
-    let sites = ws.ask("Made.php", "go()", 0, OverrideScope::Dispatch, |set| ws.sites(set.references()));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    let (sites, stats) = pool.install(|| {
+        let _session = ResolutionSession::enter(Some(&ws.idx));
+        let sites = ws.ask("Made.php", "go()", 0, OverrideScope::Dispatch, |set| ws.sites(set.references()));
+        (sites, ResolutionSession::stats().expect("the session is open"))
+    });
     let at = |file: &str, row| (file.to_string(), row);
     assert_eq!(sites, [at("A.php", 3), at("B.php", 3), at("C.php", 3), at("Made.php", 2)]);
-    let stats = ResolutionSession::stats().expect("the session is open");
     assert_eq!((stats.consults, stats.hits), (1, 2), "`Maker::make` consulted once and read twice more, and what `new Made` is made with never asked");
 }
 
@@ -105,4 +109,38 @@ fn a_waiting_walk_lists_a_call_typed_by_a_dependency_not_loaded_yet() {
     assert_eq!(rows(), [2], "only the declaration: `Maker` has not landed");
     assert_eq!(idx.waiting(rows), [2, 1], "the walk asked for `Maker` and waited");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Nine files are more than one thread takes at a time. Each file's calls are
+/// listed once, a file whose receiver is another class's not at all, and the
+/// asking thread's session works out no receiver itself.
+#[cfg(feature = "php")]
+#[test]
+fn a_walk_over_many_files_lists_each_files_calls() {
+    use super::construction_tests::Ws;
+    use crate::index::resolve::OverrideScope;
+    use crate::model::witnesses::ResolutionSession;
+    const CALLS: &str = "<?php\nnamespace A;\nuse L\\Maker;\nMaker::make()->go();\nMaker::make()->go();\n";
+    const OTHER: &str = "<?php\nnamespace A;\nuse L\\Maker;\nMaker::other()->go();\n";
+    let ws = Ws::new("many", &[
+        ("Maker.php", "<?php\nnamespace L;\nclass Maker { static function make() { return new Made(); } static function other() { return new Other(); } }\n"),
+        ("Made.php", "<?php\nnamespace L;\nclass Made { function go() {} }\n"),
+        ("Other.php", "<?php\nnamespace L;\nclass Other { function go() {} }\n"),
+        ("u1.php", CALLS),
+        ("u2.php", OTHER),
+        ("u3.php", CALLS),
+        ("u4.php", CALLS),
+        ("u5.php", OTHER),
+        ("u6.php", CALLS),
+        ("u7.php", CALLS),
+    ]);
+    let _session = ResolutionSession::enter(Some(&ws.idx));
+    let sites = ws.ask("Made.php", "go()", 0, OverrideScope::Dispatch, |set| ws.sites(set.references()));
+    let mut want = vec![("Made.php".to_string(), 2)];
+    for file in ["u1.php", "u3.php", "u4.php", "u6.php", "u7.php"] {
+        want.extend([(file.to_string(), 3), (file.to_string(), 4)]);
+    }
+    assert_eq!(sites, want);
+    let stats = ResolutionSession::stats().expect("the session is open");
+    assert_eq!(stats.consults, 0, "each part asks in a session of its own");
 }
