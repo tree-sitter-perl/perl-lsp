@@ -3,9 +3,10 @@
 //!
 //! Every way starts where the sub is taken as a value (`\&show`, `sub {…}`),
 //! so only the files that take it are read whole: a named sub's are found by
-//! its row (`CallRuns::Taken`), and an unnamed one is taken in its own file
-//! alone.
+//! its row (`CallRuns::Taken`), its own file's too, and an unnamed one is taken
+//! in its own file alone.
 
+use super::reach::Reach;
 use super::*;
 use crate::model::witnesses::{CallArg, Callee as Called, Composite, ListEntry, PassedIn as Contract, RunsWith, Witness, WitnessAttachment, WitnessPayload};
 use std::sync::Arc;
@@ -57,6 +58,7 @@ impl Handed<'_> {
     /// the takings of its name.
     pub fn passed(&self, callers: &[(Caller, Vec<CallSite>)]) -> PassedAt {
         let taken = |site: &CallSite| matches!(&site.runs, CallRuns::Taken { package, .. } if **package == *self.target.package);
+        let at_home = !self.target.has_a_name() || callers.iter().any(|(c, sites)| matches!(c, Caller::Asker(..)) && sites.iter().any(taken));
         let takes: Vec<_> = callers.iter().filter(|(c, sites)| matches!(c, Caller::Held(..)) && sites.iter().any(taken)).map(|(c, _)| c).collect();
         let hands_on: Vec<_> = callers.iter().flat_map(|(c, sites)| sites.iter().filter_map(move |s| Some((c, s, s.hands_on?)))).collect();
         let in_file = |file: Whole| {
@@ -76,7 +78,7 @@ impl Handed<'_> {
             });
             out
         };
-        let mut out = in_file(Whole::Home(self.home));
+        let mut out = if at_home { in_file(Whole::Home(self.home)) } else { Vec::new() };
         out.extend(takes.into_par_iter().take(CALLS_PER_QUESTION).flat_map_iter(|c| in_file(self.whole(c))).collect::<Vec<_>>());
         out.extend(hands_on.into_par_iter().take(CALLS_PER_QUESTION).flat_map_iter(hands).collect::<Vec<_>>());
         out
@@ -126,12 +128,17 @@ impl Handed<'_> {
     /// such calls are under way.
     fn runs_in(&self, file: &Whole, body: Option<&Body>, deep: usize, out: &mut PassedAt) {
         let entered = body.map(|b| b.entered);
+        // A body entered with `target` holds it from its first line, by its
+        // arguments; what a file takes it into is found by its syntax first.
+        let reach = body.is_none().then(|| Reach::from(file, &|t| self.holds(t)));
+        let reached = |att: &_, w: &Witness| reach.as_ref().is_none_or(|r| r.holds(att, w.span.start));
         let mut seen = std::collections::HashSet::new();
         for w in file.witnesses.all().iter().filter(|w| body.is_none_or(|b| contains_point(&b.span, w.span.start))) {
             match &w.payload {
-                WitnessPayload::PassedIn(contract) => self.by_contract(file, w, contract, out),
-                WitnessPayload::RunsWith(runs) if body.is_none() => self.beside(file, runs, out),
-                WitnessPayload::Invoke { callee: Called::Runs(value), .. } if body.is_none() => {
+                WitnessPayload::PassedIn(contract) if reached(&contract.value, w) => self.by_contract(file, w, contract, out),
+                WitnessPayload::PassedIn(_) => {}
+                WitnessPayload::RunsWith(runs) if body.is_none() && reached(&runs.value, w) => self.beside(file, runs, out),
+                WitnessPayload::Invoke { callee: Called::Runs(value), .. } if body.is_none() && reached(value, w) => {
                     if let WitnessAttachment::Symbol(sub) = &w.attachment {
                         if self.may_hold(file, value, None) {
                             self.under_its_name(file, *sub, value, out);
@@ -145,7 +152,7 @@ impl Handed<'_> {
                         continue;
                     }
                     match counted {
-                        Counted::ByValue(value, on) if self.may_hold(file, value, entered) => {
+                        Counted::ByValue(value, on) if reached(value, w) && self.may_hold(file, value, entered) => {
                             let ahead = usize::from(on.is_some());
                             if let Some(WitnessAttachment::Expr(on)) = on.filter(|_| self.wanted.contains(&0)) {
                                 out.extend(file.expr_type_entered(*on, Some(self.index), entered, Reads::Whole).map(|t| (0, t)));
@@ -153,7 +160,7 @@ impl Handed<'_> {
                             self.passes(file, &site_args(args).0, ahead, entered, out);
                             self.hands_on(file, args, ahead, w.span, out);
                         }
-                        Counted::ByName(_, runs) if deep < SUBS_PER_QUESTION => self.taken_by(file, &runs, args, entered, deep, out),
+                        Counted::ByName(_, runs) if deep < SUBS_PER_QUESTION && args.iter().any(|a| reached(a.value(), w)) => self.taken_by(file, &runs, args, entered, deep, out),
                         Counted::ByName(..) | Counted::ByValue(..) | Counted::Constructs(_) | Counted::Uncounted(_) => {}
                     }
                 }

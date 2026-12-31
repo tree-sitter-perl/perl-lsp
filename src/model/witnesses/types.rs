@@ -1750,7 +1750,7 @@ pub enum HashPart {
 
 impl Composite {
     /// Where the values it is built from are.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             Composite::Hash { parts, .. } => parts
                 .iter()
@@ -2063,7 +2063,7 @@ pub enum WrittenValue {
 
 impl WrittenValue {
     /// Where the value written is.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => vec![v],
             WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
@@ -2416,6 +2416,18 @@ pub enum Takes {
 }
 
 impl CallArg {
+    /// Where its value is read.
+    pub fn value(&self) -> &WitnessAttachment {
+        match self {
+            CallArg::One(t)
+            | CallArg::Spread(t)
+            | CallArg::MayGiveList(ListEntry { value: t, .. })
+            | CallArg::Named { value: t, .. }
+            | CallArg::Unpack { value: t, .. }
+            | CallArg::Window { value: t, .. } => t,
+        }
+    }
+
     /// Where its value is read.
     #[cfg(feature = "pack-langs")]
     pub fn value_mut(&mut self) -> &mut WitnessAttachment {

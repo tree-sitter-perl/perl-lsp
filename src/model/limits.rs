@@ -155,6 +155,7 @@ limits! {
     KeptKeyAfterDeath = "kept-key-after-death", Fits(Solver), ShippedUnread;
     KeptTagPattern = "kept-tag-pattern", Taken(FalseWarnings), ShippedUnread;
     KindTests = "kind-tests", Taken(PackLanguages), Loses { example: Gold("limit-php-is-countable"), loses: "`if (is_countable($h))` says nothing of `$h`", veesh: NotAsked };
+    KeptSubCallers = "kept-sub-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-kept"), loses: "a sub kept in an object is lost to a call that names its slot by a variable (`$self->{$name}->($bug)`), or that finds it under the name another file's `new` gave it", veesh: NotAsked };
     ListAnyPositions = "list-any-positions", Taken(Solver), ShippedUnread;
     ListOfTop = "list-of-top", Taken(Solver), ShippedUnread;
     MacroControlSpans = "macro-control-spans", Taken(CppMacros), ShippedUnread;

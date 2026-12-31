@@ -116,8 +116,12 @@ calls that run it (`callers/by_value.rs`):
   are in is entered with what its callers pass.
 
 A row (`CallRuns::Taken`, `CallRuns::Dispatched`) names each file that takes a
-sub or fires a handler, so those files alone are read whole. One question
-follows a value through at most `SUBS_PER_QUESTION` subs.
+sub or fires a handler, so those files alone are read whole. In such a file the
+sub is followed by syntax first (`callers/reach.rs`): out of the place it is put
+in, the slot of that name, the sub that returns it. Only a value it may reach is
+typed to see whether it is the sub. One question follows a value through at most
+`SUBS_PER_QUESTION` subs, and its answer is kept with those of the sub's named
+calls.
 
 ## Every form of call is named
 
@@ -134,6 +138,9 @@ Each of these is a row of `perl-lsp --limits`, with an example.
   `isa` with the attribute's value, and `BUILD` with the arguments.
 - `TODO(operator-callers)`: `$sum + $bug` runs the sub `use overload` names.
 - `TODO(passed-on-callers)`: only direct callers are asked.
+- `TODO(kept-sub-callers)`: `$self->{$name}->($bug)`, or a slot that another
+  file's `new` fills under a name of its own (`on => \&show`, read here as
+  `$job->{handler}`).
 - `TODO(ungated-dispatch-callers)`: in a file where no trigger of the plugin
   fires, a dispatch is known by its receiver's class alone, and the manifest
   doesn't say where its arguments are.
