@@ -850,7 +850,8 @@ sub alpha { }
         .collect();
     items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    assert_eq!(labels, ["alpha", "zeta", "DESTROY", "_own", "_helper"]);
+    // What every class has comes last.
+    assert_eq!(labels, ["alpha", "zeta", "DESTROY", "_own", "_helper", "DOES", "VERSION", "can", "import", "isa", "unimport"]);
 }
 
 /// A dependency's internal member waits for the typed word to name it; a
