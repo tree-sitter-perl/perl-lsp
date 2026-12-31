@@ -322,6 +322,24 @@ fn what_is_shifted_off_the_front_is_known_whatever_follows() {
     assert_eq!(returned(src, "b"), "'z'");
 }
 
+/// Each value taken off the front is the one the call passed there, however
+/// many were taken off before it and whichever is asked for first.
+#[test]
+fn each_of_many_values_shifted_off_the_front_is_the_one_passed_there() {
+    let src = "package T;\n\
+        sub last_of { my $self = shift; my $one = shift; my $two = shift; my $three = shift; return $three }\n\
+        sub all_of { my $self = shift; my $one = shift; my $two = shift; my $three = shift; return [$one, $two, $three] }\n\
+        sub rest_of { my $self = shift; my $one = shift; my $two = shift; return $_[0] }\n\
+        sub a { my ($self, @more) = @_; return $self->last_of('x', {}, 'z', @more) }\n\
+        sub b { my ($self) = @_; return $self->all_of('x', 'y', 'z') }\n\
+        sub c { return last_of(1, 'x', 'y', 'z') }\n\
+        sub d { my ($self) = @_; return $self->rest_of('x', 'y', 'z') }\n1;\n";
+    assert_eq!(returned(src, "a"), "'z'");
+    assert_eq!(returned(src, "b"), "Sequence<'x', 'y', 'z'>");
+    assert_eq!(returned(src, "c"), "'z'");
+    assert_eq!(returned(src, "d"), "'z'");
+}
+
 /// The questions answered to say what `start` of `src` returns.
 fn asked_of(src: &str) -> u64 {
     let before = crate::model::witnesses::query_rec_bodies();

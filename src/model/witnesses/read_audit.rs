@@ -90,18 +90,22 @@ pub(super) fn scored(same: bool) {
 
 /// The caller-supplied binders of `b`, by name, joined with `+`.
 pub(super) fn binder_names(b: Binders) -> String {
-    let names: Vec<&str> = [
+    let names: Vec<&str> = names_of(b).collect();
+    if names.is_empty() { "none".to_string() } else { names.join("+") }
+}
+
+/// The caller-supplied binders of `b`, by name.
+pub(super) fn names_of(b: Binders) -> impl Iterator<Item = &'static str> {
+    [
         (Binders::RECEIVER, "receiver"),
         (Binders::ARITY, "arity"),
-        (Binders::ARGS, "args"),
+        (Binders::ARGS.without(Binders::ARG_SHAPE), "args"),
         (Binders::ARG_SHAPE, "arg_shape"),
         (Binders::DEMAND, "demand"),
         (Binders::POINT, "point"),
         (Binders::INVOCANT, "invocant"),
     ]
     .into_iter()
-    .filter(|(bit, _)| b.contains(*bit))
+    .filter(move |(any_of, _)| !b.intersect(*any_of).is_empty())
     .map(|(_, name)| name)
-    .collect();
-    if names.is_empty() { "none".to_string() } else { names.join("+") }
 }

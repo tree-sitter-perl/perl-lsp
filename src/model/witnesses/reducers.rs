@@ -105,6 +105,7 @@ impl Part {
         match step {
             ProjectionStep::HashKey(k) => Some(crate::model::file_analysis::WriteKey::Hash(k.clone())),
             ProjectionStep::ArrayIndex(i) => Some(crate::model::file_analysis::WriteKey::Index(*i)),
+            ProjectionStep::Slot(i) => i32::try_from(*i).ok().map(crate::model::file_analysis::WriteKey::Index),
             _ => None,
         }
     }
@@ -146,7 +147,7 @@ impl Part {
 
 /// A set of a query's binders (`ReducerQuery`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct Binders(u8);
+pub struct Binders(u32);
 
 impl Binders {
     pub const NONE: Binders = Binders(0);
@@ -154,7 +155,10 @@ impl Binders {
     pub const ARITY: Binders = Binders(1 << 1);
     pub const RECEIVER: Binders = Binders(1 << 2);
     /// The arguments' values, and with them how many there are.
-    pub const ARGS: Binders = Binders(1 << 3 | 1 << 6);
+    pub const ARGS: Binders = Binders(1 << 3 | 1 << 6 | 1 << 7 | !0 << Binders::FIRST_ARG);
+    /// The bit of the first value a call passes; the values past the last
+    /// bit share bit 3.
+    const FIRST_ARG: u32 = 8;
     /// The invocant no caller supplied, answered by name (`FirstParam`).
     /// Free while the answer still names it, since whoever supplies the
     /// receiver settles it; a receiver read where the answer turns it into
@@ -162,10 +166,27 @@ impl Binders {
     /// gets another class (`QueryState::settle_invocant_read`).
     pub const INVOCANT: Binders = Binders(1 << 4);
     pub const DEMAND: Binders = Binders(1 << 5);
-    /// How many arguments there are and how each is passed, whatever their
-    /// values: what picks the row a call reads.
+    /// How many arguments there are, how each is passed and which of them
+    /// never completes, whatever else their values: what picks the row a call
+    /// reads, and which of them a place of `@_` holds.
     pub const ARG_SHAPE: Binders = Binders(1 << 6);
-    pub const ALL: Binders = Binders(0b1111111);
+    /// Whether an object is passed at all: a reader of it that found none would
+    /// have read one.
+    const OBJECT: Binders = Binders(1 << 7);
+    pub const ALL: Binders = Binders(0b1111111 | Binders::ARGS.0);
+
+    /// The value a call passes at `i` of its list, those by name and the
+    /// object after those by place (`PassedArgs`), and which value that is.
+    pub(super) fn arg(i: usize) -> Binders {
+        let bit = u32::try_from(i).ok().and_then(|i| i.checked_add(Binders::FIRST_ARG)).filter(|b| *b < u32::BITS);
+        Binders(bit.map_or(1 << 3, |b| 1 << b)).union(Binders::ARG_SHAPE)
+    }
+
+    /// Whether it holds the value of an argument, or that of the object the
+    /// call is made on, which may have none.
+    pub(super) fn any_arg(self) -> bool {
+        !self.intersect(Binders::ARGS.without(Binders::ARG_SHAPE)).is_empty()
+    }
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
@@ -181,11 +202,6 @@ impl Binders {
 
     pub fn intersect(self, other: Binders) -> Binders {
         Binders(self.0 & other.0)
-    }
-
-    /// The binder at bit `i`.
-    pub(super) fn nth(i: usize) -> Binders {
-        Binders(1 << i)
     }
 
     pub(crate) fn without(self, other: Binders) -> Binders {
@@ -476,6 +492,41 @@ impl<'a> ReducerQuery<'a> {
         &self.args
     }
 
+    /// The value passed at `i` of the call's list (`Binders::arg`).
+    pub(super) fn arg(&self, i: usize) -> Option<&InferredType> {
+        self.mark(Binders::arg(i));
+        self.args.get(i)
+    }
+
+    /// The object the call is made on, with what is known of its inside
+    /// (`PassedArgs::object`).
+    pub(super) fn object(&self) -> Option<&InferredType> {
+        self.mark(Binders::OBJECT);
+        match self.arg_shape().passed_as().last() {
+            Some(PassedAs::Object) => self.arg(self.args.len() - 1).filter(|t| t.is_object()),
+            _ => None,
+        }
+    }
+
+    /// What the call gives a parameter that takes `takes`.
+    pub(super) fn given(&self, takes: &super::Takes) -> Given {
+        let args = self.arg_shape();
+        match takes {
+            super::Takes::One { place, name } => {
+                let named = name.as_ref().and_then(|n| args.passed_as().iter().position(|p| matches!(p, PassedAs::Name(k) if k == n)));
+                let at = named.or_else(|| place.map(|p| p as usize).filter(|p| *p < args.by_place().len()));
+                match at.and_then(|at| self.arg(at)) {
+                    Some(t) => Given::Value(t.clone()),
+                    // A spread nothing measured may give any place or name
+                    // no value here fills.
+                    None if args.whole() => Given::Nothing,
+                    None => Given::Untold,
+                }
+            }
+            super::Takes::Places { .. } | super::Takes::Names { .. } => self.args().given_many(takes),
+        }
+    }
+
     /// The binders for a memo or cycle key. Not a read.
     pub(crate) fn keyed(&self) -> KeyedBinders<'_> {
         KeyedBinders { point: self.point, arity_hint: self.arity_hint, demand: self.demand, receiver: &self.receiver, args: &self.args }
@@ -692,6 +743,29 @@ impl PassedArgs {
     /// Whether the type of a value passed is still being solved.
     pub(super) fn being_solved(&self) -> bool {
         self.iter().any(|t| t.names_a_pass() || t.holds_lazy())
+    }
+
+    /// These as the list they are passed in holds them: a value that may be
+    /// missing (`f($h{k})`) is one that may be undef there.
+    pub(super) fn stored(mut self) -> PassedArgs {
+        for i in 0..self.values.len() {
+            let t = std::mem::replace(&mut self.values[i], InferredType::Unknown);
+            self.values[i] = self.stored_at(i, t);
+        }
+        self
+    }
+
+    /// `t`, passed at `i`, as that list holds it.
+    pub(super) fn stored_at(&self, i: usize, t: InferredType) -> InferredType {
+        match self.passed_as.get(i) {
+            Some(PassedAs::Place(gives)) if *gives != EntryGives::One => t,
+            _ => t.stored(),
+        }
+    }
+
+    /// These as a reader of `read` saw them (`seen`).
+    pub(super) fn seen_by(&self, read: Binders) -> PassedArgs {
+        PassedArgs { values: seen(&self.values, read).collect(), passed_as: self.passed_as.clone(), round: self.round }
     }
 
     /// These, passed to any object of the class.
@@ -914,6 +988,7 @@ impl CallArgs {
     /// up holds any (`ReducerQuery::calling`).
     fn passed_args(args: PassedArgs, arity: ArgCount) -> Self {
         let untyped = Untyped::beside(&args, arity);
+        let args = args.stored();
         CallArgs(Frame::Passed(ArgTypes(args.values.into(), untyped, args.passed_as.into(), args.round)))
     }
 
@@ -944,11 +1019,6 @@ impl CallArgs {
         self.types().map_or(&[], |t| &t.2)
     }
 
-    /// The object these are passed to, with what is known of its inside.
-    pub(super) fn object(&self) -> Option<&InferredType> {
-        matches!(self.passed_as().last(), Some(PassedAs::Object)).then(|| self.last()).flatten().filter(|t| t.is_object())
-    }
-
     /// The values passed by place, in order.
     pub(super) fn by_place(&self) -> &[InferredType] {
         &self[..places_of(self, self.passed_as())]
@@ -962,19 +1032,14 @@ impl CallArgs {
         })
     }
 
-    /// What these arguments give a parameter that takes `takes`.
-    pub(super) fn given(&self, takes: &super::Takes) -> Given {
+    /// What these arguments give a parameter that takes many of them
+    /// (`ReducerQuery::given`).
+    fn given_many(&self, takes: &super::Takes) -> Given {
         use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
         use super::Takes;
-        // A spread nothing measured may give any place or name no value
-        // here fills.
-        let missing = || if self.whole() { Given::Nothing } else { Given::Untold };
         let places = self.by_place();
         match takes {
-            Takes::One { place, name } => {
-                let named = name.as_ref().and_then(|n| self.by_name().find(|(k, _)| k == n)).map(|(_, t)| t);
-                named.or_else(|| places.get((*place)? as usize)).map_or_else(missing, |t| Given::Value(t.clone()))
-            }
+            Takes::One { .. } => unreachable!("one value is read as one"),
             Takes::Places { from, beside } => {
                 if beside.as_ref().is_some_and(|taken| self.by_name().any(|(k, _)| !taken.iter().any(|t| t == k))) {
                     return Given::Untold;
@@ -1131,12 +1196,32 @@ pub(super) enum Given {
 }
 
 impl CallArgsKey {
-    /// This with every value blanked: what a reader of
-    /// [`Binders::ARG_SHAPE`] alone saw.
-    pub(super) fn shape(&self) -> CallArgsKey {
+    /// This with every value outside `read` blanked: what a reader of those
+    /// binders saw of it.
+    pub(super) fn seen_by(&self, read: Binders) -> CallArgsKey {
+        if read.contains(Binders::ARGS) {
+            return self.clone();
+        }
         let t = &self.types;
-        CallArgsKey { types: ArgTypes(t.0.iter().map(|_| InferredType::Unknown).collect(), t.1, t.2.clone(), t.3), bound: self.bound }
+        CallArgsKey { types: ArgTypes(seen(&t.0, read).collect(), t.1, t.2.clone(), t.3), bound: self.bound }
     }
+
+    /// The values it and `other`, which passes as many in the same way,
+    /// differ in; every argument binder where it does not.
+    pub(super) fn apart(&self, other: &CallArgsKey) -> Binders {
+        if self.seen_by(Binders::ARG_SHAPE) != other.seen_by(Binders::ARG_SHAPE) {
+            return Binders::ARGS;
+        }
+        let differ = self.types.0.iter().zip(other.types.0.iter()).enumerate().filter(|(_, (a, b))| a != b);
+        differ.fold(Binders::NONE, |set, (i, _)| set.union(Binders::arg(i).without(Binders::ARG_SHAPE)))
+    }
+}
+
+/// The values a call passes as a reader of `read` saw them: one it did not
+/// read is anything, but for one that never completes, which ends the list it
+/// is in (`InferredType::listed`).
+pub(super) fn seen(values: &[InferredType], read: Binders) -> impl Iterator<Item = InferredType> + '_ {
+    values.iter().enumerate().map(move |(i, t)| if t.is_never() || read.contains(Binders::arg(i)) { t.clone() } else { InferredType::Unknown })
 }
 
 impl KeyedBinders<'_> {
@@ -2507,7 +2592,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
     match re {
         ReturnExpr::Concrete(t) => Some(t.handed_on().clone()),
         ReturnExpr::Receiver => q.receiver().clone(),
-        ReturnExpr::Arg(i) => q.args().by_place().get(*i as usize).cloned(),
+        ReturnExpr::Arg(i) => Some(*i as usize).filter(|i| *i < q.arg_shape().by_place().len()).and_then(|i| q.arg(i).cloned()),
         // The registry resolves `Of` before reducing; one left here had no answer.
         ReturnExpr::Of(_) => None,
         // Resolved by the registry against the call it binds; one left here
@@ -2543,7 +2628,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 None => bound,
             }
         }
-        ReturnExpr::Given { takes, default } => match q.args().given(takes) {
+        ReturnExpr::Given { takes, default } => match q.given(takes) {
             Given::Value(t) => Some(t),
             Given::Nothing => default.as_ref().map(|d| or_any(d, q)),
             Given::Untold => Some(InferredType::Unknown),
