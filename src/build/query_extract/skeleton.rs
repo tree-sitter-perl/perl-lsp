@@ -87,6 +87,36 @@ pub struct SkelParam {
     pub binds: String,
     /// The default value written for it.
     pub default: Option<Span>,
+    /// It is the caller's own variable (`@arity.by_ref`).
+    pub by_reference: bool,
+    /// What its documentation says it holds past the call.
+    pub leaves: Option<crate::model::witnesses::StatedReturn>,
+}
+
+impl SkelSymbol {
+    /// A callable that stands beside this one under a name no call spells,
+    /// giving what a caller asks of it by that name.
+    pub fn beside(&self, name: String, at: Span, gives: Option<crate::model::witnesses::StatedReturn>) -> SkelSymbol {
+        let declared = if gives.is_some() { SymbolFlags::DECLARED_RETURN } else { SymbolFlags::empty() };
+        SkelSymbol {
+            name,
+            start: at.start,
+            end: at.end,
+            name_start: at.start,
+            name_end: at.end,
+            return_type: gives,
+            attributes: Vec::new(),
+            arity: None,
+            params: None,
+            flags: SymbolFlags::UNSPELLED | SymbolFlags::ANONYMOUS | declared | (self.flags & SymbolFlags::STATIC),
+            doc: None,
+            pair: None,
+            never_returns: false,
+            gives_name_to: None,
+            body: None,
+            ..self.clone()
+        }
+    }
 }
 
 impl crate::model::file_analysis::ScopeClasses for Vec<SkelSymbol> {
@@ -158,8 +188,14 @@ pub struct SkelRef {
 #[derive(Debug, Clone)]
 pub struct WrittenArg {
     pub span: Span,
-    /// The node of a callable written there.
-    pub callback: Option<ExprId>,
+    /// The node of the value passed, inside the name it may be passed by.
+    pub value: ExprId,
+    /// Where it is a variable the call may write, the span the value the call
+    /// leaves in it stands at: from the argument to the call's end, which is
+    /// no expression's own.
+    pub comes_back: Option<Span>,
+    /// The value is a callable written there.
+    pub callback: bool,
     pub spread: Option<crate::model::witnesses::Unpacked>,
     pub label: Option<String>,
 }
@@ -857,6 +893,7 @@ impl SkeletonAnalysis {
         for w in std::mem::take(&mut self.witnesses) {
             bag.push(w);
         }
+        let left = self.declare_left();
         let mut symbols: Vec<Symbol> = self
             .symbols
             .iter()
@@ -1304,6 +1341,39 @@ impl SkeletonAnalysis {
                     entered_of.insert(sym.id, of..entered.len());
                 }
             }
+            // A by-reference parameter leaves its caller what it holds at
+            // each way out of the body, which the call runs as it runs the
+            // callable itself.
+            for &Left { says, of, param } in &left {
+                let skel = &self.symbols[of];
+                let params = skel.params.as_deref().unwrap_or_default();
+                if params[param].leaves.is_some() {
+                    continue;
+                }
+                let at = Span { start: skel.name_start, end: skel.name_end };
+                let written = skel.body.filter(|b| self.scopes[b.0 as usize].owner == Some(SymbolId(of as u32))).and_then(|body| {
+                    let end = self.scopes[body.0 as usize].span.end;
+                    self.control.bodies.iter().find(|b| b.span.end == end && b.readable)?;
+                    let name = &params[param].binds;
+                    let chain = crate::model::file_analysis::variable_lookup_chain(&self.scopes, body, name);
+                    Some((body, end, resolve_var(name, chain, &Span { start: end, end })?))
+                });
+                // One with no body to read says only that it may be written.
+                let Some((body, end, var)) = written else {
+                    bag.push(mk(WA::Symbol(says), StatedType::unknown().into(), at));
+                    continue;
+                };
+                entered.extend(parameters(says, params).into_iter().map(|p| (body, p)));
+                let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Lexical(var)));
+                let join = WA::Join { place: place.clone(), of: self.scopes[body.0 as usize].span, role: crate::model::witnesses::JoinRole::Left };
+                let returns = self.control.returns.iter().map(|r| r.end).filter(|&at| {
+                    self.scopes.at(at).and_then(|s| owning_callable(&self.scopes, s.id)) == Some(SymbolId(of as u32))
+                });
+                for out in returns.chain([end]) {
+                    bag.push(mk(join.clone(), WP::Edge(WA::Place(place.clone())), Span { start: out, end: out }));
+                }
+                bag.push(mk(WA::Symbol(says), WP::Edge(join), at));
+            }
             // A class VIEWED AS A CALLABLE (a functional cast / constructor,
             // `Widget(x)`) produces an instance of itself. Its `Symbol` answers
             // `ClassName(name)` so a call site edging to it materializes the
@@ -1503,6 +1573,21 @@ impl SkeletonAnalysis {
                 let of_the_file = symbols[var.0 as usize].scope == crate::model::file_analysis::ScopeId(0);
                 (!of_the_file || !callee_sid.contains_key(r.name.as_str())).then_some(r.span)
             };
+            // What the call at `site` leaves in each variable it is passed: what
+            // its callee says it leaves there, else what the call was given,
+            // the value said before it (`ExprReturn`).
+            let come_back = |site: &CallSite, callee: &crate::model::witnesses::Callee, receiver: &Option<WA>, args: &Option<Vec<crate::model::witnesses::CallArg>>| {
+                let mut said = Vec::new();
+                for (place, arg) in site.args.iter().flatten().enumerate() {
+                    let Some(at) = arg.comes_back else { continue };
+                    let argument = arg.label.clone().unwrap_or_else(|| place.to_string());
+                    let left = |name: &str| crate::model::conventions::left_name(Some(name), &argument);
+                    let Some(callee) = callee.asking(&names, &left, &crate::model::conventions::left_name(None, &argument), &symbols) else { continue };
+                    said.push(mk(WA::Expr(at), WP::Edge(WA::Expr(arg.span)), at));
+                    said.push(mk(WA::Expr(at), WP::Invoke { callee, receiver: receiver.clone(), args: args.clone(), demand: None }, at));
+                }
+                said
+            };
             for site in &self.call_sites {
                 let (span, name) = (&site.span, &site.callee);
                 // Identity/projection macro: the call's value IS its n-th
@@ -1516,7 +1601,7 @@ impl SkeletonAnalysis {
                         continue;
                     }
                 }
-                let args = site.args.as_ref().map(|args| {
+                let args: Option<Vec<crate::model::witnesses::CallArg>> = site.args.as_ref().map(|args| {
                     args.iter()
                         .map(|a| match (&a.label, a.spread) {
                             (Some(key), _) => crate::model::witnesses::CallArg::Named { key: key.clone(), value: WA::Expr(a.span) },
@@ -1583,7 +1668,11 @@ impl SkeletonAnalysis {
                         name: name.clone(),
                         lookup: crate::model::witnesses::Lookup::Named(class),
                         constructs: false,
+                        beside: false,
                     };
+                    for w in come_back(site, &callee, &Some(place.clone()), &args) {
+                        bag.push(w);
+                    }
                     bag.push(mk(value, WP::Invoke { callee, receiver: Some(place), args, demand: None }, *span));
                     continue;
                 }
@@ -1595,7 +1684,7 @@ impl SkeletonAnalysis {
                         let lookup = crate::model::witnesses::Lookup::Receiver;
                         let callee = match site.calls {
                             Calls::Constructor => crate::model::witnesses::Callee::Construct { lookup },
-                            Calls::Named | Calls::Forward | Calls::Held(_) => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false },
+                            Calls::Named | Calls::Forward | Calls::Held(_) => crate::model::witnesses::Callee::Method { name: name.clone(), lookup, constructs: false, beside: false },
                         };
                         (callee, Some(WA::Expr(recv)))
                     }
@@ -1612,9 +1701,10 @@ impl SkeletonAnalysis {
                                 crate::model::witnesses::Callee::Function {
                                     name: named.callee().identity(sep),
                                     local,
-                                    member_of: elided_class.get(site.scope.0 as usize).cloned().flatten(),
+                                    member_of: elided_class.get(site.scope.0 as usize).and_then(|c| c.as_deref().map(Into::into)),
                                     constructs: calls_construct.then(|| identity.clone()),
                                     fallback: named.fallback().map(|q| q.identity(sep).into()),
+                                    beside: false,
                                 },
                                 None,
                             )
@@ -1623,9 +1713,10 @@ impl SkeletonAnalysis {
                             crate::model::witnesses::Callee::Function {
                                 name: name.clone(),
                                 local: callee_sid.get(name.as_str()).copied(),
-                                member_of: elided_class.get(site.scope.0 as usize).cloned().flatten(),
+                                member_of: elided_class.get(site.scope.0 as usize).and_then(|c| c.as_deref().map(Into::into)),
                                 constructs: calls_construct.then(|| name.clone()),
                                 fallback: None,
+                                beside: false,
                             },
                             None,
                         ),
@@ -1634,7 +1725,7 @@ impl SkeletonAnalysis {
                 // A callback written as an argument is given what the callee
                 // says it passes one there.
                 for (place, arg) in site.args.iter().flatten().enumerate() {
-                    let Some(of) = arg.callback.and_then(|node| entered_of.get(&closure_at[node.index()]?)) else { continue };
+                    let Some(of) = closure_at[arg.value.index()].filter(|_| arg.callback).and_then(|c| entered_of.get(&c)) else { continue };
                     let argument = arg.label.clone().unwrap_or_else(|| place.to_string());
                     for (nth, (_, (_, _, parameter))) in entered[of.clone()].iter_mut().enumerate() {
                         if !matches!(parameter.takes, crate::model::witnesses::Takes::One { .. }) {
@@ -1644,6 +1735,9 @@ impl SkeletonAnalysis {
                         let Some(callee) = callee.asking(&names, &hands, &crate::model::conventions::handed_name(None, &argument, nth), &symbols) else { continue };
                         parameter.handed = Some(Box::new(WP::Invoke { callee, receiver: receiver.clone(), args: args.clone(), demand: None }));
                     }
+                }
+                for w in come_back(site, &callee, &receiver, &args) {
+                    bag.push(w);
                 }
                 bag.push(mk(value, WP::Invoke { callee, receiver, args, demand: None }, *span));
             }
@@ -2802,6 +2896,43 @@ pub(super) fn taken(params: &[SkelParam]) -> impl Iterator<Item = (&SkelParam, c
 
 /// A parameter: the variable it binds, where, and what it holds.
 type EnteredBy = (String, Point, crate::model::witnesses::Parameter);
+
+/// The callable `says`, which says what the symbol `of` leaves in the
+/// variable it takes by reference as its parameter `param`.
+struct Left {
+    says: crate::model::file_analysis::SymbolId,
+    of: usize,
+    param: usize,
+}
+
+impl SkeletonAnalysis {
+    /// Declare, beside each callable that takes the caller's own variables,
+    /// what it leaves in them (`conventions::left_name`): once by the place a
+    /// call passes one at and once by the name.
+    fn declare_left(&mut self) -> Vec<Left> {
+        use crate::model::file_analysis::SymbolId;
+        use crate::model::witnesses::Takes;
+        let mut left = Vec::new();
+        let mut beside = Vec::new();
+        for (of, skel) in self.symbols.iter().enumerate() {
+            let params = skel.params.as_deref().unwrap_or_default();
+            if !matches!(skel.kind, DefCap::Sub | DefCap::Method) || !params.iter().any(|p| p.by_reference) {
+                continue;
+            }
+            let callable = (!skel.flags.contains(SymbolFlags::CONSTRUCTOR)).then_some(skel.name.as_str());
+            let at = Span { start: skel.name_start, end: skel.name_end };
+            for (param, (p, takes)) in taken(params).enumerate() {
+                let Takes::One { place, name } = takes else { continue };
+                for argument in place.map(|p| p.to_string()).into_iter().chain(name).filter(|_| p.by_reference) {
+                    left.push(Left { says: SymbolId((self.symbols.len() + beside.len()) as u32), of, param });
+                    beside.push(skel.beside(crate::model::conventions::left_name(callable, &argument), at, p.leaves.clone()));
+                }
+            }
+        }
+        self.symbols.extend(beside);
+        left
+    }
+}
 
 /// Each parameter of `callable`.
 fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelParam]) -> Vec<EnteredBy> {

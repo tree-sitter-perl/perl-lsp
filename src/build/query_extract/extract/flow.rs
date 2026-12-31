@@ -968,6 +968,50 @@ pub(super) fn finish(st: &mut ExtractState) {
     // constant they attach to, and whether it declares a constant.
     let mut edges: Vec<(crate::model::file_analysis::FlowEdge, Option<(ScopeId, Point, String, WitnessAttachment, bool)>)> =
         Vec::new();
+    // A variable passed to a call holds past it what the call leaves in it,
+    // in a language whose parameters can be the caller's own variables.
+    // Where a store of the variable lands as the call ends (`$x = f($x)`),
+    // nothing reads what the call left.
+    let mut read_at: Vec<Option<usize>> = vec![None; out.exprs as usize];
+    for (row, r) in out.var_reads.iter().enumerate() {
+        read_at[r.expr.index()] = Some(row);
+    }
+    let own: std::collections::HashSet<_> = out.receivers.iter().map(|(_, _, expr)| *expr).collect();
+    let lists = ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List));
+    let edited: std::collections::HashSet<_> = lists.filter_map(|e| st.minted[ad.on_ixs(e).start].expr).collect();
+    use crate::model::file_analysis::{variable_lookup_chain, write_lookup_chain};
+    let stored: std::collections::HashSet<_> = f.flow_targets.values().filter(|t| t.resets).map(|t| (t.name.clone(), t.at)).collect();
+    let declared: std::collections::HashSet<(ScopeId, &str)> =
+        out.symbols.iter().filter(|s| s.kind.sym_kind() == crate::model::file_analysis::SymKind::Variable).map(|s| (s.scope, s.name.as_str())).collect();
+    // A body that took a copy (`fn() => f($x)`) writes the copy.
+    let writes_what_it_reads = |scopes: &[crate::model::file_analysis::Scope], read: &crate::build::query_extract::VarRead| {
+        let home = variable_lookup_chain(scopes, read.scope, &read.name).scopes().find(|&s| declared.contains(&(s, read.name.as_str())));
+        home.is_none_or(|home| write_lookup_chain(scopes, read.scope, &read.name).scopes().any(|s| s == home))
+    };
+    for site in out.call_sites.iter_mut().filter(|_| st.by_reference) {
+        if matches!(site.calls, Calls::Held(_)) {
+            continue;
+        }
+        for arg in site.args.iter_mut().flatten().filter(|a| a.spread.is_none() && !own.contains(&a.value) && !edited.contains(&a.value)) {
+            let Some(read) = read_at[arg.value.index()].map(|row| &out.var_reads[row]) else { continue };
+            if stored.contains(&(read.name.clone(), site.span.end)) || !writes_what_it_reads(&out.scopes, read) {
+                continue;
+            }
+            let at = Span { start: arg.span.start, end: site.span.end };
+            arg.comes_back = Some(at);
+            reset(&mut out.witnesses, read.name.clone(), read.scope, at.end);
+            let edge = crate::model::file_analysis::FlowEdge {
+                target_name: read.name.clone(),
+                target_scope: read.scope,
+                target_at: at.end,
+                target_token: None,
+                source: at,
+                extraction: crate::model::file_analysis::Extraction::Whole,
+                reassigns: true,
+            };
+            edges.push((edge, None));
+        }
+    }
     // Match-id order (deterministic) — two captures targeting the same
     // `Variable{name, scope}` slot land witnesses in this order, and the
     // latest wins.

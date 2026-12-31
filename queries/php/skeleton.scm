@@ -97,7 +97,7 @@
    (property_promotion_parameter default_value: (_) @arity.default)] @arity.optional @arity.either)
 (formal_parameters (variadic_parameter) @arity.variadic)
 (variadic_parameter "..." @arity.mark)
-(reference_modifier) @arity.mark
+(reference_modifier) @arity.mark @arity.by_ref
 
 ; ---- properties ----
 ; A property is a data member of its class, named without the `$` it is
@@ -794,6 +794,10 @@
 (static_variable_declaration
   name: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   value: (_)? @flow.source)
+; A call may set the variable it is passed (`preg_match($re, $s, $m)`). The
+; language's own variables are declared nowhere.
+((argument (variable_name (name) @def.passed.name) @def.passed @def.passed.spelled)
+ (#not-any-of? @def.passed.name "this" "GLOBALS" "_SERVER" "_GET" "_POST" "_FILES" "_COOKIE" "_SESSION" "_REQUEST" "_ENV"))
 ; An assignment writes the place its left side denotes, whatever that is
 ; (`$x->p = v` writes the property); a compound one writes it too.
 (assignment_expression left: (_) @flow.place right: (_) @flow.source) @flow.assign

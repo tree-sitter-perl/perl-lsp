@@ -229,21 +229,6 @@ impl<'a> ClassLadder<'a> {
                     },
                 }
             }
-            WitnessAttachment::Param { package, .. } => ClassLadder {
-                owner: package,
-                rows_member: None,
-                callable: None,
-                cross_file: true,
-                rekey: Some(|att, p| match att {
-                    WitnessAttachment::Param { name, index, .. } => {
-                        WitnessAttachment::Param { package: p, name: name.clone(), index: *index }
-                    }
-                    _ => unreachable!("rekey is minted from its own attachment"),
-                }),
-                untyped_settles: true,
-                site: "param",
-                fetch_tag: "mocsite.param",
-            },
             WitnessAttachment::TypeName(name) => ClassLadder {
                 owner: name,
                 rows_member: None,
@@ -5507,8 +5492,6 @@ impl ReducerRegistry {
         // refinement and must never be the type that flows.
         r.register(Box::new(FieldValueReducer));
         r.register(Box::new(DomainCoherenceFold));
-        // `Param{..}` is a disjoint attachment shape; order isn't load-bearing.
-        r.register(Box::new(ParamBindingReducer));
         // The effect lane's attachments carry no type payload, so its fold
         // is disjoint from every type fold; it answers only an effect
         // question, whatever it claims.
@@ -6438,8 +6421,8 @@ impl ReducerRegistry {
         let ladder = ClassLadder::of(q.attachment);
         // The class-keyed fallback for an attachment the local bag couldn't
         // answer (or, for a stored member, couldn't type) — `Member{C, m}`
-        // of either aspect, `Param{C, f, i}`, `TypeName(T)`: one ladder
-        // (`ClassLadder`, `class_fallback`) for all three: the class's other
+        // of either aspect, `TypeName(T)`: one ladder (`ClassLadder`,
+        // `class_fallback`) for both: the class's other
         // files, its ancestry, and plugin-namespace bridges declared
         // elsewhere.
         //
@@ -6454,15 +6437,6 @@ impl ReducerRegistry {
                 state.refuse_consult();
                 return v;
             }
-        }
-        // `Param`: the callee's bag is the authority. Its own witness present
-        // but untyped → the position IS bound, so `Unknown` (a value flowed,
-        // nothing named it) rather than silence — silence would read as
-        // by-value.
-        if matches!(q.attachment, WitnessAttachment::Param { .. })
-            && !bag.for_attachment(q.attachment).is_empty()
-        {
-            return ReducedValue::Type(InferredType::Unknown);
         }
         // A member this file defines answers how it ends from its own
         // definition: a child's override that states nothing is no evidence
@@ -10081,6 +10055,11 @@ impl ReducerRegistry {
                 Some(Operand::Known(_)) | None => {}
             }
         }
+        // A call of nobody's callable has no answer for its receiver or its
+        // arguments to change.
+        if q.context.is_some_and(|ctx| nobodys(ctx, callee)) {
+            return None;
+        }
         // The demand the call puts on its callee: its own, or the one its
         // own caller put on the callable it returns from.
         // Forwarding is not a read: the callee reads it if its answer
@@ -10291,7 +10270,7 @@ impl ReducerRegistry {
         // the name, with the class itself as the receiver.
         if let Callee::Function { name, member_of: Some(class), .. } = callee {
             let method = Called::looked_up(bag, q.context, WitnessAttachment::returns_of(class.clone(), name.clone()));
-            let on = Some(InferredType::ClassName(class.as_str().into()));
+            let on = Some(InferredType::ClassName((**class).into()));
             let sub_q = q.calling(&method, arg_types.clone(), count)
                 .handed(demand)
                 .with_receiver(self_receiver(on.clone(), q.context));
@@ -10755,7 +10734,7 @@ impl ReducerRegistry {
                 let question = super::solver::engine::Question::Call(match written_in {
                     Some(package) => super::Callee::Bare { package: package.to_string(), name: name.to_string() },
                     None => super::Callee::Function {
-                        name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into),
+                        name: name.to_string(), local: None, member_of: None, constructs: None, fallback: fallback.map(Into::into), beside: false,
                     },
                 });
                 return Some(hold_exit(q, question, receiver, args.clone(), arity_hint, demand, None));
@@ -13685,25 +13664,6 @@ impl ReducerRegistry {
                         ProjectionStep::ElementOrKey => t
                             .any_entry(class_order(q))
                             .or_else(|| self.iterated(bag, q, state, t, IteratedPart::Element)),
-                        ProjectionStep::ParamOf { member, index } => {
-                            // The dispatch class picks the callee; the
-                            // callee's bag says whether the position
-                            // aliases (`Param` fallback below).
-                            state.first_answering(looks_in(q, t), |state, on| {
-                                let att = WitnessAttachment::Param {
-                                    package: on.class,
-                                    name: member.clone(),
-                                    index: *index,
-                                };
-                                let on = Some(on.receiver);
-                                let sub_q = q.derive(&att)
-                                    .uncounted()
-                                    .with_receiver(self_receiver(on.clone(), q.context));
-                                {
-                                    self.query_rec(bag, &sub_q, state).handed_on().map(|u| settle_self(state, u, sub_q.keyed().receiver.as_ref(), on.as_ref(), None, &[], class_order(q)))
-                                }
-                            })
-                        }
                         ProjectionStep::ValueHop { member, spaces } => {
                             // A value read asks what the member HOLDS,
                             // so a same-named callable's return never
@@ -13898,7 +13858,7 @@ fn question_of(att: &WitnessAttachment, q: &ReducerQuery) -> super::solver::engi
         // (`Foo::bar($x)`), which passes none.
         WitnessAttachment::Member { owner, name, aspect: MemberAspect::Returns, .. } => {
             super::solver::engine::Question::Call(match q.receiver() {
-                Some(_) => super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false },
+                Some(_) => super::Callee::Method { name: name.clone(), lookup: super::Lookup::Named(owner.clone()), constructs: false, beside: false },
                 None => super::Callee::Package { package: owner.clone(), name: name.clone() },
             })
         }
@@ -13998,7 +13958,7 @@ fn another_key(bag: &WitnessBag, q: &ReducerQuery, state: &QueryState) -> Option
                 _ => (
                     q.attachment.clone(),
                     super::solver::engine::Question::Call(super::Callee::Function {
-                        name: apart.unwrap_or_else(|| sym.name.clone()), local: None, member_of: None, constructs: None, fallback: None,
+                        name: apart.unwrap_or_else(|| sym.name.clone()), local: None, member_of: None, constructs: None, fallback: None, beside: false,
                     }),
                 ),
             };
@@ -14088,6 +14048,20 @@ fn part_waits(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, at: 
     };
     reads.parts.borrow_mut().insert(part, on.clone());
     on
+}
+
+/// Whether `callee` goes by a name only the engine gives
+/// (`Callee::asking`), and no file has a callable of it. A file answered
+/// apart from the others can't say.
+fn nobodys(ctx: &BagContext, callee: &Callee) -> bool {
+    let names = match callee {
+        Callee::Method { name, beside: true, .. } => [Some(name.as_str()), None],
+        Callee::Function { name, local: None, fallback, beside: true, .. } => [Some(name.as_str()), fallback.as_deref()],
+        _ => return false,
+    };
+    let Some(index) = ctx.index.lookup().filter(|_| !ctx.index.holds_exits()) else { return false };
+    let mut names = names.into_iter().flatten();
+    names.all(|name| ctx.symbols.named(name).next().is_none() && index.def_candidates(name, Acquire::Held).is_empty())
 }
 
 /// `call` as something to wait on, or `None` where no other file changes how

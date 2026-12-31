@@ -4164,7 +4164,7 @@ mod tests {
     fn call(args: Vec<InferredType>, cases: Vec<(Receiver, Option<InferredType>)>) -> AuxOp {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
-            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false, beside: false },
             passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
             demand: crate::model::witnesses::reducers::Handed::NONE,

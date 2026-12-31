@@ -59,6 +59,10 @@ spelled! {
         /// the declaration, unless a declaration the write reaches is
         /// already in force; every other one is a write of that declaration.
         Assigned = "assigned",
+        /// A variable passed to a call that may set it (php's
+        /// `preg_match($re, $s, $m)`): declared there where nothing else its
+        /// callable sees declares it.
+        Passed = "passed",
         /// A struct/class data member.
         Field = "field",
         /// An instance slot: a key of the per-instance store a write through
@@ -871,6 +875,9 @@ spelled! {
         // What is written before a parameter's name and says how it binds
         // (php's `&` and `...`, python's `*`): shown with the name.
         Mark = "mark",
+        /// The parameter is the caller's own variable (php's `&$x`): what the
+        /// body leaves in it, the caller has.
+        ByRef = "by_ref",
         RestPlaces = "rest_places",
         RestNames = "rest_names",
         /// An optional parameter's default value, as written.
@@ -1616,7 +1623,7 @@ impl DefCap {
             DefCap::Field => SymKind::Field,
             DefCap::Slot | DefCap::Input => SymKind::HashKeyDef,
             DefCap::Enumerator => SymKind::Enumerator,
-            DefCap::Var | DefCap::Local | DefCap::Assigned | DefCap::Label | DefCap::UnionField => {
+            DefCap::Var | DefCap::Local | DefCap::Assigned | DefCap::Passed | DefCap::Label | DefCap::UnionField => {
                 SymKind::Variable
             }
         }
@@ -1626,7 +1633,7 @@ impl DefCap {
     /// `@def.assigned`): a more specific def at the same token (R's
     /// `f <- function…` is a sub) stands in for it.
     pub fn is_general(self) -> bool {
-        matches!(self, DefCap::Var | DefCap::Assigned)
+        matches!(self, DefCap::Var | DefCap::Assigned | DefCap::Passed)
     }
 
     /// The structural marker a def of this kind carries onto

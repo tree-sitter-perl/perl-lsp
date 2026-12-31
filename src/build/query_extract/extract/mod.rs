@@ -370,6 +370,9 @@ fn family(cap: Capture) -> Family {
 /// per-match joins.
 struct ExtractState<'p, 't> {
     pack: &'p LangPack,
+    /// The document says which parameters are the caller's own variables
+    /// (`@arity.by_ref`).
+    by_reference: bool,
     adorned: &'p Adorned<'p, 't>,
     out: SkeletonAnalysis,
     /// (end_byte, ScopeId) — real Scope rows are minted as we go so the
@@ -496,6 +499,7 @@ impl ExtractState<'_, '_> {
             | DefCap::Local
             | DefCap::Input
             | DefCap::Assigned
+            | DefCap::Passed
             | DefCap::Constant
             | DefCap::Enumerator
             | DefCap::Label
@@ -920,6 +924,7 @@ pub fn extract_in(
 
     let mut st = ExtractState {
         pack,
+        by_reference: compiled.captures.contains(&Some(Capture::Arity(ArityCap::ByRef))),
         adorned: &adorned,
         out,
         scope_stack: vec![(root.end_byte(), ScopeId(0))],

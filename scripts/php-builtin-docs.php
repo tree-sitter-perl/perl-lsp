@@ -7,6 +7,10 @@
 // One callback's parameters and one array's contents are all this says. Where
 // a function's answer turns on something these tags can't say (`array_column`,
 // `max`), it is left out rather than said wrong.
+//
+// A function that takes a parameter by reference leaves in it what its
+// `@param-out` says; one written here without the tag leaves it as it was
+// passed (`reset` moves the array's cursor and nothing more).
 
 /**
  * @template K
@@ -43,6 +47,7 @@ function array_reduce();
  * @template T
  * @param array<K, T> $array
  * @param callable(T, K): mixed $callback
+ * @param-out array<K, mixed> $array
  */
 function array_walk();
 
@@ -115,7 +120,10 @@ function call_user_func();
  */
 function call_user_func_array();
 
-/** @param callable(string[]): string $callback */
+/**
+ * @param callable(string[]): string $callback
+ * @param-out int $count
+ */
 function preg_replace_callback();
 
 /** @param (callable(string): void)|null $callback */
@@ -126,6 +134,44 @@ function set_exception_handler();
 
 /** @param (callable(int, string, string, int): bool)|null $callback */
 function set_error_handler();
+
+/**
+ * @template K
+ * @template T
+ * @param array<K, T> $array
+ * @param-out array<K, T> $array
+ */
+function natsort();
+
+/**
+ * @template K
+ * @template T
+ * @param array<K, T> $array
+ * @param-out array<K, T> $array
+ */
+function natcasesort();
+
+/**
+ * @template K
+ * @template T
+ * @param array<K, T> $array
+ * @param-out array<K, T> $array
+ */
+function array_multisort();
+
+/**
+ * @template K
+ * @template T
+ * @param array<K, T> $array
+ * @param-out array<K, T> $array
+ */
+function extract();
+
+/** @param-out (func_num_args() is 3 ? array<string> : array) $matches */
+function preg_match();
+
+/** @param-out (func_num_args() is 3 ? array<list<string>> : array) $matches */
+function preg_match_all();
 
 /**
  * @template T

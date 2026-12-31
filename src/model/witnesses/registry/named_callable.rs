@@ -24,7 +24,7 @@ impl ReducerRegistry {
     ) -> Option<InferredType> {
         let ctx = q.context?;
         let names = &ctx.pack.names;
-        let member = |name: &str, lookup| Callee::Method { name: name.to_string(), lookup, constructs: false };
+        let member = |name: &str, lookup| Callee::Method { name: name.to_string(), lookup, constructs: false, beside: false };
         let site = Point::new(0, 0);
         if called.is_object() {
             let callee = member(names.called_object.as_deref()?, Lookup::Receiver);
@@ -40,7 +40,7 @@ impl ReducerRegistry {
                     None => {
                         let (package, leaf) = split_qualified(&text, names);
                         let here = ctx.symbols.named_in(leaf, package).find(|s| s.kind == SymKind::Sub).map(|s| s.id);
-                        Callee::Function { local: here, name: text, member_of: None, constructs: None, fallback: None }
+                        Callee::Function { local: here, name: text, member_of: None, constructs: None, fallback: None, beside: false }
                     }
                 };
                 self.dispatch_invoke(bag, q, state, site, &callee, None, args, arity, demand)

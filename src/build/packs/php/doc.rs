@@ -37,6 +37,8 @@ pub(crate) enum TagRole {
     Above,
     /// `C<T>`: a class whose members answer where the documented one has none.
     Mixin,
+    /// `T $x`: what a parameter taken by reference holds past the call.
+    Left,
     /// `T`: a type that says nothing of the declaration's own.
     Names,
 }
@@ -78,6 +80,7 @@ impl Vocabulary {
                         "key" => TagRole::Key,
                         "above" => TagRole::Above,
                         "mixin" => TagRole::Mixin,
+                        "left" => TagRole::Left,
                         "names" => TagRole::Names,
                         _ => return Err(format!("`{line}`: no tag says `{role}`")),
                     };
@@ -206,6 +209,14 @@ pub(super) fn docblock(comment: &str, around: &DocNames) -> Doc {
                 let read = read.map(|t| keyed(t, taken.map_or(rest, |n| past(rest, n)), true, &doc.names, &mut classes));
                 if let (Some(name), Some(read)) = (taken.filter(|n| doc.param(n).is_none()), read) {
                     doc.params.push((name.to_string(), read));
+                }
+            }
+            TagRole::Left => {
+                let (read, rest) = documented(text, &doc.names, &mut classes);
+                let taken = variable(rest);
+                mentioned.extend(taken);
+                if let Some(name) = taken.filter(|n| doc.leaves(n).is_none()) {
+                    doc.left.push((name.to_string(), read));
                 }
             }
             TagRole::Return => {

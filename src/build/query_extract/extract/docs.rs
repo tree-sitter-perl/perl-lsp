@@ -142,25 +142,19 @@ pub(super) fn hand_on(st: &mut ExtractState) {
                 let Some(gives) = declared.returned(&st.out, st.pack, row, of.name_start) else { continue };
                 for argument in place.map(|p| p.to_string()).into_iter().chain(name.clone()) {
                     let name = crate::model::conventions::handed_name(callable.as_deref(), &argument, nth);
-                    handed.push(SkelSymbol {
-                        name,
-                        start: at.start,
-                        end: at.end,
-                        name_start: at.start,
-                        name_end: at.end,
-                        return_type: Some(gives.clone()),
-                        attributes: Vec::new(),
-                        arity: None,
-                        params: None,
-                        flags: SymbolFlags::UNSPELLED | SymbolFlags::ANONYMOUS | SymbolFlags::DECLARED_RETURN | (of.flags & SymbolFlags::STATIC),
-                        doc: None,
-                        pair: None,
-                        never_returns: false,
-                        gives_name_to: None,
-                        body: None,
-                        ..of.clone()
-                    });
+                    handed.push(of.beside(name, at, Some(gives.clone())));
                 }
+            }
+        }
+        let left: Vec<_> = of.params.iter().flatten().enumerate().filter_map(|(nth, param)| {
+            let says = doc.leaves(&param.binds)?.map(|ty| Written::of(ty.clone(), || class.clone()));
+            let declared = Declared { says, doc: Some(doc.clone()), ..Declared::default() };
+            let leaves = declared.returned(&st.out, st.pack, row, of.name_start);
+            Some((nth, leaves.unwrap_or_else(|| crate::model::witnesses::StatedReturn::Type(StatedType::unknown()))))
+        }).collect();
+        for (nth, leaves) in left {
+            if let Some(param) = st.out.symbols[row].params.as_mut().and_then(|p| p.get_mut(nth)) {
+                param.leaves = Some(leaves);
             }
         }
         st.out.symbols.extend(handed);
@@ -281,7 +275,7 @@ pub(super) fn finish(st: &mut ExtractState) {
             attributes: Vec::new(),
             arity,
             params: member.params.map(|ps| {
-                ps.into_iter().map(|info| SkelParam { binds: (st.pack.shape_name)(&info.name), info, default: None }).collect()
+                ps.into_iter().map(|info| SkelParam { binds: (st.pack.shape_name)(&info.name), info, default: None, by_reference: false, leaves: None }).collect()
             }),
             owner_stated: true,
             flags,

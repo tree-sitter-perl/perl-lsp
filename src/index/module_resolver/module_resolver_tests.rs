@@ -1035,19 +1035,45 @@ fn a_function_php_declares_lands_with_the_file_that_declares_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What `src`'s lines `$it = …` give, with the functions of PHP's own it calls
+/// landed. `dir` names the test's folder.
+#[cfg(feature = "php")]
+fn held_with_phps_own(dir: &str, src: &str) -> Vec<String> {
+    use crate::build::dependency_map::Ask;
+    use crate::model::witnesses::ReadPoint;
+    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
+    let dir = std::env::temp_dir().join(format!("{dir}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
+    let map = crate::build::composer::read_map_with(Some(&dir), Some(&dir.join("cache"))).unwrap();
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    idx.insert_workspace_for_test("/w/Use.php".into(), php.analyze(src));
+    let caller = idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
+    let core = IndexCore::new();
+    for name in &caller.referenced_free_names {
+        for ask in landings_of(&core, &map, &Ask::Free(name.clone())) {
+            if let Ask::File(file) = ask {
+                idx.land_pack_file(&map, &file, php);
+            }
+        }
+    }
+    let rows = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, _)| row);
+    let visible = crate::build::language_driver::LanguageRegistry::pack_visibility(&caller.language);
+    let seen = crate::model::file_analysis::ScopedLookup::for_origin(&idx, &caller, None, visible);
+    let held = rows.map(|row| {
+        let after = ReadPoint::position(tree_sitter::Point::new(row, src.lines().nth(row).unwrap().len()));
+        caller.variable_type_whole("it", after, Some(&seen)).map_or("unknown".to_string(), |t| caller.render_type(&t))
+    }).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    held
+}
+
 /// PHP's own functions say what they pass a callback and what of an array they
 /// give back, called by their bare name from inside a namespace.
 #[cfg(feature = "php")]
 #[test]
 fn phps_own_functions_type_what_they_are_passed() {
-    use crate::build::dependency_map::Ask;
-    use crate::model::witnesses::ReadPoint;
-    let php = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").expect("php driver");
-    let dir = std::env::temp_dir().join(format!("builtins_type_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = crate::util::canonical_path::CanonicalPath::resolve(dir).into_path_buf();
-    let map = crate::build::composer::read_map_with(Some(&dir), Some(&dir.join("cache"))).unwrap();
     let src = r#"<?php
 namespace App;
 class Dog { function bark(): Sound { return new Sound; } }
@@ -1071,25 +1097,7 @@ $it = array_merge($dogs, [new Sound])[0];
 $it = array_keys($dogs)[0];
 $it = end($dogs);
 "#;
-    let idx = crate::index::module_index::ModuleIndex::new_for_test();
-    idx.insert_workspace_for_test("/w/Use.php".into(), php.analyze(src));
-    let caller = idx.workspace_file_for_test(std::path::Path::new("/w/Use.php")).unwrap();
-    let core = IndexCore::new();
-    for name in &caller.referenced_free_names {
-        for ask in landings_of(&core, &map, &Ask::Free(name.clone())) {
-            if let Ask::File(file) = ask {
-                idx.land_pack_file(&map, &file, php);
-            }
-        }
-    }
-    let rows = src.lines().enumerate().filter(|(_, l)| l.starts_with("$it = ")).map(|(row, _)| row);
-    let visible = crate::build::language_driver::LanguageRegistry::pack_visibility(&caller.language);
-    let seen = crate::model::file_analysis::ScopedLookup::for_origin(&idx, &caller, None, visible);
-    let held = rows.map(|row| {
-        let after = ReadPoint::position(tree_sitter::Point::new(row, src.lines().nth(row).unwrap().len()));
-        caller.variable_type_whole("it", after, Some(&seen)).map_or("unknown".to_string(), |t| caller.render_type(&t))
-    });
-    assert_eq!(held.collect::<Vec<_>>(), [
+    assert_eq!(held_with_phps_own("builtins_type", src), [
         "Hopefully<App\\Sound>",
         "App\\Dog|null",
         "App\\Dog",
@@ -1101,7 +1109,39 @@ $it = end($dogs);
         "Hopefully<string>",
         "bool|App\\Dog",
     ]);
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// They say what they leave in a variable they take by reference, and a
+/// variable passed by value stays as it was.
+#[cfg(feature = "php")]
+#[test]
+fn phps_own_functions_type_what_they_leave_in_a_variable() {
+    let src = r#"<?php
+class Dog {}
+$dogs = [new Dog];
+natsort($dogs);
+$it = $dogs[0];
+$found = $count = $code = null;
+preg_match('/a/', 'b', $found);
+$it = $found;
+preg_match_all('/a/', 'b', $found);
+$it = $found;
+str_replace('a', 'b', 'c', $count);
+$it = $count;
+exec('ls', result_code: $code);
+$it = $code;
+$text = 'a';
+strlen($text);
+$it = $text;
+"#;
+    assert_eq!(held_with_phps_own("builtins_leave", src), [
+        "Hopefully<Dog>",
+        "array<int|float|string, string>",
+        "array<int|float|string, list<string>>",
+        "int|float",
+        "int|float",
+        "'a'",
+    ]);
 }
 
 /// A dependency that only runs the file declaring its functions (react/promise's

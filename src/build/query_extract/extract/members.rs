@@ -21,15 +21,21 @@ pub(super) fn call_args(ad: &Adorned, minted: &mut [Minted], out: &mut SkeletonA
             (false, false) => None,
         }
     };
-    let mut callback = |a: &Event| {
-        let inner = ad.on(a).filter(|w| w.cap == Capture::Expr(ExprCap::Wrapper));
-        let value = inner.filter_map(|w| ad.in_match(w.match_id, Capture::Expr(ExprCap::WrapperInner))).next().unwrap_or(a);
-        ad.on(value).any(|d| matches!(d.cap, Capture::Def { kind: DefCap::Anon, .. })).then(|| expr_on(ad, minted, out, value))
-    };
     let mut args: Vec<crate::build::query_extract::WrittenArg> = Vec::new();
     for t in ad.list_items(list) {
         match t.cap {
-            Capture::Arity(ArityCap::Arg) => args.push(crate::build::query_extract::WrittenArg { span: t.span(), callback: callback(t), spread: spreads(t), label: None }),
+            Capture::Arity(ArityCap::Arg) => {
+                let inner = ad.on(t).filter(|w| w.cap == Capture::Expr(ExprCap::Wrapper));
+                let value = inner.filter_map(|w| ad.in_match(w.match_id, Capture::Expr(ExprCap::WrapperInner))).next().unwrap_or(t);
+                args.push(crate::build::query_extract::WrittenArg {
+                    span: t.span(),
+                    value: expr_on(ad, minted, out, value),
+                    callback: ad.on(value).any(|d| matches!(d.cap, Capture::Def { kind: DefCap::Anon, .. })),
+                    spread: spreads(t),
+                    label: None,
+                    comes_back: None,
+                });
+            },
             // An argument's own name comes right after it: one inside its
             // value is an item of another call's list.
             Capture::Arity(ArityCap::Label) => {
@@ -179,7 +185,8 @@ fn params_of(ad: &Adorned, sig: &Event, shape_name: fn(&str) -> String) -> Optio
             invocant: if receiver { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             binding_site: Some(name.start),
         };
-        params.push(SkelParam { info, binds: shape_name(&name.text), default: written.map(Event::span) });
+        let by_reference = ad.within(item).any(|i| ad.events()[i].cap == Capture::Arity(ArityCap::ByRef));
+        params.push(SkelParam { info, binds: shape_name(&name.text), default: written.map(Event::span), by_reference, leaves: None });
     }
     Some(params)
 }

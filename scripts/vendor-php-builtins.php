@@ -233,9 +233,15 @@ final class Reader
         return $writable ? $type : '';
     }
 
-    /** The parameters between the parentheses at $open and before $close. */
-    private function parameters(int $open, int $close): void
+    /**
+     * The parameters between the parentheses at $open and before $close:
+     * each one taken by reference, with its type here.
+     *
+     * @return array<string, string>
+     */
+    private function parameters(int $open, int $close): array
     {
+        $left = [];
         for ($i = $open + 1; $i < $close;) {
             $start = $i;
             $attributes = [];
@@ -260,10 +266,16 @@ final class Reader
             if ($var !== null && !$this->has($attributes, null)) {
                 $this->edit($this->pos($start), $this->pos($stop), '');
             } elseif ($var !== null) {
-                $this->retype($type, $var, $this->type($attributes));
+                $now = $this->type($attributes);
+                $this->retype($type, $var, $now);
+                for ($before = $var - 1; $this->t[$before]->is(SKIP); $before--);
+                if (str_starts_with($this->t[$before]->text, '&')) {
+                    $left[$this->t[$var]->text] = $now ?? ($type === null ? '' : $this->t[$type]->text);
+                }
             }
             $i = $stop;
         }
+        return $left;
     }
 
     /** Write $now in place of the type at $type, before the token $var. */
@@ -284,14 +296,33 @@ final class Reader
         }
     }
 
-    /** Add `$name`'s tags to the comment `$doc` at `$start`, or write one. */
-    private function document(string $name, int $start, ?string $doc): void
+    /**
+     * Add `$name`'s tags to the comment `$doc` at `$start`, or write one. A
+     * stub has no body to say what it leaves in a parameter of `$left`, so
+     * the type the parameter is said to have does; one a tag speaks for
+     * already says so there, or is left as it was passed.
+     *
+     * @param array<string, string> $left
+     */
+    private function document(string $name, int $start, ?string $doc, array $left = []): void
     {
-        $tags = implode('', $this->docs[$this->ns . $name] ?? []);
+        $said = $this->docs[$this->ns . $name] ?? [];
+        if ($said) {
+            $this->said[$name] = true;
+            $left = [];
+        }
+        foreach ($left as $var => $type) {
+            $var = preg_quote($var);
+            if (preg_match("/@param\s+([\\\\\w|?\[\]]+)\s+&?$var\b/", $doc ?? '', $m)) {
+                $type = $m[1];
+            }
+            $type = implode('|', array_filter(explode('|', ltrim($type, '?')), fn($t) => $t !== 'null')) ?: 'mixed';
+            $said[] = "* @phpstan-param-out $type " . stripslashes($var) . "\n ";
+        }
+        $tags = implode('', $said);
         if ($tags === '') {
             return;
         }
-        $this->said[$name] = true;
         $at = $this->pos($start) + ($doc === null ? 0 : strlen($doc) - 2);
         $line = $doc !== null && str_contains($doc, "\n") ? '' : "\n ";
         $this->edit($at, $at, $doc === null ? "/**\n $tags*/\n" : $line . $tags);
@@ -372,13 +403,14 @@ final class Reader
                 // `isset`, `exit`, `array`: words of the language, not functions
                 $word = $class === null && str_starts_with($this->t[$n]->text, PLACEHOLDER);
                 if (!$word && $this->has($attributes, $doc)) {
+                    $left = $this->parameters($open, $close - 1);
                     if ($class === null) {
                         $this->functions[] = $this->ns . $this->t[$n]->text;
-                        $this->document($this->t[$n]->text, $start, $doc);
+                        $this->document($this->t[$n]->text, $start, $doc, $left);
                     } else {
                         $this->methods[] = "$this->ns$class.{$this->t[$n]->text}";
+                        $this->document("$class.{$this->t[$n]->text}", $start, $doc, $left);
                     }
-                    $this->parameters($open, $close - 1);
                     $now = $this->type($attributes);
                     if ($now !== null && ($now !== '' || $ret !== null)) {
                         $gap = $this->t[$brace]->text === '{' ? ' ' : '';

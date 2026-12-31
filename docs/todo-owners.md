@@ -29,7 +29,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### PHP's next round
 
-`class-string-returns`, `closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
+`by-reference-places`, `class-string-returns`, `closure-bind-scope`, `get-visibility-diagnostic`, `pack-receiver-symbol`,
 `php-array-plus`, `php-match-branches`, `trait-insteadof`, `unseen-member-writes`
 
 ### Solver follow-ups
@@ -99,7 +99,7 @@ commitment.
 ### Would fit: Epic 13 (pack languages)
 
 `construction-navigation`, `construction-union-retrieval`,
-`cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
+`cpp-by-reference`, `cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
 `generator-elements`, `implicit-receiver-nav`, `mandatory-space-tags`,
 `module-functions`, `pack-pure-calls`, `pack-returned-moves`,
 `python-container-escape`, `python-stdlib-roots`, `unknown-constants`,

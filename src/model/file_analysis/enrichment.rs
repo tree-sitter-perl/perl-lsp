@@ -366,6 +366,7 @@ impl FileAnalysis {
                                 constructs: crate::model::conventions::is_constructor_name(&name),
                                 name,
                                 lookup: crate::model::witnesses::Lookup::Named(class.clone()),
+                                beside: false,
                             },
                             receiver: None,
                             args: None,

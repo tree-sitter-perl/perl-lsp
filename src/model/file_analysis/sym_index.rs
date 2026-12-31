@@ -118,6 +118,13 @@ impl FileAnalysis {
         }
     }
 
+    /// Is `sym` filed in the index by name? What another file can name, and
+    /// a method only the engine names: no lookup finds the method by it, but
+    /// whether any file has one is asked before its receiver is typed.
+    pub fn is_filed_by_name(&self, sym: &Symbol) -> bool {
+        sym.kind == SymKind::Method && sym.flags.contains(SymbolFlags::UNSPELLED) || self.is_linkage_visible(sym)
+    }
+
     /// The key another file names linkage-visible `sym` by: a free function
     /// or constant of a language that files its free names under their
     /// namespace (`FreeNameLookup::NamespaceThenGlobal`) is its namespace

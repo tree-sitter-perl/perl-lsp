@@ -82,24 +82,6 @@ pub enum WitnessAttachment {
     /// so `get_cached(name)` recurses into the header's bag (same shape as
     /// the `Member` bridge).
     TypeName(String),
-    /// Parameter `index` of the callable `name` in `package`, AS A BINDING
-    /// TARGET: the attachment a call site's argument aliases when the
-    /// parameter is declared by reference (php `&$out`, C++ `T&`). The
-    /// callee's own extraction pushes `Param{..} → Edge(Variable{param,
-    /// body_scope})` for exactly its by-reference positions and nothing for
-    /// the others, so the binding mode is a fact the callee's bag holds —
-    /// minted where the declaration is read (rule #11), never a bit a
-    /// consumer tests. A call site pushes `Variable(arg) → Edge(Param{..})`
-    /// (or `Projected{receiver, ParamOf}` through a dispatch) for every bare
-    /// variable it passes; the chase answers only where the callee aliases
-    /// the position, so a by-value argument's edge drops out and the
-    /// variable is left as it was. Bound-but-untyped answers `Unknown`
-    /// ("a value flowed here"), because the binding is a fact even when
-    /// the callee never types what it leaves behind. Cross-file the
-    /// registry walks the callee's candidate files and parents the way
-    /// a `Holds` member does. Kept at the END for bincode variant-index stability
-    /// (bump `EXTRACT_VERSION`).
-    Param { package: String, name: String, index: u32 },
     /// A part of a variable's value (`$self->{a}`, `$h{k}[0]`), named by
     /// what its root binds, so every spelling of the place shares one
     /// attachment and no scope walk is needed. Temporal like `Variable`:
@@ -292,7 +274,6 @@ impl WitnessAttachment {
             WitnessAttachment::Outcome { .. } => "Outcome",
             WitnessAttachment::BranchArm(_) => "BranchArm",
             WitnessAttachment::TypeName(_) => "TypeName",
-            WitnessAttachment::Param { .. } => "Param",
             WitnessAttachment::Place(_) => "Place",
             WitnessAttachment::Member { .. } => "Member",
             WitnessAttachment::SlotWrites { .. } => "SlotWrites",
@@ -364,6 +345,10 @@ pub enum JoinRole {
     /// names how `A && B` fails, so a chain of tests lists each once. Kept
     /// at the END for bincode variant-index stability.
     Unrun,
+    /// What a callable leaves in a parameter that is its caller's own
+    /// variable: the place at each way out of the body. Kept at the END for
+    /// bincode variant-index stability.
+    Left,
 }
 
 impl JoinRole {
@@ -2112,7 +2097,9 @@ pub enum Callee {
     /// A named method, looked up per `Lookup`. `constructs`: the name is a
     /// constructor by convention, so when no lookup answers (a parent this
     /// file can't see) the call is still an instance of the receiver's class.
-    Method { name: String, lookup: Lookup, constructs: bool },
+    /// `beside`: the name is one only the engine gives ([`Callee::asking`]),
+    /// which the index files like a free function's.
+    Method { name: String, lookup: Lookup, constructs: bool, beside: bool },
     /// Whatever callable this attachment holds (`$cb->(…)`, `$obj->$cb(…)`):
     /// its `CodeRef` return edge is the call's value.
     Value(WitnessAttachment),
@@ -2129,9 +2116,10 @@ pub enum Callee {
     /// `name` — the next a bare spelling may name in its language (PHP's
     /// unqualified call: the namespace's function, then the global one).
     /// Kept at the END for bincode variant-index stability (bump
-    /// `EXTRACT_VERSION`). `fallback` holds no capacity word: it keeps
-    /// `Invoke`, the widest payload, inside the witness row's bound.
-    Function { name: String, local: Option<SymbolId>, member_of: Option<String>, constructs: Option<String>, fallback: Option<Box<str>> },
+    /// `EXTRACT_VERSION`). `fallback` and `member_of` hold no capacity word:
+    /// that keeps `Invoke`, the widest payload, inside the witness row's bound.
+    /// `beside`: as a method's.
+    Function { name: String, local: Option<SymbolId>, member_of: Option<Box<str>>, constructs: Option<String>, fallback: Option<Box<str>>, beside: bool },
     /// A construction (`new Foo(…)`): an instance of the class `lookup`
     /// names. It runs that class's constructor, the member flagged
     /// `CONSTRUCTOR` in its MRO, whose name the site never spells. Kept at
@@ -2178,7 +2166,7 @@ impl Callee {
             MethodToken::Super(_) => Lookup::Super { writer: writer?.to_string() },
             t => Lookup::Named(t.literal_package()?.to_string()),
         };
-        Some(Callee::Method { constructs: crate::model::conventions::is_constructor_name(&name), name, lookup })
+        Some(Callee::Method { constructs: crate::model::conventions::is_constructor_name(&name), name, lookup, beside: false })
     }
 
     /// The same call, of the callable that stands beside this one under
@@ -2191,8 +2179,8 @@ impl Callee {
             (None, leaf) => named(leaf),
         };
         Some(match self {
-            Callee::Method { name, lookup, .. } => Callee::Method { name: named(name), lookup: lookup.clone(), constructs: false },
-            Callee::Construct { lookup } => Callee::Method { name: made.to_string(), lookup: lookup.clone(), constructs: false },
+            Callee::Method { name, lookup, .. } => Callee::Method { name: named(name), lookup: lookup.clone(), constructs: false, beside: true },
+            Callee::Construct { lookup } => Callee::Method { name: made.to_string(), lookup: lookup.clone(), constructs: false, beside: true },
             Callee::Function { name, local, member_of, fallback, .. } => {
                 let of = local.and_then(|sid| symbols.get(sid.0 as usize));
                 let asked = of.map(|of| named(&of.name));
@@ -2202,6 +2190,7 @@ impl Callee {
                     member_of: member_of.clone(),
                     constructs: None,
                     fallback: fallback.as_ref().map(|f| beside(f).into()),
+                    beside: true,
                 }
             }
             Callee::Package { package, name } => Callee::Package { package: package.clone(), name: named(name) },
@@ -2443,12 +2432,6 @@ pub enum ProjectionStep {
     /// (`array<string, V>` docs) projects its first argument. Kept at the
     /// END for bincode variant-index stability (bump `EXTRACT_VERSION`).
     Key,
-    /// Parameter `index` of member `member` dispatched on the base's class:
-    /// chases `Param{class, member, index}` — the call-site half of a
-    /// by-reference binding whose receiver is a value (`$p->execute($cmd,
-    /// $out)`). Kept at the END for bincode variant-index stability (bump
-    /// `EXTRACT_VERSION`).
-    ParamOf { member: String, index: u32 },
     /// The value once it is set: the base without its null (`?Foo` →
     /// `Foo`, `A|B|null` → `A|B`), what a passing `isset($x)` / `$x !==
     /// null` / `if (opt)` / `defined $x` proves of the value it tests. A

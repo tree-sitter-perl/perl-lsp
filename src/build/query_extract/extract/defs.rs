@@ -272,7 +272,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             }
             #[cfg(any(test, feature = "php"))]
             if let (Some(doc), Some(comment), DefCap::Sub | DefCap::Method) = (&doc, comment, kind) {
-                if doc.params.iter().any(|(_, ty)| !ty.hands().is_empty()) {
+                if !doc.left.is_empty() || doc.params.iter().any(|(_, ty)| !ty.hands().is_empty()) {
                     st.hands_on.push((st.out.symbols.len(), doc.clone(), comment.span()));
                 }
             }
@@ -309,9 +309,11 @@ pub(super) fn takes_null(ad: &Adorned, t: &Event) -> bool {
 /// (`use (&$x)` declares in the function around the closure, `global` in
 /// the file), so every use in the body reaches it whatever the order.
 /// Every other write is a `var_writes` row of the declaration it reaches.
+/// A variable a call is passed (`@def.passed`) comes last: it is declared at
+/// the first such call where nothing it can read declares it, before or after.
 pub(super) fn unify_assigned(st: &mut ExtractState) {
-    use crate::model::file_analysis::{write_lookup_chain, ScopeId, SymKind};
-    if !st.out.symbols.iter().any(|s| s.kind == DefCap::Assigned) {
+    use crate::model::file_analysis::{variable_lookup_chain, write_lookup_chain, ScopeId, SymKind};
+    if !st.out.symbols.iter().any(|s| matches!(s.kind, DefCap::Assigned | DefCap::Passed)) {
         return;
     }
     // Every assigned def still here writes its name token, as the
@@ -336,7 +338,7 @@ pub(super) fn unify_assigned(st: &mut ExtractState) {
     // first one is, the top for a variable a write declares.
     let mut in_force_from: HashMap<String, HashMap<ScopeId, tree_sitter::Point>> = HashMap::new();
     let variable = |s: &&SkelSymbol| {
-        s.kind != DefCap::Assigned
+        !matches!(s.kind, DefCap::Assigned | DefCap::Passed)
             && s.kind.sym_kind() == SymKind::Variable
             && !s.flags.contains(crate::model::file_analysis::SymbolFlags::CONSTANT)
     };
@@ -365,6 +367,20 @@ pub(super) fn unify_assigned(st: &mut ExtractState) {
             in_force_from.entry(s.name.clone()).or_default().insert(home, tree_sitter::Point::default());
             out.symbols[i].scope = home;
         }
+    }
+    let mut passed: Vec<usize> = (0..out.symbols.len()).filter(|&i| out.symbols[i].kind == DefCap::Passed).collect();
+    passed.sort_by_key(|&i| out.symbols[i].name_start);
+    for i in passed {
+        let s = &out.symbols[i];
+        let declared = in_force_from.entry(s.name.clone()).or_default();
+        if variable_lookup_chain(&out.scopes, s.scope, &s.name).scopes().any(|sc| declared.contains_key(&sc)) {
+            keep[i] = false;
+            continue;
+        }
+        let home = write_lookup_chain(&out.scopes, s.scope, &s.name).scopes().last().unwrap_or(s.scope);
+        declared.insert(home, tree_sitter::Point::default());
+        out.symbols[i].scope = home;
+        out.symbols[i].kind = DefCap::Assigned;
     }
     st.retain_symbols(&keep);
 }

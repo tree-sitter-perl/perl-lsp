@@ -8094,6 +8094,136 @@ $it = (new K)->pet();
     assert_eq!(Workspace::new(&[("/w/K.php", child), ("/w/P.php", parent)]).held("/w/K.php"), holds);
 }
 
+/// A parameter declared `&$x` is the caller's own variable: past the call it
+/// holds what the body leaves in it, in one file and in two. One taken by
+/// value leaves it as it was.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_leaves_what_its_body_puts_in_a_by_reference_parameter() {
+    const TAKES: &str = "class Dog {}
+class Cat {}
+function fill(&$out) { $out = new Dog; }
+function copy_of($out) { $out = new Dog; }
+function either(&$out, $c) { if ($c) { $out = new Dog; return; } $out = 1; }
+function maybe(&$out, $c) { if ($c) { $out = new Dog; } }
+function second($a, &$out) { $out = $a; }
+function reads(&$out) { return $out; }
+function unknown(&$out) { $out = load(); }
+function gives(&$out) { $out = new Dog; return new Cat; }
+class Box {
+  public function __construct(&$made) { $made = new Cat; }
+  public function put(&$out) { $out = new Cat; }
+  public static function make(&$out) { $out = new Dog; }
+}
+class SmallBox extends Box {}
+";
+    const CALLS: &str = "$x = 'text'; fill($x);
+$it = $x;
+$x = 'text'; copy_of($x);
+$it = $x;
+either($new, 1);
+$it = $new;
+$x = 'text'; maybe($x, 1);
+$it = $x;
+$x = 'text'; second(new Cat, $x);
+$it = $x;
+$x = 'text'; second(out: $x, a: 2);
+$it = $x;
+$x = 'text'; reads($x);
+$it = $x;
+$x = 'text'; unknown($x);
+$it = $x;
+$x = 'text'; (new SmallBox($made))->put($x);
+$it = $x;
+$it = $made;
+$x = 'text'; Box::make($x);
+$it = $x;
+function inner() { $y = 'text'; if (fill($y)) { return $y; } return $y; }
+$it = inner();
+$x = 'text'; $x = gives($x);
+$it = $x;
+$x = 'text'; $x = gives(fill($x));
+$it = $x;
+$x = 'text'; $x = load($x);
+$it = $x;
+$x = 'text'; $f = fn() => fill($x);
+$it = $x;
+$x = 'text'; $f = function () use ($x) { fill($x); };
+$it = $x;
+$x = 'text'; $f = function () use (&$x) { fill($x); }; $f();
+$it = $x;
+";
+    let holds = [
+        "Dog", "'text'", "int|float|Dog", "Dog|'text'", "Cat", "int|float", "'text'", "unknown", "Cat", "Cat", "Dog", "Dog",
+        "Cat", "Cat", "unknown", "'text'", "'text'", "Dog|'text'",
+    ];
+    let one: &'static str = format!("<?php\n{TAKES}{CALLS}").leak();
+    let (takes, calls): (&'static str, &'static str) = (format!("<?php\n{TAKES}").leak(), format!("<?php\n{CALLS}").leak());
+    assert_eq!(Workspace::new(&[("/w/calls.php", one)]).held("/w/calls.php"), holds);
+    assert_eq!(Workspace::new(&[("/w/calls.php", calls), ("/w/takes.php", takes)]).held("/w/calls.php"), holds);
+}
+
+/// What a call leaves in a variable where its declaration says it
+/// (`@param-out`), and where it has no body to say.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_leaves_what_its_declaration_says_in_a_by_reference_parameter() {
+    const SRC: &str = "<?php
+class Dog {}
+/** @param-out Dog $out */
+function find(&$out) { $out = load(); }
+/**
+ * @template T
+ * @param list<T> $of
+ * @param-out T $first
+ */
+function first(array $of, &$first) { $first = pick($of); }
+/** @param-out mixed $out */
+function any(&$out) { }
+interface Reads { public function read(&$into); }
+$x = 'text'; find($x);
+$it = $x;
+first([new Dog], $x);
+$it = $x;
+function g(Reads $r) { $x = null; $r->read($x); return $x; }
+$it = g(load());
+$x = null; any($x);
+$it = $x;
+";
+    assert_eq!(Workspace::new(&[("/w/a.php", SRC)]).held("/w/a.php"), ["Dog", "Dog", "unknown", "unknown"]);
+}
+
+/// `preg_match($re, $s, $m)` is where `$m` first appears: it is that
+/// function's own variable, declared there.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_declares_the_variable_it_is_first_to_see() {
+    let ws = Workspace::new(&[("/w/words.php", "<?php
+/** @param-out list<string> $found */
+function words($s, &$found) {}
+function a($s) {
+    words($s, $m);
+    return $m;
+}
+function b($s) {
+    words($s, $m);
+    return $m;
+}
+function c($s) {
+    words($s, $k);
+    $k = 2;
+    return words($_GET, $k);
+}
+$it = a('x');
+")]);
+    assert_eq!(ws.held("words.php"), ["list<string>"]);
+    assert_eq!(ws.defs("words.php", "$m;\n}\nfunction b", 1), [site("words.php", 4, 15)]);
+    assert_eq!(ws.defs("words.php", "$m;\n}\nfunction c", 1), [site("words.php", 8, 15)]);
+    assert_eq!(ws.renames("words.php", "$m;\n}\nfunction c", 1), [site("words.php", 8, 15), site("words.php", 9, 12)]);
+    assert_eq!(ws.defs("words.php", "$k);\n}", 1), [site("words.php", 13, 5)], "an assignment declares it wherever it is");
+    assert_eq!(ws.defs("words.php", "$_GET", 1), []);
+}
+
 /// A static property, a global and a function's static local are places
 /// code this call does not follow sets: a function reads each as it was or
 /// anything past its entry and each call, until it writes it itself.

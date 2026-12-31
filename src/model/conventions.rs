@@ -1486,6 +1486,14 @@ pub fn handed_name(callable: Option<&str>, argument: &str, nth: usize) -> String
     format!("(argument {nth} of {argument} to {})", callable.unwrap_or("(construction)"))
 }
 
+/// The name of the callable that says what `callable` leaves in the variable
+/// it takes by reference as `argument`, spelled as [`handed_name`] spells its
+/// own. A parameter taken by value has none, so a call finds nothing there and
+/// its variable keeps what it held.
+pub fn left_name(callable: Option<&str>, argument: &str) -> String {
+    format!("(left in {argument} by {})", callable.unwrap_or("(construction)"))
+}
+
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which
 /// the token never names.

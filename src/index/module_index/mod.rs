@@ -59,8 +59,9 @@ pub(crate) fn collect_linkage_feed(analysis: &FileAnalysis) -> Vec<crate::model:
     for sym in analysis.symbols().every() {
         // The C-linkage surface (`FileAnalysis::is_linkage_visible`) —
         // the same predicate completion gathering uses, so every name
-        // registered here is also offerable and vice versa.
-        if !analysis.is_linkage_visible(sym) {
+        // registered here is also offerable and vice versa, but for a
+        // method only the engine names.
+        if !analysis.is_filed_by_name(sym) {
             continue;
         }
         let table = NameTable::of(sym);

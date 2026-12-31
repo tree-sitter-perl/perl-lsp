@@ -29,6 +29,11 @@ pub struct Doc {
     pub returns: Option<WrittenType>,
     /// Each parameter it types, by name.
     pub params: Vec<(String, WrittenType)>,
+    /// What each parameter taken by reference holds past the call: `None`
+    /// where the type it names is one nothing reads (`mixed`), so it holds
+    /// anything.
+    #[cfg(any(test, feature = "php"))]
+    pub left: Vec<(String, Option<WrittenType>)>,
     /// What each variable it types holds.
     pub vars: Vec<Claim>,
     /// What each global the callable reads holds.
@@ -49,6 +54,12 @@ impl Doc {
     /// What it says the parameter `name` takes.
     pub fn param(&self, name: &str) -> Option<&WrittenType> {
         self.params.iter().find(|(n, _)| n == name).map(|(_, t)| t)
+    }
+
+    /// What it says the parameter `name` holds past the call.
+    #[cfg(any(test, feature = "php"))]
+    pub fn leaves(&self, name: &str) -> Option<Option<&WrittenType>> {
+        self.left.iter().find(|(n, _)| n == name).map(|(_, t)| t.as_ref())
     }
 
     /// What it says the variable `name`, which it documents, holds.

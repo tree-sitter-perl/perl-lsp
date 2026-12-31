@@ -1453,7 +1453,6 @@ fn remap_spans(
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Holds, .. }
         | WitnessAttachment::Member { aspect: crate::model::witnesses::MemberAspect::Effects, .. }
         | WitnessAttachment::SymbolEffects(_)
-        | WitnessAttachment::Param { .. }
         | WitnessAttachment::Place(_)
         | WitnessAttachment::PlaceWrites(_)
         | WitnessAttachment::Uses(_)

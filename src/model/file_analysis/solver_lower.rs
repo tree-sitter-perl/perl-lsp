@@ -70,7 +70,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Invocant => PStep::Invocant,
         P::Named => PStep::Named,
         P::Compared(texts) => PStep::Compared(texts.clone()),
-        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
+        P::ValueHop { .. } | P::Key | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
 
