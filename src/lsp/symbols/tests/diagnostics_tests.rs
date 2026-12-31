@@ -1093,6 +1093,33 @@ fn a_name_imported_round_in_a_circle_gives_an_unknown_value() {
     }
 }
 
+/// A sub put into a class the code computes may be the version an object of a
+/// class below runs, whatever the class it is known by has. A class named
+/// where the sub is put is no other class, and a file that names neither that
+/// class nor one between them overrides nothing of it.
+#[test]
+fn a_sub_put_into_a_computed_class_may_be_the_version_that_runs() {
+    let base = "package Base;\nsub new { bless {}, shift }\nsub parts { return }\nsub go {\n  my ($self) = @_;\n  for my $p ($self->parts) {\n    $p->run;\n  }\n}\n1;\n";
+    for (uses, put, says) in [
+        ("use Base ();", "*{\"${into}::parts\"} = sub { @l };", vec![]),
+        ("use Base ();", "Sub::Install::install_sub({ code => sub { @l }, into => $into, as => 'parts' });", vec![]),
+        ("use Base (); use Mojo::Util 'monkey_patch';", "monkey_patch $into, parts => sub { @l };", vec![]),
+        ("", "*{\"${into}::parts\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"${into}::others\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"Other::parts\"} = sub { @l };", vec![6]),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in [("/p/Base.pm", base.to_string()), ("/p/Setup.pm", format!("package Setup;\n{uses}\nsub import {{\n  my ($c, @l) = @_;\n  my $into = caller;\n  {put}\n}}\n1;\n"))] {
+            let mut analysis = parse_analysis(&source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test(path.into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(base), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{uses} {put}");
+    }
+}
+
 /// `while () { … }` tests nothing, so it goes round until a `last`: the
 /// second loop has what the first one put in `@held`.
 #[test]

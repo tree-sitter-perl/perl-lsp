@@ -819,6 +819,10 @@ impl CrossFileLookup for ModuleIndex {
         project.chain(installed).collect()
     }
 
+    fn unplaced_installs(&self, name: &str) -> Vec<crate::model::file_analysis::NamedClasses> {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).unplaced_installs(name)
+    }
+
     fn project_file_at(&self, module: &str) -> bool {
         self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
     }

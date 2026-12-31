@@ -50,6 +50,59 @@ impl ComputedSub {
     pub fn fills(&self) -> &str {
         self.package.as_deref().unwrap_or(&self.written_in)
     }
+
+    /// Whether it goes into a package the source computes, under a name with
+    /// a part that is fixed: any package may be the one that gets it.
+    pub fn is_unplaced(&self) -> bool {
+        self.package.is_none() && self.name.has_text()
+    }
+}
+
+/// The classes one file names, its own among them.
+pub type NamedClasses = std::sync::Arc<HashSet<String>>;
+
+impl FileAnalysis {
+    /// Every class this file names, those it declares or puts subs in included.
+    pub fn named_classes(&self) -> NamedClasses {
+        let own = self.packages.every().map(|(package, _)| package.clone());
+        let installing = self.computed_subs.iter().map(|s| s.written_in.clone());
+        std::sync::Arc::new(own.chain(installing).chain(self.used_identities()).collect())
+    }
+}
+
+/// Whether what is of `class` or a child may run a `name` no class shows: a
+/// project file puts one into a package it computes (`*{"${into}::name"} =
+/// sub {…}`), and which class that is only a run says.
+///
+/// The file has to name a class that has the method, up to the one it comes
+/// from: whoever writes an override knows what it overrides. Any other puts a
+/// function or an unrelated method of that name somewhere (`new` in a class it
+/// generates), and taking it for an override would open every `->new`.
+pub fn may_run_unseen_version(
+    class: &str,
+    name: &str,
+    local: &dyn LocalParents,
+    index: &dyn CrossFileLookup,
+    declares_here: impl Fn(&str) -> bool,
+) -> bool {
+    let installs = index.unplaced_installs(name);
+    if installs.is_empty() {
+        return false;
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut above = vec![class.to_string()];
+    while let Some(class) = above.pop() {
+        if !seen.insert(class.clone()) {
+            continue;
+        }
+        if installs.iter().any(|names| names.contains(&class)) {
+            return true;
+        }
+        if !declares_here(&class) && declared_in_package(index, &class, name).is_none() {
+            above.extend(real_parents_of(&class, local, Some(index)));
+        }
+    }
+    false
 }
 
 /// A stretch of code where a test says a sub or method exists.
@@ -203,7 +256,7 @@ impl FileAnalysis {
             let mut flow = ControlFlow::Continue(());
             self.for_each_ancestor_class(module, Some(index), |c| {
                 self.each_computed_in(c, Some(index), &mut |sub| {
-                    if sub.package.is_none() && sub.name.has_text() {
+                    if sub.is_unplaced() {
                         flow = visit(OpenCause::computed(c, sub));
                     }
                     flow
