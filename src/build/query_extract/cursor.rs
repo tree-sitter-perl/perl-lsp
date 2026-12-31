@@ -75,7 +75,7 @@ impl<'t, 's> CursorDocument<'t, 's> {
                 return;
             }
             caps.clear();
-            caps.extend(m.captures.iter().filter_map(|c| Some((c.node, self.compiled.captures[c.index as usize]?))));
+            caps.extend(m.captures().iter().filter_map(|c| Some((c.node, self.compiled.captures[c.index as usize]?))));
             f(m.pattern_index, &caps);
         });
     }

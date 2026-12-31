@@ -32,7 +32,7 @@ fn collect_requires(root: tree_sitter::Node, source: &[u8], modules: &mut Vec<St
     };
 
     crate::build::query_run::each_match(query, root, source, crate::build::query_run::From::Tree, |m| {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == module_idx {
                 if let Ok(name) = cap.node.utf8_text(source) {
                     modules.push(name.to_string());

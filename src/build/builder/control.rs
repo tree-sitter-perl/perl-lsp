@@ -186,7 +186,7 @@ fn raises_in<'t, 's>(syntax: &crate::cst::SyntaxForest<'t>, node: Node<'t>, sour
     let (query, caps) = ctl_query();
     let mut out = Vec::new();
     each_match(query, node, source, From::Tree, |m| {
-        for c in m.captures.iter().filter(|c| caps[c.index as usize] == CtlCap::Raise) {
+        for c in m.captures().iter().filter(|c| caps[c.index as usize] == CtlCap::Raise) {
             out.push(captured(syntax, [(CtlCap::Raise, c.node)], source));
         }
     });
@@ -296,7 +296,7 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
                 work.extend(last.filter(|n| self.syntax.value_end(*n) == self.syntax.value_end(node)));
             }
             matcher.each(query, node, source, From::Node, |m| {
-                for c in m.captures.iter() {
+                for c in m.captures().iter() {
                     // A bare block runs its statements where it stands, with
                     // no arm between them and the code around it.
                     if matches!(caps[c.index as usize], CtlCap::Block | CtlCap::BlockNext | CtlCap::BlockReturn) {
@@ -324,7 +324,7 @@ impl<'s, 'f, 't> ViewWalk<'s, 'f, 't> {
                         work.push(crate::cst::ungrouped(c.node));
                     }
                 }
-                self.out.push(captured(self.syntax, m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source));
+                self.out.push(captured(self.syntax, m.captures().iter().map(|c| (caps[c.index as usize], c.node)), source));
             });
         }
         gates
@@ -617,8 +617,8 @@ impl<'t> ControlRoles<'t> {
         let (query, caps) = ctl_query();
         let mut out = Vec::new();
         each_match(query, at.ts(), self.source, From::Node, |m| {
-            let construct = m.captures.iter().map(|c| caps[c.index as usize]).find(|&c| is_construct(c));
-            for c in m.captures {
+            let construct = m.captures().iter().map(|c| caps[c.index as usize]).find(|&c| is_construct(c));
+            for c in m.captures() {
                 let cap = caps[c.index as usize];
                 if !(cap.is_arm() || matches!(cap, CtlCap::Cond | CtlCap::LoopList | CtlCap::OrderLate)) {
                     continue;

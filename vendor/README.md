@@ -2,7 +2,7 @@
 
 ## tree-sitter/
 
-The `tree-sitter` crate 0.25.10, exactly as crates.io ships it, except for
+The `tree-sitter` crate 0.27.3, exactly as crates.io ships it, except for
 `src/query.c`. `tree-sitter-query-analysis.patch` is that one change, written
 against upstream's `lib/src/query.c`. `Cargo.toml`'s `[patch.crates-io]` points
 every build from this repo here. `cargo install perl-lsp` builds the published

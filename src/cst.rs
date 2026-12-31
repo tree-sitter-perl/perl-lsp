@@ -343,7 +343,7 @@ impl<'a> Iterator for NamedChildren<'a> {
         while self.idx < self.node.named_child_count() {
             let i = self.idx;
             self.idx += 1;
-            if let Some(c) = self.node.named_child(i) {
+            if let Some(c) = self.node.named_child(i as u32) {
                 return Some(c);
             }
         }
@@ -716,7 +716,7 @@ pub(crate) fn is_list_literal(node: Node) -> bool {
 }
 
 /// The operator a binary or unary expression is written with (`x`, `..`, `or`, `+`).
-fn operator_token(node: Node) -> Option<&'static str> {
+fn operator_token<'t>(node: Node<'t>) -> Option<&'t str> {
     node.field(Field::Operator).map(|o| o.kind())
 }
 
@@ -2379,7 +2379,7 @@ fn read_slice_slots(
 /// aware (rows/cols tracked through internal whitespace).
 pub(crate) fn qw_word_spans(qw_node: Node, src: &[u8], results: &mut Vec<(KnownText, Span)>) {
     for j in 0..qw_node.named_child_count() {
-        let Some(sc) = qw_node.named_child(j) else { continue };
+        let Some(sc) = qw_node.named_child(j as u32) else { continue };
         if !sc.is(Kind::StringContent) {
             continue;
         }
@@ -2523,7 +2523,7 @@ fn map_callback_template<'a>(cb: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
             // hasn't.
             let mut rhs = None;
             for i in 0..expr.named_child_count() {
-                if let Some(c) = expr.named_child(i) {
+                if let Some(c) = expr.named_child(i as u32) {
                     if c.id() != left.id() {
                         rhs = Some(c);
                     }

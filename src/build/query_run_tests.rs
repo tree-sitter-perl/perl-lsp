@@ -21,7 +21,7 @@ fn a_chain_deeper_than_a_window_matches_each_level_once() {
     let query = Query::new(&ts_parser_perl::LANGUAGE.into(), "(binary_expression left: (_) \".\" right: (_) @r)").unwrap();
     let mut rights = Vec::new();
     each_match(&query, tree.root_node(), source.as_bytes(), From::Tree, |m| {
-        rights.push(m.captures[0].node.utf8_text(source.as_bytes()).unwrap().to_string());
+        rights.push(m.captures()[0].node.utf8_text(source.as_bytes()).unwrap().to_string());
     });
     rights.sort_by_key(|r| r[2..].parse::<usize>().unwrap());
     let want: Vec<String> = (1..200).map(|i| format!("$v{i}")).collect();

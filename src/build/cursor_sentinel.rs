@@ -859,7 +859,7 @@ fn domain_slot_operand<'t>(
     cursor: usize,
 ) -> Option<MemberSite<'t>> {
     (0..cmp.named_child_count())
-        .filter_map(|i| cmp.named_child(i))
+        .filter_map(|i| cmp.named_child(i as u32))
         .filter(|n| !(n.start_byte() <= cursor && cursor < n.end_byte()))
         .find_map(|n| doc.member_at(n).filter(|s| s.mode == MemberMode::Value))
 }

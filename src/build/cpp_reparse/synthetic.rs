@@ -412,7 +412,7 @@ fn field_block_variant_sites(
         let mut name_node: Option<tree_sitter::Node> = None;
         let mut body_node: Option<tree_sitter::Node> = None;
         let mut params: Vec<String> = Vec::new();
-        for c in m.captures {
+        for c in m.captures() {
             // Object- and function-like field-block macros both mint a base;
             // a function-like one's params position nothing, but a member
             // typed by one has no type of its own.

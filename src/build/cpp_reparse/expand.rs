@@ -441,7 +441,7 @@ pub(super) fn exclusion_spans(tree: &Tree, expand_region_bodies: bool) -> Vec<(u
     let query = cached_query(slot, &tree.language(), src);
     let mut spans = Vec::new();
     each_match(query, tree.root_node(), b"" as &[u8], From::Tree, |m| {
-        for c in m.captures {
+        for c in m.captures() {
             spans.push((c.node.start_byte(), c.node.end_byte()));
         }
     });
@@ -469,7 +469,7 @@ fn clean_call_sites(tree: &Tree) -> Vec<usize> {
     let query = cached_query(&CALL_Q, &tree.language(), CALL_QUERY);
     let mut starts = Vec::new();
     each_match(query, tree.root_node(), b"" as &[u8], From::Tree, |m| {
-        for c in m.captures {
+        for c in m.captures() {
             // The capture is the function identifier; its parent is the
             // `call_expression`. A call the parser flagged as broken is not a
             // trustworthy "leave" — let it expand.

@@ -25,7 +25,7 @@ fn field_queryability_must_be_probed_per_node() {
         let mut ms = c.matches(&q, tree.root_node(), src.as_bytes());
         let mut n = 0;
         while let Some(m) = ms.next() {
-            n += m.captures.len();
+            n += m.captures().len();
         }
         n
     };
@@ -312,7 +312,7 @@ fn dbg_operator_patterns() {
                 let mut c = QueryCursor::new();
                 let mut ms = c.matches(&q, tree.root_node(), src.as_bytes());
                 let mut n = 0;
-                while let Some(m) = ms.next() { n += m.captures.len(); }
+                while let Some(m) = ms.next() { n += m.captures().len(); }
                 println!("PAT {pat} -> {n}");
             }
             Err(e) => println!("PAT {pat} -> ERR {e}"),

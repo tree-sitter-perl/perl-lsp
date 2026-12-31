@@ -1814,7 +1814,7 @@ $r->get('/x')->to('Y#z');
             }
         }
         for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
+            if let Some(c) = node.named_child(i as u32) {
                 if let Some(r) = find_to_node(c) {
                     return Some(r);
                 }
@@ -1844,7 +1844,7 @@ $r->get('/x')->to('Y#z');
                 }
             }
             for i in 0..n.named_child_count() {
-                if let Some(c) = n.named_child(i) {
+                if let Some(c) = n.named_child(i as u32) {
                     stack.push(c);
                 }
             }

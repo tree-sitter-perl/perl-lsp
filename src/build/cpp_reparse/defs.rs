@@ -106,7 +106,7 @@ pub(super) fn walk_macro_defs(
         let mut fbody = None;
         // Any name capture pins the def site (its parent is the preproc_def).
         let mut name_node: Option<tree_sitter::Node> = None;
-        for c in m.captures {
+        for c in m.captures() {
             let txt = c.node.utf8_text(src).unwrap_or("");
             match names[c.index as usize] {
                 "oname" => {
@@ -433,7 +433,7 @@ pub fn macro_body_name_refs(
     each_match(query, tree.root_node(), src, From::Tree, |m| {
         let mut body: Option<tree_sitter::Node> = None;
         let mut params: Vec<String> = Vec::new();
-        for c in m.captures {
+        for c in m.captures() {
             match names[c.index as usize] {
                 "obody" | "fbody" => body = Some(c.node),
                 "fparams" => {

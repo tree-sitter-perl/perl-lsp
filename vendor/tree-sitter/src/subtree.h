@@ -15,7 +15,7 @@ extern "C" {
 #include "tree_sitter/api.h"
 #include "./parser.h"
 
-#define TS_TREE_STATE_NONE USHRT_MAX
+#define TS_TREE_STATE_NONE UINT16_MAX
 #define NULL_SUBTREE ((Subtree) {.ptr = NULL})
 
 // The serialized state of an external scanner.
@@ -49,13 +49,14 @@ typedef struct {
 // the pointer or the inline struct.
 typedef struct SubtreeInlineData SubtreeInlineData;
 
-#define SUBTREE_BITS    \
-  bool visible : 1;     \
-  bool named : 1;       \
-  bool extra : 1;       \
-  bool has_changes : 1; \
-  bool is_missing : 1;  \
-  bool is_keyword : 1;
+#define SUBTREE_BITS           \
+  bool visible : 1;            \
+  bool named : 1;              \
+  bool extra : 1;              \
+  bool has_changes : 1;        \
+  bool is_missing : 1;         \
+  bool is_keyword : 1;         \
+  bool depends_on_column : 1;
 
 #define SUBTREE_SIZE           \
   uint8_t padding_columns;     \
@@ -71,7 +72,6 @@ struct SubtreeInlineData {
   uint16_t parse_state;
   uint8_t symbol;
   SUBTREE_BITS
-  bool unused : 1;
   bool is_inline : 1;
   SUBTREE_SIZE
 };
@@ -83,7 +83,6 @@ struct SubtreeInlineData {
   uint16_t parse_state;
   uint8_t symbol;
   SUBTREE_BITS
-  bool unused : 1;
   bool is_inline : 1;
 };
 
@@ -137,7 +136,7 @@ typedef struct {
       uint32_t named_child_count;
       uint32_t visible_descendant_count;
       int32_t dynamic_precedence;
-      uint16_t repeat_depth;
+      uint32_t repeat_depth;
       uint16_t production_id;
       struct {
         TSSymbol symbol;
@@ -173,9 +172,9 @@ typedef struct {
   MutableSubtreeArray tree_stack;
 } SubtreePool;
 
-void ts_external_scanner_state_init(ExternalScannerState *self, const char *data, unsigned length);
+void ts_external_scanner_state_init(ExternalScannerState *self, const char *data, uint32_t length);
 const char *ts_external_scanner_state_data(const ExternalScannerState *self);
-bool ts_external_scanner_state_eq(const ExternalScannerState *self, const char *buffer, unsigned length);
+bool ts_external_scanner_state_eq(const ExternalScannerState *self, const char *buffer, uint32_t length);
 void ts_external_scanner_state_delete(ExternalScannerState *self);
 
 void ts_subtree_array_copy(SubtreeArray self, SubtreeArray *dest);
@@ -191,7 +190,7 @@ Subtree ts_subtree_new_leaf(
   SubtreePool *pool, TSSymbol symbol, Length padding, Length size,
   uint32_t lookahead_bytes, TSStateId parse_state,
   bool has_external_tokens, bool depends_on_column,
-  bool is_keyword, const TSLanguage *language
+  bool is_keyword, bool is_missing, const TSLanguage *language
 );
 Subtree ts_subtree_new_error(
   SubtreePool *pool, int32_t lookahead_char, Length padding, Length size,
@@ -200,7 +199,7 @@ Subtree ts_subtree_new_error(
 MutableSubtree ts_subtree_new_node(
   TSSymbol symbol,
   SubtreeArray *chiildren,
-  unsigned production_id,
+  uint16_t production_id,
   const TSLanguage *language
 );
 Subtree ts_subtree_new_error_node(
@@ -211,6 +210,7 @@ Subtree ts_subtree_new_error_node(
 Subtree ts_subtree_new_missing_leaf(
   SubtreePool *pool,
   TSSymbol symbol,
+  TSStateId state,
   Length padding,
   uint32_t lookahead_bytes,
   const TSLanguage *language
@@ -218,9 +218,9 @@ Subtree ts_subtree_new_missing_leaf(
 MutableSubtree ts_subtree_make_mut(SubtreePool *pool, Subtree self);
 void ts_subtree_retain(Subtree self);
 void ts_subtree_release(SubtreePool *pool, Subtree self);
-int ts_subtree_compare(Subtree left, Subtree right, SubtreePool *pool);
+int32_t ts_subtree_compare(Subtree left, Subtree right, SubtreePool *pool);
 void ts_subtree_set_symbol(MutableSubtree *self, TSSymbol symbol, const TSLanguage *language);
-void ts_subtree_compress(MutableSubtree self, unsigned count, const TSLanguage *language, MutableSubtreeArray *stack);
+void ts_subtree_compress(MutableSubtree self, uint32_t count, const TSLanguage *language, MutableSubtreeArray *stack);
 void ts_subtree_summarize_children(MutableSubtree self, const TSLanguage *language);
 Subtree ts_subtree_edit(Subtree self, const TSInputEdit *edit, SubtreePool *pool);
 char *ts_subtree_string(Subtree self, TSSymbol alias_symbol, bool alias_is_named, const TSLanguage *language, bool include_all);
@@ -252,7 +252,7 @@ static inline size_t ts_subtree_alloc_size(uint32_t child_count) {
 // Get a subtree's children, which are allocated immediately before the
 // tree's own heap data.
 #define ts_subtree_children(self) \
-  ((self).data.is_inline ? NULL : (Subtree *)((self).ptr) - (self).ptr->child_count)
+  ((self).data.is_inline ? (Subtree *)NULL : (Subtree *)((self).ptr) - (self).ptr->child_count)
 
 static inline void ts_subtree_set_extra(MutableSubtree *self, bool is_extra) {
   if (self->data.is_inline) {
@@ -365,7 +365,7 @@ static inline bool ts_subtree_has_external_scanner_state_change(Subtree self) {
 }
 
 static inline bool ts_subtree_depends_on_column(Subtree self) {
-  return self.data.is_inline ? false : self.ptr->depends_on_column;
+  return self.data.is_inline ? self.data.depends_on_column : self.ptr->depends_on_column;
 }
 
 static inline bool ts_subtree_is_fragile(Subtree self) {

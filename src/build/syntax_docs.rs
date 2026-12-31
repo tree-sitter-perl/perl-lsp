@@ -113,7 +113,7 @@ pub fn syntax_doc_at(docs: &SyntaxDocs, tree: &Tree, source: &[u8], point: Point
         if !crate::build::query_predicates::admits(&docs.query, m, forest) {
             return;
         }
-        for c in m.captures {
+        for c in m.captures() {
             let n = c.node;
             if n.start_position() > point || point >= n.end_position() {
                 continue;

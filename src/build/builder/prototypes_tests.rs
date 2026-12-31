@@ -168,7 +168,7 @@ fn the_corrected_tree_reads_in_the_files_coordinates() {
     let preorder = |tree: &Tree| {
         let mut out = Vec::new();
         crate::build::builder::pipeline::survey(tree.root_node(), |n| {
-            out.push((n.kind(), n.start_byte(), n.end_byte(), n.start_position(), n.end_position()))
+            out.push((n.kind().to_string(), n.start_byte(), n.end_byte(), n.start_position(), n.end_position()))
         });
         out
     };

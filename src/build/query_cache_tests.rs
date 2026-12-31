@@ -26,7 +26,7 @@ fn test_cpanfile_requires_matches() {
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     let mut modules = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == module_idx {
                 modules.push(cap.node.utf8_text(source.as_bytes()).unwrap().to_string());
             }
@@ -52,7 +52,7 @@ our @EXPORT = qw(delta);
     while let Some(m) = matches.next() {
         let mut var_name = String::new();
         let mut words = Vec::new();
-        for cap in m.captures {
+        for cap in m.captures() {
             let text = cap.node.utf8_text(source.as_bytes()).unwrap();
             if cap.index == var_idx {
                 var_name = text.to_string();
@@ -86,7 +86,7 @@ our @EXPORT_OK = ('foo', 'bar', 'baz');
     let mut var_name = String::new();
     let mut words = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             let text = cap.node.utf8_text(source.as_bytes()).unwrap();
             if cap.index == var_idx && var_name.is_empty() {
                 var_name = text.to_string();
@@ -111,7 +111,7 @@ fn test_exports_paren_list_single_element() {
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     let mut words = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == word_idx {
                 words.push(cap.node.utf8_text(source.as_bytes()).unwrap().to_string());
             }
@@ -134,7 +134,7 @@ fn test_exports_qw_no_our() {
     let mut var_name = String::new();
     let mut words = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             let text = cap.node.utf8_text(source.as_bytes()).unwrap();
             if cap.index == var_idx {
                 var_name = text.to_string();
@@ -159,7 +159,7 @@ fn test_exports_qw_inside_parens() {
     let mut matches = cursor.matches(query, tree.root_node(), source.as_bytes());
     let mut words = Vec::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == words_idx {
                 words.extend(
                     cap.node
@@ -189,7 +189,7 @@ fn test_exports_mixed_strings_and_qw() {
     let mut matches1 = cursor1.matches(qw, root, bytes);
     let mut all_words = Vec::new();
     while let Some(m) = matches1.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == qw_words_idx {
                 all_words.extend(
                     cap.node
@@ -208,7 +208,7 @@ fn test_exports_mixed_strings_and_qw() {
     let mut cursor2 = QueryCursor::new();
     let mut matches2 = cursor2.matches(pl, root, bytes);
     while let Some(m) = matches2.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             if cap.index == pl_word_idx {
                 all_words.push(cap.node.utf8_text(bytes).unwrap().to_string());
             }

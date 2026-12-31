@@ -37,7 +37,7 @@ pub fn import_site(root: Node, source: &str, document: &'static str, cursor: usi
     let mut last: Option<(Node, bool)> = None;
     let mut comments = Vec::new();
     each_match(query, root, source.as_bytes(), From::Bytes(0..cursor), |m| {
-        for c in m.captures {
+        for c in m.captures() {
             let end = c.node.end_byte();
             let name = query.capture_names()[c.index as usize];
             if name == COMMENT {
@@ -85,7 +85,7 @@ pub fn unfinished_name(
     let mut word = None;
     let (mut class, mut declared) = (false, false);
     each_match(query, root, source.as_bytes(), From::Bytes(at..at + 1), |m| {
-        for c in m.captures.iter().filter(|c| c.node.start_byte() <= at && at < c.node.end_byte()) {
+        for c in m.captures().iter().filter(|c| c.node.start_byte() <= at && at < c.node.end_byte()) {
             let name = query.capture_names()[c.index as usize];
             class |= name == CLASS;
             declared |= name == DECLARED;

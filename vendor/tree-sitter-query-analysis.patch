@@ -1,6 +1,6 @@
 --- a/lib/src/query.c
 +++ b/lib/src/query.c
-@@ -262,6 +262,11 @@
+@@ -277,6 +277,11 @@
   * in constructing nodes with a certain symbol. Each state is accompanied by
   * some information about the possible node that could be produced in
   * downstream states.
@@ -12,7 +12,7 @@
   */
  typedef struct {
    TSStateId state;
-@@ -271,9 +276,22 @@
+@@ -286,9 +291,22 @@
  } AnalysisSubgraphNode;
  
  typedef struct {
@@ -35,7 +35,7 @@
  } AnalysisSubgraph;
  
  typedef Array(AnalysisSubgraph) AnalysisSubgraphArray;
-@@ -1077,6 +1095,94 @@
+@@ -1220,6 +1238,94 @@
    return 0;
  }
  
@@ -130,7 +130,7 @@
  /*********
   * Query
   *********/
-@@ -1166,7 +1272,7 @@
+@@ -1309,7 +1415,7 @@
  // sequences of progress within the pattern.
  static void ts_query__perform_analysis(
    TSQuery *self,
@@ -138,13 +138,9 @@
 +  AnalysisSubgraphArray *subgraphs,
    QueryAnalysis *analysis
  ) {
-   unsigned recursion_depth_limit = 0;
-@@ -1267,201 +1373,175 @@
-       const unsigned child_index = analysis_state__top(state)->child_index;
-       const QueryStep * const step = array_get(&self->steps, state->step_index);
- 
--      unsigned subgraph_index, exists;
-+      uint32_t subgraph_index, exists;
+   uint32_t recursion_depth_limit = 0;
+@@ -1413,198 +1519,172 @@
+       uint32_t subgraph_index, exists;
        array_search_sorted_by(subgraphs, .symbol, parent_symbol, &subgraph_index, &exists);
        if (!exists) continue;
 -      const AnalysisSubgraph *subgraph = array_get(subgraphs, subgraph_index);
@@ -204,7 +200,7 @@
 -          continue;
          }
  
--        unsigned node_index;
+-        uint32_t node_index;
 -        array_search_sorted_with(
 -          &subgraph->nodes,
 -          analysis_subgraph_node__compare, &successor,
@@ -246,7 +242,7 @@
 -          // of the query pattern.
 -          bool does_match = false;
 -
--          // ERROR nodes can appear anywhere, so if the step is 
+-          // ERROR nodes can appear anywhere, so if the step is
 -          // looking for an ERROR node, consider it potentially matchable.
 -          if (step->symbol == ts_builtin_sym_error) {
 -            does_match = true;
@@ -383,13 +379,13 @@
              continue;
            }
 +        }
- 
++
 +        // Pop from the stack when this state reached the end of its current syntax node.
 +        while (next_state.depth > 0 && next_state_top->done) {
 +          next_state.depth--;
 +          next_state_top = analysis_state__top(&next_state);
 +        }
-+
+ 
 +        // If this hypothetical child did match the current step of the query pattern,
 +        // then advance to the next step at the current depth. This involves skipping
 +        // over any descendant steps of the current child.
@@ -481,8 +477,8 @@
          }
        }
      }
-@@ -1629,7 +1709,7 @@
-   for (unsigned i = 0; i < subgraphs.size; i++) {
+@@ -1848,7 +1928,7 @@
+   for (uint32_t i = 0; i < subgraphs.size; i++) {
      AnalysisSubgraph *subgraph = array_get(&subgraphs, i);
      if (subgraph->nodes.size == 0) {
 -      array_delete(&subgraph->start_states);
@@ -490,10 +486,10 @@
        array_erase(&subgraphs, i);
        i--;
        continue;
-@@ -1956,8 +2036,7 @@
+@@ -2161,8 +2241,7 @@
  
    // Cleanup
-   for (unsigned i = 0; i < subgraphs.size; i++) {
+   for (uint32_t i = 0; i < subgraphs.size; i++) {
 -    array_delete(&array_get(&subgraphs, i)->start_states);
 -    array_delete(&array_get(&subgraphs, i)->nodes);
 +    analysis_subgraph__delete(array_get(&subgraphs, i));

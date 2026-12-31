@@ -955,7 +955,7 @@ impl<'a> Builder<'a> {
     pub(super) fn detect_sub_exporter_use(&mut self, use_node: Node<'a>) {
         // The args are the use statement's list child, bare or parenthesized.
         let args = (0..use_node.named_child_count())
-            .filter_map(|i| use_node.named_child(i))
+            .filter_map(|i| use_node.named_child(i as u32))
             .find(|c| crate::cst::is_list_literal(*c));
         let Some(args) = args else { return; };
         // A config is a hash or a list: a `qw` word is neither.

@@ -573,7 +573,7 @@ impl<'a, 't> SyntaxNode<'a, 't> {
     fn range(&self) -> (u32, u32) {
         (self.entry().start_byte, self.entry().end_byte)
     }
-    pub(crate) fn kind(&self) -> &'static str {
+    pub(crate) fn kind(&self) -> &'t str {
         self.entry().ts.kind()
     }
     pub(crate) fn kind_id(&self) -> u16 {

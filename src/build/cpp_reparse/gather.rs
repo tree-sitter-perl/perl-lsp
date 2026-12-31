@@ -661,7 +661,7 @@ fn include_paths_tree(tree: &Tree, src: &str) -> Vec<String> {
     let names = q.capture_names().to_vec();
     let mut out = Vec::new();
     each_match(q, tree.root_node(), src.as_bytes(), From::Tree, |m| {
-        for c in m.captures {
+        for c in m.captures() {
             let Ok(t) = c.node.utf8_text(src.as_bytes()) else { continue };
             match names[c.index as usize] {
                 "p" => out.push(t.to_string()),
