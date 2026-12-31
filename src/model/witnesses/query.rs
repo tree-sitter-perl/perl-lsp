@@ -172,6 +172,15 @@ pub fn query_front_argument(
     }
 }
 
+/// A value read in a body.
+#[derive(Clone, Copy)]
+pub(crate) enum BodyRead<'a> {
+    /// What a place holds at a point.
+    Place { place: &'a crate::model::file_analysis::Place, at: ReadPoint },
+    /// What the expression written there gives.
+    Expr(crate::model::file_analysis::Span),
+}
+
 /// `query_place_type` with each method invocant it holds left as the
 /// invocant (`FirstParam`): the object some caller will pass, which only a
 /// caller can name. For a reader judging the value as a proof, to which the

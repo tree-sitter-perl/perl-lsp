@@ -13440,6 +13440,36 @@ impl ReducerRegistry {
         row
     }
 
+    /// The arguments of `sub`, of its first `places`, that what `read` holds
+    /// turns on: those its system names with each of them left free, every
+    /// question to another file held (`residual_row`). `stated`: the ones the
+    /// sub's body states itself.
+    pub(crate) fn arguments_read(&self, bag: &WitnessBag, of: &BagContext, read: super::BodyRead, sub: crate::model::file_analysis::SymbolId, places: usize, stated: &[InferredType]) -> Vec<usize> {
+        use super::solver::engine as eng;
+        let entered = super::reducers::EnteredBy::left_free(sub, places, stated);
+        let att = match read {
+            super::BodyRead::Place { place, .. } => WitnessAttachment::Place(Box::new(place.clone())),
+            super::BodyRead::Expr(at) => WitnessAttachment::Expr(at),
+        };
+        let ctx = of.reading(super::IndexReads::residual(att.clone()));
+        let mut state = QueryState::new(None);
+        // What it leaves open is read below and closed by nobody.
+        let before = state.solver_scope.with_exits(eng::Exits::default());
+        let q = ReducerQuery::new(&att, Some(&ctx)).entered_by(bag, Some(&entered)).forced();
+        let raw = match read {
+            super::BodyRead::Place { place, at } if place.path.is_empty() => self.query_variable_part(bag, &ctx, place, Some(at), Some(&q), Reads::Whole, &mut state),
+            super::BodyRead::Place { at, .. } => self.query_rec(bag, &q.at(Some(at)), &mut state).handed_on(),
+            super::BodyRead::Expr(_) => self.query_rec(bag, &q, &mut state).handed_on(),
+        };
+        let named = raw.as_ref().map(eng::free_reached).unwrap_or_default();
+        state.solver_scope.keep_exits(before);
+        match state.gave_up {
+            true => (stated.len()..places).collect(),
+            // The receiver comes first among the free.
+            false => named.into_iter().filter_map(|k| k.checked_sub(1)).map(|n| n as usize).filter(|n| *n < places).collect(),
+        }
+    }
+
     /// `ask`'s system on `full`: its receiver, where it has one, and each
     /// place it passes free, asked as `shape` keeps it, with `reads` saying
     /// where it stops. `solved` holds what

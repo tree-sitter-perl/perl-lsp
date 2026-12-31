@@ -924,6 +924,14 @@ impl EnteredBy {
         CallArgs(Frame::Bound(self.args.clone(), (self.sub, bag.id())))
     }
 
+    /// `sub` entered with each of its first `places` arguments free
+    /// (`solver::engine::free`), but for those it states itself: what a value
+    /// in it names then is what it turns on.
+    pub(super) fn left_free(sub: crate::model::file_analysis::SymbolId, places: usize, stated: &[InferredType]) -> Self {
+        let free = (0..places).map(|n| stated.get(n).cloned().unwrap_or_else(|| super::solver::engine::free(1 + n as u32)));
+        EnteredBy::new(sub, free.collect())
+    }
+
     /// `args` passed to `sub`, by calls that agree on no count.
     pub fn new(sub: crate::model::file_analysis::SymbolId, args: Vec<InferredType>) -> Self {
         EnteredBy { sub, args: ArgTypes(args.into(), Untyped::NOTHING_SAID, std::sync::Arc::default(), None) }

@@ -44,6 +44,13 @@ pub struct SiteArg {
     pub gives: EntryGives,
 }
 
+impl CallSite {
+    /// How many places of `@_` it is known to fill, or to try to.
+    pub fn places(&self) -> usize {
+        self.args.len() + usize::from(self.runs.passes_a_receiver())
+    }
+}
+
 impl CallRuns {
     /// Whether the callee finds an object ahead of the written arguments.
     pub fn passes_a_receiver(&self) -> bool {

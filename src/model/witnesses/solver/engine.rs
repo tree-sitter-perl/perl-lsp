@@ -2499,6 +2499,21 @@ pub fn aux_reached_from<'a>(ts: impl IntoIterator<Item = &'a InferredType>) -> V
     out
 }
 
+/// The free unknowns `t` turns on (`free`), through every equation it waits
+/// for, a question held for another file among them.
+pub fn free_reached(t: &InferredType) -> std::collections::BTreeSet<u32> {
+    let mut out = std::collections::BTreeSet::new();
+    walk_names(t, &mut |n| match (is_free(n), is_unknown(n)) {
+        (true, _) => {
+            out.insert(n - FREE_BASE);
+            Walk::Past
+        }
+        (false, true) => Walk::Into,
+        (false, false) => Walk::Past,
+    });
+    out
+}
+
 /// Whether `t` reaches a name that is `one`, or an equation with a term that
 /// `holds`.
 pub fn reaches(t: &InferredType, one: &dyn Fn(u32) -> bool, holds: &dyn Fn(&InferredType) -> bool) -> bool {

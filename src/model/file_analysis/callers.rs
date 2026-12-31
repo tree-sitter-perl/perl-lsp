@@ -3,10 +3,10 @@
 //! nothing of `$bug`; the calls of `show` do. Another call may pass something
 //! else, so what is told is always open.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::*;
-use crate::model::witnesses::{stated_arguments, EnteredBy, ReadPoint, Reads, ReducedValue, ReducerRegistry};
+use crate::model::witnesses::{stated_arguments, BodyRead, EnteredBy, ReadPoint, Reads, ReducedValue, ReducerRegistry};
 
 /// A sub's body as the project's calls enter it. It answers with what a
 /// person is shown (a label, completion items) and has no way to a type or a
@@ -14,13 +14,16 @@ use crate::model::witnesses::{stated_arguments, EnteredBy, ReadPoint, Reads, Red
 pub struct FromCallers<'a> {
     asker: &'a FileAnalysis,
     index: &'a dyn CrossFileLookup,
-    entered: EnteredBy,
+    scope: ScopeId,
+    target: Target<'a>,
 }
 
 impl FromCallers<'_> {
     /// What the variable `name` holds at `at`.
     pub fn shown(&self, name: &str, at: ReadPoint) -> Option<Shown> {
-        let t = self.asker.variable_type_entered(name, at, Some(self.index), Some(&self.entered), Reads::Whole)?;
+        let place = Place::variable(self.asker.variable_binding_of(name, at.at, self.asker.scope_at(at.at)?).0);
+        let entered = self.entered(&[BodyRead::Place { place: &place, at }])?;
+        let t = self.asker.place_type_entered(&place, at, Some(self.index), Some(&entered), Reads::Whole)?;
         self.asker.shown(t, Some(self.index))
     }
 
@@ -36,7 +39,34 @@ impl FromCallers<'_> {
     }
 
     fn written(&self, value: &WrittenReceiver) -> Option<InferredType> {
-        self.asker.written_receiver_entered(value, Some(self.index), Some(&self.entered))
+        let mut reads = vec![BodyRead::Expr(value.span)];
+        let scope = self.asker.scope_at(value.span.start)?;
+        let at = self.asker.read_at(value.span).unwrap_or(ReadPoint::position(value.span.start));
+        let named = value.invocant.as_name().map(|name| Place::variable(self.asker.variable_binding_of(name, at.at, scope).0));
+        reads.extend(named.iter().chain(value.invocant.place()).map(|place| BodyRead::Place { place, at }));
+        let entered = self.entered(&reads)?;
+        self.asker.written_receiver_entered(value, Some(self.index), Some(&entered))
+    }
+
+    /// The body as the project's calls enter it, with the arguments that
+    /// `reads` turn on; `None` where they turn on none a call passes.
+    fn entered(&self, reads: &[BodyRead]) -> Option<EnteredBy> {
+        crate::util::ghost_stats::timed("callers.ask", || {
+            let stated = stated_arguments(&self.asker.witnesses, self.scope);
+            let passed = self.asker.passed_to(&self.target, self.index, &|places| {
+                let ctx = self.asker.bag_context(Some(self.index));
+                let read = |read: &BodyRead| ReducerRegistry::with_defaults().arguments_read(&self.asker.witnesses, &ctx, *read, self.target.sub.id, places, &stated);
+                reads.iter().flat_map(read).collect()
+            });
+            if passed.0.is_empty() {
+                return None;
+            }
+            let mut args = passed.joined(&self.asker.type_order(Some(self.index)));
+            for (arg, stated) in args.iter_mut().zip(stated) {
+                *arg = stated;
+            }
+            Some(EnteredBy::new(self.target.sub.id, args))
+        })
     }
 }
 
@@ -60,16 +90,21 @@ impl PassedIn {
         }
     }
 
-    /// What the call `site` of `caller` passes.
-    fn call(&mut self, caller: &Caller, site: &CallSite, index: &dyn CrossFileLookup) {
+    /// What the call `site` of `caller` passes at the places `wanted`.
+    fn call(&mut self, caller: &Caller, site: &CallSite, wanted: &BTreeSet<usize>, index: &dyn CrossFileLookup) {
         let receiver = usize::from(site.runs.passes_a_receiver());
-        for (nth, arg) in site.args.iter().enumerate() {
+        let last = wanted.last().map_or(0, |last| last + 1);
+        for (nth, arg) in site.args.iter().enumerate().take(last.saturating_sub(receiver)) {
+            let place = nth + receiver;
+            if arg.gives.is_one() && !wanted.contains(&place) {
+                continue;
+            }
             let value = caller.value(arg.at, index);
             // Past what may give several values, or none, no place is known.
             // A call nothing types is read as the one value it is written as.
             let one = value.as_ref().map_or(arg.gives.is_one(), |t| Top::of(t.clone()).fills_one_place(arg.gives));
             if one || arg.gives == EntryGives::Call {
-                self.at(nth + receiver, value.unwrap_or(InferredType::Unknown));
+                self.at(place, value.unwrap_or(InferredType::Unknown));
             }
             if !one {
                 break;
@@ -139,19 +174,11 @@ pub fn callers_may_say_more(t: Option<&InferredType>) -> bool {
 
 impl FileAnalysis {
     /// The body `at` is in, as the project's own calls enter it; `None` where
-    /// none is known to.
+    /// no sub with a name is around.
     pub fn from_callers<'a>(&'a self, at: Point, index: &'a dyn CrossFileLookup) -> Option<FromCallers<'a>> {
         let (scope, sub) = self.sub_around(at)?;
         let target = Target { path: self.origin().map(crate::util::canonical_path::CanonicalPath::resolve), sub, package: sub.package.as_deref()? };
-        let passed = crate::util::ghost_stats::timed("callers.ask", || self.passed_to(&target, index));
-        if passed.0.is_empty() {
-            return None;
-        }
-        let mut args = passed.joined(&self.type_order(Some(index)));
-        for (arg, stated) in args.iter_mut().zip(stated_arguments(&self.witnesses, scope)) {
-            *arg = stated;
-        }
-        Some(FromCallers { asker: self, index, entered: EnteredBy::new(sub.id, args) })
+        Some(FromCallers { asker: self, index, scope, target })
     }
 
     /// The nearest named sub `at` is in, and its scope: a callback written in
@@ -166,8 +193,9 @@ impl FileAnalysis {
         Some((self.find_body_scope(sub)?, sub))
     }
 
-    /// What the project's calls of `target` pass it.
-    fn passed_to(&self, target: &Target, index: &dyn CrossFileLookup) -> PassedIn {
+    /// What the project's calls of `target` pass it at the places `wanted`
+    /// names, told how many the longest of them fills.
+    fn passed_to(&self, target: &Target, index: &dyn CrossFileLookup, wanted: &dyn Fn(usize) -> BTreeSet<usize>) -> PassedIn {
         let own = self.call_sites().remove(&target.sub.name).map(|sites| (Caller::Asker(self), sites));
         // `main` is one package per program.
         let program = (Some(target.package) == self.names().root_package.as_deref()).then(|| target.path.as_ref().and_then(|own| index.program_of(self, own)));
@@ -184,29 +212,35 @@ impl FileAnalysis {
             let mut held: Vec<_> = held.into_iter().filter(|(caller, _)| runs_with(caller)).collect();
             held.sort_by_key(|(caller, _)| !naming.contains(&caller.path));
             let callers: Vec<_> = own.iter().map(|(c, sites)| (c.clone(), sites.clone())).chain(held.into_iter().map(|(c, sites)| (Caller::Held(c), sites))).collect();
+            let longest = callers.iter().flat_map(|(_, sites)| sites).map(CallSite::places).max().unwrap_or(0);
+            let wanted = wanted(longest);
+            if wanted.is_empty() {
+                return;
+            }
             // One memo for all of them: calls of one name share receivers. It
             // keeps whole answers alone, where a session's turn on what it
             // was asked before, so each call has a session of its own.
             let _memo = crate::model::witnesses::FoldMemoScope::for_request(index);
-            passed = self.passed_by(&callers, target, index);
+            passed = self.passed_by(&callers, target, &wanted, index);
         });
         passed
     }
 
-    /// What the first `CALLS_PER_QUESTION` calls of `target` by `callers` pass
-    /// it. A call that names its sub goes first: which object a call is on is a
+    /// What the first `CALLS_PER_QUESTION` calls of `target` by `callers` that
+    /// reach a place `wanted` names pass it there. A call that names its sub goes first: which object a call is on is a
     /// question of its own.
-    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, index: &dyn CrossFileLookup) -> PassedIn {
+    fn passed_by(&self, callers: &[(Caller, Vec<CallSite>)], target: &Target, wanted: &BTreeSet<usize>, index: &dyn CrossFileLookup) -> PassedIn {
         let mut passed = PassedIn::default();
+        let first = wanted.first().copied().unwrap_or(0);
         let mut runs: HashMap<(String, bool), bool> = HashMap::new();
         let calls = |on_an_object: bool| {
             let every = callers.iter().flat_map(|(caller, sites)| sites.iter().map(move |site| (caller, site)));
-            every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object)
+            every.filter(move |(_, site)| matches!(site.runs, CallRuns::On { .. }) == on_an_object && site.places() > first)
         };
         for (caller, site) in calls(false).chain(calls(true)).take(CALLS_PER_QUESTION) {
             crate::model::witnesses::ResolutionSession::apart(index, || {
                 if self.site_runs(caller, &site.runs, target, index, &mut runs) {
-                    passed.call(caller, site, index);
+                    passed.call(caller, site, wanted, index);
                 }
             });
         }
