@@ -251,7 +251,7 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there; left out, the callable runs at some later call. `catches: true` says
   a death in that body ends there and the call goes on, as an `eval` block's
   does. Neither applies to a callable held by a name.
-- New manifest `class_names()` (`[#{ at: <place>, inherits: true | false }]`):
+- New manifest `class_names()` (`[#{ at: <place>, inherits: <how> }]`):
   where a framework takes the name of a class. Each word written there is a
   reference to that class, so it is found, renamed and jumped from as the one
   in `use parent` is, and the cursor there completes to classes. A place is an
@@ -260,10 +260,14 @@ error, so a field that changes shape breaks nothing loudly on its own.
   `module` are Rhai keywords, so both are quoted). A word of an
   import list that starts with `-` is a flag; `loads_nothing: "-norequire"`
   names the first word after which the module loads no file, and completion
-  then offers the file's own packages. `inherits` says whether the package
-  the words are written in inherits from the class, and has no default. It is
-  for an import list or a `Sub`: whose method a call runs is known only once
-  every file is read. A `Sub` row for `"Moo"` or `"Moose"` holds of every
+  then offers the file's own packages. `inherits` says what the class
+  becomes to the package the words are written in, and has no default: `"no"`
+  names it and nothing more, `"adds"` makes it one more parent, `"replaces"`
+  makes the classes named the parents in place of those the package had, as
+  Moo's `extends` does, and `"composes"` puts a role into the package, which a
+  later `"replaces"` leaves there. A `Method`
+  row takes only `"no"`: whose method a call runs is known once every file is
+  read, and a package's parents before that. A `Sub` row for `"Moo"` or `"Moose"` holds of every
   module `framework_mode_makers()` gives that flavor.
 - The actions `VarType` and `NamedSubParamType` are gone: a callback's
   parameter types are a contract. `param_types()` counts `param` as `passes`

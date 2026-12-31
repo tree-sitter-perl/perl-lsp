@@ -41,7 +41,7 @@ fn class_names() {
             target: #{ Sub: #{ "package": "Class::Load", name: "load_class" } },
             place: #{ from_start: 0 },
         } },
-        inherits: false,
+        inherits: "no",
     } ]
 }
 ```

@@ -673,7 +673,7 @@ Tail,
 
 pub struct ClassNames {
 pub at: ClassPlace,
-pub inherits: bool,
+pub inherits: Inherits,
 }
 
 #[serde(rename_all = "snake_case")]
@@ -777,6 +777,14 @@ pub remote_name: Option<String>,
 pub keyword: bool,
 #[serde(default)]
 pub names_at: Option<u32>,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum Inherits {
+No,
+Adds,
+Replaces,
+Composes,
 }
 
 pub enum Initializer {

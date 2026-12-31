@@ -11,8 +11,8 @@ fn triggers() { [] }
 // Jojo::Base is Mojo::Base with a `with` of its own for roles.
 fn class_names() {
     [
-        #{ at: #{ import_list: #{ "module": "Mojo::Base" } }, inherits: true },
+        #{ at: #{ import_list: #{ "module": "Mojo::Base" } }, inherits: "adds" },
         #{ at: #{ "call": #{ target: #{ Sub: #{ "package": "Jojo::Base", name: "with" } }, place: #{ any: true } } },
-           inherits: true },
+           inherits: "composes" },
     ]
 }

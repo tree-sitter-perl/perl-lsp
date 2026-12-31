@@ -283,7 +283,10 @@ Members today:
   references and, where the row `inherits`, the parent edges; a query, for a
   `Method` row; and the cursor (`docs/adr/cursor-slots.md`). Parent edges are
   read with the file, so which sub a free call runs is asked of the `use`s
-  before it (`ImportTable::callees`), and `inherits` is refused on a `Method`.
+  before it (`ImportTable::callees`), and a
+  `Method` row takes only `inherits: "no"`. `extends` assigns `@ISA`
+  (`"replaces"`) where `with` composes a role (`"composes"`), so the order the
+  two are written in decides nothing about the roles.
   Which class's method a member call runs is the index's to say, so the walk
   leaves a `RefKind::ClassArg` bound to its call, and
   `FileAnalysis::resolved_kind` reads it as a `PackageRef` where the receiver

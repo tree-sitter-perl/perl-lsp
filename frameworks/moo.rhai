@@ -173,14 +173,15 @@ fn framework_mode_makers() {
     ]
 }
 
-// `extends 'Base'` and `with 'Role', 'Other'` name the classes the package
-// inherits from. A row holds for every module above of its flavor.
+// `extends 'Base'` assigns the package's parents, and `with 'Role', 'Other'`
+// composes roles into it, which a later `extends` leaves alone. A row holds for
+// every module above of its flavor.
 fn class_names() {
     let out = [];
     for flavor in ["Moo", "Moose"] {
-        for name in ["extends", "with"] {
-            out += #{ at: #{ "call": #{ target: #{ Sub: #{ "package": flavor, name: name } }, place: #{ any: true } } },
-                      inherits: true };
+        for row in [["extends", "replaces"], ["with", "composes"]] {
+            out += #{ at: #{ "call": #{ target: #{ Sub: #{ "package": flavor, name: row[0] } }, place: #{ any: true } } },
+                      inherits: row[1] };
         }
     }
     out

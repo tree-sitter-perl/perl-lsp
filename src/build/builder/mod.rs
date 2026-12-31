@@ -797,9 +797,12 @@ struct Builder<'a> {
     declared_fills: Vec<constructors::DeclaredFill>,
     /// By node, the declaration of a `:param` field: its place there.
     param_fields: std::collections::HashMap<usize, usize>,
-    /// Packages that called `extends`: their declared parent replaces the
-    /// framework base, as Moo's and Moose's `extends` reset `@ISA`.
+    /// Packages whose parents a call replaced (`Inherits::Replaces`), the
+    /// framework base among them, as Moo's and Moose's `extends` reset `@ISA`.
     extended_packages: std::collections::HashSet<String>,
+    /// The roles each package has composed (`Inherits::Composes`), which a
+    /// later `extends` leaves in place.
+    composed_roles: std::collections::HashMap<String, Vec<String>>,
 
     /// Per-file verdict: packages that ARE roles. Flushed into
     /// `FileAnalysis.role_packages`; `is_role_package` reads the baked

@@ -37,7 +37,7 @@ fn triggers() {
 // theirs is no method of it.
 fn class_names() {
     [#{ at: #{ "call": #{ target: #{ Sub: #{ "package": "Type::Utils", name: "extends" } }, place: #{ any: true } } },
-        inherits: false }]
+        inherits: "no" }]
 }
 
 // A type library's declarations, so a consumer's `is_X($v)` reads the X the

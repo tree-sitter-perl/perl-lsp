@@ -333,14 +333,15 @@ fn a_class_row_that_cannot_hold_refuses_the_plugin() {
     let with = "#{ Sub: #{ \"package\": \"Moo\", name: \"with\" } }";
     let load = "#{ Method: #{ class: \"Schema\", name: \"load\" } }";
     for (at, rest, why) in [
-        (call(with, "#{ any: true }"), ", inherits: true", None),
-        (call(load, "#{ from_start: 0 }"), ", inherits: false", None),
-        ("#{ import_list: #{ \"module\": \"Mojo::Base\" } }".into(), ", inherits: true", None),
+        (call(with, "#{ any: true }"), ", inherits: \"adds\"", None),
+        (call(load, "#{ from_start: 0 }"), ", inherits: \"no\"", None),
+        ("#{ import_list: #{ \"module\": \"Mojo::Base\" } }".into(), ", inherits: \"adds\"", None),
         (call(with, "#{ any: true }"), "", Some("missing field `inherits`")),
-        (call(with, "#{ any: false }"), ", inherits: true", Some("`any: false` names no argument")),
-        (call(with, "#{ names_after: 1 }"), ", inherits: true", Some("no name is a class")),
-        (call("#{ Sub: #{ name: \"with\" } }", "#{ any: true }"), ", inherits: true", Some("needs its `package`")),
-        (call(load, "#{ from_start: 0 }"), ", inherits: true", Some("is for an import list or a `Sub`")),
+        (call(with, "#{ any: true }"), ", inherits: true", Some("inherits")),
+        (call(with, "#{ any: false }"), ", inherits: \"adds\"", Some("`any: false` names no argument")),
+        (call(with, "#{ names_after: 1 }"), ", inherits: \"adds\"", Some("no name is a class")),
+        (call("#{ Sub: #{ name: \"with\" } }", "#{ any: true }"), ", inherits: \"adds\"", Some("needs its `package`")),
+        (call(load, "#{ from_start: 0 }"), ", inherits: \"adds\"", Some("are for an import list or a `Sub`")),
     ] {
         let refusal = row(&at, rest);
         match why {

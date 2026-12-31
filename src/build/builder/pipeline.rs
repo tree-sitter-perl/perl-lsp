@@ -613,6 +613,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         declared_fills: Vec::new(),
         param_fields: std::collections::HashMap::new(),
         extended_packages: std::collections::HashSet::new(),
+        composed_roles: std::collections::HashMap::new(),
         role_packages: std::collections::HashSet::new(),
         topic_group_spans: Vec::new(),
         topic_verb_calls: Vec::new(),
