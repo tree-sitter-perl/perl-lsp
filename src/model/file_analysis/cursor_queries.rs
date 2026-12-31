@@ -1009,7 +1009,8 @@ impl FileAnalysis {
     /// Perl's order: what the package it is written in declares, what that
     /// package's `use` lines bring (a renamed import is the package's own
     /// name for it), what another file of the package declares or imports.
-    /// `None` when nothing does: a builtin, or a name nobody knows. The
+    /// `None` when nothing does: a builtin, or a name nobody knows; a builtin
+    /// a `use` only lists is `CORE`'s (`use overload 'int' => …`). The
     /// last two, and a `use` without a list, take the index.
     fn package_named_by<'s>(&'s self, call: &'s Ref, module_index: Option<&dyn CrossFileLookup>) -> Option<Cow<'s, str>> {
         if let Some(package) = call.resolved_package() {
@@ -1024,7 +1025,12 @@ impl FileAnalysis {
         if !package.is_empty() && self.callable_run_here(name, Some(package), module_index).is_some() {
             return Some(Cow::Borrowed(package));
         }
-        if let Some((import, symbol)) = self.imports.binding(scope, name) {
+        let listed = self.imports.binding(scope, name);
+        let perls_own = listed.as_ref().zip(module_index).is_some_and(|((import, _), idx)| super::callee::lists_no_sub(import, name, idx));
+        if perls_own {
+            return Some(Cow::Borrowed(crate::model::conventions::PERL_CORE));
+        }
+        if let Some((import, symbol)) = listed {
             return Some(if symbol.remote_name.is_some() { Cow::Borrowed(package) } else { Cow::Owned(import.module_name.clone()) });
         }
         if let Some((module, _)) = module_index.and_then(|idx| self.imported_callable(name, scope, idx)) {
@@ -1194,6 +1200,9 @@ impl FileAnalysis {
                     // file), recover the exporting module via the index so the
                     // target scopes to the source package, not `None`.
                     let package = self.call_package(r, module_index).map(Cow::into_owned);
+                    if package.as_deref() == Some(crate::model::conventions::PERL_CORE) {
+                        return None;
+                    }
                     return Some(RenameKind::Function {
                         name: r.unqualified_target_name(self.names()).to_string(),
                         package,

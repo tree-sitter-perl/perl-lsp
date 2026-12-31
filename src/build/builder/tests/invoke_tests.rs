@@ -200,7 +200,7 @@ fn a_use_that_names_the_callee_binds_it_to_its_module() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
+            WitnessPayload::Invoke { callee: Callee::Package { package, name, .. }, .. } => Some(format!("{package}::{name}")),
             WitnessPayload::Invoke { callee: Callee::Bare { package, name }, .. } => Some(format!("{package}?{name}")),
             _ => None,
         })
@@ -221,7 +221,7 @@ fn a_class_this_file_spells_is_not_asked_for_as_a_sub() {
         .all()
         .iter()
         .filter_map(|w| match &w.payload {
-            WitnessPayload::Invoke { callee: Callee::Package { package, name }, .. } => Some(format!("{package}::{name}")),
+            WitnessPayload::Invoke { callee: Callee::Package { package, name, .. }, .. } => Some(format!("{package}::{name}")),
             _ => None,
         })
         .collect();

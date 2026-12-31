@@ -389,8 +389,8 @@ impl<'a> Builder<'a> {
                 self.ensure_anon_sub_symbol(node, &params);
                 Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
-            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
-            // A bare `shift` or `pop` gives the end of `@_` it takes off.
+            // A bare `shift` or `pop` gives the end of `@_` it takes off, a
+            // `use` that lists the word (`use fields 'shift'`) or not.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
@@ -398,6 +398,7 @@ impl<'a> Builder<'a> {
                 },
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(crate::cst::bare_list_end_taken(node, self.source)?),
             }),
+            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
 
             // `shift @q` / `pop @q` gives the slot it takes off.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -1886,8 +1887,12 @@ impl<'a> Builder<'a> {
         };
         match package {
             Some((package, name)) => {
+                // A keyword a `use` installs has no sub for a reader to miss.
+                let imported = self.imports.binding(self.import_scope_at(node.start_position()), &written);
+                let listed = imported.is_some_and(|(_, sym)| !sym.keyword) && crate::model::builtins::is_builtin(&written);
+                let over = listed.then(|| written.as_str().into());
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Package { package, name },
+                    callee: crate::model::witnesses::Callee::Package { package, name, over },
                     receiver: None,
                     args: Some(self.passed_to_sub(node)),
                     demand: self.call_demand(node),

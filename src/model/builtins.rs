@@ -759,6 +759,16 @@ pub fn builtin_returns(name: &str) -> Option<OneValueKind> {
     row(name).and_then(|r| r.2)
 }
 
+/// What a call to builtin `name` gives, read as one value (`one`) or not.
+pub fn builtin_gives(name: &str, one: bool) -> Option<OneValueKind> {
+    match builtin_scalar_reads(name).filter(|_| one) {
+        Some(ScalarReads::Count) => Some(OneValueKind::Numeric),
+        Some(ScalarReads::Gives(kind)) => Some(kind),
+        Some(_) => None,
+        None => builtin_returns(name),
+    }
+}
+
 /// What a Perl builtin's use of its first argument reveals about it.
 pub fn builtin_first_arg_use(name: &str) -> Option<ScalarUse> {
     row(name).and_then(|r| r.3.clone())
