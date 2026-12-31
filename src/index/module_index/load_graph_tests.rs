@@ -269,20 +269,10 @@ fn a_buffer_answers_by_the_loads_it_has_now() {
     assert!(!surely(&edited, "/p/a.pl", &["/p/x.pl"]));
 }
 
-/// Webmin's apache module, with a plugin that says which files its
-/// `do "$m.pl"` may run.
-fn apache(files: &[(&str, &str)]) -> LoadGraph {
-    let plugin = r#"
-        fn id() { "webmin" }
-        fn api() { 2 }
-        fn language() { "perl" }
-        fn triggers() { ["Always"] }
-        fn patterns() { [ #{ name: "do", query: `(eval_expression (filename) @file)` } ] }
-        fn on_match(pattern, m) {
-            if m.captures.file.text != "\"$m.pl\"" { return []; }
-            ["./mod_*.pl", "core.pl"].map(|path| #{ MayLoad: #{ path: path, span: m.span } })
-        }
-    "#;
+/// Webmin's modules, read with the plugin that says which files each `do`
+/// of theirs may run.
+fn webmin(files: &[(&str, &str)]) -> LoadGraph {
+    let plugin = include_str!("../../../corpus/house/Webmin/module-loads.rhai");
     let mut plugins = crate::build::plugin::PluginRegistry::new();
     let engine = Arc::new(crate::build::plugin::rhai_host::make_engine());
     plugins.register(Box::new(crate::build::plugin::rhai_host::RhaiPlugin::from_source(plugin, engine).unwrap()));
@@ -298,7 +288,7 @@ fn apache(files: &[(&str, &str)]) -> LoadGraph {
 #[test]
 fn a_plugin_says_which_files_of_its_own_folder_may_run() {
     let lib = "foreach $m (keys %modules) { do \"$m.pl\"; }";
-    let g = apache(&[
+    let g = webmin(&[
         ("/p/apache/apache-lib.pl", lib),
         ("/p/apache/mod_dav.pl", ""),
         ("/p/apache/mod_ssl.pl", ""),
@@ -309,13 +299,31 @@ fn a_plugin_says_which_files_of_its_own_folder_may_run() {
     ]);
     assert_eq!(loads(&g, "/p/apache/apache-lib.pl"), ["/p/apache/core.pl", "/p/apache/mod_dav.pl", "/p/apache/mod_ssl.pl"]);
     // Nothing beside it is so named, and no other folder's file stands in.
-    let g = apache(&[("/p/inetd/inetd-lib.pl", lib), ("/p/apache/mod_dav.pl", ""), ("/p/apache/core.pl", "")]);
+    let g = webmin(&[("/p/inetd/inetd-lib.pl", lib), ("/p/apache/mod_dav.pl", ""), ("/p/apache/core.pl", "")]);
     assert_eq!(loads(&g, "/p/inetd/inetd-lib.pl"), Vec::<String>::new());
 }
 
 #[test]
+fn each_webmin_module_names_its_own_files() {
+    let g = webmin(&[
+        ("/p/proftpd/proftpd-lib.pl", "do $f;"),
+        ("/p/proftpd/mod_ls.pl", ""),
+        ("/p/proftpd/log_parser.pl", ""),
+        ("/p/inetd/inetd-lib.pl", "do $lib;"),
+        ("/p/inetd/inetd-generic-lib.pl", ""),
+        ("/p/inetd/log_parser.pl", ""),
+        ("/p/pam/edit_mod.cgi", "do \"./$module.pl\";"),
+        ("/p/pam/pam_unix.so.pl", ""),
+        ("/p/pam/template.pl", ""),
+    ]);
+    assert_eq!(loads(&g, "/p/proftpd/proftpd-lib.pl"), ["/p/proftpd/mod_ls.pl"]);
+    assert_eq!(loads(&g, "/p/inetd/inetd-lib.pl"), ["/p/inetd/inetd-generic-lib.pl"]);
+    assert_eq!(loads(&g, "/p/pam/edit_mod.cgi"), ["/p/pam/pam_unix.so.pl"]);
+}
+
+#[test]
 fn a_file_a_plugin_says_may_run_is_only_maybe_there() {
-    let g = apache(&[("/p/apache/apache-lib.pl", "do \"$m.pl\";"), ("/p/apache/mod_dav.pl", ""), ("/p/apache/core.pl", "")]);
+    let g = webmin(&[("/p/apache/apache-lib.pl", "do \"$m.pl\";"), ("/p/apache/mod_dav.pl", ""), ("/p/apache/core.pl", "")]);
     assert!(surely(&g, "/p/apache/mod_dav.pl", &["/p/apache/apache-lib.pl"]));
     assert!(!surely(&g, "/p/apache/apache-lib.pl", &["/p/apache/mod_dav.pl"]));
     // Its name has no gap, and it may be passed over all the same.
