@@ -494,6 +494,9 @@ struct Builder<'a> {
     lib_roots: Vec<crate::model::file_analysis::StringPattern>,
     /// Flushed into `FileAnalysis.file_loads`.
     file_loads: Vec<crate::model::file_analysis::FileLoad>,
+    /// Those a plugin says may run (`EmitAction::MayLoad`), which join them
+    /// once it is settled how the written ones run (`settle_load_runs`).
+    may_loads: Vec<crate::model::file_analysis::FileLoad>,
     /// Flushed into `FileAnalysis.computed_subs`.
     computed_subs: Vec<crate::model::file_analysis::ComputedSub>,
     /// Flushed into `FileAnalysis.unread_exports`.

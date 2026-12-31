@@ -732,6 +732,13 @@ pub enum EmitAction {
     /// resolves like any `our`.
     PackageVariable { name: String, span: Span },
 
+    /// The files a run may load at `span`, where only the framework knows
+    /// which: Webmin's `do "$m.pl"` runs `./mod_*.pl`. `path` starts from the
+    /// folder of the file it is written in and is looked for nowhere else; a
+    /// `*` is any part of one name. It lands as the `do` it stands for,
+    /// one that may be passed over (`docs/adr/program-boundaries.md`).
+    MayLoad { path: String, span: Span },
+
     /// From the end of `span` to the end of its enclosing scope, every
     /// variable must (`required`) or need not be declared: `use strict`,
     /// `no strict 'vars'`, and the modules that turn strict on for their
@@ -854,6 +861,7 @@ impl EmitAction {
             | EmitAction::PluginNamespace { .. }
             | EmitAction::Import { .. }
             | EmitAction::PackageVariable { .. }
+            | EmitAction::MayLoad { .. }
             | EmitAction::RequireDeclaration { .. }
             | EmitAction::Hint { .. }
             | EmitAction::CleanImports { .. }

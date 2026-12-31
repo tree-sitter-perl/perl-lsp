@@ -155,9 +155,11 @@ limits! {
     KindTests = "kind-tests", Taken(PackLanguages), Loses { example: Gold("limit-php-is-countable"), loses: "`if (is_countable($h))` says nothing of `$h`", veesh: NotAsked };
     ListAnyPositions = "list-any-positions", Taken(Solver), ShippedUnread;
     ListOfTop = "list-of-top", Taken(Solver), ShippedUnread;
+    LoadAfterLast = "load-after-last", Fits(FalseWarnings), Loses { example: Gold("limit-perl-load-after-last"), loses: "`{ last if $bare; do './more.pl' }` counts as always loading `more.pl`", veesh: NotAsked };
     MacroControlSpans = "macro-control-spans", Taken(CppMacros), ShippedUnread;
     MagicIncrement = "magic-increment", Taken(Solver), Loses { example: Gold("limit-perl-magic-increment"), loses: "`$id++` on `'aa'` shows a number; Perl makes `'ab'`", veesh: ShippedFirst };
     MandatorySpaceTags = "mandatory-space-tags", Fits(PackLanguages), ShippedUnread;
+    MaybeFileTypes = "maybe-file-types", Fits(FalseWarnings), Loses { example: Gold("limit-perl-maybe-file-type"), loses: "a loop over an empty list, or a deref of undef, that only a file which may not be loaded gives has no hint", veesh: NotAsked };
     MemberBoundAcrossFiles = "member-bound-across-files", Fits(WholeProgram), ShippedUnread;
     MemberWriteDeclaredElsewhere = "member-write-declared-elsewhere", Fits(WholeProgram), ShippedUnread;
     MemberWriteValues = "member-write-values", Taken(PackLanguages), Loses { example: Gold("limit-php-member-write"), loses: "`if (!$this->dog) { $this->dog = new Dog; }` leaves `Maybe<Dog>` below", veesh: NotAsked };
@@ -202,6 +204,7 @@ limits! {
     ReturnedContainers = "returned-containers", Fits(Solver), Loses { example: Gold("limit-perl-returned-container"), loses: "`titled(found())` says nothing where `found` returns an array and `titled` calls a method on it", veesh: NotAsked };
     ScalarEntryOneValue = "scalar-entry-one-value", Taken(Solver), ShippedUnread;
     ScalarReferences = "scalar-references", Fits(TypeGaps), Loses { example: Gold("limit-perl-scalar-reference"), loses: "`\\1` has no type, so `authored(\\1)` says nothing where `authored` calls a method on it", veesh: NotAsked };
+    ScriptFolder = "script-folder", Fits(FalseWarnings), Loses { example: Gold("limit-perl-script-folder"), loses: "`require \"$FindBin::Bin/hooks.pl\"; need('ten')` gives a hint where the file is surely loaded and a warning is due", veesh: NotAsked };
     SharedPrint = "shared-print", Taken(Solver), ShippedUnread;
     SingleRegistrationTarget = "single-registration-target", Waits("`docs/prompt-unify-language-paths.md`, parked"), ShippedUnread;
     SlicedReferenceArgument = "sliced-reference-argument", Taken(FalseWarnings), ShippedUnread;

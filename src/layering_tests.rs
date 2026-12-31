@@ -2362,12 +2362,13 @@ fn the_chase_reads_the_index_through_its_handle() {
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
         ("model/witnesses/index_reads.rs", 7, "the handle itself"),
-        ("model/witnesses/registry.rs", 16, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
+        ("model/witnesses/registry.rs", 17, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
           a request's scope and the key-owner answers a solve files in it (the asking lookup's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
           handle's own `lookup()`, among them the two that remember a candidate's answer once its \
           passes have closed, the sweep filing that refuses a walk a spent budget may have stopped, \
-          the candidate walk beneath the wrapper that holds its reads aside, and what a child's file \
+          the candidate walk beneath the wrapper that holds its reads aside, what of the asking file \
+          that walk's answer is keyed by (`heard_by`), and what a child's file \
           replaces on an object (`children_writing`)"),
         ("model/witnesses/session.rs", 20, "resolution sessions keyed by the index's identity, the epoch an answer began \
           under and is kept under (`AsOf`), the query \
@@ -2392,6 +2393,7 @@ fn rendered_strings_are_not_reparsed() {
     let allow: &[(&str, usize, &str)] = &[
         ("model/conventions.rs", 10, "source text: the class and the method in a string that is called, a pattern's classes and comments, a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
+        ("model/file_analysis/loads.rs", 1, "the path a plugin's `MayLoad` was written with, at its `*`"),
         ("model/file_analysis/path_shape.rs", 1, "a `do` path or a `use lib` folder as the source wrote it, by component"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
         ("lsp/cli/positions.rs", 1, "a `file:line:col` CLI argument: what the user typed, not what we rendered"),

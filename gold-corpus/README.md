@@ -46,7 +46,7 @@ A process abort (the scanner-overflow class) is always a hard **CRASH** fail. Ou
 | type-at | [type-at.md](type-at.md) | 37 | 13 | 2 | 5 |
 | rename | [rename.md](rename.md) | 15 | 0 | 1 | 2 |
 | workspace-symbol | [workspace-symbol.md](workspace-symbol.md) | 15 | 0 | 0 | 1 |
-| diagnostics | [diagnostics.md](diagnostics.md) | 36 | 7 | 0 | 9 |
+| diagnostics | [diagnostics.md](diagnostics.md) | 36 | 7 | 0 | 14 |
 | completion | [completion.md](completion.md) | 53 | 1 | 0 | 3 |
 | signature-help | [signature-help.md](signature-help.md) | 14 | 0 | 2 | 0 |
 | semantic-tokens | [semantic-tokens.md](semantic-tokens.md) | 13 | 0 | 1 | 2 |
@@ -57,7 +57,7 @@ A process abort (the scanner-overflow class) is always a hard **CRASH** fail. Ou
 | implementations | `fixtures/*.json` | 7 | 0 | 0 | 0 |
 | type-definition | `fixtures/*.json` | 4 | 0 | 0 | 0 |
 | type-hierarchy | `fixtures/*.json` | 4 | 0 | 0 | 0 |
-| **total** | | **547** | **27** | **12** | **27** |
+| **total** | | **547** | **27** | **12** | **32** |
 
 > Counts are the source-of-truth `fixtures/*.json` row counts (run `gold-corpus/run.pl --list` to regenerate). The per-capability `*.md` human views may lag the JSON after a mining sweep; the JSON is authoritative.
 
