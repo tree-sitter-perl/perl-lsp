@@ -1,0 +1,250 @@
+{
+  "capability": "type-at",
+  "rows": [
+    {
+      "id": "limit-php-by-reference-place",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 19,
+      "col": 50,
+      "expect": {
+        "all": [
+          "Dog"
+        ],
+        "none": [
+          "Maybe"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(by-reference-places)"
+    },
+    {
+      "id": "limit-php-class-string-return",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 28,
+      "col": 5,
+      "expect": {
+        "all": [
+          "Dog"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(class-string-returns)"
+    },
+    {
+      "id": "limit-php-class-test",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 29,
+      "col": 5,
+      "expect": {
+        "all": [
+          "'a'"
+        ],
+        "none": [
+          "Numeric"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(class-tests-by-argument)"
+    },
+    {
+      "id": "limit-php-is-countable",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 30,
+      "col": 29,
+      "expect": {
+        "all": [
+          "Countable"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(kind-tests)"
+    },
+    {
+      "id": "limit-php-member-write",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 20,
+      "col": 68,
+      "expect": {
+        "all": [
+          "Dog"
+        ],
+        "none": [
+          "Maybe"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(member-write-values)"
+    },
+    {
+      "id": "limit-php-array-plus",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 31,
+      "col": 5,
+      "expect": {
+        "all": [
+          "a: Numeric"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(php-array-plus)"
+    },
+    {
+      "id": "limit-php-match",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 33,
+      "col": 5,
+      "expect": {
+        "all": [
+          "Numeric",
+          "'two'"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(php-match-branches)"
+    },
+    {
+      "id": "limit-php-insteadof",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/php",
+      "lang": "php",
+      "file": "limits.php",
+      "line": 40,
+      "col": 1,
+      "expect": {
+        "all": [
+          "Numeric"
+        ],
+        "none": [
+          "'u'"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(trait-insteadof)"
+    },
+    {
+      "id": "limit-python-module-value",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/python",
+      "lang": "python",
+      "file": "use.py",
+      "line": 1,
+      "col": 0,
+      "expect": {
+        "all": [
+          "Numeric"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(module-values)"
+    },
+    {
+      "id": "limit-perl-defined-test",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 11,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Numeric"
+        ],
+        "none": [
+          "'a'"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(perl-kind-tests)"
+    },
+    {
+      "id": "limit-perl-slurpy",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 14,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Num"
+        ],
+        "none": [
+          "Numeric"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(slurpy-parameter)"
+    },
+    {
+      "id": "limit-perl-magic-increment",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 18,
+      "col": 4,
+      "expect": {
+        "all": [
+          "String"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(magic-increment)"
+    },
+    {
+      "id": "limit-perl-overloaded-operator",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 36,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Clock"
+        ],
+        "none": [
+          "Numeric"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(overloaded-operators)"
+    }
+  ]
+}

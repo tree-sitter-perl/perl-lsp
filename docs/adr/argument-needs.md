@@ -156,9 +156,10 @@ for the other.
 
 - A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
-- A reference to a scalar (`\1`, `\$x`): no type says it.
+- A reference to a scalar (`\1`, `\$x`): `TODO(scalar-references)`.
 - An operator an object overloads (`$date + 1`) is typed as a number, so a
-  method called on the result is flagged though perl runs it.
+  method called on the result is flagged though perl runs it:
+  `TODO(overloaded-operators)`.
 - A method called on a container a sub hands back with open contents
   (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
