@@ -82,6 +82,18 @@ fn a_computed_name_in_main_opens_its_own_program() {
     assert_eq!(unknown_in(&[script, lib]), Vec::<String>::new());
 }
 
+/// `main` has what every file of the program imports, whatever one file's own
+/// `use` of the module leaves out.
+#[test]
+fn a_name_another_file_of_the_program_imports_is_known() {
+    let script = ("/p/bin/run.pl", "use Dir qw(here);\nrequire './lib.pl';\nthere();\nnowhere();\n");
+    let dir = ("/p/lib/Dir.pm", "package Dir;\nuse Exporter 'import';\nour @EXPORT_OK = qw(here there nowhere);\nsub here { 1 }\nsub there { 1 }\nsub nowhere { 1 }\n1;\n");
+    let lib = |names: &str| format!("use Dir qw({names});\n1;\n");
+    assert_eq!(unknown_in(&[script, dir, ("/p/bin/lib.pl", &lib("there"))]), ["nowhere"]);
+    assert_eq!(unknown_in(&[script, dir, ("/p/bin/lib.pl", &lib("here"))]), ["nowhere", "there"]);
+    assert_eq!(unknown_in(&[script, dir, ("/p/bin/not-loaded.pl", &lib("there"))]), ["nowhere", "there"]);
+}
+
 /// A role's requirement is met by a method made at run time.
 #[test]
 fn a_computed_method_may_meet_a_role() {

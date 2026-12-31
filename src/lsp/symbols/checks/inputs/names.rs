@@ -74,16 +74,18 @@ impl<'a> File<'a> {
         // reported. A bare `use` counts as bringing what is in `export_ok`:
         // a runtime exporter's names are recorded there, since the build
         // can't tell its defaults from its opt-ins.
-        match analysis.import_of(name, r.span.start, *module_index) {
+        let left_out = match analysis.import_of(name, r.span.start, *module_index) {
             Some((_, _, ImportResolution::Brought)) => return None,
-            Some((import, _, ImportResolution::ExportedNotBrought)) => {
-                return Some(Reaches::NotImported { module: import.module_name() });
-            }
-            None => {}
-        }
-        // Another file declares it in this call's package, or brings it there.
+            Some((import, _, ImportResolution::ExportedNotBrought)) => Some(import.module_name()),
+            None => None,
+        };
+        // Another file declares it in this call's package, or brings it there,
+        // whatever this file's own `use` lines leave out.
         if analysis.call_package(r, Some(scoped)).is_some() || self.imported_elsewhere(r, name) {
             return None;
+        }
+        if let Some(module) = left_out {
+            return Some(Reaches::NotImported { module });
         }
         if let Some(cause) = analysis.function_may_exist(scope, name, scoped) {
             let missing = matches!(cause, OpenCause::MissingImport { .. });
