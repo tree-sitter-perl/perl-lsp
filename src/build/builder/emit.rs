@@ -1303,10 +1303,7 @@ impl<'a> Builder<'a> {
             },
             SliceSlots::Array(at) => match at.into_iter().next()? {
                 SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
-                // TODO(lookup-by-index): a slice's index in a variable reads
-                // nothing. Rule: it reads as `$a[$i]` does, a
-                // `LookupBy::Index` lookup.
-                SliceKey::Computed(_) => return None,
+                SliceKey::Computed(at) => return self.lookup_payload(slice, of, at, LookupBy::Index),
             },
         };
         Some(crate::model::witnesses::WitnessPayload::Projected { base: of, step })
@@ -1323,12 +1320,12 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{ListEntry, ProjectionStep, WitnessAttachment, WitnessPayload};
         let mut entries = Vec::new();
         let named = |b: &mut Self, step, at| ListEntry::one(b.picked_part(slice, at, WitnessPayload::Projected { base: of.clone(), step }));
-        let computed = |b: &mut Self, key: Node<'a>, by: Option<LookupBy>| {
+        let computed = |b: &mut Self, key: Node<'a>, by: LookupBy| {
             if !b.entry_gives(key).is_one() {
                 return ListEntry { value: b.picked_run(slice, &of, key), gives: crate::model::file_analysis::EntryGives::List };
             }
             let at = node_to_span(key);
-            ListEntry::one(match by.and_then(|by| b.lookup_payload(slice, of.clone(), key, by)) {
+            ListEntry::one(match b.lookup_payload(slice, of.clone(), key, by) {
                 Some(read) => b.picked_part(slice, at, read),
                 None => WitnessAttachment::Expr(Span { start: at.start, end: at.start }),
             })
@@ -1336,12 +1333,11 @@ impl<'a> Builder<'a> {
         match slots {
             SliceSlots::Hash(keys) => entries.extend(keys.into_iter().map(|k| match k {
                 SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
-                SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
+                SliceKey::Computed(key) => computed(self, key, LookupBy::Key),
             })),
-            // TODO(lookup-by-index): the same, in `picked_one`.
             SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
                 SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
-                SliceKey::Computed(key) => computed(self, key, None),
+                SliceKey::Computed(key) => computed(self, key, LookupBy::Index),
             })),
         }
         entries
