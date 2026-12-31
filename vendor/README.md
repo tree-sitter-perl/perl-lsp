@@ -50,7 +50,11 @@ tree-sitter release perl-lsp depends on has the fix.
 
 **Interaction.** An edge holds an index into the subgraph's `nodes`, so `nodes`
 must not change once the analysis starts. That holds today, because they are all
-built before the first analysis, but nothing enforces it.
+built before the first analysis, but nothing enforces it. After every
+tree-sitter upgrade, rerun the checking build in the project's
+`bench/tree-sitter-query-load-2026-12-27/side-effects-2026-12-31/` (it
+compares every answer the memo gives with stock's own lookup), and the threaded
+wasm check (`thr.c`, `thr.mjs`) in the same folder.
 
 ## Threaded wasm
 
