@@ -59,7 +59,7 @@ pub fn python_pack() -> LangPack {
             called_object: Some(std::borrow::Cow::Borrowed("__call__")),
             ..NameSpellings::NONE
         },
-        free_names: FreeNameLookup::Global,
+        free_names: FreeNameLookup::Module,
         construction: ConstructionKey::Class,
         // One member namespace (see `names`).
         member_spaces: MemberSpaces::SHARED,

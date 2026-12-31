@@ -292,6 +292,9 @@ pub struct SkeletonAnalysis {
     /// A use-map language's `use` rows. Carried onto
     /// `FileAnalysis.pack.use_rows`.
     pub use_rows: Vec<crate::model::file_analysis::UseRow>,
+    /// The modules whose every name this one binds, as written. Carried onto
+    /// `FileAnalysis::reexport_modules`.
+    pub reexport_modules: Vec<String>,
     /// A use-map language's namespace sections. Carried onto
     /// `FileAnalysis.namespace_ranges`.
     pub namespace_ranges: crate::model::file_analysis::Nested<crate::model::file_analysis::NamespaceRange>,
@@ -2544,6 +2547,7 @@ impl SkeletonAnalysis {
         let ref_delegates = stamp_delegates(&refs, &names);
         let mut fa = FileAnalysis::new(FileAnalysisParts {
             fold_ranges,
+            reexport_modules: std::mem::take(&mut self.reexport_modules),
             scopes: self.scopes,
             symbols,
             refs,
@@ -2625,7 +2629,7 @@ impl FreeCall {
         at: Span,
         declared: &FreeNames,
     ) -> Self {
-        let ladder = match crate::model::file_analysis::row_covering(rows, &at).filter(|row| row.table == table) {
+        let ladder = match crate::model::file_analysis::row_covering(rows, &at).filter(|row| row.binds_in(table)) {
             Some(row) => vec![row.name.clone()],
             None => map.free_name_ladder(table, written, lookup),
         };

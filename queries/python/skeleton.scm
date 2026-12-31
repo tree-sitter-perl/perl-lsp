@@ -328,6 +328,13 @@
   name: (aliased_import
     name: (dotted_name) @import.name
     alias: (identifier) @import.alias))
+; `from m import *`: every name of `m` is one of this module's.
+(import_from_statement
+  module_name: [(dotted_name) @import.prefix
+                (relative_import
+                  (import_prefix) @import.relative
+                  (dotted_name)? @import.prefix)]
+  (wildcard_import) @import.all)
 
 ; Imported names are references to the remote def — this single
 ; pattern is what makes cross-file RENAME rewrite the import line too.

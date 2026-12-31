@@ -329,8 +329,10 @@ impl TargetRef {
                 // distinction is call shape), so it carries the same override
                 // family/chain — a base-`sub` rename reaches overrides + their
                 // dispatch sites. A package-less script sub has no class, hence
-                // no family.
-                let method_classes = match &package {
+                // no family, and where functions are filed under a namespace
+                // the package of one is no class.
+                let class = package.as_ref().filter(|_| !origin.free_name_lookup().files_identities());
+                let method_classes = match class {
                     Some(class) => method_classes_for(
                         origin,
                         class,
