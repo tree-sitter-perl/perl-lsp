@@ -99,3 +99,11 @@ fn a_recursive_call_on_other_arguments_is_met_from_another_file() {
     assert_eq!(held("D->same(Cart->new)"), ["Cart", "Cart"]);
     assert_eq!(held("D->rec(row => Cart->new)->{row}"), ["Cart|…", "Cart|…"]);
 }
+
+/// `my $to = $c ? $self : Node->new` may be two objects of one class. The
+/// write through it is one write of `Node`'s slot, on the writer's own object.
+#[test]
+fn a_write_on_two_objects_of_a_class_is_filed_once_for_it() {
+    let filed = super::one_entry_a_class(vec![("Node", false), ("Other", false), ("Node", true), ("Other", false)]);
+    assert_eq!(filed, [("Node", true), ("Other", false)]);
+}

@@ -732,6 +732,13 @@ pub enum EmitAction {
     /// resolves like any `our`.
     PackageVariable { name: String, span: Span },
 
+    /// The files a run may load at `span`, where only the framework knows
+    /// which: Webmin's `do "$m.pl"` runs `./mod_*.pl`. `path` starts from the
+    /// folder of the file it is written in and is looked for nowhere else; a
+    /// `*` is any part of one name. It lands as the `do` it stands for,
+    /// one that may be passed over (`docs/adr/program-boundaries.md`).
+    MayLoad { path: String, span: Span },
+
     /// From the end of `span` to the end of its enclosing scope, every
     /// variable must (`required`) or need not be declared: `use strict`,
     /// `no strict 'vars'`, and the modules that turn strict on for their
@@ -854,6 +861,7 @@ impl EmitAction {
             | EmitAction::PluginNamespace { .. }
             | EmitAction::Import { .. }
             | EmitAction::PackageVariable { .. }
+            | EmitAction::MayLoad { .. }
             | EmitAction::RequireDeclaration { .. }
             | EmitAction::Hint { .. }
             | EmitAction::CleanImports { .. }
@@ -1325,6 +1333,27 @@ pub struct RefTagFunction {
 pub struct NumberTest {
     pub module: String,
     pub name: String,
+}
+
+/// A library function that gives a path back from the ones it is passed
+/// (File::Spec's `catfile`), so `require File::Spec->catfile($dir, 'x.pl')`
+/// loads what `require "$dir/x.pl"` does. Called as a method of `module`, or
+/// as a function where the file imported the name or called it fully
+/// qualified, like [`RefTagFunction`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PathFunction {
+    pub module: String,
+    pub name: String,
+    pub gives: PathMade,
+}
+
+/// The path a [`PathFunction`] gives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PathMade {
+    /// Its arguments, each inside the one before.
+    Joined,
+    /// Its first argument, from the root.
+    Absolute,
 }
 
 /// What a module's own source leaves unsaid, written as its source would say
@@ -1887,6 +1916,12 @@ pub trait FrameworkPlugin: Send + Sync {
         &[]
     }
 
+    /// Library functions that make a path of others — see [`PathFunction`].
+    /// Default empty.
+    fn path_functions(&self) -> &[PathFunction] {
+        &[]
+    }
+
     /// What modules' own sources leave unsaid — see [`Stub`]. Default empty.
     fn stubs(&self) -> &[Stub] {
         &[]
@@ -2434,6 +2469,11 @@ impl PluginRegistry {
     /// Union of number tests across the registry.
     pub fn number_tests(&self) -> impl Iterator<Item = &NumberTest> {
         self.plugins.iter().flat_map(|p| p.number_tests())
+    }
+
+    /// The path `name` of `module` makes, if a plugin declares one.
+    pub fn path_function(&self, module: &str, name: &str) -> Option<PathMade> {
+        self.plugins.iter().flat_map(|p| p.path_functions()).find(|f| f.name == name && f.module == module).map(|f| f.gives)
     }
 
     /// The type-check method named `name`, if any plugin declares one.

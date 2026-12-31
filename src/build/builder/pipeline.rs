@@ -532,11 +532,12 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         export: Vec::new(),
         export_ok: Vec::new(),
         export_tags: std::collections::HashMap::new(),
-        export_tag_lists: Vec::new(),
+        export_tag_takes: Vec::new(),
         export_writes: Vec::new(),
         reexport_modules: Vec::new(),
         lib_roots: Vec::new(),
         file_loads: Vec::new(),
+        may_loads: Vec::new(),
         computed_subs: Vec::new(),
         unread_exports: Default::default(),
         name_guards: Vec::new(),
@@ -918,6 +919,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         }
     }
 
+    b.settle_load_runs();
     let packages = b.package_facts();
     let receiver_owners = crate::model::file_analysis::receiver_owner_sites(
         b.symbols.every().map(|s| &s.detail),

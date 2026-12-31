@@ -18,7 +18,9 @@ looks fine.
 
 1. **A load is a fact.** `do FILE` and `require FILE` land as
    `FileAnalysis::file_loads`, the path kept as far as the source fixes it
-   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`). A
+   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`).
+   A library call that makes a path (`File::Spec->catfile($dir, 'x.pl')`) is read
+   by what a plugin's `path_functions()` says it gives. A
    path that fixes no letter of any file or folder name says nothing and
    records nothing. Module loads are already facts: the imports, and the
    parents a package declares.
@@ -64,8 +66,14 @@ says what runs together.
   one that most of the asker's programs run comes first
   (`ScopedLookup::nearest_first`). WordPress has a file of empty stand-ins
   for `__()` and forty others, run by two scripts that also reach the real
-  library; the library runs under every page. Nothing is left out, because
-  an autoloader loads files no `require` names.
+  library; the library runs under every page.
+- **The others stand beside it.** Which of the files a run loads is not known
+  (`object-cache.php` where the site has one, else `cache.php`), so go to
+  definition, hover and signature help show each that runs with the asker, and
+  the others only when none of these declares the name: an autoloader loads
+  files no `require` names (`FileAnalysis::other_free_declarations`). A call is
+  typed by the same files. Where they disagree the answer is what each says
+  with `…` beside it, so nothing is proved by it.
 - **Module loads are Perl's.** Only where a name spells a path
   (`FileIdentity::Packages`) does an import load a file in the graph.
 - **A dependency's own loads land with it.** `react/promise` hands Composer
@@ -91,8 +99,8 @@ So the files declaring a package come in two kinds (`Declarers`):
 **What an opener says is proof only where it is sure to run.** A test that
 writes `package cron; sub list_jobs { () }` stands in for the real `cron`, and
 the loop over `cron::list_jobs()` in the library it tests is not dead. An
-answer from openers is closed when every program the asking file runs in runs
-one of the files that hold the member (`always_runs_one_of`), and otherwise
+answer from openers is closed when one of the files that hold the member is
+surely there with the asking file (`always_runs_one_of`, below), and otherwise
 says what they say with `…` beside it. The same rule holds for how a call ends
 and for what a sub needs of its arguments (`surely_declared`). Hover, go to
 definition and completion show the opener's answer either way.
@@ -110,8 +118,72 @@ to a class (`$app->helper(pick => ...)`) is read the same way. How a call ends
 (`member_ends`) joins every file that declares the member, whichever program
 it is in: it can keep a line alive that this program never reaches.
 
+**A name is shown in every file of the group.** `do "$os-lib.pl"` runs one of
+several files that each define `list_jobs`, and a type already joins them, so
+go to definition, hover and signature help give each file's declaration too
+(`other_declarations`). They stand after the one the call was resolved to, which
+stays first. A sub of the asker's own file has the group's others beside it: a
+file of site hooks may replace a default. Two things stand alone: a sub the
+module's own copy declares, and a lexical `my sub`. The files of another
+program are listed only when none that runs with the asker declares the name.
+
+This says which files may answer, not which of them surely does. A test that
+loads a library and writes its own `error` is listed beside the library's own,
+for a call in the library too, because the library does run it in that test.
+
 In the languages that find a class by a table, each file declaring a name is a
 copy (`FileIdentity::loads_from`), so nothing there is joined.
+
+## Surely there
+
+A load line may be passed over: `do './local.pl' if -e './local.pl'`. What
+`local.pl` declares is worth showing and proves nothing. So each load says how
+it runs (`FileLoad::runs`, `Import::runs`):
+
+| Written as | Runs |
+|---|---|
+| `use X;`, anywhere, also in a sub or an `eval` block | always |
+| `require` or `do` at the top of the file or in `BEGIN` | always |
+| one in each arm of an `if`/`else` | one of the arms, always |
+| `use if COND, X` | maybe |
+| under a condition, in a sub, in an `eval`, after a `return` that may run | maybe |
+
+A **run** is a file someone starts and one outcome for each load that may be
+passed over. Files `F` are **surely there** for an asker when every run that
+has the asker in it has one of `F`. `SurelyRun` answers it on the load graph in
+two steps: `B` is `F` and every file sure to load a file of `B`; then the
+asker is surely with one of `F` if it is in `B`, or if no start reaches it on a
+path that stays out of `B`. The Lean proof is `surely_iff`
+(`Solver/Loads.lean` in the `formalisms` repository). It covers this rule, and
+not how a load is sorted into the table above.
+
+- The question is asked of the asker, not of the project: a file a `do` may
+  load is surely with its loader, and the loader only maybe with it.
+- A load whose file name the source leaves open (`do $file`,
+  `do "./$os-lib.pl"`) may run a file that isn't in the project, and that file
+  may load any file. It is an edge to every file, as a maybe.
+  That is what a proof asks (`Unseen::MayRun`). In a project with one
+  `do $file` it leaves most files only maybe there, so what picks the likelier
+  of several guesses leaves such files out (`Unseen::LeftOut`).
+- A path with only its directory left open (`"$dir/web-lib.pl"`) counts as the
+  files it matches. So `"$ENV{SITE}/hooks.pl"` counts as sure of the one
+  `hooks.pl` the project holds, which is too strong for a site's own.
+- A plugin's `MayLoad` is a maybe wherever it is written, and is looked for
+  only in the folder of the file it is written in: a written `./x.pl` nothing
+  has there may be any `x.pl` of the project, since a script is started from a
+  folder nobody names, and a plugin's pattern must not reach that far.
+- `surely` says the file is in the same run, not that it was loaded before the
+  line that asks.
+- `last` out of a bare block isn't followed, so a load after one still counts
+  as always.
+- A program's loads in PHP are all maybe: a namespace is closed, so nobody asks.
+
+What an unsure file says is a hint at most, and the hint names the file: a
+reader can weigh it, and a review of one file goes stale when another changes
+(`argument-needs.md` §A sub that is only maybe there).
+
+What it answers is kept per set of files asked about, on the graph, and goes
+with the graph when a load changes.
 
 ## Which file a path names
 

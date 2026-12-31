@@ -179,7 +179,7 @@ impl<'a> Builder<'a> {
     /// `(module, name in that module)`: the qualifier of a fully qualified
     /// spelling, else the import binding in scope here. A sub of the file's
     /// own is no library function, so it names none.
-    fn library_callee<'s>(&'s self, name: &'s str, at: Point) -> Option<(&'s str, &'s str)> {
+    pub(super) fn library_callee<'s>(&'s self, name: &'s str, at: Point) -> Option<(&'s str, &'s str)> {
         use crate::model::conventions::{split_qualified, PERL_SPELLINGS};
         match split_qualified(name, &PERL_SPELLINGS) {
             (Some(module), leaf) => Some((module, leaf)),

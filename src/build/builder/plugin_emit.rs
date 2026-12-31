@@ -655,6 +655,10 @@ impl<'a> Builder<'a> {
             plugin::EmitAction::PackageVariable { name, span } => {
                 self.declare_package_variable(name, span);
             }
+            plugin::EmitAction::MayLoad { path, span } => {
+                let package = self.import_scope_at(span.start).package().to_string();
+                self.may_loads.push(FileLoad { path: StringPattern::beside(&path), package: Some(package), span, runs: LoadRuns::Maybe });
+            }
             plugin::EmitAction::RequireDeclaration { required, span } => {
                 self.switch_hint(span, crate::model::file_analysis::LexicalHint::RequireDeclaration, required);
             }

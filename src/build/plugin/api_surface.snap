@@ -18,6 +18,7 @@ role_makers
 framework_mode_makers
 ref_tag_functions
 number_tests
+path_functions
 stubs
 type_check_functions
 type_check_methods
@@ -253,6 +254,7 @@ imported_symbols: Vec<crate::model::file_analysis::ImportedSymbol>,
 span: Span,
 },
 PackageVariable { name: String, span: Span },
+MayLoad { path: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 CleanImports {
@@ -436,6 +438,17 @@ pub tag: crate::model::file_analysis::RefTagFn,
 pub struct NumberTest {
 pub module: String,
 pub name: String,
+}
+
+pub struct PathFunction {
+pub module: String,
+pub name: String,
+pub gives: PathMade,
+}
+
+pub enum PathMade {
+Joined,
+Absolute,
 }
 
 #[serde(try_from = "String", into = "String")]

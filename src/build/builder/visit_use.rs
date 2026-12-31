@@ -4,7 +4,7 @@
 use super::*;
 use super::visit_calls::Assigned;
 use crate::cst::LiteralShape;
-use crate::model::file_analysis::{Binding, EntryGives, FileLoad, Place, StringPattern};
+use crate::model::file_analysis::{Binding, EntryGives, FileLoad, LoadRuns, Place, StringPattern};
 use crate::model::witnesses::{JoinRole, ListEntry, ScalarReads, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
 
 impl<'a> Builder<'a> {
@@ -770,6 +770,11 @@ impl<'a> Builder<'a> {
                 return;
             }
         }
+        self.note_bareword(node, name);
+    }
+
+    /// The `Bareword` ref of the word `name` at `node`.
+    pub(super) fn note_bareword(&mut self, node: Node<'a>, name: &str) {
         if let (Some(qualifier), _) = crate::model::file_analysis::split_qualified(name, &crate::model::conventions::PERL_SPELLINGS) {
             self.add_qualifier_ref(node, name);
             let ref_span = fq_tail_span(node, name);
@@ -892,10 +897,55 @@ impl<'a> Builder<'a> {
         let package = self.import_scope_at(path.start_position()).package().to_string();
         let span = node_to_span(path);
         for path in self.string_patterns(path) {
-            if path.names_a_file() {
-                self.file_loads.push(FileLoad { path, package: Some(package.clone()), span });
-            }
+            self.file_loads.push(FileLoad { path, package: Some(package.clone()), span, runs: Default::default() });
         }
+    }
+
+    /// Says of each load the file writes whether it runs whenever the file
+    /// does. Asked once the walk is over: a plugin may say only then that a
+    /// callback runs where it is written.
+    pub(super) fn settle_load_runs(&mut self) {
+        // A `return` of the file's own hands control back to its loader,
+        // which goes on without what is loaded past it.
+        let returned = self
+            .syntax
+            .file_nodes_of_kind(&[Kind::ReturnExpression])
+            .into_iter()
+            .map(|n| n.ts())
+            .find(|n| self.returns_from(*n).is_none())
+            .map(|n| n.start_position());
+        let mut branches = Vec::new();
+        let mut runs = |span: Span| {
+            let Some(at) = self.syntax.covering(span.start, span.end) else { return LoadRuns::Maybe };
+            let around = std::iter::successors(Some(at), |n| n.up());
+            for n in around {
+                match n.kind_of() {
+                    // Run as the file is compiled, whatever stands around it.
+                    Kind::UseStatement => {
+                        let tests = n.ts().field(Field::Module).is_some_and(|m| m.utf8_text(self.source) == Ok("if"));
+                        return if tests { LoadRuns::Maybe } else { LoadRuns::Always };
+                    }
+                    // Code in a string.
+                    Kind::EvalExpression if n.ts().named().next().is_some_and(|c| !c.is(Kind::Block) && !c.is(Kind::Filename)) => return LoadRuns::Maybe,
+                    _ => {}
+                }
+            }
+            if returned.is_some_and(|r| r < span.start) {
+                return LoadRuns::Maybe;
+            }
+            super::control::load_runs(self.syntax, self.control_roles(), at.ts(), |stmt| {
+                let known = branches.iter().position(|b| *b == stmt);
+                known.unwrap_or_else(|| {
+                    branches.push(stmt);
+                    branches.len() - 1
+                }) as u16
+            })
+        };
+        let of_imports: Vec<LoadRuns> = self.imports.iter().map(|i| runs(i.span)).collect();
+        let of_files: Vec<LoadRuns> = self.file_loads.iter().map(|l| runs(l.span)).collect();
+        self.imports.set_runs(of_imports);
+        self.file_loads.iter_mut().zip(of_files).for_each(|(l, runs)| l.runs = runs);
+        self.file_loads.append(&mut self.may_loads);
     }
 
     /// Flatten a DSL call's args to `(name, span)` for the `list` projection.
@@ -1437,7 +1487,8 @@ impl<'a> Builder<'a> {
             Some(right)
                 if right.is(Kind::InterpolatedStringLiteral)
                     || crate::cst::is_concat(right)
-                    || crate::cst::chosen_operands(right).is_some() =>
+                    || crate::cst::chosen_operands(right).is_some()
+                    || self.path_maker(right).is_some() =>
             {
                 let patterns = self.string_patterns(right);
                 match KnownText::all(&patterns) {

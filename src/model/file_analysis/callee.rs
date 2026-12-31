@@ -301,7 +301,7 @@ impl FileAnalysis {
                 return Some(self.callee_here(sym));
             }
             if let (Some(idx), Some(table)) = (index, call.free_name_table()) {
-                let (decls, _) = callee_declarations(idx, table, &self.free_name_identities(call), &self.pack.names);
+                let (decls, _) = callee_declarations(idx, table, &self.free_name_identities(call), &self.pack.names, self.free_name_lookup());
                 if let Some(d) = decls.into_iter().next() {
                     return Some(callee_there(idx, d.at));
                 }
@@ -508,7 +508,11 @@ impl FileAnalysis {
     pub fn signatures_at(&self, at: Point, name: &str, index: Option<&dyn CrossFileLookup>) -> Vec<SignatureInfo> {
         let Some(call) = self.call_named_at(at) else { return Vec::new() };
         let callees = match self.callee_of(call, index) {
-            Some(callee) => vec![callee],
+            Some(callee) => {
+                let others = self.other_free_declarations(call, index);
+                let there = index.into_iter().flat_map(|idx| others.iter().map(move |at| callee_there(idx, at.clone())));
+                std::iter::once(callee).chain(there).collect()
+            }
             None if matches!(call.kind, RefKind::MethodCall { .. }) => {
                 let classes = self.receiver_classes(call, index, ReceiverPolicy::Edge);
                 let receiver = Some(self.names().receiver);

@@ -337,6 +337,11 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there for what it holds in the slot `holds`. It is shown with it
   (`ResultSet<Artist>`), and the keys its `column_keyed_verbs()` take are the
   held object's.
+- New manifest `path_functions()`
+  (`[#{ "module": "File::Spec", name: "catfile", gives: "Joined" }]`): a
+  function or class method that makes a path of its arguments (`"Joined"`), or
+  gives its first one from the root (`"Absolute"`), so a file it names is
+  found. Added in 0.11.3: 0.11.2 loads the plugin and ignores the entry.
 - A pattern may carry `triggers` of its own, which replace the plugin's for
   it, and a match says where its package is named, `m.package_span`.
 
@@ -470,6 +475,13 @@ The most common emissions:
   package at a span, as `our` would (`frameworks/vars.rhai`). Anchor it
   on the word that names it: each entry of `ctx.args` has a `span`, and
   a `content_span` inside its quotes.
+- **`MayLoad`** — `#{ path, span }`: the files a run may load at `span`,
+  where only the framework knows which: Webmin's `do "$m.pl"` runs
+  `./mod_*.pl`. `path` starts from the folder of the file it is written in
+  and is looked for nowhere else; `*` is any part of one name. The files found join the
+  program as a `do` would bring them, so each sees the subs of the others,
+  and what they declare is only maybe there: no warning rests on it. Emit
+  one per pattern.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what

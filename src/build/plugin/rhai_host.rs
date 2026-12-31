@@ -23,7 +23,7 @@ use tree_sitter::Point;
 
 use super::{
     AttributeMacro, CheckAnswers, CompletionQueryContext, PluginWarning, ConstraintParam, DispatchVerb, EmitAction,
-    FrameworkModeMaker, FrameworkPlugin, NumberTest, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
+    FrameworkModeMaker, FrameworkPlugin, NumberTest, PathFunction, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
     SigHelpQueryContext, Trigger, TypeOverride, UseContext,
 };
 
@@ -400,7 +400,7 @@ pub(super) const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_check", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
-    "role_makers", "framework_mode_makers", "ref_tag_functions", "number_tests", "stubs",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "number_tests", "path_functions", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
     "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "checks", "meta_methods",
     "topic_route_dsl",
@@ -448,6 +448,7 @@ pub struct RhaiPlugin {
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
     number_tests: Vec<NumberTest>,
+    path_functions: Vec<PathFunction>,
     type_check_functions: Vec<TypeCheckFunction>,
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
@@ -533,6 +534,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
         let number_tests: Vec<NumberTest> =
             read_manifest_list(&engine, &ast, &signatures, &id, "number_tests")?;
+        let path_functions: Vec<PathFunction> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "path_functions")?;
         let stubs: Vec<crate::build::plugin::Stub> =
             read_manifest_list(&engine, &ast, &signatures, &id, "stubs")?;
         let type_check_functions: Vec<TypeCheckFunction> =
@@ -625,6 +628,7 @@ impl RhaiPlugin {
             framework_mode_makers,
             ref_tag_functions,
             number_tests,
+            path_functions,
             type_check_functions,
             type_check_methods,
             constraint_libraries,
@@ -783,6 +787,9 @@ impl FrameworkPlugin for RhaiPlugin {
 
     fn number_tests(&self) -> &[NumberTest] {
         &self.number_tests
+    }
+    fn path_functions(&self) -> &[PathFunction] {
+        &self.path_functions
     }
     fn ref_tag_functions(&self) -> &[RefTagFunction] {
         &self.ref_tag_functions
@@ -951,6 +958,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("dbic", include_str!("../../../frameworks/dbic.rhai")),
     ("type-tiny", include_str!("../../../frameworks/type-tiny.rhai")),
     ("scalar-util", include_str!("../../../frameworks/scalar-util.rhai")),
+    ("file-paths", include_str!("../../../frameworks/file-paths.rhai")),
     ("big-numbers", include_str!("../../../frameworks/big-numbers.rhai")),
     ("test2", include_str!("../../../frameworks/test2.rhai")),
     ("anyevent", include_str!("../../../frameworks/anyevent.rhai")),
@@ -1392,6 +1400,7 @@ mod tests {
             ("dbic", include_str!("../../../frameworks/dbic.rhai")),
             ("type-tiny", include_str!("../../../frameworks/type-tiny.rhai")),
             ("scalar-util", include_str!("../../../frameworks/scalar-util.rhai")),
+            ("file-paths", include_str!("../../../frameworks/file-paths.rhai")),
             ("big-numbers", include_str!("../../../frameworks/big-numbers.rhai")),
             ("test2", include_str!("../../../frameworks/test2.rhai")),
             ("anyevent", include_str!("../../../frameworks/anyevent.rhai")),

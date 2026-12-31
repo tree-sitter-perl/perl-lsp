@@ -77,6 +77,27 @@ A body keeps at most 32 questions about other arguments: subs that pass their
 arguments round in another order make one per order. Past that a warning is
 missed, never made up.
 
+## A sub that is only maybe there
+
+`do "./$ENV{SITE}-hooks.pl"; need('ten')` finds `acme-hooks.pl` here, whose
+`need` dies on a string. Another site brings its own. So a call is held to each
+body it may run (`Declared::may_run`), and it warns only where it is sure to run
+one of them (`program-boundaries.md` §Surely there) and all of them die on the
+argument. Where only some do, or none is sure to be there, the finding is a hint
+that names the files: "'need' dies on it in acme-hooks.pl".
+
+A use reached through a hand-on that is only maybe there carries that file
+(`Solved::only_in`) up to every caller. The same use reached another way that
+holds in every run is told instead. A body whose file no program runs with the
+call is not one of them: a test's stand-in gives no hint.
+
+Where one of the files is there in every run of the project's own files, only
+such files count (`Unseen::LeftOut`). A
+file that may be there could put its own sub in the place of theirs, and that is
+left unsaid: every Webmin module brings its own `choice_input` into `main`, and
+`apache/core.pl` runs with `apache-lib.pl`'s. A sub the calling file defines
+itself is held to that body alone for the same reason.
+
 ## Another file is saved
 
 The rows are not part of the file's `Surface`. What a caller depends on is not a

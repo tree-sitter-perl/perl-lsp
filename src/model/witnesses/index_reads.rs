@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::WitnessAttachment;
 use crate::model::file_analysis::{
-    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote,
+    CachedModule, CandidateVerdict, CrossFileLookup, FileAnalysis, FileRole, InferredType, MemberEnds, SymKind, SymbolTable, Symbol, SymbolId, Wrote, Unseen,
 };
 use crate::util::canonical_path::CanonicalPath;
 
@@ -346,9 +346,9 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("leaf_def_candidates", &[leaf]);
         self.inner().map_or_else(Vec::new, |i| i.leaf_def_candidates(leaf))
     }
-    fn module_member_target(&self, member: &str) -> Option<String> {
-        self.asked("module_member_target", &[member]);
-        self.inner().and_then(|i| i.module_member_target(member))
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &crate::model::file_analysis::NameSpellings) -> crate::model::file_analysis::MemberNames {
+        self.asked("module_member_targets", &[module, leaf]);
+        self.inner().map_or_else(Default::default, |i| i.module_member_targets(module, leaf, names))
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<Arc<CachedModule>> {
         self.asked("visible_def_candidates", &[name]);
@@ -364,8 +364,8 @@ impl CrossFileLookup for IndexReads<'_> {
             None => vec![files],
         }
     }
-    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>]) -> bool {
-        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files))
+    fn always_runs_one_of(&self, asker: &std::path::Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
+        self.inner().is_none_or(|i| i.always_runs_one_of(asker, files, unseen))
     }
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64> {
         self.inner().and_then(|i| i.programs_of(asker))
