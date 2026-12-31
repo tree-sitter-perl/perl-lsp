@@ -78,6 +78,7 @@ impl PathShape {
     /// Whether a file the project does not hold may be the one: some name in
     /// the path is not spelled out. Which directory a path starts in is where
     /// the program is installed, and leaves the file the same.
+    /// TODO(folder-left-open): `"$ENV{SITE}/hooks.pl"` leaves which site.
     pub(crate) fn leaves_open(&self) -> bool {
         self.parts.is_empty() || self.parts.iter().any(|p| p.complete().is_none())
     }

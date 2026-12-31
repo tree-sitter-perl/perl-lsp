@@ -61,6 +61,36 @@
       },
       "status": "xfail",
       "note": "TODO(tied-variables)"
+    },
+    {
+      "id": "limit-perl-site-folder",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'need' dies on it, using"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(folder-left-open)"
+    },
+    {
+      "id": "limit-perl-load-after-last",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "",
+      "expect": {
+        "all": [],
+        "none": [
+          "'more' dies on it, using"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(load-after-last)"
     }
   ]
 }

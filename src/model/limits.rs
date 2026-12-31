@@ -142,6 +142,7 @@ limits! {
     ExceptTupleBinds = "except-tuple-binds", Taken(PackLanguages), ShippedUnread;
     FalsyPart = "falsy-part", Fits(Solver), ShippedUnread;
     FinallyLoopPaths = "finally-loop-paths", Taken(ControlFlow), ShippedUnread;
+    FolderLeftOpen = "folder-left-open", Fits(FalseWarnings), Loses { example: Gold("limit-perl-site-folder"), loses: "`do \"$ENV{SITE}/hooks.pl\"; need('ten')` warns by the one `hooks.pl` in the project, though another site has its own", veesh: NotAsked };
     GeneratorElements = "generator-elements", Fits(PackLanguages), ShippedUnread;
     GetVisibilityDiagnostic = "get-visibility-diagnostic", Taken(Php), ShippedUnread;
     GlobPrototypeComputedName = "glob-prototype-computed-name", Taken(FalseWarnings), ShippedUnread;
@@ -156,6 +157,7 @@ limits! {
     KindTests = "kind-tests", Taken(PackLanguages), Loses { example: Gold("limit-php-is-countable"), loses: "`if (is_countable($h))` says nothing of `$h`", veesh: NotAsked };
     ListAnyPositions = "list-any-positions", Taken(Solver), ShippedUnread;
     ListOfTop = "list-of-top", Taken(Solver), ShippedUnread;
+    LoadAfterLast = "load-after-last", Fits(FalseWarnings), Loses { example: Gold("limit-perl-load-after-last"), loses: "`{ last if $bare; do './more.pl' }` counts as always loading `more.pl`", veesh: NotAsked };
     MacroControlSpans = "macro-control-spans", Taken(CppMacros), ShippedUnread;
     MagicIncrement = "magic-increment", Taken(Solver), Loses { example: Gold("limit-perl-magic-increment"), loses: "`$id++` on `'aa'` shows a number; Perl makes `'ab'`", veesh: ShippedFirst };
     MandatorySpaceTags = "mandatory-space-tags", Fits(PackLanguages), ShippedUnread;
