@@ -3704,4 +3704,81 @@ mod a_function_is_its_modules {
         assert!(widening_codes(&p.1, &p.0 .0.join("use.py")).is_empty());
         assert_eq!(ask(&p, "forms/fields.py", 1, 4, |set| sites(set.references())), [site("fields.py", 1, 4), site("use.py", 2, 4)]);
     }
+
+    const EITHER: &[(&str, &str)] = &[
+        ("fast.py", "def loads(s):\n    return 1\n"),
+        ("slow.py", "def loads(s):\n    return 'x'\n"),
+        ("compat.py", "try:\n    from fast import loads\nexcept ImportError:\n    from slow import loads\nv = loads('x')\n"),
+        ("app.py", "from compat import loads\nv = loads('x')\n"),
+        ("own.py", "try:\n    from fast import loads\nexcept ImportError:\n    def loads(s):\n        return 'x'\nv = loads('x')\n"),
+        ("lone.py", "try:\n    from orjson import loads\nexcept ImportError:\n    from slow import loads\nv = loads('x')\n"),
+        ("known.py", "if quick:\n    from fast import loads\n    v = loads('x')\nfrom slow import loads\nw = loads('x')\n"),
+    ];
+
+    /// A name imported on the paths of a branch may be any of them, for the
+    /// code after it and for whoever imports it from there.
+    #[test]
+    fn a_name_imported_on_either_path_lands_in_each() {
+        let p = project_of("fneither", EITHER);
+        let defs = |file, row, column| ask(&p, file, row, column, |set| sites(set.definitions()));
+        let both = [site("fast.py", 0, 4), site("slow.py", 0, 4)];
+        assert_eq!(defs("compat.py", 4, 4), both);
+        assert_eq!(defs("app.py", 1, 4), both);
+        assert_eq!(defs("own.py", 5, 4), [site("fast.py", 0, 4), site("own.py", 3, 8)]);
+        assert_eq!(defs("compat.py", 1, 22), [site("fast.py", 0, 4)], "the import itself names one");
+    }
+
+    /// On the path that imports it, and after an import that always runs,
+    /// the name is that one.
+    #[test]
+    fn a_name_whose_import_has_run_is_that_one() {
+        let p = project_of("fnhasrun", EITHER);
+        let defs = |row, column| ask(&p, "known.py", row, column, |set| sites(set.definitions()));
+        assert_eq!(defs(2, 8), [site("fast.py", 0, 4)]);
+        assert_eq!(defs(4, 4), [site("slow.py", 0, 4)]);
+    }
+
+    /// Each says what it gives, and neither is proof of what a run gives.
+    #[test]
+    fn a_name_imported_on_either_path_is_typed_by_each() {
+        let p = project_of("fneithertype", EITHER);
+        for (file, row, says) in [("compat.py", 4, "Numeric|String|…"), ("app.py", 1, "Numeric|String|…"), ("lone.py", 4, "String|…")] {
+            let held = ask(&p, file, row, 0, |set| {
+                let at = crate::model::witnesses::ReadPoint::position(Point { row: row + 1, column: 0 });
+                let ty = set.origin_analysis().variable_type_whole("v", at, set.scoped_index());
+                ty.map(|t| crate::model::file_analysis::format_inferred_type(&t))
+            });
+            assert_eq!(held.as_deref(), Some(says), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_call_on_either_path_is_a_use_of_each() {
+        let p = project_of("fneitherrefs", EITHER);
+        let refs = |file| ask(&p, file, 0, 4, |set| sites(set.references()));
+        let slow = [
+            site("app.py", 0, 19),
+            site("app.py", 1, 4),
+            site("compat.py", 3, 21),
+            site("compat.py", 4, 4),
+            site("known.py", 3, 17),
+            site("known.py", 4, 4),
+            site("lone.py", 3, 21),
+            site("lone.py", 4, 4),
+            site("slow.py", 0, 4),
+        ];
+        assert_eq!(refs("slow.py"), slow);
+        let fast = [
+            site("app.py", 0, 19),
+            site("app.py", 1, 4),
+            site("compat.py", 1, 21),
+            site("compat.py", 4, 4),
+            site("fast.py", 0, 4),
+            site("known.py", 1, 21),
+            site("known.py", 2, 8),
+            site("own.py", 1, 21),
+            site("own.py", 5, 4),
+        ];
+        assert_eq!(refs("fast.py"), fast);
+    }
 }

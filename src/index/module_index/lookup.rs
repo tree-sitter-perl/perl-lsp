@@ -858,8 +858,8 @@ impl CrossFileLookup for ModuleIndex {
         self.core.leaf_defs.get(leaf).map(|c| c.to_vec()).unwrap_or_default()
     }
 
-    fn module_member_targets(&self, module: &str, leaf: &str, names: &crate::model::file_analysis::NameSpellings) -> Vec<String> {
-        let Some(sep) = names.use_map_sep() else { return Vec::new() };
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &crate::model::file_analysis::NameSpellings) -> crate::model::file_analysis::MemberNames {
+        let Some(sep) = names.use_map_sep() else { return Default::default() };
         let member = crate::model::conventions::join_qualified(module, leaf, sep);
         // What one import binds the name to answers before what a whole
         // module brings. Smallest path first, so two files binding one member
@@ -871,7 +871,7 @@ impl CrossFileLookup for ModuleIndex {
             paths.iter().find_map(|p| {
                 let p = crate::util::canonical_path::CanonicalPath::from_stored(p.into());
                 let named = CrossFileLookup::cached_by_path(self, &p)?.analysis.member_named(module, leaf);
-                (!named.is_empty()).then_some(named)
+                (!named.names.is_empty()).then_some(named)
             })
         });
         named.unwrap_or_default()

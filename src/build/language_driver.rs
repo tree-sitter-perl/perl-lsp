@@ -1457,6 +1457,7 @@ fn remap_spans(
     for row in use_rows.iter_mut() {
         row.span = rspan(row.span);
         row.reach = rspan(row.reach);
+        row.arm = row.arm.map(&rspan);
     }
     namespace_ranges.edit_each(|section| section.span = rspan(section.span));
     for region in unreadable.iter_mut() {
