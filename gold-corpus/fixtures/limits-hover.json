@@ -1,0 +1,90 @@
+{
+  "capability": "hover",
+  "rows": [
+    {
+      "id": "limit-perl-callers-moo-option",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 7,
+      "col": 49,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(moo-option-callers)"
+    },
+    {
+      "id": "limit-perl-callers-build-args",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 8,
+      "col": 28,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(moo-option-callers)"
+    },
+    {
+      "id": "limit-perl-callers-operator",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 14,
+      "col": 26,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(operator-callers)"
+    },
+    {
+      "id": "limit-perl-callers-ungated-dispatch",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 19,
+      "col": 75,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(ungated-dispatch-callers)"
+    },
+    {
+      "id": "limit-perl-callers-passed-on",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "callers.pl",
+      "line": 28,
+      "col": 17,
+      "expect": {
+        "all": [
+          "type: Bug|"
+        ],
+        "none": []
+      },
+      "status": "xfail",
+      "note": "TODO(passed-on-callers)"
+    }
+  ]
+}

@@ -143,7 +143,6 @@ limits! {
     ExceptTupleBinds = "except-tuple-binds", Taken(PackLanguages), ShippedUnread;
     FalsyPart = "falsy-part", Fits(Solver), ShippedUnread;
     FinallyLoopPaths = "finally-loop-paths", Taken(ControlFlow), ShippedUnread;
-    FrameworkCallers = "framework-callers", Taken(Callables), Loses { example: NotMade("closed by the next layers"), loses: "hover on a callback's parameter shows nothing a framework or a code reference passes it", veesh: NotAsked };
     GeneratorElements = "generator-elements", Fits(PackLanguages), ShippedUnread;
     GetVisibilityDiagnostic = "get-visibility-diagnostic", Taken(Php), ShippedUnread;
     GlobPrototypeComputedName = "glob-prototype-computed-name", Taken(FalseWarnings), ShippedUnread;
@@ -168,6 +167,7 @@ limits! {
     MethodParams = "method-params", Taken(InferredBounds), ShippedUnread;
     MethodTokenModifiers = "method-token-modifiers", Fits(Small), ShippedUnread;
     ModuleValues = "module-values", Fits(PackLanguages), Loses { example: Gold("limit-python-module-value"), loses: "a variable imported from another module has no type", veesh: NotAsked };
+    MooOptionCallers = "moo-option-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-moo-option"), loses: "hover on `$raw` in `coerce => sub { my ($raw) = @_ … }` shows nothing, nor in `trigger`, `isa` and `BUILD`", veesh: NotAsked };
     NamedArgBinding = "named-arg-binding", Taken(WholeProgram), ShippedUnread;
     NamedParameterDefault = "named-parameter-default", Taken(WholeProgram), ShippedUnread;
     NamesClassPredicate = "names-class-predicate", Waits("a cleanup with no change in answers; the coverage map in `docs/epics/README.md` has the row"), ShippedUnread;
@@ -178,6 +178,7 @@ limits! {
     OneRestPerMap = "one-rest-per-map", Taken(Solver), ShippedUnread;
     OpenIntoBinder = "open-into-binder", Taken(Solver), ShippedUnread;
     OpenStoredRest = "open-stored-rest", Taken(Solver), ShippedUnread;
+    OperatorCallers = "operator-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-operator"), loses: "hover on `$other` in the sub `use overload '+'` names shows nothing `$sum + $bug` passes", veesh: NotAsked };
     OwnQuestionGuards = "own-question-guards", Taken(FalseWarnings), ShippedUnread;
     PackCollectedKeys = "pack-collected-keys", Taken(PackLanguages), ShippedUnread;
     PackInitializerKind = "pack-initializer-kind", Taken(PackLanguages), ShippedUnread;
@@ -185,6 +186,7 @@ limits! {
     PackPureCalls = "pack-pure-calls", Fits(PackLanguages), ShippedUnread;
     PackReceiverSymbol = "pack-receiver-symbol", Taken(Php), ShippedUnread;
     PackReturnedMoves = "pack-returned-moves", Fits(PackLanguages), ShippedUnread;
+    PassedOnCallers = "passed-on-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-passed-on"), loses: "an argument that is itself an untyped parameter of the caller adds nothing", veesh: NotAsked };
     PerlKindTests = "perl-kind-tests", Taken(WholeProgram), Loses { example: Gold("limit-perl-defined-test"), loses: "`pick(undef)` also reads the `return` that only a defined argument reaches", veesh: NotAsked };
     PerlMissingNew = "perl-missing-new", Fits(Small), Loses { example: Gold("limit-perl-missing-new"), loses: "`Foo->new` gets no warning where `Foo` has no `new`", veesh: NotAsked };
     PerlScannedScope = "perl-scanned-scope", Fits(QueryPaths), ShippedUnread;
@@ -213,6 +215,7 @@ limits! {
     TestsKeepNothing = "tests-keep-nothing", Taken(Solver), Loses { example: Gold("limit-perl-typo-past-defined"), loses: "the typo hint on `$r->{nmae}` is gone inside `if (defined $r)`", veesh: ShippedFirst };
     TiedVariables = "tied-variables", Taken(FalseWarnings), Loses { example: Gold("limit-perl-tied"), loses: "`tie $v, …; $v = undef; $v->hi` warns, though the tied class answers the read", veesh: ShippedFirst };
     TraitInsteadof = "trait-insteadof", Taken(Php), Loses { example: Gold("limit-php-insteadof"), loses: "`T::m insteadof U` still answers with `U`'s `m`", veesh: NotAsked };
+    UngatedDispatchCallers = "ungated-dispatch-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-ungated-dispatch"), loses: "a job queued in a file with no `use Minion` or Mojolicious class says nothing to its task", veesh: NotAsked };
     UnknownConstants = "unknown-constants", Fits(PackLanguages), Loses { example: Gold("limit-php-unknown-constant"), loses: "a constant nothing declares gets no warning", veesh: NotAsked };
     UnseenMemberWrites = "unseen-member-writes", Taken(Php), ShippedUnread;
     WaitedCallee = "waited-callee", Taken(Solver), ShippedUnread;

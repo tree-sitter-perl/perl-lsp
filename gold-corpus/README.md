@@ -129,7 +129,7 @@ Confirmed gaps captured at xfail — the correct assertion does not currently ho
 
 - **def-16-codegen-type-function** (definition): `Types::Standard::Any` has no literal `sub`, so goto-def lands on the package line, not on the `name => "Any"` entry.
 - **ti-10** (type-at): a key written on a hash before `bless \%params` is not a slot of the object.
-- **limit-\*** (type-at, diagnostics): the examples of `src/model/limits.rs`, over `limits-fixture/`. When one passes, promote it and drop its row there.
+- **limit-\*** (type-at, diagnostics, hover): the examples of `src/model/limits.rs`, over `limits-fixture/`. When one passes, promote it and drop its row there.
 - **hover-catalyst-has-private-path-isa** (hover): a Moose attribute with `reader` and no `is` gets no accessor.
 - **ch-incoming-abstract-base-template-method** (call-hierarchy): a base class's call to a method only its child defines is not listed as a caller.
 - **diag-never-runs-fp-app-cmd** (diagnostics): false `never-runs`; the overriding sub is installed at run time.

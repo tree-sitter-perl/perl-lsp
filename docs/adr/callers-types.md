@@ -96,15 +96,55 @@ circle is solved again for each. An argument is solved with all that came before
 it in its file, so one script passing the same variable in 480 calls takes
 seconds the first time.
 
+## A sub nobody names
+
+`$cb->($bug)`, a job, an event, `before show => sub {…}`: the call that runs
+these subs doesn't write their name, or they have none. So the search starts
+where the sub is taken as a value (`\&show`, `sub {…}`) and follows it to the
+calls that run it (`callers/by_value.rs`):
+
+- a call through a value that may hold it (`$f->($bug)`, `$do{show}->($bug)`,
+  `$obj->$f($bug)`);
+- a call that passes it to a sub: that sub's body is entered with this call's
+  arguments, and the calls through a value in there are read;
+- a callee a plugin declares a contract for, which says what it passes;
+- the calls under the name it was registered as (a helper, an event, a job),
+  past what the framework passes itself;
+- the calls of the method it runs with (`before`, `after`, `around`). What runs
+  so is a fact of its own (`RunsWith`), which reads no method's type;
+- `&show;` and `goto &show`, which hand on the caller's own `@_`: the sub they
+  are in is entered with what its callers pass.
+
+A row (`CallRuns::Taken`, `CallRuns::Dispatched`) names each file that takes a
+sub or fires a handler, so those files alone are read whole. One question
+follows a value through at most `SUBS_PER_QUESTION` subs.
+
+## Every form of call is named
+
+`FileAnalysis::counted` is the one list of the forms a call takes: each gives
+what says which sub runs, or a reason it is not counted (`Uncounted`). It has
+no catch-all arm, so a new form of callee or lookup doesn't compile until it is
+one or the other.
+
 ## Not counted
 
-- A call a framework makes (`TODO(framework-callers)`): nothing in the project
-  writes it.
+Each of these is a row of `perl-lsp --limits`, with an example.
+
+- `TODO(moo-option-callers)`: `new` and a setter run `coerce`, `trigger` and
+  `isa` with the attribute's value, and `BUILD` with the arguments.
+- `TODO(operator-callers)`: `$sum + $bug` runs the sub `use overload` names.
+- `TODO(passed-on-callers)`: only direct callers are asked.
+- `TODO(ungated-dispatch-callers)`: in a file where no trigger of the plugin
+  fires, a dispatch is known by its receiver's class alone, and the manifest
+  doesn't say where its arguments are.
+- `TODO(callback-parameters-in-rows)`: in a file other than the sub's own, an
+  argument that a plugin types because it is a callback's parameter, where
+  which class takes the callback is another file's to say. The row holds no
+  question for it yet.
+
+And by design:
+
 - Named arguments (`show(colour => 'red')`) for the keys of `my (%o) = @_`:
   places are joined one by one, so no pair is left to read. A hash reference
   is one value and keeps its keys.
-- In a file other than the sub's own, an argument that a plugin types because
-  it is a callback's parameter, where which class takes the callback is another
-  file's to say (`TODO(callback-parameters-in-rows)`): the row holds no
-  question for it yet.
 - The pack languages, whose calls fill declared parameters.
