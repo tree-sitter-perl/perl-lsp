@@ -88,11 +88,11 @@ fn or_overloaded(t: InferredType) -> InferredType {
 #[test]
 fn a_compound_operator_types_its_target_by_its_result() {
     for (body, want) in [
-        (r#"my $s = "a"; $s .= 2; return $s"#, or_overloaded(InferredType::String)),
+        (r#"my $s = "a"; $s .= 2; return $s"#, InferredType::String),
         (r#"my $s = "a"; $s .= Bar->new; return $s"#, or_overloaded(InferredType::String)),
         (r#"my $s = 1; $s += Bar->new; return $s"#, or_overloaded(InferredType::Numeric)),
-        (r#"my $s = "a"; $s x= 3; return $s"#, or_overloaded(InferredType::String)),
-        (r#"my $s = 1; $s .= "x"; return $s"#, or_overloaded(InferredType::String)),
+        (r#"my $s = "a"; $s x= 3; return $s"#, InferredType::String),
+        (r#"my $s = 1; $s .= "x"; return $s"#, InferredType::String),
         (r#"my $s = "a"; $s |= 1; return $s"#, InferredType::Numeric),
         (r#"my $s = 1; $s ^= "b"; return $s"#, InferredType::Numeric),
     ] {

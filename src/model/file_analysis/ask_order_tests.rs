@@ -256,7 +256,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
 fn a_part_stored_over_holds_the_value_stored() {
     for (stored, want) in [
         ("$h->{l}[0]", InferredType::text("a")),
-        ("$h->{l}[0] . 'x'", InferredType::Open(Box::new(InferredType::String), Beside::Overload)),
+        ("$h->{l}[0] . 'x'", InferredType::String),
         ("scalar @{ $h->{l} }", InferredType::Numeric),
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
     ] {

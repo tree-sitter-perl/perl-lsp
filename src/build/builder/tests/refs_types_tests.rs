@@ -1329,8 +1329,8 @@ fn test_assignment_from_binary_numeric_infers_result() {
     let ty = fa.inferred_type_via_bag("$result", Point::new(3, 0));
     assert_eq!(
         ty,
-        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)),
-        "$result = $a + $b is a number, or what an overloaded `+` gives"
+        Some(InferredType::Numeric),
+        "$result = $a + $b should be Numeric"
     );
 }
 
@@ -1340,8 +1340,8 @@ fn test_assignment_from_string_concat_infers_result() {
     let ty = fa.inferred_type_via_bag("$s", Point::new(3, 0));
     assert_eq!(
         ty,
-        Some(InferredType::Open(Box::new(InferredType::String), Beside::Overload)),
-        "$s = $a . $b is a string, or what an overloaded `.` gives"
+        Some(InferredType::String),
+        "$s = $a . $b should be String"
     );
 }
 
@@ -1393,7 +1393,7 @@ fn test_increment_infers_numeric() {
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
     assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)));
     let fa = build_fa("my $x;\n$x++;\nmy $z;");
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(2, 0)), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)));
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(2, 0)), Some(InferredType::Numeric));
 }
 
 #[test]
@@ -1647,7 +1647,7 @@ fn test_return_type_propagation_method_call() {
     let ty = fa.inferred_type_via_bag("$sum", Point::new(10, 0));
     assert_eq!(
         ty,
-        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)),
+        Some(InferredType::Numeric),
         "$sum should be Numeric via method call binding"
     );
 }
