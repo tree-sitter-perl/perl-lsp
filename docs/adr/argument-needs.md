@@ -154,7 +154,6 @@ for the other.
 
 ## Not covered
 
-- A `method` of a native class: `TODO(method-params)`.
 - A need that turns on another argument's value.
 - A reference to a scalar (`\1`, `\$x`): `TODO(scalar-references)`.
 - An operator an object overloads (`$date + 1`) is typed as a number, so a

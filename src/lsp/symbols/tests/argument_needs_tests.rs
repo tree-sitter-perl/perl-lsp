@@ -578,3 +578,20 @@ told(new Car);
         assert_eq!(flagged(src), [] as [&str; 0]);
     }
 }
+
+/// A `method` takes its arguments past the object it is called on, and what
+/// they hold is nothing the class says.
+#[test]
+fn a_native_methods_arguments_are_checked_as_any_subs() {
+    let src = r#"use v5.38; use experimental 'class';
+class C {
+    method show ($h) { return $h->{name} }
+    method each ($row) { my $cb = method ($x) { $x->render }; $row->render; return $self->$cb($row) }
+}
+C->new->show(5);
+C->new->show({ name => 1 });
+"#;
+    let all = collect_diagnostics(&parse_analysis(src), &ModuleIndex::new_for_test(), DiagnosticOptions::default());
+    let said: Vec<_> = all.iter().map(|d| (d.range.start.line, d.message.as_str())).collect();
+    assert_eq!(said, [(5, "argument 1 is Numeric, and 'show' dies on it, using it as a hash reference")]);
+}

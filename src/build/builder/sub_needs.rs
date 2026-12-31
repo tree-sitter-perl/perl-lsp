@@ -52,6 +52,8 @@ struct Body<'a> {
     scope: ScopeId,
     decl: Node<'a>,
     params: Vec<Param>,
+    /// How many values a call passes are off `@_` as the body starts.
+    taken: u16,
     start: Point,
     ways: WaysThrough,
 }
@@ -110,13 +112,6 @@ impl<'a> Builder<'a> {
         left: &mut HashMap<usize, WaysThrough>,
     ) -> Option<(SymbolId, &'b Body<'a>)> {
         let Some(ReturnsFrom::Callable(sub)) = self.returns_from(site) else { return None };
-        // TODO(method-params): a `method`'s receiver is no parameter it
-        // writes, and `ParamInfo` marks its first written one as if it
-        // were. Rule: `ParamInfo` counts a `method`'s parameters from the first
-        // one it writes, and its needs are minted as any sub's are.
-        if sub.is(Kind::MethodDeclarationStatement) {
-            return None;
-        }
         let (sid, body) = bodies.get_mut(&sub.id())?;
         let body = body.get_or_insert_with(|| self.needs_body(*sid, sub, left.remove(&sub.id()).unwrap_or_default()));
         Some((*sid, body))
@@ -305,7 +300,7 @@ impl<'a> Builder<'a> {
         }
         match (&place.root, place.path.as_slice()) {
             (Binding::Arguments(scope), [PathStep::Array(Slots::One(Slot::Const(n)))]) if *scope == body.scope => {
-                Some((u16::try_from(*n).ok()?, false, place, body.start))
+                Some((u16::try_from(*n).ok()?.checked_add(body.taken)?, false, place, body.start))
             }
             _ => None,
         }
@@ -347,12 +342,16 @@ impl<'a> Builder<'a> {
                     break;
                 }
                 let receiver = slot == 0 && crate::model::conventions::is_conventional_invocant_name(&p.name);
+                if p.is_supplied() {
+                    params.push(Param { var: self.binding_key_in(&p.name, start, scope), slot: slot as u16, since: start, receiver: true });
+                    continue;
+                }
                 let Some(at) = p.binding_site.filter(|at| p.default.is_none() || self.keeps_what_is_passed(*at)) else { continue };
                 let (var, since) = self.holds_argument_from(&p.name, at, start, scope);
                 params.push(Param { var, slot: slot as u16, since, receiver });
             }
         }
-        Body { scope, decl, params, start, ways }
+        Body { scope, decl, params, taken: crate::cst::supplies_receiver(decl).into(), start, ways }
     }
 
     /// Whether the default of the parameter bound at `at` stands in only for
