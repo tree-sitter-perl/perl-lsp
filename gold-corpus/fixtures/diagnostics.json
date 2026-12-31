@@ -412,8 +412,8 @@
           "\"file\":\"Descriptive.pm\",\"line\":\"602\""
         ]
       },
-      "status": "xfail",
-      "note": "`my (%arg) = validate(@_, {...})` (Params::Validate) types `never`, so everything read from it does too. An option with both `default` and `implies` runs this branch."
+      "status": "gold",
+      "note": "`validate` comes from Params::Validate, which a file of its own `use`s (`package Params::Validate; use Params::Validate;`): a name imported round in a circle is unknown, not one that never returns. An option with both `default` and `implies` runs this branch."
     },
     {
       "id": "diag-minion-admin-c",

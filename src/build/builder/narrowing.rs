@@ -513,6 +513,14 @@ fn reftype_token(s: &str) -> Option<Option<StatedType>> {
     }
 }
 
+/// Whether `word`, written where a class is named, is one's name. `HASH` is
+/// what a value is, and the trailing `::` of a bareword (`Foo::Bar::`) quotes
+/// the name before it.
+pub(super) fn spells_a_class(word: &str) -> bool {
+    use crate::model::conventions::{is_bareword_class_name, PERL_SEP, PERL_SPELLINGS};
+    !word.ends_with(PERL_SEP) && reftype_token(word).is_none() && is_bareword_class_name(word, &PERL_SPELLINGS)
+}
+
 /// What a tag from `via` equal to `s` proves of the operand `read`: a
 /// container token keeps the arms of its value that are such a container
 /// (`ref` an unblessed one, `reftype` any), any other token or class is the
@@ -1180,20 +1188,17 @@ fn recognize_ref_eq_guard<'a>(builder: &Builder<'a>, eq: Node<'a>, source: &[u8]
 }
 
 impl<'a> Builder<'a> {
-    /// A class test names a class, wherever it stands and whatever it tests:
-    /// `$x->isa('Foo')`, `UNIVERSAL::isa($x, 'Foo')`, `ref $x eq 'Foo'`,
-    /// `$x isa Foo`. (A guard needs a subject it can narrow; the name
-    /// doesn't.)
+    /// An operator that tests a class names it, wherever it stands and
+    /// whatever it tests: `ref $x eq 'Foo'`, `$x isa Foo`. (A guard needs a
+    /// subject it can narrow; the name doesn't.) A call that does is a row of
+    /// the class table (`name_call_classes`).
     pub(super) fn add_class_test_ref(&mut self, test: Node<'a>) {
-        use crate::model::conventions::{is_bareword_class_name, PERL_SEP, PERL_SPELLINGS};
         let Some(class) = self.tested_class(test) else { return };
         let (name, span) = match class.is(Kind::Bareword) {
             true => (class.utf8_text(self.source).ok().map(str::to_string), node_to_span(class)),
             false => (crate::cst::string_content_text(class, self.source).map(String::from), crate::cst::string_content_span(class)),
         };
-        // A bareword's trailing `::` (`Foo::Bar::`) quotes the name before it.
-        let Some(name) = name.filter(|n| !n.ends_with(PERL_SEP)) else { return };
-        if reftype_token(&name).is_none() && is_bareword_class_name(&name, &PERL_SPELLINGS) {
+        if let Some(name) = name.filter(|name| spells_a_class(name)) {
             self.add_ref(RefKind::PackageRef, span, name, AccessKind::Test);
         }
     }

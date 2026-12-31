@@ -16,9 +16,12 @@ use crate::model::conventions::PERL_LANGUAGE;
 use crate::model::witnesses::{FrameworkFact, StatedType};
 use crate::model::file_analysis::{
     Answers, Ask, PluginDiagnostic,
-    AccessKind, ConfigSlot, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
+    AccessKind, HandlerDisplay, HandlerOwner, HashKeyOwner, Home, LintSeverity, ParamInfo, ParamPass, Rail,
     SlotPlace, Span, SymKind, SymbolDetail,
 };
+use crate::model::class_names::{ClassNames, ClassTable};
+use crate::model::conventions::PERL_CONVENTIONS;
+pub use crate::model::arg_slot::{ArgSlot, OverrideTarget};
 
 pub mod rhai_host;
 #[cfg(test)]
@@ -512,7 +515,7 @@ pub enum EmitAction {
     },
     /// Emit an import-name reference at a span, pinned to a package — the
     /// plugin-facing equivalent of core's `qw(...)` / `-as` import-token refs
-    /// (`emit_refs_for_strings`). A BYO exporter plugin uses it to make its own
+    /// (`add_import_name_refs`). A BYO exporter plugin uses it to make its own
     /// rename-spec tokens navigable, identically to core: emit the **remote**
     /// name with `package = Some(exporting_module)` so it renames with the
     /// source sub, and a renaming alias's **local** name with `package =
@@ -1544,16 +1547,6 @@ impl OverrideEnds {
     }
 }
 
-impl OverrideTarget {
-    /// The class whose method the target is.
-    pub fn class(&self) -> Option<&str> {
-        match self {
-            OverrideTarget::Method { class, .. } => Some(class),
-            OverrideTarget::Sub { .. } => None,
-        }
-    }
-}
-
 /// A plugin-declared "this method dispatches the handler named in `slot`,
 /// when its receiver is the slot's class or a subclass" rule. Unlike a
 /// trigger-gated pattern — which fires only when the *file*'s triggers
@@ -1572,7 +1565,7 @@ impl OverrideTarget {
 pub struct DispatchVerb {
     /// The method that dispatches, and where its call writes the handler's
     /// name.
-    pub slot: Slot,
+    pub slot: ArgSlot,
     /// Whose handlers the name is looked up among: usually the slot's own
     /// class, but a verb on one class can dispatch into another's, or into a
     /// rail's.
@@ -1611,13 +1604,13 @@ pub struct AttributeMacro {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoadVerb {
     /// The method that loads, and where its call names what it loads.
-    pub slot: Slot,
+    pub slot: ArgSlot,
     /// The argument after the name is the load's config, and this is where
     /// it goes: the parameter of the method the loader calls on what it
     /// loaded (`Mojolicious::Plugin`'s `register`). Unset for a loader that
     /// takes none.
     #[serde(default)]
-    pub config_to: Option<Slot>,
+    pub config_to: Option<ArgSlot>,
     /// The namespace a bare plugin name loads from (`plugin 'Minion'`
     /// loads `Mojolicious::Plugin::Minion`); a qualified name loads
     /// itself.
@@ -1696,58 +1689,14 @@ pub struct ParamType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PassedConfig {
     pub at: Span,
-    pub to: Slot,
-}
-
-/// One argument of one callable: the address every manifest that speaks of
-/// an argument uses.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Slot {
-    /// The callable. A sub a module's `use` binds is `Sub` with the package
-    /// the import names; a `Method` is the slot for every class that
-    /// inherits it, decided where the call's receiver is typed.
-    pub target: OverrideTarget,
-    /// Which argument, the receiver left out.
-    pub place: SlotPlace,
-}
-
-impl Slot {
-    /// The class and name of the method the slot is an argument of; `None`
-    /// for a free sub's.
-    pub fn method(&self) -> Option<(&str, &str)> {
-        match &self.target {
-            OverrideTarget::Method { class, name } => Some((class, name)),
-            OverrideTarget::Sub { .. } => None,
-        }
-    }
-
-    /// The slot as a place a load's config goes to.
-    pub(crate) fn config(&self) -> Result<ConfigSlot, String> {
-        match (self.method(), self.place) {
-            (Some((class, method)), SlotPlace::FromStart(place)) => {
-                Ok(ConfigSlot { class: class.into(), method: method.into(), place })
-            }
-            _ => Err(format!("a config goes to a `Method`'s parameter, counted `from_start`, not {self:?}")),
-        }
-    }
-
-    /// A place that no argument is ever at says nothing.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        match (self.place, &self.target) {
-            (SlotPlace::Any(false), _) => Err(format!("`any: false` names no argument of {:?}", self.target)),
-            (SlotPlace::NamesAfter(_), OverrideTarget::Method { .. }) => {
-                Err(format!("`names_after` is for a keyword an import installs, not {:?}", self.target))
-            }
-            _ => Ok(()),
-        }
-    }
+    pub to: ArgSlot,
 }
 
 /// Keys a framework method reads from the hash passed in `slot`, with
 /// their docs (`input_keys()` manifest).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputKeys {
-    pub slot: Slot,
+    pub slot: ArgSlot,
     pub keys: Vec<InputKey>,
 }
 
@@ -1757,7 +1706,7 @@ pub struct InputKeys {
 /// types that callable's parameters, where they are read.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallbackContract {
-    pub slot: Slot,
+    pub slot: ArgSlot,
     /// The value at each position of the callback's parameters, 0 the first
     /// it receives; `()` for a position the callee passes no known value
     /// at.
@@ -1804,22 +1753,6 @@ pub struct InputKey {
     pub name: String,
     #[serde(default)]
     pub doc: Option<String>,
-}
-
-/// What an override or a manifest entry names.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OverrideTarget {
-    /// Method `name` defined on the package `class`. Match is by exact
-    /// package name on the symbol — does NOT walk the inheritance chain
-    /// (override the home class, not its callers).
-    Method { class: String, name: String },
-    /// Free-standing sub `name` in `package`. `package: None` matches
-    /// top-level/script subs (symbols without an enclosing package).
-    Sub {
-        #[serde(default)]
-        package: Option<String>,
-        name: String,
-    },
 }
 
 pub trait FrameworkPlugin: Send + Sync {
@@ -1966,7 +1899,7 @@ pub trait FrameworkPlugin: Send + Sync {
     /// keys to the class's columns for rename/references, on a receiver that
     /// is the slot's class or a subclass; another argument's hash (the
     /// trailing `\%attrs`) is not column-keyed. Default empty.
-    fn column_keyed_verbs(&self) -> &[Slot] {
+    fn column_keyed_verbs(&self) -> &[ArgSlot] {
         &[]
     }
 
@@ -1985,6 +1918,11 @@ pub trait FrameworkPlugin: Send + Sync {
 
     /// What a callable passes to a callback it is handed. Default empty.
     fn callback_contracts(&self) -> &[CallbackContract] {
+        &[]
+    }
+
+    /// The places whose words name classes. Default empty.
+    fn class_names(&self) -> &[ClassNames] {
         &[]
     }
 
@@ -2271,6 +2209,9 @@ pub struct PluginRegistry {
     /// reason). Kept with the registry so the server can show them: a
     /// refused plugin otherwise only reaches the log.
     refused: Vec<String>,
+    /// Every place whose words name classes, Perl's own and the plugins', by
+    /// what a reader has in hand. Reset by `register`.
+    class_table: std::sync::OnceLock<ClassTable>,
 }
 
 impl std::fmt::Debug for PluginRegistry {
@@ -2308,6 +2249,7 @@ impl PluginRegistry {
     pub fn register(&mut self, plugin: Box<dyn FrameworkPlugin>) {
         self.plugins.push(plugin);
         self.type_checks = Default::default();
+        self.class_table = Default::default();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -2539,6 +2481,16 @@ impl PluginRegistry {
     /// Every plugin's callback contracts, each with the plugin stating it.
     pub fn callback_contracts<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a CallbackContract)> + 'a {
         self.plugins.iter().flat_map(|p| p.callback_contracts().iter().map(move |c| (p.id(), c)))
+    }
+
+    /// Every place whose words name classes: Perl's own and those its plugins
+    /// declare, `class_names()` being a hook of theirs alone.
+    pub fn class_table(&self) -> &ClassTable {
+        self.class_table.get_or_init(|| {
+            let rows = self.plugins.iter().flat_map(|p| p.class_names());
+            let makers = self.plugins.iter().flat_map(|p| p.framework_mode_makers());
+            ClassTable::of(PERL_CONVENTIONS.class_names().iter().chain(rows), makers.map(|m| (m.module.clone(), m.flavor.clone())))
+        })
     }
 
     /// The column-keyed arguments across the registry, one entry per class

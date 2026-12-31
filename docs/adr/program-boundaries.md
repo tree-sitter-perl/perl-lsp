@@ -196,8 +196,10 @@ workspace root, and beside the loader. The first base that
 has the file wins. When none has it, the program is started from a directory
 the source does not name, and every file whose path ends that way is taken: a
 missed edge is a page of false warnings, a spare one hides a warning. A path
-that starts with a gap takes every file that ends that way, and an absolute
-one only itself.
+whose folder is a gap (`"$dir/x.pl"`) takes every file that ends that way, and
+an absolute one only itself. A gap that begins a name (`"$os-lib.pl"`) is
+looked for as a relative path is: each of Webmin's modules has its own
+`linux-lib.pl`, and none runs another's.
 
 An open file's unsaved text is what it loads now (`LoadGraph::as_edited`), so
 typing the `require` line is enough for its functions to be known.
@@ -232,6 +234,15 @@ file filling it can call `floor`. The load graph keeps each package's distinct
 for `main` a file that runs with the asker, for a named package any project
 file. A name is looked up in the file's own `use` lines, then in what the
 package declares, then here (`FileAnalysis::package_callable`).
+
+Where the file's own `use` names the module and leaves the name out
+(`use Cwd qw(cwd);`, then `getcwd()`), another file that brings it answers
+only when it is surely there (`Program::importer`): `fhem.pl` imports
+`gettimeofday` and loads every module, so a module may call it. Otherwise the
+hint stays and names the files that bring it. The question leaves out files the
+project doesn't hold (`Unseen::LeftOut`): the hint guesses at a mistake, and
+one `do $file` would else leave every file unsure. A file that only runs
+because another did, with no load of it written, still gets the hint.
 
 ## One declarer per name
 

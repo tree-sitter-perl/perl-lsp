@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::conventions::MethodToken;
-use crate::model::file_analysis::{some_class_declares, Acquire, FileRole, CrossFileLookup, ImportScope, MemberKind, OpenCause, Ref, ReceiverClasses};
+use crate::model::file_analysis::{surely_declared, Importer, Unseen, some_class_declares, Acquire, FileRole, CrossFileLookup, ImportScope, MemberKind, OpenCause, Ref, ReceiverClasses};
 use crate::model::file_analysis::AccessKind;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -21,7 +21,8 @@ pub(in super::super) struct Call<'a> {
 
 pub(in super::super) enum Reaches<'a> {
     /// A module the file uses exports it, but the `use` does not ask for it.
-    NotImported { module: &'a str },
+    /// Those of `maybe_by` do, and none is sure to be loaded with this file.
+    NotImported { module: &'a str, maybe_by: Vec<std::sync::Arc<std::path::Path>> },
     /// A module that is not there may bring it.
     MaybeMissingModule,
     /// Nothing the file uses; these modules export it.
@@ -77,7 +78,19 @@ impl<'a> File<'a> {
         match analysis.import_of(name, r.span.start, *module_index) {
             Some((_, _, ImportResolution::Brought)) => return None,
             Some((import, _, ImportResolution::ExportedNotBrought)) => {
-                return Some(Reaches::NotImported { module: import.module_name() });
+                // The file's own `use` says it is left out, so another file
+                // answers for it only where it is sure to be there.
+                let package = scope.package();
+                let declared = !scoped.declaring_files(package, name).is_empty();
+                if declared && surely_declared(scoped, analysis.names(), analysis.origin(), package, name, Unseen::LeftOut) {
+                    return None;
+                }
+                let maybe_by = match scoped.importer(package, name) {
+                    Some(Importer::SurelyThere) => return None,
+                    Some(Importer::MaybeThere(files)) => files,
+                    None => Vec::new(),
+                };
+                return Some(Reaches::NotImported { module: import.module_name(), maybe_by });
             }
             None => {}
         }

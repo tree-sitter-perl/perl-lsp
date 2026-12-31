@@ -92,7 +92,7 @@ pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Finding
 }
 
 /// `files` as a message names them, by their own names; none for none.
-fn named_files(files: &[std::sync::Arc<std::path::Path>]) -> Option<String> {
+pub(super) fn named_files(files: &[std::sync::Arc<std::path::Path>]) -> Option<String> {
     let name = files.first()?.file_name()?.to_string_lossy();
     Some(match files.len() - 1 {
         0 => name.into_owned(),

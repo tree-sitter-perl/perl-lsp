@@ -80,6 +80,10 @@ solver value, asks how two classes stand. What follows:
 `Lib or a child`, or a `ref` string whose class stands beside it. A question
 gives the same answer with and without them (`drop_same`), so the registry's
 answer leaves them out (`Value::for_reader`) and nothing inside a solve does.
+It leaves them out of what a list or a hash holds too: a call still being
+solved asks `Lib or a child` alone (`Filling::answered_for`) where one whose
+receiver is known asks every entry, so a covered entry kept in a part says only
+which of the two came first.
 A person is shown the topmost classes alone (`Value::topmost`): a hover over
 `Kid|Lib` reads `Lib`.
 
