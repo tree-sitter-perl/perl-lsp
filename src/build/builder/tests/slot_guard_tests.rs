@@ -118,3 +118,32 @@ my $in = $h->{opts};
         &[("$past", "{ names?: HashRef|…, … }"), ("$in", "{ set?: HashRef|…, … }")],
     );
 }
+
+/// A test an undef passes says nothing of the container a later use makes of
+/// that undef.
+#[test]
+fn a_filled_slot_is_past_the_test_it_failed() {
+    let filled = "{ s?: Numeric|…, … }";
+    holds(
+        "if (!$h->{a}) {
+$h->{a}{s} = 5;
+my $falsy = $h->{a};
+}
+unless (defined $h->{b}) {
+$h->{b}{s} = 5;
+my $undefined = $h->{b};
+}
+if (!$h->{c}) {
+my $before = $h->{c};
+push @{ $h->{c} }, 5;
+my $pushed = $h->{c};
+}
+return if $h->{d};
+$h->{d}{s} = 5;
+my $early = $h->{d};
+return if ref $h->{e} eq 'HASH';
+$h->{e}{s} = 5;
+my $refused = $h->{e};",
+        &[("$falsy", filled), ("$undefined", filled), ("$before", "unknown"), ("$pushed", "[Numeric|…, …]"), ("$early", filled), ("$refused", filled)],
+    );
+}

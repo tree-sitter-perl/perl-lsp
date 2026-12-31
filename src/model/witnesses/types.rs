@@ -821,6 +821,17 @@ impl WitnessPayload {
         }
     }
 
+    /// Whether an undef passes the test that proves this. A use that makes a
+    /// container of an undef leaves a value the test never read.
+    pub fn holds_of_undef(&self) -> bool {
+        match self {
+            WitnessPayload::InferredType(ty) => ty.may_be_undef(),
+            WitnessPayload::Projected { step: ProjectionStep::Admits(Use::Failed(_)), .. } => true,
+            WitnessPayload::Projected { step: ProjectionStep::Compared(texts), .. } => texts.admits(""),
+            _ => false,
+        }
+    }
+
     /// Whether this, what a test proves of `place`, only rules values out of
     /// a part of a variable. That is a use of it: what the part holds is its
     /// container's to say, and the container goes on learning of it past the

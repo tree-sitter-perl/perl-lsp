@@ -3545,7 +3545,7 @@ impl super::FileAnalysis {
                     }
                     let held = self.scopes[reach.holding_scope(&self.scopes, after.of).0 as usize].span.end;
                     let end = guards.bounds.get(&after.of).map_or(held, |&b| b.min(held));
-                    laid.region(place, after, end, |region| {
+                    laid.region(place, after, end, |region, _| {
                         match place.is_variable() {
                             true => rebinds.earliest_in(place, region),
                             false => place_cut.and_then(|idx| idx.earliest_in(place, region)),

@@ -49,14 +49,16 @@ impl<'p, 'v> Laid<'p, 'v> {
     }
 
     /// The region a guard's `join` holds over, from where it lands to `end`,
-    /// or to the first write `disturbed` finds in a span. Every path out
+    /// or to the first write `disturbed` finds in a span, told whether an
+    /// undef passes a test the join rests on. Every path out
     /// carries a proof, so the region is one too: under a declared bound it
     /// reads by the guard rule, not as a write.
-    pub fn region(&mut self, place: &Place, join: BranchJoin, end: Point, disturbed: impl Fn(Span) -> Option<Point>) {
+    pub fn region(&mut self, place: &Place, join: BranchJoin, end: Point, disturbed: impl Fn(Span, bool) -> Option<Point>) {
+        let of_undef = join.arms.iter().filter_map(|a| self.proofs.of(&a.untaken?.of, place)).any(|p| p.holds_of_undef());
         let joined = join.attachment(place);
         let cut = |region: Span| {
             let paths = || self.paths.get_or_init(|| super::Paths::of(self.plan.view()));
-            super::cut_region(region, [disturbed(region).map(|at| match place.is_variable() {
+            super::cut_region(region, [disturbed(region, of_undef).map(|at| match place.is_variable() {
                 true => at,
                 false => paths().reached(false, at, region),
             })])

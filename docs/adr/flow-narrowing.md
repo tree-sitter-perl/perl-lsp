@@ -559,6 +559,11 @@ is in, joined past the construct as a variable's is.
 No loop joins a part of a variable, so a proof about one ends where a loop
 starts that writes it (`proved_region`).
 
+A proof an undef passes (`!$h->{x}`, `!defined $h->{x}`, a failed `ref`) ends
+at the first use that makes a container of that undef (`Access::Filled`:
+`$h->{x}{k} = 5`): the container holds what the use made, and no test read it.
+Of a variable it stands, and the use meets it: no container says more.
+
 Python's document declares `isinstance` and C++'s `dynamic_cast` as
 `@narrow.is` atoms naming their `@narrow.type`, read through the
 language's type spelling first (`isinstance(x, str)` is a string, not a
