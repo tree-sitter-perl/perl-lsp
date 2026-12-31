@@ -1437,7 +1437,8 @@ impl<'a> Builder<'a> {
             Some(right)
                 if right.is(Kind::InterpolatedStringLiteral)
                     || crate::cst::is_concat(right)
-                    || crate::cst::chosen_operands(right).is_some() =>
+                    || crate::cst::chosen_operands(right).is_some()
+                    || self.path_maker(right).is_some() =>
             {
                 let patterns = self.string_patterns(right);
                 match KnownText::all(&patterns) {
