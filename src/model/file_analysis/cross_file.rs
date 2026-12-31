@@ -660,13 +660,15 @@ pub trait CrossFileLookup {
     /// `files` in the groups `Declarers::openers` holds: those that run with
     /// the asker, then the others. One group where no asker is known.
     fn by_program(&self, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<Vec<std::sync::Arc<CachedModule>>>;
-    /// Whether every program `asker` runs in runs one of `files`. Where one
-    /// doesn't, what `files` declare is a guess there: a test's stand-in for
-    /// a sub says nothing of the sub the rest of the project runs. True of a
-    /// file no program is known for, an installed one say.
+    /// Whether every run that has `asker` in it has one of `files` too, a
+    /// load that may be passed over made or not. Where one doesn't, what
+    /// `files` declare is a guess there: a test's stand-in for a sub says
+    /// nothing of the sub the rest of the project runs. True of a file no
+    /// program is known for, an installed one say.
     fn always_runs_one_of(&self, asker: &std::path::Path, files: &[std::sync::Arc<CachedModule>]) -> bool;
     /// The programs `asker` runs in, as one number: two files with the same
-    /// are told the same by `always_runs_one_of`.
+    /// run beside the same files (`by_program`). Which of those are sure to
+    /// be there is each file's own (`always_runs_one_of`).
     fn programs_of(&self, asker: &std::path::Path) -> Option<u64>;
     /// `visible_def_candidates` with its verdict: `Widened` when the name is
     /// an identity nothing indexed declares and the candidates are the

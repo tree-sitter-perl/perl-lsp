@@ -75,6 +75,13 @@ impl PathShape {
         }
     }
 
+    /// Whether a file the project does not hold may be the one: some name in
+    /// the path is not spelled out. Which directory a path starts in is where
+    /// the program is installed, and leaves the file the same.
+    pub(crate) fn leaves_open(&self) -> bool {
+        self.parts.is_empty() || self.parts.iter().any(|p| p.complete().is_none())
+    }
+
     /// The directory the parts start in, when they are how `path` ends.
     pub(crate) fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
         let mut names = path.components().rev();

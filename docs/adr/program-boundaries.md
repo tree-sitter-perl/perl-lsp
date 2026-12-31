@@ -99,8 +99,8 @@ So the files declaring a package come in two kinds (`Declarers`):
 **What an opener says is proof only where it is sure to run.** A test that
 writes `package cron; sub list_jobs { () }` stands in for the real `cron`, and
 the loop over `cron::list_jobs()` in the library it tests is not dead. An
-answer from openers is closed when every program the asking file runs in runs
-one of the files that hold the member (`always_runs_one_of`), and otherwise
+answer from openers is closed when one of the files that hold the member is
+surely there with the asking file (`always_runs_one_of`, below), and otherwise
 says what they say with `…` beside it. The same rule holds for how a call ends
 and for what a sub needs of its arguments (`surely_declared`). Hover, go to
 definition and completion show the opener's answer either way.
@@ -133,6 +133,46 @@ for a call in the library too, because the library does run it in that test.
 
 In the languages that find a class by a table, each file declaring a name is a
 copy (`FileIdentity::loads_from`), so nothing there is joined.
+
+## Surely there
+
+A load line may be passed over: `do './local.pl' if -e './local.pl'`. What
+`local.pl` declares is worth showing and proves nothing. So each load says how
+it runs (`FileLoad::runs`, `Import::runs`):
+
+| Written as | Runs |
+|---|---|
+| `use X;`, anywhere, also in a sub or an `eval` block | always |
+| `require` or `do` at the top of the file or in `BEGIN` | always |
+| one in each arm of an `if`/`else` | one of the arms, always |
+| `use if COND, X` | maybe |
+| under a condition, in a sub, in an `eval`, after a `return` that may run | maybe |
+
+A **run** is a file someone starts and one outcome for each load that may be
+passed over. Files `F` are **surely there** for an asker when every run that
+has the asker in it has one of `F`. `SurelyRun` answers it on the load graph in
+two steps: `B` is `F` and every file sure to load a file of `B`; then the
+asker is surely with one of `F` if it is in `B`, or if no start reaches it on a
+path that stays out of `B`. The Lean proof is `surely_iff`
+(`Solver/Loads.lean` in the `formalisms` repository). It covers this rule, and
+not how a load is sorted into the table above.
+
+- The question is asked of the asker, not of the project: a file a `do` may
+  load is surely with its loader, and the loader only maybe with it.
+- A load whose file name the source leaves open (`do $file`,
+  `do "./$os-lib.pl"`) may run a file that isn't in the project, and that file
+  may load any file. It is an edge to every file, as a maybe.
+- A path with only its directory left open (`"$dir/web-lib.pl"`) counts as the
+  files it matches. So `"$ENV{SITE}/hooks.pl"` counts as sure of the one
+  `hooks.pl` the project holds, which is too strong for a site's own.
+- `surely` says the file is in the same run, not that it was loaded before the
+  line that asks.
+- `last` out of a bare block isn't followed, so a load after one still counts
+  as always.
+- A program's loads in PHP are all maybe: a namespace is closed, so nobody asks.
+
+What it answers is kept per set of files asked about, on the graph, and goes
+with the graph when a load changes.
 
 ## Which file a path names
 

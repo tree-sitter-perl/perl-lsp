@@ -180,3 +180,85 @@ fn held_files_drop_the_graph_when_a_load_changes() {
     held.remove(&file("/p/b.pl"));
     assert!(!together(&read(), "/p/a.pl", "/p/b.pl"));
 }
+
+fn surely(g: &LoadGraph, asker: &str, files: &[&str]) -> bool {
+    let files: Vec<_> = files.iter().map(|f| Arc::new(CachedModule::new(file(f), Arc::new(parsed(""))))).collect();
+    g.always_runs_one_of(&file(asker), &files)
+}
+
+#[test]
+fn a_file_is_surely_there_where_every_run_has_it() {
+    let g = graph(&[
+        ("/p/start.pl", "require './lib.pl'; do './extra.pl' if $ENV{EXTRA};"),
+        ("/p/lib.pl", "sub lib { }"),
+        ("/p/extra.pl", "sub extra { }"),
+    ]);
+    assert!(surely(&g, "/p/start.pl", &["/p/lib.pl"]));
+    assert!(!surely(&g, "/p/start.pl", &["/p/extra.pl"]));
+    // Its loader is there, and so is what the loader is sure to load.
+    assert!(surely(&g, "/p/extra.pl", &["/p/start.pl"]));
+    assert!(surely(&g, "/p/extra.pl", &["/p/lib.pl"]));
+    assert!(!surely(&g, "/p/lib.pl", &["/p/extra.pl"]));
+}
+
+#[test]
+fn a_load_that_may_not_run_is_only_maybe() {
+    let sure = |line: &str| surely(&graph(&[("/p/a.pl", line), ("/p/x.pl", ""), ("/p/lib/X.pm", "package X;")]), "/p/a.pl", &["/p/x.pl", "/p/lib/X.pm"]);
+    for line in [
+        "do './x.pl';",
+        "require './x.pl' or die;",
+        "BEGIN { require './x.pl' }",
+        "{ require './x.pl' }",
+        "exit if $ARGV[0]; require './x.pl';",
+        "sub f { use X; }",
+        "eval { use X; 1 };",
+        "require X;",
+    ] {
+        assert!(sure(line), "{line}");
+    }
+    for line in [
+        "do './x.pl' if -e './x.pl';",
+        "-e './x.pl' && do './x.pl';",
+        "sub f { require './x.pl' }",
+        "eval { require X; 1 };",
+        "eval 'use X; 1';",
+        "use if $] > 5, 'X';",
+        "return 1 if $ENV{BARE}; require './x.pl';",
+        "for my $f (@files) { require './x.pl' }",
+        "require X unless $INC{'X.pm'};",
+    ] {
+        assert!(!sure(line), "{line}");
+    }
+}
+
+#[test]
+fn one_arm_of_a_branch_always_loads_its_file() {
+    let files = |start: &'static str| graph(&[("/p/a.pl", start), ("/p/bsd.pl", ""), ("/p/linux.pl", "")]);
+    let either = files("if ($^O eq 'linux') { require './linux.pl' } else { require './bsd.pl' }");
+    assert!(surely(&either, "/p/a.pl", &["/p/linux.pl", "/p/bsd.pl"]));
+    assert!(!surely(&either, "/p/a.pl", &["/p/linux.pl"]));
+    let or_none = files("if ($^O eq 'linux') { require './linux.pl' } elsif ($^O eq 'bsd') { require './bsd.pl' }");
+    assert!(!surely(&or_none, "/p/a.pl", &["/p/linux.pl", "/p/bsd.pl"]));
+}
+
+#[test]
+fn a_name_the_source_leaves_open_may_be_a_file_that_is_not_here() {
+    let g = graph(&[
+        ("/p/a.pl", "do \"./$os-lib.pl\";"),
+        ("/p/bsd-lib.pl", ""),
+        ("/p/linux-lib.pl", "require './cron.pl';"),
+        ("/p/cron.pl", ""),
+    ]);
+    assert!(!surely(&g, "/p/a.pl", &["/p/bsd-lib.pl", "/p/linux-lib.pl"]));
+    // An install's own `solaris-lib.pl` may load `cron.pl` too.
+    assert!(!surely(&g, "/p/cron.pl", &["/p/linux-lib.pl"]));
+    assert!(surely(&g, "/p/cron.pl", &["/p/a.pl"]));
+}
+
+#[test]
+fn a_buffer_answers_by_the_loads_it_has_now() {
+    let g = graph(&[("/p/a.pl", "require './x.pl';"), ("/p/x.pl", "")]);
+    assert!(surely(&g, "/p/a.pl", &["/p/x.pl"]));
+    let edited = g.as_edited(&file("/p/a.pl"), &parsed("require './x.pl' if $x;"));
+    assert!(!surely(&edited, "/p/a.pl", &["/p/x.pl"]));
+}

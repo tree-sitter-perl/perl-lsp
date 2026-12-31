@@ -205,4 +205,20 @@ pub struct FileLoad {
     pub package: Option<String>,
     /// The path expression.
     pub span: Span,
+    pub runs: LoadRuns,
+}
+
+/// Whether running a file runs a load it writes: what its text says, with
+/// nothing asked of the values it tests. A run the file stops (`die`,
+/// `exit`) is over, so what stands past one still counts as run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum LoadRuns {
+    Always,
+    /// Whenever the `nth` of the `arms` ways through the file's branch
+    /// numbered `of` is taken, one of which always is.
+    OnArm { of: u16, nth: u16, arms: u16 },
+    /// It may be passed over, or fail and leave the file running (in an
+    /// `eval`), or nothing says.
+    #[default]
+    Maybe,
 }

@@ -97,6 +97,8 @@ pub struct Import {
     /// The package the names land in: the one in force at the `use`, minted
     /// by the walk that saw it.
     pub package: String,
+    /// Whether the module is loaded whenever the file runs.
+    pub runs: super::LoadRuns,
 }
 
 impl Import {
@@ -107,7 +109,7 @@ impl Import {
         span: Span,
         package: String,
     ) -> Self {
-        Self { module_name, imported_symbols, span, qw_close_paren: None, empty_import: false, package }
+        Self { module_name, imported_symbols, span, qw_close_paren: None, empty_import: false, package, runs: super::LoadRuns::default() }
     }
 
     pub fn with_qw_close(mut self, qw_close_paren: Option<Point>) -> Self {
@@ -480,6 +482,11 @@ impl ImportTable {
     #[cfg(test)]
     pub fn keyword_names(&self) -> std::collections::BTreeSet<&str> {
         self.keyword_names_as_written().collect()
+    }
+
+    /// Sets when each statement loads its module, in the order they stand.
+    pub(crate) fn set_runs(&mut self, runs: Vec<super::LoadRuns>) {
+        self.rows.iter_mut().zip(runs).for_each(|(row, runs)| row.runs = runs);
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
