@@ -25,7 +25,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Inferred bounds
 
-`method-params`
+`method-params`, `returned-containers`
 
 ### Callables
 
