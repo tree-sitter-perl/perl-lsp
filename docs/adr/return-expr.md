@@ -403,6 +403,11 @@ states, exactly as before.
     once their arguments are solved: they all pass the same, or one passes
     anything, which each of them meets again in the body. Dropping it always
     has every member of a ring of N methods walk the ring for itself.
+    An answer read from another file is kept all the same
+    (`TODO(assumed-across-files)`), so between files it may still hold what
+    other calls gave. Held to the same rule, each question works out the
+    slots of the other file's classes again: a warm check of Type::Tiny took
+    20 to 65 million solver steps, not 3.4 (2026-12-31).
   - A round call that has answered was walked for what its recursion passes,
     so the calls of that recursion read it (`RoundMet::of`), and `find(\@b)`
     after `find(\@a)` is none of them. One that passes something unsolved reads

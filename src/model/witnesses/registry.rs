@@ -929,21 +929,16 @@ impl ChaseTrace {
         }
     }
 
-    /// The innermost open frame this answer assumed something of: the first
-    /// to close, and with it the answer goes. Serials count up as frames
-    /// open, so the innermost frame's is the highest.
-    fn assumes(&self) -> Option<u32> {
-        self.cuts.iter().filter(|c| c.assumed != Assumed::Nothing).map(|c| c.frame).max()
-    }
-
-    /// `assumes`, of what holds whatever the frame turns out to be.
+    /// Whether this answer assumed something of an open frame that holds only
+    /// while the frame is open, whatever it turns out to be.
     fn assumes_outright(&self) -> bool {
         self.cuts.iter().any(|c| c.assumed == Assumed::Outright)
     }
 
     /// The open frames whose closing may end this answer: the innermost it
     /// assumed something of outright, and within that each it read a round
-    /// call beneath.
+    /// call beneath. Serials count up as frames open, so the innermost
+    /// frame's is the highest.
     fn ends_with(&self) -> impl Iterator<Item = (u32, Assumed)> + '_ {
         let outright = self.cuts.iter().filter(|c| c.assumed == Assumed::Outright).map(|c| c.frame).max();
         self.cuts.iter().filter(move |c| c.assumed != Assumed::Nothing && Some(c.frame) >= outright).map(|c| (c.frame, c.assumed))
@@ -2629,7 +2624,7 @@ pub(super) struct QueryState {
     /// `Holder::Candidate`'s answers, by index; `None` once remembered.
     unsettled_candidates: Vec<Option<UnsettledCandidate>>,
     /// Remembered answers made on an assumption about a frame on the path,
-    /// with that frame's serial (`ChaseTrace::assumes`, `forget_assumed`).
+    /// with that frame's serial (`ChaseTrace::ends_with`, `forget_assumed`).
     assumed: Vec<AssumedBy>,
     /// The walks read beneath each frame that were cut at it, by its serial,
     /// and once it has closed whether what they gave is each reader's own
@@ -3405,8 +3400,12 @@ impl QueryState {
             crate::util::ghost_stats::count("session.memo_refused_walk");
             return;
         }
-        // So is an answer that assumed something of a frame still open.
-        if self.open_effect().effect.assumes().is_some() {
+        // So is an answer that assumed something for good of a frame still
+        // open.
+        // TODO(assumed-across-files): one that read a walk made for other
+        // calls too (`Assumed::OfWalk`) is kept, though within a file such an
+        // answer goes unless the walk gave it its own (`forget_assumed`).
+        if self.open_effect().effect.assumes_outright() {
             crate::util::ghost_stats::count("session.memo_assumed_walk");
             return;
         }
@@ -4461,7 +4460,7 @@ impl QueryState {
     /// The frame still open that a walk of the callable of `body` came back to.
     fn came_back_to(&self, body: &VisitedKey) -> Option<u32> {
         let &(at, serial) = self.came_back.get(body)?;
-        (self.still_open((at, serial)) && self.beneath_afresh(at)).then_some(at)
+        self.still_open((at, serial)).then_some(at)
     }
 
     /// Whether the recursion of the frame that opened at `at`, as the
@@ -7533,7 +7532,7 @@ impl ReducerRegistry {
                 // probe has a memo of its own, by file and member: a verdict
                 // per argument list on top of it is one entry for every file
                 // of a package hundreds of files fill.
-                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused && state.open_effect().effect.assumes().is_none()) {
+                if let Some(began) = state.began.filter(|_| !state.open_effect().effect.refused) {
                     let paid = Paid::of(cand_frame.take().and_then(|f| f.close(cost_key(&(&*cached.path, &verdict_key)), crate::util::query_budget::Walk::Whole)));
                     super::session::remember_candidate_answer(idx, began, &cached.path, &memo_q, &ReducedValue::None, state.open_reads_since_aside(q, keyed), None, paid);
                 }
