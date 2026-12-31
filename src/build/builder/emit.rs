@@ -224,7 +224,7 @@ impl<'a> Builder<'a> {
     }
 
     /// The part of `of`, what `access` subscripts, at the value of a key the
-    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`).
+    /// source does not write out (`$h{$k}`, `@h{$k, 'a'}`, `$a[$i]`).
     #[inline(never)]
     fn lookup_payload(
         &mut self,
@@ -311,11 +311,11 @@ impl<'a> Builder<'a> {
             // `$_[N]` reads `@_`'s argument window as the shifts before it
             // left it.
             Kind::ArrayElementExpression => {
-                // TODO(lookup-by-index): an index in a variable (`$a[$i]`)
-                // reads nothing. Rule: a `LookupBy::Index` lookup, as a hash's
-                // key is; it waits on `Math::BigInt::objectify`, whose loop
-                // over `$a[$i]` then takes three times as long to answer.
-                let index = crate::cst::constant_index(node.field(Field::Index)?, self.source)?;
+                let index_node = node.field(Field::Index)?;
+                let Some(index) = crate::cst::constant_index(index_node, self.source) else {
+                    let of = self.subscripted(node)?;
+                    return self.lookup_payload(node, of, index_node, LookupBy::Index);
+                };
                 Some(WitnessPayload::Projected { base: self.subscripted(node)?, step: crate::model::witnesses::ProjectionStep::ArrayIndex(index) })
             }
             // `@a[0, 1]`, `@h{qw(a b)}`, `%h{'a'}`, `(LIST)[1]`.
@@ -389,8 +389,8 @@ impl<'a> Builder<'a> {
                 self.ensure_anon_sub_symbol(node, &params);
                 Some(self.holding(self.coderef_return_edge_for(node)).into())
             }
-            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
-            // A bare `shift` or `pop` gives the end of `@_` it takes off.
+            // A bare `shift` or `pop` gives the end of `@_` it takes off, a
+            // `use` that lists the word (`use fields 'shift'`) or not.
             _ if crate::cst::bare_list_end_taken(node, self.source).is_some() => Some(WitnessPayload::Projected {
                 base: WitnessAttachment::Variable {
                     name: "@_".into(),
@@ -398,6 +398,7 @@ impl<'a> Builder<'a> {
                 },
                 step: crate::model::witnesses::ProjectionStep::ArrayIndex(crate::cst::bare_list_end_taken(node, self.source)?),
             }),
+            Kind::Func1opCallExpression if self.sub_in_place_of_unary(node).is_some() => self.local_function_payload(node),
 
             // `shift @q` / `pop @q` gives the slot it takes off.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -409,6 +410,12 @@ impl<'a> Builder<'a> {
                     base: WitnessAttachment::Expr(node_to_span(array)),
                     step: crate::model::witnesses::ProjectionStep::ArrayIndex(index),
                 })
+            }
+            // `splice @q, 0, 2` gives the slots it takes out.
+            Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression | Kind::Func1opCallExpression
+                if crate::cst::callee_word(node, self.source).is_some_and(crate::model::builtins::takes_a_run) =>
+            {
+                self.taken_run_payload(node)
             }
             // `delete $h{k}`, `delete @h{qw(a b)}`: what it takes out.
             Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression
@@ -1293,7 +1300,9 @@ impl<'a> Builder<'a> {
             },
             SliceSlots::Array(at) => match at.into_iter().next()? {
                 SliceKey::Named(i, _) => ProjectionStep::ArrayIndex(i),
-                // TODO(lookup-by-index)
+                // TODO(lookup-by-index): a slice's index in a variable reads
+                // nothing. Rule: it reads as `$a[$i]` does, a
+                // `LookupBy::Index` lookup.
                 SliceKey::Computed(_) => return None,
             },
         };
@@ -1326,7 +1335,7 @@ impl<'a> Builder<'a> {
                 SliceKey::Named(key, at) => named(self, ProjectionStep::HashKey(key), at),
                 SliceKey::Computed(key) => computed(self, key, Some(LookupBy::Key)),
             })),
-            // TODO(lookup-by-index)
+            // TODO(lookup-by-index): the same, in `picked_one`.
             SliceSlots::Array(at) => entries.extend(at.into_iter().map(|k| match k {
                 SliceKey::Named(i, at) => named(self, ProjectionStep::ArrayIndex(i), at),
                 SliceKey::Computed(key) => computed(self, key, None),
@@ -1358,6 +1367,23 @@ impl<'a> Builder<'a> {
         let source = self.container_read(slice, of.clone()).unwrap_or_else(|| of.clone());
         let run = Composite::Transform { source: ListEntry { value: source, gives: EntryGives::List }, op, pass: None };
         self.picked_part(slice, node_to_span(key), WitnessPayload::Composite(Box::new(run)))
+    }
+
+    /// `splice @a, AT, LEN, …`: the values it takes out, those of the array
+    /// as it stood. A position or length no number spells takes any of them.
+    #[inline(never)]
+    fn taken_run_payload(&mut self, call: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::file_analysis::ListOp;
+        use crate::model::witnesses::{Composite, WitnessPayload};
+        let source = self.list_entry(crate::cst::call_arg(call, 0)?);
+        let number = |n: usize| crate::cst::call_arg(call, n).map(|a| crate::cst::constant_index(a, self.source));
+        let op = match (number(1), number(2)) {
+            (None, _) => ListOp::Cut { at: 0, len: None },
+            (Some(Some(at)), None) => ListOp::Cut { at, len: None },
+            (Some(Some(at)), Some(Some(len))) => ListOp::Cut { at, len: Some(len) },
+            _ => ListOp::Grep,
+        };
+        Some(WitnessPayload::Composite(Box::new(Composite::Transform { source, op, pass: None })))
     }
 
     /// The element or slice `call` takes out of its container and gives
@@ -1881,8 +1907,12 @@ impl<'a> Builder<'a> {
         };
         match package {
             Some((package, name)) => {
+                // A keyword a `use` installs has no sub for a reader to miss.
+                let imported = self.imports.binding(self.import_scope_at(node.start_position()), &written);
+                let listed = imported.is_some_and(|(_, sym)| !sym.keyword) && crate::model::builtins::is_builtin(&written);
+                let over = listed.then(|| written.as_str().into());
                 Some(crate::model::witnesses::WitnessPayload::Invoke {
-                    callee: crate::model::witnesses::Callee::Package { package, name },
+                    callee: crate::model::witnesses::Callee::Package { package, name, over },
                     receiver: None,
                     args: Some(self.passed_to_sub(node)),
                     demand: self.call_demand(node),

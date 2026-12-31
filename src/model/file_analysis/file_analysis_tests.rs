@@ -172,6 +172,7 @@ fn test_resolve_sub_return_type() {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
             namespace: Namespace::Language,
             presentation: Default::default(),
@@ -4282,7 +4283,9 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
         declaring_files,
+        bodiless_files,
         files_computing_subs,
+        looked_for_in_vain,
         project_file_at,
         exports_of,
         program_of,

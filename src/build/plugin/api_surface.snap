@@ -917,6 +917,8 @@ lexical: bool,
 returns_own_keys: bool,
 #[serde(default)]
 installs: Option<SymbolId>,
+#[serde(default)]
+prototype: Option<Box<str>>,
 },
 Class {
 parent: Option<String>,

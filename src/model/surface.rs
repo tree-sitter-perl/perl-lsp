@@ -76,7 +76,8 @@ pub struct MethodSurface {
     pub names: Vec<(String, Option<u32>)>,
     /// How a call to this ends, as far as this file alone can tell, and
     /// whether it writes the arguments it is handed (`local_ends`). `None`:
-    /// nothing the file states, as for a plugin's gated candidate.
+    /// nothing the file states, as for a plugin's gated candidate and a
+    /// callable declared without a body.
     pub ends: Option<crate::model::witnesses::Ends>,
 }
 
@@ -226,7 +227,7 @@ pub fn callable_ends(fa: &FileAnalysis) -> Vec<CallableEnds<'_>> {
         .filter(|s| {
             matches!(s.kind, SymKind::Sub | SymKind::Method)
                 && !matches!(s.detail, SymbolDetail::Sub { lexical: true, .. })
-                && !s.flags.contains(crate::model::file_analysis::SymbolFlags::REPLACED)
+                && !s.flags.intersects(crate::model::file_analysis::SymbolFlags::REPLACED | crate::model::file_analysis::SymbolFlags::BODILESS)
         })
         .map(|s| CallableEnds { name: &s.name, package: s.package.as_deref(), ends: fa.local_ends(s.id) })
         .collect()
@@ -492,7 +493,8 @@ impl Surface {
                         hash_keys,
                         input_keys,
                         names: names_of(sym),
-                        ends: solved.then(|| feed.analysis.local_ends(sym.id)),
+                        ends: (solved && !sym.flags.contains(crate::model::file_analysis::SymbolFlags::BODILESS))
+                            .then(|| feed.analysis.local_ends(sym.id)),
                     };
                     match sym.package.clone() {
                         // Package-less callables (C free functions, subs in

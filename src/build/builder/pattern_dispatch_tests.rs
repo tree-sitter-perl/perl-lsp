@@ -490,6 +490,7 @@ impl FrameworkPlugin for ThrowerPlugin {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
             return_type: None,
             display: None,
