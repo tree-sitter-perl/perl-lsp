@@ -321,18 +321,20 @@ impl<'s> Spelling<'s, '_> {
         }
     }
 
-    /// `name: string, age?: int, ...}`: the keys it has, or `User, int}`,
+    /// `name: string, age?: int, ...<K, V>}`: the keys it has, or `User, int}`,
     /// the values in order.
     fn shape(&mut self) -> Option<WrittenType> {
         let mut keys: Vec<(String, bool, WrittenType)> = Vec::new();
         let mut places = Vec::new();
-        let mut open = false;
+        let mut rest = None;
         while !self.eat("}") {
             if self.eat("...") {
-                open = true;
-                if self.next("<") {
-                    self.arguments()?;
-                }
+                let mut says = match self.next("<") {
+                    true => self.arguments()?,
+                    false => Vec::new(),
+                };
+                let value = says.pop().unwrap_or_else(unknown);
+                rest = Some((says.pop().unwrap_or_else(unknown), value));
             } else {
                 let key = self.key();
                 let value = self.union().unwrap_or_else(unknown);
@@ -345,11 +347,11 @@ impl<'s> Spelling<'s, '_> {
                 return None;
             }
         }
-        Some(match keys.is_empty() && !open {
+        Some(match keys.is_empty() && rest.is_none() {
             true => WrittenType::tuple(places),
             false => {
                 let places = places.into_iter().enumerate().map(|(i, v)| (i.to_string(), false, v));
-                WrittenType::shape(keys.into_iter().chain(places).collect(), open)
+                WrittenType::shape(keys.into_iter().chain(places).collect(), rest)
             }
         })
     }

@@ -303,17 +303,14 @@ fn key_list<'s>(text: &'s str, sometimes: bool, names: &DocNames, classes: &mut 
             left = after;
             ty = inner.map_or(ty.clone(), |keys| ty.with_keys(&keys));
         }
-        // `...$0` is every entry, whatever its key.
+        // `...$0` is every entry no line names, whatever its key.
         match rest.trim_start().starts_with("...") {
             true => each = Some(ty),
             false => keys.push((name.to_string(), sometimes, ty)),
         }
     }
-    let keys = match each {
-        Some(each) => Some(ArrayKeys::Every(each)),
-        None => Some(ArrayKeys::These(keys)).filter(|k| !matches!(k, ArrayKeys::These(k) if k.is_empty())),
-    };
-    (keys, left)
+    let listed = !keys.is_empty() || each.is_some();
+    (listed.then_some(ArrayKeys { these: keys, each }), left)
 }
 
 /// The method a `@method` tag declares: `[static] [T] name(params) [text]`.

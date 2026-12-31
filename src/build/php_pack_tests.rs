@@ -8769,6 +8769,33 @@ function plain() {}
     assert_eq!(returned("plain").as_deref(), Some("bool|array"));
 }
 
+/// Where a comment names some keys and says what the others hold, a named
+/// key reads as its own line and any other, which may be missing, as the rest.
+#[cfg(feature = "php")]
+#[test]
+fn the_other_keys_of_a_listed_array_hold_what_the_comment_says() {
+    const SRC: &str = "<?php
+class Post {}
+/**
+ * @return array {
+ *     @type string $relation Joins them.
+ *     @type array  ...$0 {
+ *         @type Post $post It.
+ *     }
+ * }
+ */
+function clauses() {}
+/** @return array{relation: string, ...<int, Post>} */
+function spelled() {}
+$it = clauses()['relation'];
+$it = clauses()[0]['post'];
+$it = spelled()['relation'];
+$it = spelled()[3];
+";
+    let ws = Workspace::new(&[("/w/Ask.php", SRC)]);
+    assert_eq!(ws.held("Ask.php"), ["string", "Hopefully<Post>", "string", "Hopefully<Post>"]);
+}
+
 /// `new Box($dog)` is a `Box<Dog>` where the constructor's documentation says
 /// which argument is the class's type parameter; one the arguments do not
 /// decide, or a child's, is the class alone.

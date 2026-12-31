@@ -28,9 +28,9 @@ pub enum Composed {
     Map(Box<(WrittenType, WrittenType)>),
     /// These values, in order.
     Tuple(Vec<WrittenType>),
-    /// Each key, whether it may be missing, and its value; `open` where
-    /// there may be others.
-    Shape { keys: Vec<(String, bool, WrittenType)>, open: bool },
+    /// Each key, whether it may be missing, and its value; `rest` where there
+    /// may be others, of that key and that value.
+    Shape { keys: Vec<(String, bool, WrittenType)>, rest: Option<Box<(WrittenType, WrittenType)>> },
     /// A class, named or by where it stands (`static<T>`), with its type
     /// arguments.
     Generic(Box<WrittenType>, Vec<WrittenType>),
@@ -47,11 +47,11 @@ pub enum Composed {
 
 /// The keys a comment lists of an array it says no more of.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ArrayKeys {
-    /// These, each with whether it may be missing, and perhaps others.
-    These(Vec<(String, bool, WrittenType)>),
-    /// Any, each holding this.
-    Every(WrittenType),
+pub struct ArrayKeys {
+    /// Each with whether it may be missing. There may be others.
+    pub these: Vec<(String, bool, WrittenType)>,
+    /// What every other holds, where the comment says.
+    pub each: Option<WrittenType>,
 }
 
 /// `($x is T ? A : B)`: what an argument decides. A branch nothing reads is
@@ -105,8 +105,8 @@ impl WrittenType {
         WrittenType::Composed(Composed::Tuple(of))
     }
 
-    pub fn shape(keys: Vec<(String, bool, WrittenType)>, open: bool) -> WrittenType {
-        WrittenType::Composed(Composed::Shape { keys, open })
+    pub fn shape(keys: Vec<(String, bool, WrittenType)>, rest: Option<(WrittenType, WrittenType)>) -> WrittenType {
+        WrittenType::Composed(Composed::Shape { keys, rest: rest.map(Box::new) })
     }
 
     pub fn generic(class: WrittenType, args: Vec<WrittenType>) -> WrittenType {
@@ -135,12 +135,18 @@ impl WrittenType {
     /// every entry: the entries are the list's own.
     pub fn with_keys(self, keys: &ArrayKeys) -> WrittenType {
         let bare = |t: &WrittenType| matches!(t, WrittenType::Says(t) if *t == StatedType::any_map() || *t == StatedType::any_list());
-        match (self, keys) {
-            (t, ArrayKeys::These(keys)) if bare(&t) => WrittenType::shape(keys.clone(), true),
-            (t, ArrayKeys::Every(each)) if bare(&t) => WrittenType::map(WrittenType::Says(StatedType::unknown()), each.clone()),
-            (WrittenType::Composed(Composed::Map(of)), ArrayKeys::Every(each)) if bare(&of.1) => WrittenType::map(of.0, each.clone()),
+        let any = || WrittenType::Says(StatedType::unknown());
+        match (self, &keys.each) {
+            (t, each) if bare(&t) => {
+                let each = each.clone().unwrap_or_else(any);
+                match keys.these.is_empty() {
+                    true => WrittenType::map(any(), each),
+                    false => WrittenType::shape(keys.these.clone(), Some((any(), each))),
+                }
+            }
+            (WrittenType::Composed(Composed::Map(of)), Some(each)) if bare(&of.1) => WrittenType::map(of.0, each.clone()),
             (WrittenType::Composed(Composed::Map(of)), _) => WrittenType::map(of.0, of.1.with_keys(keys)),
-            (WrittenType::Composed(Composed::List(of)), ArrayKeys::Every(each)) if bare(&of) => WrittenType::list(each.clone()),
+            (WrittenType::Composed(Composed::List(of)), Some(each)) if bare(&of) => WrittenType::list(each.clone()),
             (WrittenType::Composed(Composed::List(of)), _) => WrittenType::list(of.with_keys(keys)),
             (WrittenType::Composed(Composed::AnyOf(arms)), _) => {
                 WrittenType::Composed(Composed::AnyOf(arms.into_iter().map(|a| a.with_keys(keys)).collect()))
@@ -183,7 +189,10 @@ impl WrittenType {
             }
             Composed::List(of) => of.names_parameter(name),
             Composed::Map(of) => of.0.names_parameter(name) || of.1.names_parameter(name),
-            Composed::Shape { keys, .. } => keys.iter().any(|(_, _, t)| t.names_parameter(name)),
+            Composed::Shape { keys, rest } => {
+                keys.iter().any(|(_, _, t)| t.names_parameter(name))
+                    || rest.as_ref().is_some_and(|r| r.0.names_parameter(name) || r.1.names_parameter(name))
+            }
             Composed::ClassName(of) => of.as_ref().is_some_and(|of| of.names_parameter(name)),
             Composed::Relative(_) | Composed::Choice(_) => false,
         }
@@ -259,7 +268,9 @@ impl Composed {
             Composed::Generic(class, args) => class.is_relative() || args.iter().any(WrittenType::is_relative),
             Composed::List(of) => of.is_relative(),
             Composed::Map(of) => of.0.is_relative() || of.1.is_relative(),
-            Composed::Shape { keys, .. } => keys.iter().any(|(_, _, t)| t.is_relative()),
+            Composed::Shape { keys, rest } => {
+                keys.iter().any(|(_, _, t)| t.is_relative()) || rest.as_ref().is_some_and(|r| r.0.is_relative() || r.1.is_relative())
+            }
             Composed::Parameter(_, of) | Composed::ClassName(of) => of.as_ref().is_some_and(|of| of.is_relative()),
             Composed::Choice(of) => [&of.is, &of.then, &of.otherwise].into_iter().flatten().any(WrittenType::is_relative),
         }
@@ -342,7 +353,7 @@ impl Composed {
                 )
             }
             Composed::Tuple(of) => StatedReturn::Type(StatedType::tuple_of(of.into_iter().map(part).collect(), ListForm::Ref)),
-            Composed::Shape { keys, open } => {
+            Composed::Shape { keys, rest } => {
                 let keys = keys
                     .into_iter()
                     .map(|(key, optional, t)| {
@@ -350,7 +361,7 @@ impl Composed {
                         (key, if optional { t.maybe_absent() } else { t })
                     })
                     .collect();
-                let rest = open.then(|| (StatedType::unknown(), StatedType::unknown()));
+                let rest = rest.map(|r| (part(r.0), part(r.1)));
                 StatedReturn::Type(StatedType::shape_of(keys, rest, ListForm::Ref))
             }
             Composed::Generic(class, args) => {
