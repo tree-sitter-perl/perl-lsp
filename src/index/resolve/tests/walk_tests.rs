@@ -49,7 +49,8 @@ fn a_perl_bareword_types_its_receiver_without_the_bag_unless_a_sub_has_its_name(
 }
 
 /// Class names are identities in every php file, so what `Maker::make`
-/// returns is worked out for the first file that asks and read by the rest.
+/// returns is worked out for the first file that asks and read by the rest,
+/// with what the `Made` it makes is made with.
 #[cfg(all(feature = "php", feature = "python"))]
 #[test]
 fn a_walk_over_php_files_works_out_a_shared_receiver_once() {
@@ -68,7 +69,7 @@ fn a_walk_over_php_files_works_out_a_shared_receiver_once() {
     let at = |file: &str, row| (file.to_string(), row);
     assert_eq!(sites, [at("A.php", 3), at("B.php", 3), at("C.php", 3), at("Made.php", 2)]);
     let stats = ResolutionSession::stats().expect("the session is open");
-    assert_eq!((stats.consults, stats.hits), (1, 2), "`Maker::make` consulted once, read twice more");
+    assert_eq!((stats.consults, stats.hits), (2, 2), "`Maker::make` and `new Made` consulted once, the call read twice more");
 }
 
 /// A call whose receiver is typed by a dependency nobody loaded yet is a

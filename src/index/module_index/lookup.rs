@@ -446,7 +446,7 @@ impl CrossFileLookup for ModuleIndex {
         visible_declarers,
         by_program,
         visible_def_candidates_widening,
-        parents_cached,
+        above_cached,
         is_scoped,
         include_scope,
         flat_scope,
@@ -680,6 +680,10 @@ impl CrossFileLookup for ModuleIndex {
         self.core.all_files.get(path).map(|cm| cm.value().clone())
     }
 
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<crate::model::file_analysis::Wrote<'_>> {
+        self.core.all_files.of_source(source).map(crate::model::file_analysis::Wrote::Held)
+    }
+
     fn enriched_present(&self, cached: &Arc<CachedModule>) -> Arc<FileAnalysis> {
         if !self.core.long_lived.load(std::sync::atomic::Ordering::Relaxed) {
             return self.bag_present(cached);
@@ -735,7 +739,7 @@ impl CrossFileLookup for ModuleIndex {
         self.gated_view(cached, view, false)
     }
 
-    // `parents_cached`: the trait default unions over `def_candidates`
+    // `above_cached`: the trait default unions over `def_candidates`
     // (every file declaring the package), which is the honest Perl relation.
 
     fn module_path_cached(&self, module_name: &str) -> Option<crate::util::canonical_path::CanonicalPath> {
@@ -993,7 +997,18 @@ impl CrossFileLookup for ModuleIndex {
     fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         // Copied out: `f` runs with no shard of the table held.
         let held: Vec<String> = self.core.all_defs.iter().map(|e| e.key().clone()).collect();
-        held.iter().chain(self.core.available_names().iter()).for_each(|n| f(n));
+        held.iter().chain(self.core.available_names().keys()).for_each(|n| f(n));
+    }
+
+    fn for_each_filed_name(
+        &self,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, Option<crate::model::file_analysis::FileRole>),
+    ) {
+        self.core.for_each_filed_name(f)
+    }
+
+    fn names_seen(&self) -> crate::model::file_analysis::NamesSeen {
+        self.core.current_map().0.names_seen()
     }
 
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<crate::model::file_analysis::FileRole>)> {

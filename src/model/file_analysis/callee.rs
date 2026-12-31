@@ -35,6 +35,17 @@ pub enum CalleeAt {
     /// with no sub any source declares (Moo's `has`): where its names
     /// begin among a call's values, when a plugin states it.
     Installed { names_at: Option<u32> },
+    /// Nowhere: the language gives it to every class.
+    Root(&'static crate::model::roots::RootMember),
+}
+
+/// The sub `held` names, in the file that wrote it.
+fn written_elsewhere(held: crate::model::witnesses::HeldSub, idx: &dyn CrossFileLookup) -> Option<Callee> {
+    let Wrote::Held(cached) = idx.file_of_source(held.file())? else { return None };
+    let there = idx.symbols_present(&cached);
+    let sym = there.symbol(there.witnesses.here(held)?);
+    let input = HashKeyOwner::input_of(sym, &there.namespace_ranges);
+    Some(Callee { input, at: Some(CalleeAt::There(Declared::new(&cached, &there, sym))), receiver: None })
 }
 
 impl CalleeAt {
@@ -57,7 +68,7 @@ impl Callee {
         let declared = |s: &Symbol| matches!(s.detail, SymbolDetail::Sub { .. } | SymbolDetail::Handler { .. });
         match self.at.as_ref()? {
             CalleeAt::Here(id) => Some(origin.symbol(*id)).filter(|s| declared(s)).map(|s| origin.params_of(s).into_owned()),
-            CalleeAt::Installed { .. } => None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => None,
             CalleeAt::There(at) => {
                 let theirs = index?.symbols_present(&at.module);
                 let callee = at.symbol(&theirs).filter(|s| declared(s))?;
@@ -70,6 +81,9 @@ impl Callee {
     /// parameters its written arguments fill, each with its type as the
     /// callee's own file reads it. `None` when no source declares it.
     pub fn signature(&self, name: &str, origin: &FileAnalysis, index: Option<&dyn CrossFileLookup>) -> Option<SignatureInfo> {
+        if let Some(CalleeAt::Root(member)) = self.at {
+            return Some(SignatureInfo::of_root(name, member));
+        }
         let params = self.params(origin, index)?;
         let taken: Vec<&ParamInfo> = written_params(&params, self.receiver).map(|(_, p)| p).collect();
         let (types, body_end) = match self.at.as_ref()? {
@@ -82,7 +96,7 @@ impl Callee {
                 let sym = at.symbol(&theirs)?;
                 (taken.iter().map(|p| theirs.param_type_by(p, sym.span.end, index)).collect(), sym.span.end)
             }
-            CalleeAt::Installed { .. } => return None,
+            CalleeAt::Installed { .. } | CalleeAt::Root(_) => return None,
         };
         let params = taken.into_iter().cloned().collect();
         Some(SignatureInfo { name: name.to_string(), params, body_end, param_types: Some(types) })
@@ -100,7 +114,7 @@ impl Callee {
                 let fa = idx.symbols_present(&at.module);
                 Some(HashKeyOwner::input_of(at.symbol(&fa)?, &fa.namespace_ranges))
             }),
-            Some(CalleeAt::Installed { .. }) | None => None,
+            Some(CalleeAt::Installed { .. } | CalleeAt::Root(_)) | None => None,
         };
         let mut out: Vec<HashKeyOwner> = declared.into_iter().map(|o| o.with_slot(slot)).collect();
         let input = self.input.clone().with_slot(slot);
@@ -371,7 +385,10 @@ impl FileAnalysis {
     fn held_callee(&self, call: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
         let held = self.variable_top(&call.target_name, crate::model::witnesses::ReadPoint::position(call.span.start), index)?;
         match held.held_callable()? {
-            HeldCallable::Written(held) => Some(self.callee_here(self.symbol(self.witnesses.here(held)?))),
+            HeldCallable::Written(held) => match self.witnesses.here(held) {
+                Some(sub) => Some(self.callee_here(self.symbol(sub))),
+                None => written_elsewhere(held, index?),
+            },
             HeldCallable::Named { package, name } => Some(self.packaged_callee(package, name, index)),
         }
     }
@@ -534,21 +551,29 @@ impl FileAnalysis {
 
     /// The member `call` runs on `class`.
     fn member_callee(&self, call: &Ref, class: &str, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let member = self.called_member(call, class, index)?.into_owned();
-        let at = self.member_at(class, &member, index);
-        Some(Callee { input: HashKeyOwner::named_input(Some(class.to_string()), member), at, receiver: None })
+        Some(self.callee_on(class, self.called_member(call, class, index)?, index))
     }
 
     /// The constructor a construction of `class` runs.
     fn constructor_callee(&self, class: &str, index: Option<&dyn CrossFileLookup>) -> Option<Callee> {
-        let (_, member) = self.constructor_of(class, index)?;
-        let at = self.member_at(class, &member, index);
-        Some(Callee { input: HashKeyOwner::named_input(Some(class.to_string()), member), at, receiver: None })
+        Some(self.callee_on(class, self.constructor_run(class, index)?, index))
+    }
+
+    fn callee_on(&self, class: &str, member: CalledMember<'_>, index: Option<&dyn CrossFileLookup>) -> Callee {
+        let (name, at) = match member {
+            CalledMember::Named(name) => {
+                let at = self.member_at(class, &name, index);
+                (name.into_owned(), at)
+            }
+            CalledMember::Root(member) => (member.name.to_string(), Some(CalleeAt::Root(member))),
+        };
+        Callee { input: HashKeyOwner::named_input(Some(class.to_string()), name), at, receiver: None }
     }
 
     pub(super) fn member_at(&self, class: &str, member: &str, index: Option<&dyn CrossFileLookup>) -> Option<CalleeAt> {
-        match self.resolve_method_in_ancestors(class, member, index)? {
+        match self.method_run_by(self.resolve_method_in_ancestors(class, member, index)?, index) {
             MethodResolution::Local { sym_id, .. } => Some(CalleeAt::Here(sym_id)),
+            MethodResolution::Root { member, .. } => Some(CalleeAt::Root(member)),
             MethodResolution::CrossFile { at, .. } => at.filter(|at| index.is_some_and(|idx| states_params(idx, at))).map(CalleeAt::There),
         }
     }

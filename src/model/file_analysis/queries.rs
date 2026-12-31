@@ -39,11 +39,11 @@ impl FileAnalysis {
     /// to — by its language's `FileIdentity`, given the names it is
     /// registered under. `registered` is the registration's own record,
     /// read from the whole analysis: a resident copy's symbols may be gone.
-    pub fn identity_names(&self, registered: &[(String, bool)]) -> Vec<String> {
+    pub fn identity_names(&self, registered: &[FiledName]) -> Vec<String> {
         use crate::model::conventions::FileIdentity;
         match crate::model::conventions::conventions_of(&self.language).file_identity {
             FileIdentity::Packages => registered.iter().map(|(name, _)| name.clone()).collect(),
-            FileIdentity::Classes => registered.iter().filter(|(_, class)| *class).map(|(name, _)| name.clone()).collect(),
+            FileIdentity::Classes => registered.iter().filter(|(_, table)| *table == Some(NameTable::Class)).map(|(name, _)| name.clone()).collect(),
             FileIdentity::FileModule => {
                 let sep = self.names().use_map_sep();
                 self.pack.file_module.as_ref().zip(sep).map(|(m, sep)| m.identity(sep)).into_iter().collect()
@@ -459,7 +459,7 @@ impl FileAnalysis {
             symbols: self.symbols(),
             pack: &self.pack,
             imports: &self.imports,
-            index,
+            index: index.within(self),
             package_parents: &self.packages,
             rails: &self.plugin.rails,
             containers: &self.containers,
@@ -855,6 +855,13 @@ impl FileAnalysis {
         self.place_type_whole(&self.declared_place(sym), ReadPoint::position(point), module_index)
     }
 
+    /// The variable `param` binds, found where it is bound: its name is how
+    /// the signature writes it (`&$x`, `*args`), which may be more than the
+    /// variable's.
+    pub fn param_symbol(&self, param: &ParamInfo) -> Option<SymbolId> {
+        Some(self.symbols.declared_at(param.binding_site?).find(|s| s.kind == SymKind::Variable)?.id)
+    }
+
     /// The type parameter `param` is DECLARED to take: its declaration's
     /// bound, read where the call binds it (`ParamInfo::binding_site`), so
     /// no write in the body moves it. `None` when no declaration bounds it.
@@ -863,8 +870,7 @@ impl FileAnalysis {
         param: &ParamInfo,
         module_index: Option<&dyn CrossFileLookup>,
     ) -> Option<InferredType> {
-        let at = param.binding_site?;
-        let sym = self.symbols.declared_at(at).find(|s| s.kind == SymKind::Variable && s.name == param.name)?.id;
+        let sym = self.param_symbol(param)?;
         let att = crate::model::witnesses::WitnessAttachment::Place(Box::new(self.declared_place(sym)));
         crate::model::witnesses::query_declared_bound(&self.witnesses, &self.bag_context(module_index), &att)
     }
@@ -918,7 +924,7 @@ impl FileAnalysis {
                 WitnessAttachment::Place(p) => rebinds.earliest_in(p, over),
                 _ => None,
             };
-            for span in super::proved_region(w.span, since.as_slice(), &paths, written) {
+            for span in super::proved_region(true, w.span, since.as_slice(), &paths, written) {
                 held.push(crate::model::witnesses::Witness { span, ..w.clone() });
             }
         }

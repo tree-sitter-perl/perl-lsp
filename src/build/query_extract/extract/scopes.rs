@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model::file_analysis::{OpenSections, SectionKind};
+use crate::build::query_extract::{ParentEdge, SkelParent};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -73,15 +74,12 @@ pub(super) fn enclosing_class<'s>(st: &'s ExtractState) -> Option<&'s str> {
     st.scope_stack.iter().rev().find_map(|&(_, id)| st.scopes.class_of(id))
 }
 
-/// The scope each class declared in this file opened as its own (its
-/// first, where a class reopens), by the class's identity.
+/// Every scope a class declared in this file opened as its own (a class
+/// that reopens has several), by the class's identity, in the order they
+/// were opened.
 pub(super) fn class_scope_rows(st: &ExtractState) -> Vec<(String, ScopeId)> {
-    let mut first: HashMap<&str, ScopeId> = HashMap::new();
-    for (&id, class) in &st.scopes.class_scopes {
-        let at = first.entry(class.as_str()).or_insert(id);
-        *at = (*at).min(id);
-    }
-    let mut rows: Vec<(String, ScopeId)> = first.into_iter().map(|(c, id)| (c.to_string(), id)).collect();
+    let mut rows: Vec<(String, ScopeId)> =
+        st.scopes.class_scopes.iter().map(|(&id, class)| (class.clone(), id)).collect();
     rows.sort_by_key(|&(_, id)| id);
     rows
 }
@@ -112,6 +110,15 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 }
                 None => (st.cur_scope, st.package.clone()),
             };
+            // So does a class's scope and its def, where both are the class's
+            // node.
+            for on in st.adorned.on_ixs(e) {
+                if let Some(doc) = st.minted[on].def_name.and_then(|n| st.minted[n].doc.clone()) {
+                    super::docs::name_parameters(st, on, id);
+                    super::docs::declare_members(st, on, id);
+                    st.docs.insert(id, doc);
+                }
+            }
             // A callable's body scope and its def are captured on one node:
             // the def names the scope it opens.
             if matches!(scope_cap, ScopeCap::Sub | ScopeCap::SubImplicitReceiver | ScopeCap::SubClosed) {
@@ -209,13 +216,18 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // The statement may sit in a block of the body; the body takes it.
             let body = crate::model::file_analysis::callable_reach(&st.out.scopes, st.cur_scope).last().unwrap_or(st.cur_scope);
             let name = (pack.shape_name)(&e.text);
+            let global = st.docs.get(&body).filter(|_| from == crate::model::file_analysis::CaptureFrom::Module).cloned();
+            let said = global.as_ref().and_then(|d| d.globals.iter().find(|c| c.name.as_ref().is_some_and(|(n, _)| (pack.shape_name)(n) == name)));
+            if let Some(said) = said {
+                super::flow::claim(st, name.clone(), said, super::flow::handed(e), e.span(), e.end);
+            }
             st.out.scopes.edit(body.0 as usize, |s| {
                 if !s.captures.iter().any(|c| c.name == name) {
                     s.captures.push(crate::model::file_analysis::Capture { name, from, by });
                 }
             });
         }
-        Capture::Parent | Capture::ParentSuper => {
+        Capture::Parent | Capture::ParentSuper | Capture::ParentMixin => {
             // `@parent` (a base class) pairs with the `@def.class.name`
             // in the same match — record the inheritance edge from the
             // class as its def minted it. The base is shaped like a def
@@ -225,10 +237,19 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 if pack.names.use_map_sep().is_some() {
                     st.scopes.written_parents.push((st.out.parents.len(), e.span().start, st.cur_scope));
                 }
-                if e.cap == Capture::ParentSuper {
-                    st.out.super_parents.push(st.out.parents.len());
-                }
-                st.out.parents.push((child, (pack.shape_name)(&e.text)));
+                let edge = match e.cap {
+                    Capture::ParentSuper => ParentEdge::Super,
+                    Capture::ParentMixin => ParentEdge::Mixin,
+                    _ => ParentEdge::Base,
+                };
+                st.out.parents.push(SkelParent { child, parent: (pack.shape_name)(&e.text), edge });
+            }
+        }
+        // A parent the language adds is said by identity, so nothing of the
+        // file's imports reads it.
+        Capture::ParentClass => {
+            if let Some(child) = super::defs::class_of_match(st, e.match_id).map(str::to_string) {
+                st.out.parents.push(SkelParent { child, parent: e.text.to_string(), edge: ParentEdge::Base });
             }
         }
         _ => {}
@@ -247,10 +268,10 @@ pub(super) fn resolve_parents(st: &mut ExtractState) {
         .into_iter()
         .filter_map(|(i, site, from)| {
             let map = crate::model::file_analysis::UseMap::in_scope(&out.use_rows, &out.namespace_ranges, &out.scopes, &st.pack.names, site, from, &out.symbols)?;
-            Some((i, map.resolve(&out.parents[i].1).identity(map.sep)))
+            Some((i, map.resolve(&out.parents[i].parent).identity(map.sep)))
         })
         .collect();
     for (i, parent) in resolved {
-        st.out.parents[i].1 = parent;
+        st.out.parents[i].parent = parent;
     }
 }

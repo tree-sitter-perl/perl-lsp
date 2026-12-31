@@ -85,7 +85,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   `CompletionCandidate`) and semantics (enum members verbatim, front-loaded
   vs. type-matching locals kept at `PRIORITY_LOCAL`). No shared gatherer to
   factor. [re-ratified 2026-07-17]
-- **`class_descends_from` walks `parents_cached`, not `parents_of`**
+- **`class_descends_from` walks `above_cached`, not `parents_of`**
   (`model/file_analysis/ancestry.rs`): deliberate, verdict recorded. The rails
   `parents_of` adds are where a class looks for a method (Mojo helpers),
   not something it `isa` — a plugin `ClassIsa` gate must not treat the

@@ -54,6 +54,7 @@ checks! {
     SubDefinedAgain = "sub-defined-again",
     ModuleNotInstalled = "module-not-installed",
     ResolvedByWidening = "resolved-by-widening",
+    UnresolvedClass = "unresolved-class",
     ReadonlyWrite = "readonly-write",
     ListInPairs = "list-in-pairs",
     UncheckedIndex = "unchecked-index",

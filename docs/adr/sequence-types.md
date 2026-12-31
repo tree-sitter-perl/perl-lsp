@@ -253,7 +253,7 @@ chase (Python's `set`, `typing.Iterator`; PHP's `Traversable`), read by its
 type arguments; a spelling with fewer arguments than `element` writes the
 element alone, last (`iterable<Foo>`). Classes match by identity, so an
 unimported `Iterator` is not `typing.Iterator`. PHP's generic spellings
-arrive with docblocks, so its class rows answer nothing until then.
+are its docblocks'.
 
 ### A pack's literals and subscripts
 

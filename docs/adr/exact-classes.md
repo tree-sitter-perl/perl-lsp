@@ -94,6 +94,10 @@ How, by the number of classes in the family (proofs: formalisms
 - **2 to 8: one by one**, each on an object of exactly that class, one that
   only inherits the method too. This reads what the one entry reads
   (`each_same`), and what a body calls on itself is that class's alone.
+  An interface in the family is asked as "it or a child": no object is of an
+  interface itself, and the class below it need not be one anybody wrote (a
+  test double's is made as it runs). Its methods have no bodies, so nothing in
+  them asks the versions again.
 - **9 to 64: once per version** of the method: the class itself, and each below
   it that defines the method or has a parent outside the family to get it from.
   A version is asked on exactly its class where every direct child has its own,

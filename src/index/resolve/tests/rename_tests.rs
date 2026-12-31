@@ -66,7 +66,7 @@ $d->ping;
     let decoy_path = PathBuf::from("/tmp/rename_decoy.pm");
 
     // Register base + child in module index so cross-file parent resolution
-    // works (consumer_fa sees Child's parents via idx.parents_cached("Child")).
+    // works (consumer_fa sees Child's parents via idx.above_cached("Child")).
     let idx = ModuleIndex::new_for_test();
     idx.register_workspace_module(base_path.clone(), Arc::new(parse(base_src)));
     idx.register_workspace_module(child_path.clone(), Arc::new(parse(child_src)));

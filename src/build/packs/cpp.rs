@@ -30,8 +30,13 @@ pub fn cpp_pack() -> LangPack {
         // A translation unit is reached by `#include`, never by a module
         // path; its classes are what a name finds.
         file_identity: FileIdentity::Classes,
+        // C++ gives each class its own constructors and inherits none, so
+        // nothing answers after the whole walk.
+        root: crate::model::roots::RootSurface::NONE,
         iteration_source: include_str!("../../../queries/cpp/iteration"),
         comments_source: include_str!("../../../queries/cpp/comments.scm"),
+        paths_source: "",
+        imports_source: "",
         // `bool` promotes to `int`.
         lattice: crate::model::file_analysis::LatticeRules::new(&[crate::model::file_analysis::Subsumption::BoolIntoNumeric]),
         type_display: |tag| (tag == "Undef").then_some("std::nullptr_t"),
@@ -54,8 +59,9 @@ pub fn cpp_pack() -> LangPack {
         // TODO(cpp-char-pointer-string): the text is the pointee, so a
         // `char *s` is bounded by `Numeric` and a string written to it reads
         // as a number (docs/adr/declared-bounds.md).
+        literal_text: |_| None,
         annot_type: |text| {
-            match text.trim() {
+            let says = match text.trim() {
                 "int" | "long" | "short" | "unsigned" | "size_t" | "int32_t" | "int64_t"
                 | "uint32_t" | "uint64_t" | "double" | "float" | "char" => Some(StatedType::number()),
                 "bool" => Some(StatedType::boolean()),
@@ -76,21 +82,20 @@ pub fn cpp_pack() -> LangPack {
                     // peels into the Instance flavor: dispatch keys the
                     // BASE so members resolve through the plain-class
                     // machinery; the args ride along for substitution.
-                    if let Some(instance) = StatedType::template_spelling(tag) {
-                        return Some(instance);
-                    }
                     let typeish = !tag.is_empty()
                         && !tag.contains(' ')
                         && tag.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_');
                     // Strip the namespace qualifier — classes/members are
                     // keyed by the unqualified name (@context.class), so
                     // `geo::Circle` must type as `Circle` to resolve.
-                    typeish.then(|| StatedType::class(tag.rsplit(CPP_SEP).next().unwrap_or(tag)))
+                    StatedType::template_spelling(tag)
+                        .or_else(|| typeish.then(|| StatedType::class(tag.rsplit(CPP_SEP).next().unwrap_or(tag))))
                 }
-            }
+            };
+            says.map(WrittenType::Says)
         },
         annot_enforcement: crate::model::witnesses::Enforcement::Converted,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         // #include "a/b.h" / <vector>: strip the delimiters; a quoted
         // path is workspace-relative verbatim, a system header resolves
         // through include dirs (library_roots, later). Tier 1: identity.

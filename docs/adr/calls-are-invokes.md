@@ -116,6 +116,29 @@ is held and has none, and nothing where no file of it is held.
   member function's) reads no bare INSTANCE member this file declares; its
   static members and sibling calls still answer. Navigation still binds
   only members this file declares (`TODO(implicit-receiver-nav)`).
+- A pack call whose callee is an expression (`@expr.callee` beside
+  `@expr.call`: php's `$f()` and `($o->cb)()`, python's `h['a']()`) mints
+  `Value` on that expression, as Perl's `$cb->()` does. Where one name
+  table holds functions and variables (python, C++), a bare callee token is
+  a variable read too, and the call runs what the variable holds, unless
+  the variable is the file's own and the file declares a function of that
+  name. A named function read as a value (python's `g = mk`) holds no
+  callable yet, nor does a C++ lambda (`TODO(callable-values)`).
+- A value that is an object is called through the method its language names
+  (`NameSpellings::called_object`: php's `__invoke`, python's `__call__`),
+  dispatched on the object like any member call. Perl names no one method:
+  `use overload '&{}'` says the sub class by class, which is not read.
+- A value that names a callable is called as what it names
+  (`registry/named_callable.rs`), in a language where names are callable
+  (`NameSpellings::called_name`, php): `'App\mk'` the function,
+  `'Dog::make'` the static method, `[$dog, 'bark']` and `[Dog::class,
+  'make']` the method on the first. The text is the value's own
+  (`Value::Text`), so a name passed as an argument is looked up where it
+  is known. `$o->$m()` and `A::$m()` are `Held`, as Perl's `$o->$m` is.
+- A call taken as a callable (php's `f(...)`, `$o->m(...)`, `A::m(...)`) is
+  the closure `fn(...$args) => f(...$args)`: `@def.anon` on the call's own
+  node makes the node's value the closure, the `Invoke` is the arm that
+  closure returns, and the `...` holds every argument it is called with.
 - A pack member call (`@ref.member.call` beside `@expr.call`) mints
   `Method` with `Lookup::Receiver` on the receiver's own `Expr`, so a chain
   (`w.get().spin()`) hops through each receiver's value. The dispatch
@@ -197,14 +220,13 @@ is held and has none, and nothing where no file of it is held.
 - A pack callable's declared return (`@rettype`) is its `Symbol`'s value,
   so every `Invoke` that resolves to it carries that type and a chain types
   hop by hop. The spelling is read like a parameter's declared type (the
-  pack's `annot_type`, then the use-map at the return's site), and
-  `@type.enclosing` marks a written type naming the class it is written in
-  (php's `self`, nullable or not), in a return, a parameter or a property
-  alike: that class. `@type.called` marks one naming the class the call is
-  made on (php's `static`): a callable declaring it returns
-  `ReceiverOr(that class)`. `@type.super` marks one naming the class its
-  `@parent.super` edge names (php's `parent`), resolved with the receiver
-  mark of the same name. A callable that declares no return returns what
+  pack's `annot_type`, then the use-map at the return's site). A
+  `WrittenType` may name a class by where it is written, alone or as an arm
+  (`?static`, `static|false`, `self&Countable`), and `RelativeClass` says
+  which: the class it is written in (php's `self`), the class the call is
+  made on (`static`: a callable declaring it returns
+  `ReceiverOr(that class)`), or the class the `@parent.super` edge names
+  (`parent`). A callable that declares no return returns what
   its body returns (`@expr.return.value`), each site an arm of the nearest
   callable around it, so a closure's `return` is the closure's. A site
   marked `@expr.return.class` (a `yield`) makes that same nearest callable
@@ -236,6 +258,25 @@ is held and has none, and nothing where no file of it is held.
   which carries more than the argument's type.
 - `Ref::arg_count` stays the navigation lanes' arity source and counts every
   argument, spreads included.
+
+## A callable known by its type alone
+
+`@param Closure(int): Dog $make` names a callable with no body to read.
+`CodeRef::return_edge` says where a callable's return is read: `Returns::At` its
+body, or `Returns::Stated` a `Signature`, which lists what the type says it
+takes and returns. A call of the second gives the stated return.
+
+A type that names a class (`Closure(int): Dog`) is an object of it
+(`CallableForm::on`), so a member access looks there; `callable(int): Dog` may be
+a function's name in a string and is of no class. Beside a native `Closure` or
+`callable` the comment is the more exact of the two and stands
+(`docs/adr/declared-bounds.md`).
+
+Left open:
+
+- A closure written as a value (`fn() => 1`) is of no class, so `->bindTo()` on
+  one finds nothing (`TODO(callable-classes)`).
+- C++'s `std::function<Dog(int)>` is read as a class with type arguments.
 
 ## A method something else runs in the place of
 

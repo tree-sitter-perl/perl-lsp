@@ -899,7 +899,7 @@ impl<'a> Builder<'a> {
             });
             let callable = self.enclosing_callable(r.span.start);
             match r.access {
-                AccessKind::Read | AccessKind::Test => {
+                AccessKind::Read | AccessKind::Test | AccessKind::Mention => {
                     reads.insert((i, callable));
                 }
                 _ => writes.entry((i, callable)).or_default().push(r.span.start),
