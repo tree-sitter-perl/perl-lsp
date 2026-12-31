@@ -33,5 +33,7 @@ titled(found());
 sub authored { my ($bug) = @_; return $bug->author }
 authored(\1);
 
-package Clock { use overload '+' => sub { Clock->new }; sub new { bless {}, shift } }
+package Clock { use overload '+' => sub { Clock->new }; sub new { bless {}, shift } sub hour { 1 } }
 my $later = Clock->new + 1;
+sub told { my ($clock) = @_; return $clock->hour }
+told(Clock->new + 1);
