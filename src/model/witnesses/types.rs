@@ -1671,6 +1671,10 @@ pub enum Composite {
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
     Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+    /// An operator a class may overload, over the operands whose text does
+    /// not rule an object out: `makes` where no value of theirs is one, and
+    /// that or what an overload gives elsewhere.
+    Operator { makes: BagType, of: Vec<WitnessAttachment> },
     /// `\@a` / `\%h`: a reference to the container `of` reads, the same
     /// list or keyed shape held by reference; a container nothing types is
     /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
@@ -1749,6 +1753,7 @@ impl Composite {
             | Composite::Each { form: ListForm::Values, .. }
             | Composite::Transform { .. }
             | Composite::Bitwise { .. }
+            | Composite::Operator { .. }
             | Composite::Lookup { .. }
             | Composite::Claimed { .. } => return None,
         })
@@ -1770,6 +1775,7 @@ impl Composite {
             Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
             Composite::Bitwise { left, right } => vec![left, right],
+            Composite::Operator { of, .. } => of.iter().collect(),
             Composite::Lookup { of, key, .. } => vec![of, key],
             Composite::Claimed { of, .. } => vec![of],
         }
@@ -1801,6 +1807,7 @@ impl Composite {
                 f(left);
                 f(right);
             }
+            Composite::Operator { of, .. } => of.iter_mut().for_each(f),
             Composite::Lookup { of, key, .. } => {
                 f(of);
                 f(key);

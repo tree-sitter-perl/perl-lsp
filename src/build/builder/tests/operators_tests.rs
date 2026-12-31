@@ -71,6 +71,24 @@ fn an_operator_over_plain_operands_is_what_it_makes() {
     ]);
 }
 
+/// Texts and numbers are no objects, however they came to be operands. A
+/// reference may be blessed where this file does not see it.
+#[test]
+fn an_operator_asks_what_its_operands_hold() {
+    each_returns(None, &[
+        ("my $c = 'import'; return 'by ' . $c", "String"),
+        ("my $c = $y ? 'a' : 2; return $c . 'b'", "String"),
+        ("my $c = 'b' . length($x); my $d = 'a' . $c; return $d", "String"),
+        ("my $n = 2; $n *= 3; return $n", "Numeric"),
+        ("my $n; $n = 2 if $y; return $n + 1", "Numeric"),
+    ]);
+    each_returns(Some(Beside::Overload), &[
+        ("my $c = $y ? 'a' : $x; return $c . 'b'", "String"),
+        ("my $o = bless {}, 'Date'; return $o + 1", "Numeric"),
+        ("my $h = {}; keep($h); return $h . 'b'", "String"),
+    ]);
+}
+
 /// `length` here is the file's own sub, put in the builtin's place, and hands
 /// back what it was given.
 #[test]

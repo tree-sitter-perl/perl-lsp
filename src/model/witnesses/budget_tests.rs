@@ -88,7 +88,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3404, bytes: 94165 };
+const PARSE_COST: Cost = Cost { work: 3899, bytes: 110109 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_, _)))

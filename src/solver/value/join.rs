@@ -1791,6 +1791,12 @@ impl<K: Kinds> Value<K> {
         matches!(self, Value::String) || self.is_text()
     }
 
+    /// Whether every value of this is text, a number, a boolean or undef: no
+    /// reference among them, which might be an object.
+    pub fn is_text_or_number(&self) -> bool {
+        !self.receiver_is_open() && self.receiver_arms().iter().all(|a| a.is_string() || matches!(a, Value::Numeric | Value::Bool))
+    }
+
     /// The string `said`, for a test to state an answer with.
     #[cfg(test)]
     pub fn text(said: &str) -> Self {

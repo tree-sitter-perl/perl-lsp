@@ -10278,17 +10278,16 @@ impl ReducerRegistry {
                                 let known = if let InferredType::Open(known, _) = t { known } else { t };
                                 matches!(known, InferredType::Numeric | InferredType::Bool)
                             };
-                            // An object's class may overload it.
-                            let is_plain = |t: &Option<Operand>| matches!(t, Some(Operand::Known(t)) if !t.receiver_is_open() && !t.receiver_arms().iter().any(|a| a.is_object()));
                             let sides = [part(left), part(right)];
                             let gives = match sides.iter().any(is_number) {
                                 true => InferredType::Numeric,
                                 false => crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, class_order(q)),
                             };
-                            Some(match sides.iter().all(is_plain) {
-                                true => gives,
-                                false => InferredType::with_beside(gives, Beside::Overload, InferredType::Unknown, class_order(q)),
-                            })
+                            Some(operator_gives(gives, sides.iter().all(rules_out_an_object), class_order(q)))
+                        }
+                        super::Composite::Operator { makes, of } => {
+                            let plain = of.iter().all(|o| rules_out_an_object(&part(o)));
+                            Some(operator_gives(makes.handed_on().clone(), plain, class_order(q)))
                         }
                         super::Composite::Reference { of, hash } => {
                             // A container the solver still holds by name is
@@ -13608,6 +13607,21 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 
 /// How many unknowns an answer lists before it is one itself.
 const UNKNOWNS_LISTED: usize = 4;
+
+/// Whether an operand is known to hold no object, whose class may overload
+/// the operator. One still being solved is not known to.
+fn rules_out_an_object(t: &Option<Operand>) -> bool {
+    matches!(t, Some(Operand::Known(t)) if t.is_text_or_number())
+}
+
+/// What an operator gives: `makes` over plain operands, and that or what an
+/// overload gives elsewhere.
+fn operator_gives(makes: InferredType, plain: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    match plain {
+        true => makes,
+        false => InferredType::with_beside(makes, Beside::Overload, InferredType::Unknown, order),
+    }
+}
 
 /// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
 fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {

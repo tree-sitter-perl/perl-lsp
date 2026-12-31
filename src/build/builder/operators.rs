@@ -3,20 +3,21 @@
 //! answer only over operands no object can be; over others it is a guess.
 
 use super::*;
-use crate::model::witnesses::StatedType;
+use crate::model::witnesses::{Composite, StatedType, WitnessAttachment, WitnessPayload};
 
 impl<'a> Builder<'a> {
     /// What the operator at `node` gives, `plain` being what Perl's own
-    /// makes: that, or what an overload gives where an operand may be an
-    /// object. Told from the text alone. An operand's type may still be being solved, and an
-    /// operator that waited for it would hold up every call its value is
-    /// passed to.
-    pub(super) fn operator_value(&self, node: Node<'a>, plain: StatedType) -> StatedType {
-        let guess = self.operands(node).is_some_and(|of| !of.into_iter().all(|o| self.is_plain(o)));
-        match guess {
-            true => plain.or_overloaded(),
-            false => plain,
+    /// makes: that where the text alone says that no operand is an object,
+    /// and what the operands' values make of it elsewhere.
+    pub(super) fn operator_value(&mut self, node: Node<'a>, plain: StatedType) -> WitnessPayload {
+        let of = self.operands(node).unwrap_or_default();
+        if of.iter().all(|o| self.is_plain(*o)) {
+            return plain.into();
         }
+        let of = of.into_iter().filter(|o| !self.is_plain(*o)).collect::<Vec<_>>();
+        of.iter().for_each(|o| self.emit_expr_witness(*o));
+        let of = of.into_iter().map(|o| WitnessAttachment::Expr(node_to_span(o))).collect();
+        WitnessPayload::Composite(Box::new(Composite::Operator { makes: plain.into(), of }))
     }
 
     /// The operands of the overloadable operator `node` is.

@@ -74,7 +74,7 @@ slot writes) answers the same shape:
   `Unknown`
 - what stands beside the known arms is a fact of the open type (`Beside`).
   `Overload` is what an operator gives where an operand may be an object whose
-  class overloads it (`$n + 1`, `build/builder/operators.rs`): every check
+  class overloads it (`$n + 1`, `Composite::Operator`): every check
   takes it as the guess it is, and a person is shown the known arms alone,
   since that is what the operator gives everything else. `Anything` is every
   other `…`, and in a join it wins. `Undef` and a missing key are said beside

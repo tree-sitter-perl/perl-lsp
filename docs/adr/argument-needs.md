@@ -178,8 +178,9 @@ for the other.
 - A need that turns on another argument's value.
 - A reference to a scalar (`\1`, `\$x`): `TODO(scalar-references)`.
 - An operator over what may be an object (`$date + 1`): a class may overload
-  it, so its result is a guess (`build/builder/operators.rs`) and breaks no
-  sub, a true number that would included: `TODO(overloaded-operators)`.
+  it, so its result is a guess (`Composite::Operator`) and breaks no sub, a
+  true number that would included: `TODO(overloaded-operators)`. Over operands
+  known to be text or numbers it is no guess.
 - A method called on a container a sub hands back with open contents
   (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
