@@ -1971,7 +1971,7 @@ impl SkeletonAnalysis {
         let disturbances = (!wanted.is_empty()).then(|| places.disturbances(&wanted, &place_writes));
         if let Some(disturbances) = &disturbances {
             use crate::model::file_analysis::Binding;
-            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
+            use crate::model::witnesses::{Witness, WitnessSource};
             let paths = crate::model::file_analysis::Paths::of(&self.control);
             for (place, n) in narrowed {
                 if matches!(place.root, Binding::Package(..) | Binding::Arguments(_)) {

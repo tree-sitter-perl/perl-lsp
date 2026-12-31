@@ -190,7 +190,10 @@ pub fn query_place_value(
         .at(Some(point));
     match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
         ReducedValue::Type(t) => Some(t),
-        ReducedValue::Effects(_) | ReducedValue::None => None,
+        // Asked of itself and not through a read of it, the part has no
+        // container's word to meet: its uses are all that is known.
+        ReducedValue::None => super::registry::what_uses_say(bag, &q),
+        ReducedValue::Effects(_) => None,
     }
 }
 

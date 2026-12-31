@@ -115,6 +115,6 @@ if (ref $h->{opts} eq 'HASH') {
 my @set = keys %{ $h->{opts}{set} };
 my $in = $h->{opts};
 }",
-        &[("$past", "?"), ("$in", "?")],
+        &[("$past", "{ names?: HashRef|…, … }"), ("$in", "{ set?: HashRef|…, … }")],
     );
 }

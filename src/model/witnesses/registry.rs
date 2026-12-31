@@ -13483,7 +13483,7 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 ///
 /// A part of a variable (`$h->{k}`) holds what its container holds there, so
 /// its uses meet that, at the read (`WitnessBag::read_parts_as_places`): alone
-/// they would answer for it, with less.
+/// they would answer for it, with less ([`what_uses_say`]).
 fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     if !bag.has_uses() {
         return v;
@@ -13504,6 +13504,18 @@ fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValu
     match uses[..] {
         [] => v,
         _ => meet_all(&uses, q, v),
+    }
+}
+
+/// What the uses of the place `q` asks of say of it where nothing else does.
+pub(super) fn what_uses_say(bag: &WitnessBag, q: &ReducerQuery) -> Option<InferredType> {
+    let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), q.point()?.at);
+    match uses[..] {
+        [] => None,
+        _ => match meet_all(&uses, q, ReducedValue::None) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        },
     }
 }
 

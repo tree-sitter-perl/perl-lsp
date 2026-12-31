@@ -545,6 +545,10 @@ file says anything of its place, the place as it stands at the read
 guard holds over is the container's part. What a use shows (`@{ $h->{x} }`)
 meets whichever spoke, at the read (`meet_uses`): the place never answers from
 its uses alone, which would put a bare list over one whose elements are known.
+A test that only rules values out of the part (`ref $h->{x} eq 'HASH'`, in the
+branch or past an early return) is such a use too (`Witness::tested`): held as
+the value the test read, it would hide what the container learns of the part
+later (`$h->{x}{k}`).
 That is what a tested slot or property stored or passed on gives
 (`if ($h->{x}->isa('Foo')) { f($h->{x}) }`,
 `if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
