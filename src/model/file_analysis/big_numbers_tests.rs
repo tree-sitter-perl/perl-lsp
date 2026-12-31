@@ -16,12 +16,15 @@ sub bmul {}
 sub bdiv {}
 sub bnan {}
 sub bstr {}
+sub from_hex {}
+sub from_base {}
 1;
 ";
 const BIG_FLOAT: &str = "package Math::BigFloat;
 sub new { my $class = shift; return bless {}, $class }
 sub copy {}
 sub bsqrt {}
+sub from_ieee754 {}
 1;
 ";
 const MONEY: &str = "package My::Money;
@@ -76,4 +79,12 @@ fn a_division_gives_the_rest_too_in_list_context() {
     let code = "use Math::BigInt;\nmy $x = Math::BigInt->new(7);\n\
                 my ($q, $r) = $x->copy->bdiv(2);\nmy $h = $x->copy->bdiv(2);\n";
     assert_eq!(shown(code, &["$q", "$r", "$h"]), ["Math::BigInt", "Math::BigInt", "Math::BigInt"]);
+}
+
+#[test]
+fn every_constructor_makes_a_number_of_its_class() {
+    let code = "use Math::BigInt;\nuse Math::BigFloat;\nuse My::Money;\n\
+                my $h = Math::BigInt->from_hex('ff');\nmy $b = Math::BigInt->from_base('zz', 36);\n\
+                my $f = Math::BigFloat->from_ieee754('abcd', 'binary32');\nmy $m = My::Money->from_ieee754('abcd', 'binary32');\n";
+    assert_eq!(shown(code, &["$h", "$b", "$f", "$m"]), ["Math::BigInt", "Math::BigInt", "Math::BigFloat", "My::Money"]);
 }
