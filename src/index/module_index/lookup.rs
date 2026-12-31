@@ -801,6 +801,10 @@ impl CrossFileLookup for ModuleIndex {
         project.chain(installed).collect()
     }
 
+    fn installs_unplaced(&self, name: &str) -> bool {
+        self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).installs_unplaced(name)
+    }
+
     fn project_file_at(&self, module: &str) -> bool {
         self.core.all_files.graph(|p| self.is_project_file(p), &self.load_roots()).holds_module(module)
     }

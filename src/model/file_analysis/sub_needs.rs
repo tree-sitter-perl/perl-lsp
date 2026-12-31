@@ -89,11 +89,14 @@ impl FileAnalysis {
 
     /// The one body method `name` runs on what is of class `on`, whichever of
     /// the classes at or below it that is: none where one of them answers with
-    /// another, or a wrapper runs in its place.
+    /// another or may, or a wrapper runs in its place.
     pub fn method_run(&self, on: &OnClass, name: &str, index: &dyn CrossFileLookup) -> Option<CalleeAt> {
         let at = |class: &str| self.member_at(class, name, Some(index)).filter(|_| !self.is_wrapped(class, name, index));
         let runs = at(&on.class)?;
         if !on.exact {
+            if index.installs_unplaced(name) {
+                return None;
+            }
             let same = |below: &String| {
                 crate::util::ghost_stats::count("needs.children_asked");
                 at(below).is_some_and(|theirs| theirs.is_where(&runs))

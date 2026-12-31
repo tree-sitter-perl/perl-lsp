@@ -390,6 +390,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
     }
+    fn installs_unplaced(&self, name: &str) -> bool {
+        self.asked("installs_unplaced", &[name]);
+        self.inner().is_some_and(|i| i.installs_unplaced(name))
+    }
     fn project_file_at(&self, module: &str) -> bool {
         self.asked("project_file_at", &[module]);
         self.inner().is_some_and(|i| i.project_file_at(module))

@@ -30,6 +30,7 @@ impl CrossFileLookup for RowsSay {
         declaring_files,
         bodiless_files,
         files_computing_subs,
+        installs_unplaced,
         looked_for_in_vain,
         project_file_at,
         exports_of,

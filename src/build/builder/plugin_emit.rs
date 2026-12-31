@@ -659,6 +659,11 @@ impl<'a> Builder<'a> {
                 let package = self.import_scope_at(span.start).package().to_string();
                 self.may_loads.push(FileLoad { path: StringPattern::beside(&path), package: Some(package), span, runs: LoadRuns::Maybe });
             }
+            plugin::EmitAction::UnplacedSub { name, span } => {
+                let written_in = self.import_scope_at(span.start).package().to_string();
+                let by = crate::model::file_analysis::NamedBy::Glob;
+                self.computed_subs.push(crate::model::file_analysis::ComputedSub { name: StringPattern::text(name), package: None, written_in, by, span });
+            }
             plugin::EmitAction::RequireDeclaration { required, span } => {
                 self.switch_hint(span, crate::model::file_analysis::LexicalHint::RequireDeclaration, required);
             }

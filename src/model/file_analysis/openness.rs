@@ -50,6 +50,12 @@ impl ComputedSub {
     pub fn fills(&self) -> &str {
         self.package.as_deref().unwrap_or(&self.written_in)
     }
+
+    /// Whether it goes into a package the source computes, under a name with
+    /// a part that is fixed: any package may be the one that gets it.
+    pub fn is_unplaced(&self) -> bool {
+        self.package.is_none() && self.name.has_text()
+    }
 }
 
 /// A stretch of code where a test says a sub or method exists.
@@ -203,7 +209,7 @@ impl FileAnalysis {
             let mut flow = ControlFlow::Continue(());
             self.for_each_ancestor_class(module, Some(index), |c| {
                 self.each_computed_in(c, Some(index), &mut |sub| {
-                    if sub.package.is_none() && sub.name.has_text() {
+                    if sub.is_unplaced() {
                         flow = visit(OpenCause::computed(c, sub));
                     }
                     flow

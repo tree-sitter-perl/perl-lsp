@@ -169,7 +169,7 @@ fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
     std::ptr::eq(a, b)
         || a.lib_roots == b.lib_roots
         && is_packageless(a) == is_packageless(b)
-        && a.computed_subs.iter().map(|s| (s.fills(), &s.name)).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name)))
+        && a.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())))
         && a.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
@@ -233,6 +233,33 @@ pub(crate) struct LoadGraph {
     imports: Arc<super::shared_imports::SharedImports>,
     /// package → the files that install a sub in it under a computed name.
     computing: Arc<HashMap<String, Vec<u32>>>,
+    unplaced: Arc<Unplaced>,
+}
+
+/// The names of the subs the files put into packages the source computes
+/// (`ComputedSub::is_unplaced`).
+#[derive(Default)]
+struct Unplaced {
+    whole: HashSet<String>,
+    /// Those spelled in part.
+    in_part: HashSet<StringPattern>,
+}
+
+impl Unplaced {
+    fn of(files: &[Arc<CachedModule>]) -> Self {
+        let mut out = Unplaced::default();
+        for sub in files.iter().flat_map(|f| &f.analysis.computed_subs).filter(|s| s.is_unplaced()) {
+            match sub.name.complete() {
+                Some(name) => _ = out.whole.insert(name.to_string()),
+                None => _ = out.in_part.insert(sub.name.clone()),
+            }
+        }
+        out
+    }
+
+    fn may_be(&self, name: &str) -> bool {
+        self.whole.contains(name) || self.in_part.iter().any(|p| p.may_spell(name))
+    }
 }
 
 /// What one file loads.
@@ -281,6 +308,12 @@ impl LoadGraph {
         self.computing.get(package).into_iter().flatten().map(|&id| &self.files[id as usize])
     }
 
+    /// Whether a project file puts a sub `name` into a package the source
+    /// computes.
+    pub(super) fn installs_unplaced(&self, name: &str) -> bool {
+        self.unplaced.may_be(name)
+    }
+
     fn build(mut files: Vec<Arc<CachedModule>>, roots: LoadRoots) -> LoadGraph {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut graph = LoadGraph {
@@ -295,6 +328,7 @@ impl LoadGraph {
             joins: Joins::default(),
             imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
             computing: Arc::new(computing(&files)),
+            unplaced: Arc::new(Unplaced::of(&files)),
         };
         for file in &files {
             graph.add(&file.path, &file.analysis);
