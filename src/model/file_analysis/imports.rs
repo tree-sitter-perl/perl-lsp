@@ -606,6 +606,14 @@ pub struct SharedImport {
     pub keyword: bool,
 }
 
+/// Another file whose `use` brings a name into the asker's package.
+pub enum Importer {
+    /// Every run of the project's files that has the asker has one of them.
+    SurelyThere,
+    /// None is sure to be there; those that may be, in path order.
+    MaybeThere(Vec<std::sync::Arc<std::path::Path>>),
+}
+
 /// How a name relates to an importing `use` statement. Go to definition and
 /// the unknown-function warning read this one verdict, so they never
 /// disagree on whether a name is imported.

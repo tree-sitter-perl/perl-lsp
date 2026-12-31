@@ -233,6 +233,15 @@ for `main` a file that runs with the asker, for a named package any project
 file. A name is looked up in the file's own `use` lines, then in what the
 package declares, then here (`FileAnalysis::package_callable`).
 
+Where the file's own `use` names the module and leaves the name out
+(`use Cwd qw(cwd);`, then `getcwd()`), another file that brings it answers
+only when it is surely there (`Program::importer`): `fhem.pl` imports
+`gettimeofday` and loads every module, so a module may call it. Otherwise the
+hint stays and names the files that bring it. The question leaves out files the
+project doesn't hold (`Unseen::LeftOut`): the hint guesses at a mistake, and
+one `do $file` would else leave every file unsure. A file that only runs
+because another did, with no load of it written, still gets the hint.
+
 ## One declarer per name
 
 A package can hold a name it does not declare: it imported it, or a file
