@@ -27,6 +27,7 @@ column_keyed_verbs
 containers
 input_keys
 callback_contracts
+class_names
 checks
 meta_methods
 topic_route_dsl
@@ -499,7 +500,7 @@ Exits,
 }
 
 pub struct DispatchVerb {
-pub slot: Slot,
+pub slot: ArgSlot,
 pub owner: Home,
 }
 
@@ -509,9 +510,9 @@ pub signal: String,
 }
 
 pub struct LoadVerb {
-pub slot: Slot,
+pub slot: ArgSlot,
 #[serde(default)]
-pub config_to: Option<Slot>,
+pub config_to: Option<ArgSlot>,
 #[serde(default)]
 pub namespace: Option<String>,
 }
@@ -538,21 +539,16 @@ pub implicit_action_names: Vec<String>,
 
 pub struct PassedConfig {
 pub at: Span,
-pub to: Slot,
-}
-
-pub struct Slot {
-pub target: OverrideTarget,
-pub place: SlotPlace,
+pub to: ArgSlot,
 }
 
 pub struct InputKeys {
-pub slot: Slot,
+pub slot: ArgSlot,
 pub keys: Vec<InputKey>,
 }
 
 pub struct CallbackContract {
-pub slot: Slot,
+pub slot: ArgSlot,
 pub passes: Vec<Option<Code>>,
 #[serde(default)]
 pub when: Option<SlotLiteral>,
@@ -580,15 +576,6 @@ pub struct InputKey {
 pub name: String,
 #[serde(default)]
 pub doc: Option<String>,
-}
-
-pub enum OverrideTarget {
-Method { class: String, name: String },
-Sub {
-#[serde(default)]
-package: Option<String>,
-name: String,
-},
 }
 
 pub struct SigHelpQueryContext {
@@ -694,6 +681,11 @@ pub strs: Option<Vec<String>>,
 pub runs: Option<bool>,
 }
 
+pub struct ArgSlot {
+pub target: OverrideTarget,
+pub place: SlotPlace,
+}
+
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
 Undef,
@@ -707,6 +699,21 @@ pub enum BridgedMatch {
 #[default]
 Exact,
 Tail,
+}
+
+pub struct ClassNames {
+pub at: ClassPlace,
+pub inherits: Inherits,
+}
+
+#[serde(rename_all = "snake_case")]
+pub enum ClassPlace {
+ImportList {
+module: Cow<'static, str>,
+#[serde(default)]
+loads_nothing: Option<Cow<'static, str>>,
+},
+Call(ArgSlot),
 }
 
 #[serde(rename_all = "snake_case")]
@@ -802,6 +809,14 @@ pub keyword: bool,
 pub names_at: Option<u32>,
 }
 
+#[serde(rename_all = "snake_case")]
+pub enum Inherits {
+No,
+Adds,
+Replaces,
+Composes,
+}
+
 pub enum Initializer {
 #[default]
 Opaque,
@@ -860,6 +875,15 @@ Hint,
 pub struct MemberRun {
 pub name: String,
 pub of: Vec<String>,
+}
+
+pub enum OverrideTarget {
+Method { class: Cow<'static, str>, name: Cow<'static, str> },
+Sub {
+#[serde(default)]
+package: Option<Cow<'static, str>>,
+name: Cow<'static, str>,
+},
 }
 
 pub struct ParamInfo {

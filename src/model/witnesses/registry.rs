@@ -12195,7 +12195,7 @@ fn ends_elsewhere(ctx: &BagContext, called: &Called) -> Option<crate::model::fil
     let WitnessAttachment::Member { owner, name, .. } = called.ends()? else { return None };
     let idx = ctx.index.lookup()?;
     Some(match idx.member_ends(&owner, &name) {
-        MemberEnds::Declared(ends) if ends != Ends::all() && !crate::model::file_analysis::surely_declared(idx, &ctx.pack.names, ctx.asked_in, &owner, &name) => {
+        MemberEnds::Declared(ends) if ends != Ends::all() && !crate::model::file_analysis::surely_declared(idx, &ctx.pack.names, ctx.asked_in, &owner, &name, crate::model::file_analysis::Unseen::MayRun) => {
             MemberEnds::Declared(Ends::all())
         }
         ends => ends,
