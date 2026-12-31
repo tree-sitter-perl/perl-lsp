@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BoundType, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use tree_sitter::Point;
+
+use super::{BoundType, Enforcement, Evidence, Extent, OneValueKind, ParametricOp, ReturnExpr, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
+use crate::model::builtins::{HeldKind, Holds};
 use crate::model::file_analysis::{ClassTest, EngineKinds, GuardPredicate, InferredType, ListForm, ScopeId, Span, TypeConstraint};
 use crate::solver::value::questions::stated::{Stated, TemplateReader};
 
@@ -107,6 +110,33 @@ impl From<OneValueKind> for StatedType {
     fn from(kind: OneValueKind) -> StatedType {
         StatedType::from_bag_value(kind.ty(), Opener(()))
     }
+}
+
+impl From<HeldKind> for StatedType {
+    fn from(kind: HeldKind) -> StatedType {
+        match kind {
+            HeldKind::One(one) => one.into(),
+            HeldKind::ListOf(one) => StatedType::list_of(one.into(), ListForm::Values),
+            HeldKind::MapOf(one) => StatedType::map_of(StatedType::string(), one.into(), ListForm::Values),
+        }
+    }
+}
+
+/// The bound the language itself puts on a variable of its own (`%ENV`,
+/// `$1`), whole: no file states it, so no file carries it. It stands from
+/// before the first line on.
+pub(super) fn runtime_bound(q: &super::ReducerQuery) -> Option<(Point, &'static BoundType, Evidence, Extent)> {
+    static BOUNDS: std::sync::LazyLock<std::collections::HashMap<HeldKind, BoundType>> =
+        std::sync::LazyLock::new(|| HeldKind::every().map(|kind| (kind, StatedType::from(kind).into())).collect());
+    let name = match q.attachment {
+        WitnessAttachment::Variable { name, .. } => name,
+        WitnessAttachment::Place(place) if place.is_variable() => place.root.runtime_name()?,
+        _ => return None,
+    };
+    let Holds { kind, converts } = (q.context?.variable_holds)(name)?;
+    let ty = BOUNDS.get(&kind)?;
+    let enforced = if converts { Enforcement::Converted } else { Enforcement::Advisory };
+    Some((Point::new(0, 0), ty, Evidence::Declared(enforced), Extent::Lifetime))
 }
 
 impl GuardPredicate {

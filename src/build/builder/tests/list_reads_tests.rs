@@ -747,9 +747,11 @@ return }
 fn an_untyped_entry_that_can_give_a_list_opens_the_positions_after_it() {
     let fa = build_fa(UNTYPED_ENTRIES);
     let row = 16;
-    for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$sp2", "$lt2", "$g2"] {
+    for var in ["$c", "$m2", "$k2", "$e2", "$sl2", "$pd2", "$lt2", "$g2"] {
         assert_eq!(at(&fa, var, row), "User|…", "{var}");
     }
+    // What `split` gives is any number of strings.
+    assert_eq!(at(&fa, "$sp2", row), "Hopefully<String|User>");
     assert_eq!(at(&fa, "@m", row), "Sequence<unknown, (User|…)…>");
     assert_eq!(at(&fa, "$r", row), "ArrayRef");
     assert_eq!(at(&fa, "$r3", row), "unknown");

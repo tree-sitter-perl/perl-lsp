@@ -87,6 +87,7 @@ pub use pipeline::*;
 mod arity;
 mod demand;
 mod value_tests;
+mod separator;
 use arity::*;
 mod infra;
 use infra::ForwardDeclaration;
@@ -667,6 +668,9 @@ struct Builder<'a> {
     /// The control document's roles per construct node, read on first use
     /// (`control::ControlRoles`).
     control_roles: std::cell::OnceCell<control::ControlRoles<'a>>,
+    /// Each write of the record separator, read on first use
+    /// (`Builder::reads_whole`).
+    separator_writes: std::cell::OnceCell<Vec<separator::SeparatorWrite>>,
     /// The ways a condition comes out so (`Builder::ways`), by its node.
     cond_ways: std::cell::RefCell<std::collections::HashMap<(usize, bool), std::rc::Rc<[value_tests::DecidedBy<'a>]>>>,
     /// The one string a condition coming out so tests, and the texts it

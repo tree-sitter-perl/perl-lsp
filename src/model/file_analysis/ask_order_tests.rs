@@ -119,12 +119,12 @@ sub parse_option {
     my $o = $self->{options};
     if ($opt =~ /^-s(.*)$/) {
         warn($o->{style}) if $o->{style} ne 'X';
-        $o->{style} = $1;
+        $o->{style} = style_of($opt);
     }
 }
 1;
 "#;
-    assert_eq!(shown(src, "$o", "$o->{style} = $1"), "{ style?: 'X'|…, … }");
+    assert_eq!(shown(src, "$o", "$o->{style} = style_of($opt)"), "{ style?: 'X'|…, … }");
 }
 
 /// A loop entered with a value nothing types still has an entry, so what the

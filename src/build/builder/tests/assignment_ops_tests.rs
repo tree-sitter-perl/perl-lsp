@@ -456,7 +456,7 @@ fn what_perl_or_run_text_sets_opens_a_package_variable() {
         ("$@ = ''; eval 'die';", "$@", "''|…"),
         ("$@ = ''; my $t = eval { 1 } || $@;", "$@", "''|…"),
         ("$! = 0; open(my $f, '<', 'x');", "$!", "Numeric|…"),
-        ("$? = 0; my $o = `ls`;", "$?", "Numeric|…"),
+        ("$? = 0; my $o = `ls`;", "$?", "Numeric"),
         ("$. = 0; my $l = <STDIN>;", "$.", "Numeric|…"),
         ("$G = 1; eval '$G = Bar->new';", "$G", "Numeric|…"),
         ("$G = 1; my $c = '1'; eval $c;", "$G", "Numeric|…"),

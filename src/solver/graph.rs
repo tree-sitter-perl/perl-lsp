@@ -1192,6 +1192,10 @@ pub struct Core {
     /// two slots again on every evaluation. Cleared with `join_memo`'s
     /// dead entries (`seal`).
     join2_memo: HashMap<(N, N), N>,
+    /// What each join came to once an escape ended on it (`escaped`): the
+    /// calls handed a hash's values each open every slot it holds, and most
+    /// find it opened. Cleared as `join2_memo` is.
+    escaped_memo: HashMap<N, N>,
     /// The slots on the way of the join of many under way (`joining`).
     passing: Option<Passing>,
     /// The keys the store's values hold, each list of them once, and what
@@ -2600,6 +2604,7 @@ impl Core {
             part_holders: HashMap::default(),
             part_steps: HashMap::default(),
             join2_memo: HashMap::default(),
+            escaped_memo: HashMap::default(),
             passing: None,
             keys_met: Default::default(),
             read_memo: HashMap::default(),
@@ -3627,6 +3632,7 @@ impl Core {
             Op::Join(few) => {
                 if drop_from(&mut self.join_memo, self.join_base.get(&c).unwrap_or(few), c) {
                     self.join2_memo.clear();
+                    self.escaped_memo.clear();
                 }
             }
             Op::Part(set) => {
@@ -3636,7 +3642,9 @@ impl Core {
                 drop_from(&mut self.read_memo, &(*b, st.clone()), c);
             }
             Op::Extend(b, p, v) => {
-                drop_from(&mut self.ext_memo, &(*b, p.clone(), *v), c);
+                if drop_from(&mut self.ext_memo, &(*b, p.clone(), *v), c) {
+                    self.escaped_memo.clear();
+                }
             }
             Op::When(b, g, v) => {
                 drop_from(&mut self.when_memo, &(*b, g.clone(), *v), c);
@@ -3662,6 +3670,7 @@ impl Core {
         self.join_memo.retain(|_, n| *n < from);
         self.part_memo.retain(|_, n| *n < from);
         self.join2_memo.retain(|_, n| *n < from);
+        self.escaped_memo.retain(|_, n| *n < from);
     }
 
     pub fn when(&mut self, subject: N, g: Guard, then: N) -> N {
@@ -4257,6 +4266,9 @@ impl Core {
     /// an opened one, stored again since or not.
     fn escaped(&mut self, vals: &[Val], slot: N) -> N {
         let slot = self.resolve(slot);
+        if let Some(&n) = self.escaped_memo.get(&slot) {
+            return self.resolve(n);
+        }
         let members = self.join_base.get(&slot).cloned().unwrap_or_else(|| vec![slot]);
         let opened: Vec<N> = members
             .into_iter()
@@ -4267,7 +4279,9 @@ impl Core {
                 })
             })
             .collect();
-        self.join_of(&opened)
+        let n = self.join_of(&opened);
+        self.escaped_memo.insert(slot, n);
+        n
     }
 
     /// `n` once an escape ended on it.

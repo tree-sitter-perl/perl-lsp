@@ -41,7 +41,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `begin-order`, `blessed-in-its-own-system`, `cap-forgets-classes`, `chain-depth-cap`, `cut-answer-order`,
 `cycle-charge`, `cycle-close-binders`, `dispatched-arg-writes`,
 `escape-own-read`, `held-key-asks-no-class`, `held-list-splice`, `list-any-positions`,
-`list-context-builtins`, `list-of-top`, `magic-increment`, `memo-spelling`,
+`list-of-top`, `magic-increment`, `memo-spelling`,
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
@@ -58,7 +58,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### False warnings
 
-`element-receiver-lints`, `enabled-features`, `expression-callback-topic`,
+`element-receiver-lints`, `enabled-features`,
 `glob-prototype-computed-name`, `indirect-list-unnamed-class`,
 `kept-tag-pattern`, `own-question-guards`, `sliced-reference-argument`,
 `tied-variables`

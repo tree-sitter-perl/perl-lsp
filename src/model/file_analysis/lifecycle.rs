@@ -310,6 +310,7 @@ impl FileAnalysis {
             lattice: _,
             member_spaces: _,
             iteration: _,
+            variable_holds: _,
         } = self.bag_context(None);
         // Order-free: each table is a map.
         let packages = self.packages.every().fold(0u64, |acc, p| acc.wrapping_add(wire_hash(&p)));
