@@ -402,7 +402,7 @@ pub fn perl_hover_markdown(
     syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<String> {
     if let Some(markdown) = perl_hover_named(cs, docs) {
-        return Some(markdown);
+        return Some(with_others_run(cs, markdown));
     }
     // Perl's own syntax under the cursor (`if`, `__FILE__`, `<>`, `class`):
     // the section of the core POD that documents it, as the cursor tier
@@ -419,6 +419,32 @@ pub fn perl_hover_markdown(
     // local `symbols_named` sweep can never see.
     let loc = cs.hover_candidate()?;
     render_candidate_hover(cs, &loc, "perl", None)
+}
+
+/// `markdown`, which shows the declaration a call was resolved to, and under
+/// it the ones in other files the call may run instead
+/// (`CandidateSet::others_run`), each named by its file. A hover is read at a
+/// glance, so more than a few are counted; go to definition lists them all.
+fn with_others_run(cs: &crate::index::resolve::CandidateSet, mut markdown: String) -> String {
+    let others = cs.others_run();
+    let shown = if others.len() > 5 { 4 } else { others.len() };
+    let (Some(module_index), Some(first)) = (cs.scoped_index(), cs.hover_candidate().filter(|_| !others.is_empty())) else { return markdown };
+    let file = |path: &std::path::Path| path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    markdown.push_str(&format!("\n\n— `{}`", file(&crate::index::resolve::key_for_sort(&first.key))));
+    for at in others.iter().take(shown) {
+        let whole = module_index.bag_present(&at.module);
+        let Some(sub_info) = at.sub_info(&whole) else { continue };
+        let sig = format_imported_signature(cs.origin_analysis(), &at.name, &sub_info, Some(module_index));
+        markdown.push_str(&format!("\n\n---\n\n```perl\n{sig}\n```"));
+        if let Some(doc) = sub_info.doc() {
+            markdown.push_str(&format!("\n\n{doc}"));
+        }
+        markdown.push_str(&format!("\n\n— `{}`", file(&at.module.path)));
+    }
+    if others.len() > shown {
+        markdown.push_str(&format!("\n\n---\n\n*and in {} more files*", others.len() - shown));
+    }
+    markdown
 }
 
 /// The name-keyed Perl ladder: whatever the model can render from the ref or

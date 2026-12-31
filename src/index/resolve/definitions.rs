@@ -1,6 +1,6 @@
 //! The `definitions()` projection and its ranking helpers (member/overload
 //! def locations, preferred-definition laddering).
-use crate::model::file_analysis::{declaration_of, Acquire, CachedModule, SymbolFlags};
+use crate::model::file_analysis::{declaration_of, Acquire, CachedModule, Declared, MethodResolution, SymbolFlags};
 use super::*;
 
 impl<'a> CandidateSet<'a> {
@@ -538,11 +538,62 @@ impl<'a> CandidateSet<'a> {
             .collect()
     }
 
-    /// Forward projection: goto-definition. Returns the winning path's
-    /// location(s) — multi-location only for stacked handler registrations;
-    /// the never-pruned ranked multi-def is the documented residual the
-    /// spike's ranking axis fills in (see the ADR's merge plan).
+    /// The declarations other files hold that the call under the cursor may
+    /// run as well as the one it was resolved to (`other_declarations`), for
+    /// each class a method's receiver may be.
+    pub fn others_run(&self) -> Vec<Declared> {
+        let (origin, Some(idx)) = (self.origin, self.idx()) else { return Vec::new() };
+        if !origin.names().packages_are_open() {
+            return Vec::new();
+        }
+        let Some(r) = origin.ref_at(self.point) else { return Vec::new() };
+        match origin.resolved_kind(r, Some(idx)) {
+            RefKind::FunctionCall | RefKind::ImportedName => {
+                if let Some(here) = origin.called_here(r, Some(idx)) {
+                    return origin.others_of(origin.symbol(here), Some(idx));
+                }
+                let found = match self.function_binding() {
+                    Some(FunctionBinding::Imported { import, remote, .. }) => declaration_of(idx, &import.module_name, &remote),
+                    Some(FunctionBinding::Qualified { package }) => declaration_of(idx, &package, r.unqualified_target_name(origin.names())),
+                    None => None,
+                };
+                found.map_or_else(Vec::new, |at| at.others(idx))
+            }
+            RefKind::MethodCall { .. } => {
+                let run = |class: &str| {
+                    let name = origin.called_member(r, class, Some(idx))?.name()?;
+                    let found = origin.resolve_method_in_ancestors(class, &name, Some(idx))?;
+                    Some(match origin.method_run_by(found, Some(idx)) {
+                        MethodResolution::Local { sym_id, .. } => origin.others_of(origin.symbol(sym_id), Some(idx)),
+                        MethodResolution::CrossFile { at: Some(at), .. } => at.others(idx),
+                        MethodResolution::CrossFile { at: None, .. } | MethodResolution::Root { .. } => Vec::new(),
+                    })
+                };
+                origin.receiver_classes(r, Some(idx), ReceiverPolicy::Navigate).anywhere().filter_map(run).flatten().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Forward projection: goto-definition. The winning path's location(s),
+    /// then every other declaration the call may run (`others_run`).
     pub fn definitions(&self) -> Vec<RefLocation> {
+        let mut found = self.resolved_definitions();
+        for at in self.others_run() {
+            let key = FileKey::Path(at.module.path.clone());
+            let row = at.decl_span.start.row;
+            if Url::from_file_path(&at.module.path).is_ok() && !found.iter().any(|l| file_key_eq(&l.key, &key) && l.span.start.row == row) {
+                found.push(line_location(at.module.path.clone(), row));
+            }
+        }
+        found
+    }
+
+    /// The winning path's location(s) — multi-location only for stacked
+    /// handler registrations; the never-pruned ranked multi-def is the
+    /// documented residual the spike's ranking axis fills in (see the ADR's
+    /// merge plan).
+    fn resolved_definitions(&self) -> Vec<RefLocation> {
         let analysis = self.origin;
         let point = self.point;
 
@@ -758,10 +809,7 @@ impl<'a> CandidateSet<'a> {
         let Some(idx) = self.idx() else {
             return Vec::new();
         };
-        let line_loc = |path: CanonicalPath, line: u32| -> RefLocation {
-            let p = tree_sitter::Point::new(line as usize, 0);
-            RefLocation::at(FileKey::Path(path), Span { start: p, end: p }, AccessKind::Declaration)
-        };
+        let line_loc = |path: CanonicalPath, line: u32| line_location(path, line as usize);
 
         // Cross-file hash-key defs. Two shapes share the lookup:
         //   * deferred ctor key (bound to its call) — the build-time gate
@@ -1137,6 +1185,12 @@ impl<'a> CandidateSet<'a> {
         }
         Vec::new()
     }
+}
+
+/// The start of line `row` of `path`, as a declaration.
+fn line_location(path: CanonicalPath, row: usize) -> RefLocation {
+    let p = tree_sitter::Point::new(row, 0);
+    RefLocation::at(FileKey::Path(path), Span { start: p, end: p }, AccessKind::Declaration)
 }
 
 /// The definition a raw `word` names in `analysis`: the `#define` of it when

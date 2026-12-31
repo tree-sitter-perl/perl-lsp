@@ -44,7 +44,7 @@ impl FileAnalysis {
     }
 
     /// The sub of this file the free call `r` runs.
-    pub(super) fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
+    pub fn called_here(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<SymbolId> {
         r.held_sub().or_else(|| self.callable_run_here(r.unqualified_target_name(self.names()), self.call_package(r, index).as_deref(), index))
     }
 
