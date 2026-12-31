@@ -760,6 +760,7 @@ fn query_memo_keeps_inherited_receiver_per_child_in_one_query() {
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
 
         iteration: &crate::model::conventions::IterationProtocol::NONE,
+        variable_holds: |_| None,
     };
 
     let reg = ReducerRegistry::with_defaults();
@@ -1151,6 +1152,7 @@ fn a_parent_class_aliased_position_answers_the_child_dispatch() {
         member_spaces: &crate::model::file_analysis::MemberSpaces::PER_FAMILY,
 
         iteration: &crate::model::conventions::IterationProtocol::NONE,
+        variable_holds: |_| None,
     };
     let att = var("$out");
     let q = ReducerQuery::new(&att, Some(&ctx));

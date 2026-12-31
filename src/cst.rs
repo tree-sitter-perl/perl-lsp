@@ -181,6 +181,91 @@ pub(crate) fn edits_its_target(node: Node, src: &[u8]) -> bool {
     node.is(Kind::SubstitutionRegexp) || modifiers.contains(['d', 's']) || mapped()
 }
 
+/// The builtin whose work an operator of the grammar's own does: `<$fh>` is
+/// `readline($fh)`, `` `ls` `` is `readpipe('ls')`, `<*.c>` is `glob('*.c')`.
+pub(crate) fn builtin_written_as_operator(node: Node) -> Option<&'static str> {
+    match node.kind_of() {
+        Kind::ReadlineExpression => Some("readline"),
+        Kind::CommandString | Kind::CommandHeredocToken => Some("readpipe"),
+        Kind::FileglobExpression => Some("glob"),
+        _ => None,
+    }
+}
+
+/// The loops that test a condition before each pass.
+pub(crate) const TESTED_LOOPS: &[Kind] = &[Kind::LoopStatement, Kind::CstyleForStatement, Kind::PostfixLoopExpression];
+
+/// Whether a loop runs its body while its test fails (`until`).
+pub(crate) fn runs_until(node: Node) -> bool {
+    node.children(&mut node.walk()).any(|c| !c.is_named() && c.kind() == "until")
+}
+
+/// The test of `node` that assigns `$_` for each pass, where it is a
+/// `while` or a C-style `for` whose whole test reads one value more
+/// (`while (<$fh>)`).
+pub(crate) fn test_into_the_topic<'a>(node: Node<'a>, src: &'a [u8]) -> Option<Node<'a>> {
+    if !TESTED_LOOPS.contains(&node.kind_of()) {
+        return None;
+    }
+    if runs_until(node) {
+        return None;
+    }
+    let test = node.field(Field::Condition)?;
+    let test = if test.is(Kind::ExpressionStatement) { nth_element(test, 0)? } else { test };
+    let name = builtin_written_as_operator(test).or_else(|| callee_word(test, src))?;
+    crate::model::builtins::LOOPS_INTO_THE_TOPIC.contains(&crate::model::conventions::core_function(name)).then_some(test)
+}
+
+/// Whether a pattern holds a group that captures. `Unsure` where part of it
+/// is a value (`/$re/`), which may bring groups of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Groups {
+    None,
+    Some,
+    Unsure,
+}
+
+/// What a pattern operator does to the text it is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PatternOp {
+    /// `m//`, or a match by a value (`$s =~ $re`): in a list its groups, all
+    /// its matches with `/g`.
+    Match { every: bool, groups: Groups },
+    /// `!~`: whether it does not match.
+    Refuses,
+    /// `s///` and `tr///`: how many it changed or found.
+    Counts,
+    /// `s///r` and `tr///r`: the changed text.
+    Copies,
+}
+
+/// The pattern operator `node` is, bound by `=~` or run on `$_`.
+pub(crate) fn pattern_op(node: Node, src: &[u8]) -> Option<PatternOp> {
+    let modifiers = |n: Node| n.field(Field::Modifiers).and_then(|m| m.text(src).map(str::to_string)).unwrap_or_default();
+    match node.kind_of() {
+        Kind::MatchRegexp => Some(PatternOp::Match { every: modifiers(node).contains('g'), groups: groups_of(node, src) }),
+        Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
+            Some(if modifiers(node).contains('r') { PatternOp::Copies } else { PatternOp::Counts })
+        }
+        Kind::BinaryExpression => match operator_token(node)? {
+            "!~" => Some(PatternOp::Refuses),
+            "=~" => Some(pattern_op(node.field(Field::Right)?, src).unwrap_or(PatternOp::Match { every: false, groups: Groups::Unsure })),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The groups of the pattern the match `node` writes.
+pub(crate) fn groups_of(node: Node, src: &[u8]) -> Groups {
+    let Some(content) = node.field(Field::Content) else { return Groups::None };
+    match content.text(src) {
+        Some(text) if crate::model::conventions::pattern_captures(text) => Groups::Some,
+        Some(_) if content.elements().all(|c| c.is(Kind::EscapeSequence)) => Groups::None,
+        _ => Groups::Unsure,
+    }
+}
+
 pub(crate) fn node_to_span(node: Node) -> Span {
     Span {
         start: node.start_position(),
@@ -2840,6 +2925,7 @@ pub(crate) fn entry_gives<'a>(
         | Kind::PostincExpression
         | Kind::EqualityExpression
         | Kind::RelationalExpression
+        | Kind::SubstitutionRegexp
         | Kind::TransliterationExpression
         | Kind::UndefExpression => One,
         Kind::SliceExpression | Kind::AnonymousSliceExpression if picks_one(node) => One,
@@ -2852,8 +2938,13 @@ pub(crate) fn entry_gives<'a>(
             // The right side is read where the whole is, so it gives what
             // the whole gives when the left side does not decide.
             Some("||" | "//" | "&&" | "or" | "and") => of(node.field(Field::Right)),
-            // A match gives its captures.
-            Some("=~" | "!~") => List,
+            // A match gives its captures; the other pattern operators one
+            // value.
+            Some("=~") => match node.field(Field::Right).map(|r| r.kind_of()) {
+                Some(Kind::SubstitutionRegexp | Kind::TransliterationExpression) => One,
+                _ => List,
+            },
+            Some("!~") => One,
             _ if makes_a_list(node) => List,
             _ => One,
         },

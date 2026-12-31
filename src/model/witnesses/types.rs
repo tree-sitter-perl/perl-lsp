@@ -514,12 +514,16 @@ impl WitnessAttachment {
     /// A place code outside the reader's sight may write: an object's
     /// slot, a package variable. What a read takes out of it is open
     /// (`read_from_store`). A member of a namespace its language fixes
-    /// (`MemberSpaces::fixed`) is written by its declaration alone.
-    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces) -> bool {
+    /// (`MemberSpaces::fixed`) is written by its declaration alone, and a
+    /// variable of the language's own that holds one kind of value
+    /// (`BagContext::variable_holds`) is taken to hold it whoever writes it.
+    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces, holds: fn(&str) -> Option<crate::model::builtins::Holds>) -> bool {
         use crate::model::file_analysis::Binding;
         match self {
             WitnessAttachment::Member { aspect: MemberAspect::Holds, space, .. } => !spaces.fixed.contains(*space),
-            WitnessAttachment::Place(place) => matches!(place.root, Binding::Package(..)),
+            WitnessAttachment::Place(place) => {
+                matches!(place.root, Binding::Package(..)) && place.root.runtime_name().and_then(holds).is_none()
+            }
             _ => false,
         }
     }

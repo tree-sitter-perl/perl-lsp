@@ -30,6 +30,15 @@ pub enum Binding {
 }
 
 impl Binding {
+    /// The name, sigil-led, of a variable that lives in the root package,
+    /// where a runtime keeps its own.
+    pub fn runtime_name(&self) -> Option<&str> {
+        match self {
+            Binding::Package(package, name) if package == crate::model::conventions::PERL_ROOT_PACKAGE => Some(name),
+            _ => None,
+        }
+    }
+
     /// The declaring symbol of a lexical.
     pub fn lexical(&self) -> Option<SymbolId> {
         match self {
