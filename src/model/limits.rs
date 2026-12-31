@@ -231,7 +231,7 @@ limits! {
     WaitedMarks = "waited-marks", Taken(Solver), ShippedUnread;
     WalrusEvaluationOrder = "walrus-evaluation-order", Fits(PackLanguages), ShippedUnread;
     WasmStorePersistence = "wasm-store-persistence", Waits("the browser build's forward work (`docs/adr/wasm-target.md`)"), ShippedUnread;
-    WhichObjectComesBack = "which-object-comes-back", Fits(Solver), Inside("the big-numbers plugin says it, and its answers stay open");
+    WhichObjectComesBack = "which-object-comes-back", Waits("a cheaper way to read a circle of methods; until then the big-numbers plugin stays"), Inside("the big-numbers plugin says it, and its answers stay open");
     WrappedEnds = "wrapped-ends", Taken(Callables), ShippedUnread;
     WrapperOrder = "wrapper-order", Taken(Callables), ShippedUnread;
     WriteCaptureDeclarations = "write-capture-declarations", Fits(PackLanguages), ShippedUnread;
