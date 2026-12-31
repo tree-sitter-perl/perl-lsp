@@ -2797,7 +2797,7 @@ fn a_modifier_guard_proves_nothing_on_the_path_that_skips_it() {
 fn the_path_that_skips_a_modified_statement_keeps_its_tests_writes() {
     let fa = build_fa("sub g { my ($fh) = @_; my $b = {}; $b = 5 if read($fh, $b, 10); return $b }\n");
     let ret = fa.sub_return_type_at_arity("g", None).map(|t| format_type_shape(&t));
-    assert!(ret.as_deref().is_some_and(|t| t.ends_with('…')), "{ret:?}");
+    assert_eq!(ret.as_deref(), Some("HashRef|Numeric|String"));
 }
 
 /// A deref of a value that may be missing and holds nothing typed when it

@@ -4727,7 +4727,7 @@ fn a_read_through_a_level_vivifies_it() {
         ("my @s = @{$h{n}}{qw(a)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("my @s = $h{n}->@{qw(a b)}", "{ k: Numeric, n: {  } }", "{k=>1,n=>{}}"),
         ("f(@{$h{n}})", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
-        ("chomp(@{$h{n}})", "{ k: Numeric, n: ArrayRef }", "{k=>1,n=>[]}"),
+        ("chomp(@{$h{n}})", "{ k: Numeric, n: Sequence<String…> }", "{k=>1,n=>[]}"),
         ("@{$h{n}} = ()", "{ k: Numeric, n: Sequence<> }", "{k=>1,n=>[]}"),
         ("my $t = $h{n}", "{ k: Numeric }", "{k=>1}"),
         ("my $t = join ',', @{$h{n}}", "{ k: Numeric }", "dies: Can't use an undefined value as an ARRAY reference"),

@@ -514,12 +514,16 @@ impl WitnessAttachment {
     /// A place code outside the reader's sight may write: an object's
     /// slot, a package variable. What a read takes out of it is open
     /// (`read_from_store`). A member of a namespace its language fixes
-    /// (`MemberSpaces::fixed`) is written by its declaration alone.
-    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces) -> bool {
+    /// (`MemberSpaces::fixed`) is written by its declaration alone, and a
+    /// variable of the language's own that holds one kind of value
+    /// (`BagContext::variable_holds`) is taken to hold it whoever writes it.
+    pub fn is_stored_place(&self, spaces: &crate::model::file_analysis::MemberSpaces, holds: fn(&str) -> Option<crate::model::builtins::Holds>) -> bool {
         use crate::model::file_analysis::Binding;
         match self {
             WitnessAttachment::Member { aspect: MemberAspect::Holds, space, .. } => !spaces.fixed.contains(*space),
-            WitnessAttachment::Place(place) => matches!(place.root, Binding::Package(..)),
+            WitnessAttachment::Place(place) => {
+                matches!(place.root, Binding::Package(..)) && place.root.runtime_name().and_then(holds).is_none()
+            }
             _ => false,
         }
     }
@@ -2415,6 +2419,8 @@ pub struct Passed {
     pub admits: Option<UseNeeds>,
     /// It failed this test.
     pub refuses: Option<RefTest>,
+    /// It reads as a number.
+    pub number: bool,
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
@@ -2430,6 +2436,10 @@ pub enum Use {
     /// In a scalar context: every arm stands, and the part of the value
     /// nothing types is what the context makes of it, left open.
     Scalar(ScalarUse),
+    /// `looks_like_number $x` held: a number, or text that reads as one. An
+    /// object that overloads its number passes too, unless the value is
+    /// `plain`, a failed `ref $x` beside it.
+    Number { plain: bool },
 }
 
 /// What a scalar context makes of the value it reads (`$x + 1`, `$x . ''`,
@@ -2483,34 +2493,39 @@ pub enum RefRep {
     Code,
 }
 
-/// The kinds of unblessed reference a test always passes; tests that failed
+/// The kinds of reference a test always passes; tests that failed
 /// one after another join (`Self::or`), since the value is none of them. A
-/// class is never among them: the value of a class type may be the class's
+/// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,
     pub code: bool,
+    /// Every reference there is, a blessed one too: what nothing types is a
+    /// plain scalar where the test failed.
+    pub every: bool,
 }
 
 impl RefTest {
-    /// `ref $x`, and `$x` itself: a reference is true.
-    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true };
+    /// `$x` itself: a reference is true, unless it overloads that.
+    pub const ANY: RefTest = RefTest { hash: true, array: true, code: true, every: false };
+    /// `ref $x`.
+    pub const EVERY: RefTest = RefTest { every: true, ..RefTest::ANY };
     /// Passes none for certain (`blessed $x`).
-    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false };
+    pub const NONE: RefTest = RefTest { hash: false, array: false, code: false, every: false };
 
     /// `ref $x eq 'HASH'`, `reftype $x eq 'HASH'`.
     pub fn kind(rep: RefRep) -> RefTest {
-        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code }
+        RefTest { hash: rep == RefRep::Hash, array: rep == RefRep::Array, code: rep == RefRep::Code, every: false }
     }
 
     pub fn and(self, other: RefTest) -> RefTest {
-        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code }
+        RefTest { hash: self.hash && other.hash, array: self.array && other.array, code: self.code && other.code, every: self.every && other.every }
     }
 
     pub fn or(self, other: RefTest) -> RefTest {
-        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code }
+        RefTest { hash: self.hash || other.hash, array: self.array || other.array, code: self.code || other.code, every: self.every || other.every }
     }
 }
 

@@ -167,13 +167,21 @@ impl<'a> Builder<'a> {
                     Kind::MapGrepExpression => &[crate::model::conventions::TOPIC_VARIABLE],
                     _ => &crate::model::conventions::SORT_OPERANDS,
                 };
-                if let Some(pass) = node.field(Field::Callback) {
-                    self.topic_rebinds.push((node, pass.start_position(), names));
-                    if let (Kind::MapGrepExpression, Some(list)) = (node.kind_of(), node.field(Field::List)) {
-                        self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
-                    }
+                let Some(pass) = node.field(Field::Callback) else { return self.queue_children(node) };
+                self.topic_rebinds.push((node, pass.start_position(), names));
+                let list = node.field(Field::List).filter(|_| node.is(Kind::MapGrepExpression));
+                if let Some(list) = list {
+                    self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region: pass });
                 }
-                self.queue_children(node);
+                match list.filter(|_| !pass.is(Kind::Block)) {
+                    Some(list) => self.queue_pass(node, pass, move |b| {
+                        b.bind_element(crate::model::conventions::TOPIC_VARIABLE, list, pass.start_position());
+                        if let Some(value) = crate::cst::map_pass_value(node) {
+                            b.emit_expr_witness(value);
+                        }
+                    }),
+                    None => self.queue_children(node),
+                }
             }
             Kind::EvalExpression => {
                 match crate::cst::do_file_path(node) {
@@ -2044,6 +2052,28 @@ impl<'a> Builder<'a> {
         self.queue_sequence(steps);
     }
 
+    /// Walk `node`, which runs the expression `pass` once per element of a
+    /// list. `opened` binds the topic in the pass's scope, before its walk.
+    fn queue_pass(&mut self, node: Node<'a>, pass: Node<'a>, opened: impl FnOnce(&mut Builder<'a>) + 'a) {
+        let mut steps: Vec<Box<dyn FnOnce(&mut Builder<'a>) + 'a>> = vec![
+            Box::new(move |b| {
+                let scope = b.push_scope(ScopeKind::Pass, pass, None);
+                let end = crate::cst::pass_end(b.syntax, pass).end;
+                b.scopes.edit(scope.0 as usize, |s| s.span.end = end);
+                opened(b);
+            }),
+            Box::new(move |b| b.queue_node(pass)),
+            Box::new(move |b| {
+                b.keep_passed_element(pass);
+                b.pop_scope();
+            }),
+        ];
+        for child in (0..node.child_count()).filter_map(|i| node.child(i)).filter(|c| *c != pass) {
+            steps.push(Box::new(move |b| b.queue_node(child)));
+        }
+        self.queue_sequence(steps);
+    }
+
     /// The scope `for` loop `node` binds `vars` in: its body and the
     /// `continue` block that ends each pass.
     fn open_loop_scope(&mut self, node: Node<'a>, body: Node<'a>, vars: Vec<String>) {
@@ -2154,8 +2184,8 @@ impl<'a> Builder<'a> {
     }
 
     /// A `map` / `grep` block's `$_`, a `sort` block's `$a` and `$b`: each
-    /// an element of the list the call is given. (`map EXPR, LIST` opens no
-    /// scope to bind them in.)
+    /// an element of the list the call is given. (`map EXPR, LIST` binds its
+    /// own, `queue_pass`.)
     fn bind_callback_topics(&mut self, block: Node<'a>) {
         let Some(call) = self.syntax.parent(block) else { return };
         if call.field(Field::Callback) != Some(block) {
@@ -2303,6 +2333,7 @@ impl<'a> Builder<'a> {
         self.topic_rebinds.push((node, node.start_position(), &[crate::model::conventions::TOPIC_VARIABLE]));
         if let (Some(region), Some(list)) = (crate::cst::nth_element(node, 0), crate::cst::nth_element(node, 1)) {
             self.element_aliases.push(super::aliases::ElementAlias { name: crate::model::conventions::TOPIC_VARIABLE.to_string(), list, region });
+            return self.queue_pass(node, region, move |b| b.bind_looped(&[crate::model::conventions::TOPIC_VARIABLE], list, region.start_position()));
         }
         self.queue_children(node);
     }

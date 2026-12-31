@@ -50,10 +50,11 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Admits(Use::Ref(n)) => PStep::Admits(needs(n)),
         P::Admits(Use::Failed(test)) => PStep::Refuses(need_test(test)),
         P::Every(passed) => {
-            let Passed { defined, refers, admits, refuses } = passed;
-            PStep::Every(EveryPassed { defined: *defined, refers: *refers, admits: admits.as_ref().map(needs), refuses: refuses.as_ref().map(need_test) })
+            let Passed { defined, refers, admits, refuses, number } = passed;
+            PStep::Every(EveryPassed { defined: *defined, refers: *refers, admits: admits.as_ref().map(needs), refuses: refuses.as_ref().map(need_test), number: *number })
         }
         P::Admits(Use::Reference) => PStep::Referring,
+        P::Admits(Use::Number { plain }) => PStep::Numbers { plain: *plain },
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
         P::Lookup(by) => PStep::Lookup(*by),
@@ -74,8 +75,8 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
 }
 
 fn need_test(test: &crate::model::witnesses::RefTest) -> crate::solver::graph::NeedTest {
-    let crate::model::witnesses::RefTest { hash, array, code } = *test;
-    crate::solver::graph::NeedTest { hash, array, code }
+    let crate::model::witnesses::RefTest { hash, array, code, every } = *test;
+    crate::solver::graph::NeedTest { hash, array, code, every }
 }
 
 fn need_rep(rep: crate::model::witnesses::RefRep) -> NeedRep {

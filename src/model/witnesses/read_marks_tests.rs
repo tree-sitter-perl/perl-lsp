@@ -181,7 +181,7 @@ const GROWS_IN_A_LOOP: &str = "package T;\n\
 fn an_answer_does_not_turn_on_what_the_memo_held() {
     let fa = analyze(GROWS_IN_A_LOOP);
     // The list the loop grows is no empty tuple, whichever question the memo filed first.
-    let grown = ReducedValue::Type(InferredType::ArrayRef);
+    let grown = ReducedValue::Type(InferredType::list_of(InferredType::String, crate::model::file_analysis::ListForm::Ref));
     for first_called in [false, true] {
         let _scope = FoldMemoScope::enter();
         let asks = if first_called { [called(), Ask::default()] } else { [Ask::default(), called()] };

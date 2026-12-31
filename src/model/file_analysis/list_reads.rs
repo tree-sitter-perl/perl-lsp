@@ -134,6 +134,7 @@ impl InferredType {
             Use::Ref(needs) => self.admitted_by(needs, order, held),
             Use::Failed(test) => self.refused_by(test, order, held),
             Use::Reference => self.referring_by(order, held),
+            Use::Number { plain } => self.numbers_by(plain, order, held),
             Use::Scalar(s) => self.used_in_scalar(s, order, held),
         }
     }
@@ -212,13 +213,15 @@ impl InferredType {
 impl InferredType {
     /// What a failed `test` leaves of the value
     /// (`Use::Failed`): every arm but the ones the test always passes. What
-    /// nothing types may still be anything, so it stays open, and an undef
+    /// nothing types may still be anything, so it stays open, unless the
+    /// test passes every reference: what is left is a plain scalar. An undef
     /// or absent value is no reference, so it stays.
     fn refused_by(&self, test: RefTest, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         use InferredType as T;
         let drop_if = |passes: bool| if passes { T::Never } else { self.clone() };
         match self {
-            T::Open(known) => join(&known.refused_by(test, order, held), &T::Unknown, order),
+            T::Unknown if test.every => T::Optional(Box::new(join(&T::Numeric, &T::String, order))),
+            T::Open(known) => join(&known.refused_by(test, order, held), &T::Unknown.refused_by(test, order, held), order),
             T::Hopefully(inner) => T::hoped(inner.refused_by(test, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.refused_by(test, order, held), order),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.refused_by(test, order, held), order)),
@@ -226,14 +229,41 @@ impl InferredType {
             T::ArrayRef => drop_if(test.array),
             T::Sequence(seq) if seq.form == ListForm::Ref => drop_if(test.array),
             T::CodeRef { .. } => drop_if(test.code),
+            // An object by what it holds, or a regexp, is surely a reference.
             // A class type is its objects and its name alike.
-            T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) | T::Regexp => self.clone(),
+            T::Object { .. } | T::Regexp => drop_if(test.every),
+            T::ClassName(_) | T::AllOf(_) | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => self.clone(),
             T::Pending { .. } => held(self),
             T::Unknown | T::Undef | T::Never | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => self.clone(),
             // A container by value is no reference; the rest say nothing
             // yet of their arms.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
             T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
+    }
+
+    /// What a passed `looks_like_number $x` leaves of the value
+    /// (`Use::Number`): each arm as a number where it may read as one. A
+    /// class that is `plain` is only its name, which reads as none.
+    fn numbers_by(&self, plain: bool, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let object = || if plain { T::Never } else { self.clone() };
+        match self {
+            T::Unknown if plain => T::Numeric,
+            T::Unknown => T::Open(Box::new(T::Numeric)),
+            T::Open(known) => join(&known.numbers_by(plain, order, held), &T::Unknown.numbers_by(plain, order, held), order),
+            T::Hopefully(inner) | T::Optional(inner) => inner.numbers_by(plain, order, held),
+            T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.numbers_by(plain, order, held), order)),
+            T::Numeric | T::Bool => self.clone(),
+            T::String | T::Text(_) => T::Numeric,
+            T::RefTagOf { .. } => T::Numeric,
+            T::Undef | T::Never => T::Never,
+            T::HashRef | T::ArrayRef | T::CodeRef { .. } | T::HashWithKeys { form: ListForm::Ref, .. } => T::Never,
+            T::Sequence(seq) if seq.form == ListForm::Ref => T::Never,
+            T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => object(),
+            T::Pending { .. } => held(self),
+            T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
+            T::Regexp | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
         }
     }
 

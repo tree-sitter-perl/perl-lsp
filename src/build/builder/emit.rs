@@ -162,6 +162,12 @@ impl<'a> Builder<'a> {
             .map(|f| f.tag)
     }
 
+    /// Whether a call to `name` asks if its operand reads as a number
+    /// (`number_tests()`), gated as [`Self::ref_tag_fn`]'s are.
+    pub(super) fn is_number_test(&self, name: &str, at: Point) -> bool {
+        self.library_callee(name, at).is_some_and(|(module, remote)| self.plugins.number_tests().any(|t| t.module == module && t.name == remote))
+    }
+
     /// The type check a call spelled `name` at `at` makes, read off the
     /// library function it names.
     pub(super) fn type_check_fn(&self, name: &str, at: Point) -> Option<plugin::TypeCheck> {
@@ -460,6 +466,13 @@ impl<'a> Builder<'a> {
             | Kind::UnaryExpression
             | Kind::PostincExpression
             | Kind::PreincExpression
+            | Kind::ReadlineExpression
+            | Kind::CommandString
+            | Kind::CommandHeredocToken
+            | Kind::FileglobExpression
+            | Kind::MatchRegexp
+            | Kind::SubstitutionRegexp
+            | Kind::TransliterationExpression
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
                 .infer_expression_result_type(node)
@@ -979,8 +992,8 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(call) = self.syntax.parent(block).filter(|c| c.field(Field::Callback) == Some(block)) else { return };
         let Some(test) = crate::cst::grep_test(call) else { return };
-        let kept = kept_element(block);
-        self.narrow_kept(test, Span { start: test.end_position(), end: block.end_position() });
+        let kept = crate::cst::pass_end(self.syntax, block);
+        self.narrow_kept(test, Span { start: test.end_position(), end: kept.end });
         let topic = self.binding_key_in(crate::model::conventions::TOPIC_VARIABLE, kept.start, self.current_scope());
         let element = Span { start: kept.start, end: kept.start };
         for (at, payload) in [
@@ -1013,18 +1026,15 @@ impl<'a> Builder<'a> {
         let pass = match op {
             ListOp::Map => {
                 let pass = crate::cst::map_pass_value(node)?;
-                // A block's value is typed inside the block, where `$_` is
-                // bound (`bind_callback_topics`).
-                if !node.field(Field::Callback).is_some_and(|c| c.is(Kind::Block)) {
-                    self.emit_expr_witness(pass);
-                }
+                // The value is typed inside the pass, where `$_` is bound
+                // (`bind_callback_topics`, `queue_pass`).
                 Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
             }
             // A `grep` is the `map` that gives its element where the block
             // holds, and nothing where it does not.
             ListOp::Grep if crate::cst::grep_test(node).is_some() => {
                 op = ListOp::Map;
-                let kept = kept_element(node.field(Field::Callback)?);
+                let kept = crate::cst::pass_end(self.syntax, node.field(Field::Callback)?);
                 Some(ListEntry { value: WitnessAttachment::Expr(kept), gives: crate::model::file_analysis::EntryGives::List })
             }
             _ => None,
@@ -1893,8 +1903,7 @@ impl<'a> Builder<'a> {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
             _ if self.runs_builtin(&written, node) => {
-                return crate::model::builtins::builtin_returns(&written)
-                    .map(|kind| StatedType::from(kind).into());
+                return self.builtin_value(&written, node).map(Into::into);
             }
             Some(package) => Some((super::visit_use::qualifier_package(package).to_string(), leaf.to_string())),
             // A word before an arrow is a sub its package has or a class,
@@ -2089,6 +2098,26 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// What the builtin `name` gives, called at `node`.
+    fn builtin_value(&self, name: &str, node: Node<'a>) -> Option<StatedType> {
+        use crate::cst::Groups;
+        let held = crate::model::builtins::builtin_returns(name)?;
+        if crate::model::builtins::READS_RECORDS.contains(&name) && self.reads_whole(node) {
+            // Nothing left to read gives no value.
+            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values));
+        }
+        let undef_among_parts = crate::model::builtins::cuts_by_a_pattern(name)
+            && crate::cst::call_arg(node, 0).is_some_and(|by| match by.kind_of() {
+                Kind::MatchRegexp => crate::cst::groups_of(by, self.source) != Groups::None,
+                Kind::StringLiteral => by.text(self.source).is_some_and(crate::model::conventions::pattern_captures),
+                _ => true,
+            });
+        Some(match undef_among_parts {
+            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
+            false => held.into(),
+        })
+    }
+
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
     pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
@@ -2098,7 +2127,7 @@ impl<'a> Builder<'a> {
                 match op.as_deref() {
                     Some("+" | "-" | "*" | "/" | "%" | "**") => Some(StatedType::number()),
                     Some("." | "x") => Some(StatedType::string()),
-                    _ => None,
+                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value),
                 }
             }
             // A comparison yields a boolean, EXCEPT the ordering operators
@@ -2121,6 +2150,12 @@ impl<'a> Builder<'a> {
                 _ => None,
             },
             Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
+            Kind::ReadlineExpression | Kind::CommandString | Kind::CommandHeredocToken | Kind::FileglobExpression => {
+                self.builtin_value(crate::cst::builtin_written_as_operator(node)?, node)
+            }
+            Kind::MatchRegexp | Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
+                Some(pattern_value(crate::cst::pattern_op(node, self.source)?))
+            }
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
                 use crate::model::conventions::CompileTimeToken;
@@ -2138,7 +2173,7 @@ impl<'a> Builder<'a> {
                     Some(CompileTimeToken::Line) => return Some(StatedType::number()),
                     None => {}
                 }
-                crate::model::builtins::builtin_returns(name).map(StatedType::from)
+                self.builtin_value(name, node)
             }
             _ => None,
         }
@@ -2260,9 +2295,26 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Where what a `grep` block hands on is laid: its closing brace, which no
-/// expression spans, past everything the block runs.
-fn kept_element(block: Node<'_>) -> Span {
-    let end = block.end_position();
-    Span { start: Point { row: end.row, column: end.column.saturating_sub(1) }, end }
+/// What a pattern operator gives: in a list, for a match.
+fn pattern_value(op: crate::cst::PatternOp) -> StatedType {
+    use crate::cst::{Groups, PatternOp};
+    let list = |of| StatedType::list_of(of, crate::model::file_analysis::ListForm::Values);
+    match op {
+        PatternOp::Refuses => StatedType::boolean(),
+        PatternOp::Counts => StatedType::number(),
+        PatternOp::Copies => StatedType::string(),
+        // The text of each match.
+        PatternOp::Match { every: true, groups: Groups::None } => list(StatedType::string()),
+        // A single `1`.
+        PatternOp::Match { every: false, groups: Groups::None } => list(StatedType::number()),
+        // A group that took no part is undef.
+        PatternOp::Match { every: _, groups: Groups::Some } | PatternOp::Match { every: true, groups: Groups::Unsure } => {
+            list(StatedType::string().maybe_undef())
+        }
+        PatternOp::Match { every: false, groups: Groups::Unsure } => {
+            let either = [Some(StatedType::string()), Some(StatedType::number())];
+            let either = StatedType::any_of(either, &crate::model::file_analysis::Unordered).unwrap_or_else(StatedType::unknown);
+            list(either.maybe_undef())
+        }
+    }
 }

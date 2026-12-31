@@ -1953,7 +1953,7 @@ fn language_spellings_have_one_home() {
     let allow: &[(&str, usize, &str)] = &[
         ("index/module_cache/rows.rs", 1, "SQLite LIKE escaping — SQL syntax, not a language spelling"),
         ("index/module_cache/sql.rs", 1, "the LIKE statement's `ESCAPE` clause — SQL syntax, not a language spelling"),
-        ("model/conventions.rs", 11, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the reference mark in a prototype, the escape in a pattern's text (`pattern_holds_code`), plus the test's php-shaped fixture spellings and its use-map assertion"),
+        ("model/conventions.rs", 13, "Perl's home: `PERL_SPELLINGS`, `Sigil::char` and the sigil sites, the reference mark in a prototype, the escape in a pattern's text (`pattern_holds_code`, `pattern_captures`), the sigil of a numbered capture, plus the test's php-shaped fixture spellings and its use-map assertion"),
         ("model/file_analysis/class_queries.rs", 1, "Perl sigil trim on a Corinna field (legacy)"),
         ("model/file_analysis/completion.rs", 7, "Perl sigils re-derived outside conventions.rs — legacy, shrink-only"),
         ("model/file_analysis/cursor_queries.rs", 2, "Perl sigil sites (legacy)"),
@@ -2383,7 +2383,7 @@ fn rendered_strings_are_not_reparsed() {
     let fns = [".split(", ".rsplit(", ".split_once(", ".rsplit_once(", ".splitn(", ".rsplitn("];
     let seen = count_lines(&files, &|l| fns.iter().any(|f| l.contains(f)));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/conventions.rs", 7, "source text: a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
+        ("model/conventions.rs", 9, "source text: a pattern's classes and comments, a name split on its language's declared separator, the last word of a name as written, class-token segments, Perl method tokens, a `use VERSION` number, and an iteration document's comments and `key=N` words"),
         ("solver/value/join.rs", 1, "canonical_template_spelling — a C++ instance as written in source"),
         ("model/file_analysis/path_shape.rs", 1, "a `do` path or a `use lib` folder as the source wrote it, by component"),
         ("model/file_analysis/use_map.rs", 2, "a WRITTEN spelling's leaf and its qualifier's head segment"),
@@ -2550,14 +2550,13 @@ fn node_kinds_are_read_by_id() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/extract.rs", 1, "the declarator keyword (`my` / `our` / `state` / `field`): a token"),
         ("build/builder/frameworks.rs", 1, "the kind's name, handed to a plugin as text"),
-        ("build/builder/narrowing.rs", 1, "the `until` keyword: a token"),
         ("build/builder/visit_decl.rs", 2, "the `sub` keyword, and the arrow or bracket a half-typed access opens with: tokens"),
         ("build/cpp_reparse/defs.rs", 11, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/synthetic.rs", 7, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cpp_reparse/validate.rs", 9, "the C++ reparse compiles in builds that do not link its grammar: legacy"),
         ("build/cursor_sentinel.rs", 5, "kinds a pack declares by name, for any grammar"),
         ("build/query_predicates.rs", 2, "kinds a query document names, for any grammar"),
-        ("cst.rs", 6, "tokens: the assignment operator, `=>`, a binary operator, `no`, `grep`, `{`, and a func1op's keyword"),
+        ("cst.rs", 7, "tokens: the assignment operator, `=>`, a binary operator, `no`, `grep`, `{`, `until`, and a func1op's keyword"),
         ("cst/syntax.rs", 2, "`SyntaxNode::kind`, the name itself, and its Debug"),
         ("lsp/cli/mod.rs", 1, "`--parse` prints the kind's name"),
         ("lsp/cursor_context.rs", 5, "the Perl cursor detector (rule #6): `->`, brackets and commas are tokens"),

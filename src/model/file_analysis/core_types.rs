@@ -254,6 +254,10 @@ pub enum ScopeKind {
     Block,
     /// `for my $x (...) { }` — loop variable scoped to block.
     ForLoop { vars: Vec<String> },
+    /// The expression a statement or a call runs once per element
+    /// (`EXPR for LIST`, `map EXPR, LIST`): the topic is bound in it, and
+    /// nothing is declared in it. A `my` there is the scope's around it.
+    Pass,
 }
 
 impl ScopeKind {

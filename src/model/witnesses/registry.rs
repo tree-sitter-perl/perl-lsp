@@ -433,10 +433,15 @@ impl<'q> CandidateAnswers<'q> {
 
 /// A demand-guarded arm as a caller under `demand` reads it: dropped where
 /// it does not run, and read by its `ScalarReads` where one value is asked.
-/// A question no call states a demand for reads every arm as written.
-fn open_demanded(d: &super::DemandedArm, demand: Option<super::CallDemand>) -> Option<WitnessPayload> {
-    use super::CallDemand;
-    let Some(demand) = demand else { return Some(d.arm.clone()) };
+/// A question no call states a demand for reads every arm as written; asked
+/// of the callable alone, a yes or no is one (`return $x =~ /re/`), and not
+/// the list it is spelled by where a list is asked.
+fn open_demanded(d: &super::DemandedArm, q: &ReducerQuery) -> Option<WitnessPayload> {
+    use super::{ArgCount, CallDemand, OneValueKind, ScalarReads};
+    let Some(demand) = q.demand() else {
+        let answers = d.reads == ScalarReads::Gives(OneValueKind::Bool) && q.arity_hint() == ArgCount::NoCall;
+        return if answers { read_as_one_value(&d.arm, d.reads) } else { Some(d.arm.clone()) };
+    };
     if !d.runs.admits(demand) {
         return None;
     }
@@ -6665,7 +6670,7 @@ impl ReducerRegistry {
             return self.settled(bag, q, pos, state, v);
         }
         match self.stated_value(bag, q, pos, state) {
-            ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q)) => {
+            ReducedValue::Type(t) if q.attachment.is_stored_place(member_spaces(q), q.context.map_or(|_| None, |c| c.variable_holds)) => {
                 ReducedValue::Type(super::read_from_store(t, class_order(q)))
             }
             // A body that may have run before the read (a closure, a call
@@ -9561,7 +9566,7 @@ impl ReducerRegistry {
                         Verdict::No => otherwise.as_deref().cloned(),
                     }
                 }
-                WitnessPayload::Demanded(d) => open_demanded(d, q.demand()),
+                WitnessPayload::Demanded(d) => open_demanded(d, q),
                 WitnessPayload::Starts { from, called: false } => Some(WitnessPayload::Edge(from.clone())),
                 WitnessPayload::Starts { from, called: true } => Some(WitnessPayload::Edge(Called::stated(bag, q.context, from.clone()).into_attachment())),
                 WitnessPayload::ScalarOf { of, reads } => read_as_one_value(&WitnessPayload::Edge(of.clone()), *reads),
@@ -10886,7 +10891,7 @@ impl ReducerRegistry {
                     if demand.forwarded {
                         q.demand();
                     }
-                    return perls_own_value(ctx, package, name, over.as_deref()?, demand.demand).map(|kind| kind.ty());
+                    return perls_own_value(ctx, package, name, over.as_deref()?, demand.demand).map(|kind| BagType::from(super::StatedType::from(kind)).handed_on().clone());
                 };
                 vec![(looked_up(WitnessAttachment::returns_of(owner, remote)), recv.clone())]
             }
@@ -12032,7 +12037,7 @@ pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, nam
 
 /// What a call of Perl's own `builtin` gives where the `use` that lists it
 /// brings no sub `module::name` (`use overload 'int' => …` names an operator).
-fn perls_own_value(ctx: &BagContext, module: &str, name: &str, builtin: &str, demand: Option<super::CallDemand>) -> Option<super::OneValueKind> {
+fn perls_own_value(ctx: &BagContext, module: &str, name: &str, builtin: &str, demand: Option<super::CallDemand>) -> Option<crate::model::builtins::HeldKind> {
     if crate::model::file_analysis::module_has_callable(ctx.index.lookup()?, module, name) != Some(false) {
         return None;
     }
@@ -12162,7 +12167,9 @@ fn bound_since<'b>(
     last_write: impl Fn() -> Option<Point>,
 ) -> Option<(Point, &'b BoundType, Evidence, Extent)> {
     let mut bounds = bag.bounds_of(q.attachment).peekable();
-    bounds.peek()?;
+    if bounds.peek().is_none() {
+        return super::stated::runtime_bound(q);
+    }
     let point = q.point();
     let mut retired: Option<Option<Point>> = None;
     let mut best: Option<(&Witness, &BoundType, Evidence, Extent)> = None;
@@ -13142,9 +13149,9 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
     // of the scalar uses holding here, the greatest names the untyped part.
     let scalar = uses.iter().filter_map(|u| match u {
         Use::Scalar(s) => Some(*s),
-        Use::Ref(_) | Use::Failed(_) | Use::Reference => None,
+        Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Number { .. } => None,
     }).max();
-    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_) | Use::Failed(_) | Use::Reference));
+    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Number { .. }));
     let silent = t.is_none();
     for by in refs.chain(scalar.map(Use::Scalar)) {
         let base = t.take().unwrap_or(InferredType::Unknown);
@@ -13305,6 +13312,7 @@ impl ReducerRegistry {
             lattice: ctx.lattice,
             member_spaces: ctx.member_spaces,
             iteration: ctx.iteration,
+            variable_holds: ctx.variable_holds,
         };
         let reader = ladder.keep_arity(q.derive(q.attachment)).with_context(Some(&bare)).with_values_handed(receiver, args);
         let answer = self.read_row(bag, &reader, state, row);

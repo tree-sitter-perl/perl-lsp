@@ -1245,6 +1245,9 @@ pub struct BagContext<'a> {
     /// The bag's language's iteration protocol (`LanguageConventions::iteration`):
     /// what a loop over a class value binds.
     pub iteration: &'a crate::model::conventions::IterationProtocol,
+    /// What the bag's language keeps in a variable of its own
+    /// (`LanguageConventions::variable_holds`).
+    pub variable_holds: fn(&str) -> Option<crate::model::builtins::Holds>,
 }
 
 impl BagContext<'_> {
@@ -1284,8 +1287,8 @@ impl<'a> BagContext<'a> {
     where
         'a: 'b,
     {
-        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports } = *self;
-        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, pack, imports }
+        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports } = *self;
+        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports }
     }
 }
 
