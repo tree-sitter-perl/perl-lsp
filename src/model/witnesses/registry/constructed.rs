@@ -25,7 +25,7 @@ impl ReducerRegistry {
         if callable.is_some_and(|s| s.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS)) {
             return None;
         }
-        let object = q.args().object().or(q.receiver().as_ref()).filter(|o| o.inside().is_some() || super::super::solver::engine::may_be_unsolved(o)).cloned()?;
+        let object = q.object().or(q.receiver().as_ref()).filter(|o| o.inside().is_some() || super::super::solver::engine::may_be_unsolved(o)).cloned()?;
         self.read_step(bag, q, state, object, &ProjectionStep::HashKey(name.clone()))
     }
 
@@ -103,7 +103,7 @@ impl ReducerRegistry {
                             state.push_effect(Some(&q));
                             let value = self.fill_value(bag, &q, state, &from);
                             let effect = state.pop_effect(Some(&q));
-                            (value, effect.reads.contains(super::super::Binders::ARGS) || !effect.cuts.is_empty())
+                            (value, effect.reads.any_arg() || !effect.cuts.is_empty())
                         };
                         Some(match &part.file {
                             None => ask(bag, q.derive(q.attachment)),

@@ -984,9 +984,6 @@ struct EffectFrame {
     serial: u32,
 }
 
-/// How many binders a [`super::Binders`] set tells apart.
-const BINDER_KINDS: usize = 7;
-
 impl EffectFrame {
     fn new(query: usize, passed: super::Binders) -> Self {
         EffectFrame { query, passed, effect: ChaseTrace::default(), serial: 0 }
@@ -1265,8 +1262,7 @@ fn bound_to(fk: &FoldMemoKey, read: super::Binders) -> BoundTo {
         if keep(Binders::ARITY) { fk.0 .3 } else { ArgCount::NoCall },
         fk.0 .6 .0.filter(|_| keep(Binders::DEMAND)),
         match &fk.1 {
-            Some(args) if keep(Binders::ARGS) => Some(args.clone()),
-            Some(args) if keep(Binders::ARG_SHAPE) => Some(args.shape()),
+            Some(args) if keep(Binders::ARG_SHAPE) => Some(args.seen_by(read)),
             _ => None,
         },
     )
@@ -1275,8 +1271,10 @@ fn bound_to(fk: &FoldMemoKey, read: super::Binders) -> BoundTo {
 /// The keyed binders two questions differ in.
 fn binders_apart(a: &BoundTo, b: &BoundTo) -> super::Binders {
     use super::Binders;
-    let shape = |b: &BoundTo| b.3.as_ref().map(|args| args.shape());
-    let args = if a.3 != b.3 && shape(a) == shape(b) { Binders::ARGS.without(Binders::ARG_SHAPE) } else { Binders::ARGS };
+    let args = match (&a.3, &b.3) {
+        (Some(a), Some(b)) => a.apart(b),
+        _ => Binders::ARGS,
+    };
     [(a.0 != b.0, Binders::RECEIVER), (a.1 != b.1, Binders::ARITY), (a.2 != b.2, Binders::DEMAND), (a.3 != b.3, args)]
         .into_iter()
         .filter(|(apart, _)| *apart)
@@ -1465,11 +1463,8 @@ impl FoldPending {
         super::read_audit::scored(same && effect_same);
         count(&format!("read_audit.{verdict}"));
         let apart = binders_apart(&found.asked, &asked);
-        for i in 0..BINDER_KINDS {
-            let b = super::Binders::nth(i);
-            if apart.contains(b) {
-                count(&format!("read_audit.{verdict}.{}", super::read_audit::binder_names(b)));
-            }
+        for name in super::read_audit::names_of(apart) {
+            count(&format!("read_audit.{verdict}.{name}"));
         }
         if same && effect_same {
             return;
@@ -2062,9 +2057,13 @@ fn write_fold_key(bag: &WitnessBag, q: &ReducerQuery, uses: &[Use], raw: &[&Witn
         }
         Some(under)
     };
-    let (part, under) = match under() {
-        Some(under) => (laid.clone(), under),
-        None => (q.part().clone(), Vec::new()),
+    // A value the call passed is kept under its place in what was passed,
+    // which is the same however many a later read finds shifted off.
+    let passed = bag.passed_at(q.attachment, q.part(), q.point()).and_then(|at| i32::try_from(at).ok());
+    let (part, under) = match (passed, under()) {
+        (Some(at), _) => (Part::Under([crate::model::file_analysis::WriteKey::Index(at)].into()), Vec::new()),
+        (None, Some(under)) => (laid.clone(), under),
+        (None, None) => (q.part().clone(), Vec::new()),
     };
     let filed = q.derive(q.attachment).for_part(part);
     let q = &filed;
@@ -3294,7 +3293,7 @@ impl QueryState {
             }
         }
         self.round_named.insert(round, self.rounds.0.len());
-        self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, plain, read_with: Default::default(), with, at: 0 });
+        self.rounds.0.push(RoundCall { names, passed: passed.clone(), met: Default::default(), whole, plain, read_with: Default::default(), with, at: 0, walked_in: Vec::new() });
         held
     }
 
@@ -3310,6 +3309,10 @@ impl QueryState {
                 let name = self.frame_name(pos);
                 let asked = round_key(bag, q, key);
                 self.rounds.0[round].at = pos;
+                let serial = self.path_frames[pos as usize];
+                self.rounds.0[round].walked_in.push(serial);
+                // What it looked at is asked once it has closed (`looked_at`).
+                self.cut_frames.insert(serial);
                 self.rounds_open.entry(asked.clone()).or_default().push((name, round));
                 CallableEntered::Round(asked)
             }
@@ -3993,7 +3996,9 @@ impl QueryState {
             }
         }
         let asked = self.rounds_for(outer, &(call.callee.clone(), key.clone(), call.demand));
-        self.rounds.read(&asked, &call.args, call.whole(), order).map(|(_, name)| TakenIn::By(name))
+        let (round, name) = self.rounds.read(&asked, &call.args, call.whole(), order)?;
+        self.read_with(round, &call.args, order);
+        Some(TakenIn::By(name))
     }
 
     /// The case of the call `send` on `receiver`, which comes back round to
@@ -4695,9 +4700,15 @@ impl QueryState {
     }
 
     /// `reads_walk` of round call `round`, by a call that passes `args`.
-    fn reads_round(&mut self, at: u32, round: usize, args: &super::reducers::PassedArgs) {
-        self.rounds.0[round].read_with.insert(args.clone());
+    fn reads_round(&mut self, at: u32, round: usize, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) {
+        self.read_with(round, args, order);
         self.reads_walk(at, WalkRead::Round(round));
+    }
+
+    /// A call that passes `args` reads what round call `round` gives.
+    fn read_with(&mut self, round: usize, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) {
+        let args = self.solved_args(args, order);
+        self.rounds.0[round].read_with.insert(args);
     }
 
     /// Whether the walks read beneath the frame `of` gave each reader its own
@@ -4710,7 +4721,7 @@ impl QueryState {
         let order = order?;
         let mut own = Some(true);
         for walk in read {
-            match self.own_answer_of(walk, order) {
+            match self.own_answer_of(of, walk, order) {
                 Some(true) => {}
                 Some(false) => {
                     own = Some(false);
@@ -4725,14 +4736,48 @@ impl QueryState {
         own
     }
 
-    fn own_answer_of(&self, walk: &WalkRead, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+    fn own_answer_of(&self, of: u32, walk: &WalkRead, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
         match walk {
             WalkRead::Round(round) => self.stands_for_one(&self.rounds.0[*round], order),
-            WalkRead::Frame { walked, passed } => {
-                let (walked, passed) = (self.solved_args(walked, order), self.solved_args(passed, order));
-                (!walked.being_solved() && !passed.being_solved()).then(|| walked == passed)
+            // What the two pass is compared as it was passed: two unknowns
+            // solved to one type later may be so by this very answer.
+            WalkRead::Frame { walked, passed } => match self.looked_at(&[of]) {
+                Some(looked) => Some(walked.seen_by(looked) == passed.seen_by(looked)),
+                None => (walked == passed).then_some(true),
+            },
+        }
+    }
+
+    /// Which arguments the walks in the frames `serials` looked at, `None`
+    /// while one is open: what they give is the answer to any call that
+    /// passes the same there (`Solver/JoinWalk.lean`). A walk's looks count
+    /// from when its frame opened, whichever pass made them, and with them
+    /// those of each frame it came back to at what it was passed. One of
+    /// those still open may yet look at all it was handed.
+    fn looked_at(&self, serials: &[u32]) -> Option<super::Binders> {
+        use super::Binders;
+        if serials.is_empty() || serials.iter().any(|s| !self.closed.contains_key(s)) {
+            return None;
+        }
+        let mut looked = Binders::NONE;
+        let mut asked: super::QueryMap<u32, Binders> = Default::default();
+        let mut left: Vec<(u32, Binders)> = serials.iter().map(|&s| (s, Binders::ALL)).collect();
+        while let Some((serial, of)) = left.pop() {
+            let before = asked.entry(serial).or_default();
+            let new = of.without(*before);
+            *before = before.union(of);
+            if new.is_empty() {
+                continue;
+            }
+            match self.closed.get(&serial) {
+                None => looked = looked.union(new),
+                Some(closed) => {
+                    looked = looked.union(closed.reads.intersect(new));
+                    left.extend(closed.cuts.iter().map(|c| (c.frame, c.binders.intersect(new))));
+                }
             }
         }
+        Some(looked)
     }
 
     /// `args` as far as they are solved.
@@ -4742,40 +4787,50 @@ impl QueryState {
         args
     }
 
-    /// Whether what `round` gives is what each call that read it gets by itself.
-    /// Place by place, as far as they are solved: they all pass what it was
-    /// walked for, or one of them passes anything. The body makes those calls
-    /// whichever of them it is walked for, so each meets the one that passes
-    /// anything, and what that one gives takes in the rest. Not so in the
-    /// place of the object a body runs on, which reads as its class where
-    /// nothing is known of it (`make("Kid")` beside `make($any)`).
+    /// Whether what `round` gives is what each call that read it gets by itself:
+    /// at each place it looked at they all pass the same, as they passed it,
+    /// or one of them passes anything (`gives_own`).
     fn stands_for_one(&self, round: &RoundCall, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
-        self.gives_own(round, &round.read_with, order)
+        let alike = |i: usize, _: &InferredType| {
+            let itself = |t: &InferredType| matches!(t, InferredType::Pending { pass } if *pass == round.names[i]);
+            let mut passed = round.read_with.iter().filter_map(|args| args.get(i)).filter(|t| !itself(t));
+            let first = passed.next();
+            Some(passed.all(|t| Some(t) == first))
+        };
+        self.gives_own(round, &alike, order)
     }
 
-    /// `stands_for_one` of the calls that pass `readers`.
-    fn gives_own<'r>(&self, round: &RoundCall, readers: impl IntoIterator<Item = &'r super::reducers::PassedArgs>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
+    /// Whether `round`, which has closed, gives a call that passes `args` what
+    /// it gets by itself.
+    fn answers_for(&self, round: &RoundCall, args: &super::reducers::PassedArgs, order: &dyn crate::model::file_analysis::TypeOrder) -> bool {
+        let args = self.solved_args(args, order);
+        round.lines_up(&args, round.whole) && self.gives_own(round, &|i, walked| (args[i] == *walked).then_some(true), order) == Some(true)
+    }
+
+    /// Whether what `round` gives is the answer to calls that are `alike` it
+    /// at a place, handed with what it was walked for there. One it did not
+    /// look at tells no call from another, nor does one where a call it stands
+    /// for passes anything: the body makes those calls whichever of them it is
+    /// walked for, so each meets the one that passes anything, and what that
+    /// one gives takes in the rest. Not so in the place of the object a body
+    /// runs on, which reads as its class where nothing is known of it
+    /// (`make("Kid")` beside `make($any)`).
+    fn gives_own(&self, round: &RoundCall, alike: &dyn Fn(usize, &InferredType) -> Option<bool>, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<bool> {
         if !round.whole {
             return Some(false);
         }
-        let walked = self.solved_args(&round.passed, order);
-        let takes_anything = |i: usize| matches!(walked[i].without_hope(), InferredType::Unknown) && !(i == 0 && round.plain);
-        if (0..walked.len()).all(takes_anything) {
-            return Some(true);
-        }
-        if walked.being_solved() {
-            return None;
-        }
+        let looked = self.looked_at(&round.walked_in);
         let mut own = Some(true);
-        for args in readers {
-            let args = self.solved_args(args, order);
-            let alike = args.passed_as() == walked.passed_as() && args.len() == walked.len();
-            if !alike || (0..walked.len()).any(|i| args[i] != walked[i] && !takes_anything(i) && !(args[i].names_a_pass() || args[i].holds_lazy())) {
+        for (i, walked) in self.solved_args(&round.passed, order).iter().enumerate() {
+            let unread = looked.is_some_and(|l| !l.contains(super::Binders::arg(i)));
+            let anything = matches!(walked.without_hope(), InferredType::Unknown) && !(i == 0 && round.plain);
+            if unread || anything || alike(i, walked) == Some(true) {
+                continue;
+            }
+            if looked.is_some() && !walked.names_a_pass() && !walked.holds_lazy() {
                 return Some(false);
             }
-            if (0..walked.len()).any(|i| args[i] != walked[i] && !takes_anything(i)) {
-                own = None;
-            }
+            own = None;
         }
         own
     }
@@ -4792,7 +4847,7 @@ impl QueryState {
             self.still_open(met.of)
                 || (solving && self.goes_on(met.of))
                 || (whole
-                    && self.gives_own(&self.rounds.0[met.round], [args], order) == Some(true)
+                    && self.answers_for(&self.rounds.0[met.round], args, order)
                     && met.effect.cuts.iter().all(|c| c.assumed != Assumed::Outright))
         };
         met.iter().enumerate().filter(|(_, met)| answers(met)).map(|(i, met)| (i as u32, met.round)).collect()
@@ -5219,7 +5274,7 @@ impl ReducerRegistry {
     fn call_binds_site(&self, bag: &WitnessBag, q: &ReducerQuery, site: Point) -> bool {
         let Some(ctx) = q.context else { return false };
         let scope = ctx.scopes.at(site).map(|s| s.id);
-        crate::model::file_analysis::owning_callable(ctx.scopes, scope).is_some_and(|sid| q.args().binds(bag, sid))
+        crate::model::file_analysis::owning_callable(ctx.scopes, scope).is_some_and(|sid| q.arg_shape().binds(bag, sid))
     }
 }
 
@@ -5245,16 +5300,16 @@ fn passed_window(
     let crate::model::file_analysis::Binding::Arguments(scope) = place.root else { return unresolved() };
     let owner = q.context.and_then(|ctx| ctx.scopes.get(scope.0 as usize)).and_then(|s| s.owner);
     let Some(owner) = owner else { return unresolved() };
-    if !place.path.is_empty() || !q.args().binds(bag, owner) {
+    if !place.path.is_empty() || !q.arg_shape().binds(bag, owner) {
         return unresolved();
     }
     // The window holds the values the call passes, its receiver first: an
     // array argument splices its values in, so places are counted on the
     // measured list. What the sub states its head to be is the read with
     // no call (`ReturnExpr::Passed`'s `known`), never one a call overrides.
-    match q.args().by_place().is_empty() && q.receiver().is_none() && q.args().untyped() == super::reducers::Untyped::NOTHING_SAID {
+    match q.arg_shape().by_place().is_empty() && q.receiver().is_none() && q.arg_shape().untyped() == super::reducers::Untyped::NOTHING_SAID {
         true => unresolved(),
-        false => ReturnExpr::Concrete(BagType::of(passed_list(q, stated))),
+        false => ReturnExpr::Concrete(BagType::of(the_place_asked(bag, q).unwrap_or_else(|| passed_list(q, stated)))),
     }
 }
 
@@ -5277,12 +5332,12 @@ fn passes_first(bag: &WitnessBag, q: &ReducerQuery) -> bool {
         Binding::Package(..) => return false,
     };
     let owner = ctx.scopes.get(scope.0 as usize).and_then(|s| s.owner);
-    if !owner.is_some_and(|owner| q.args().binds(bag, owner)) {
+    if !owner.is_some_and(|owner| q.arg_shape().binds(bag, owner)) {
         return false;
     }
     // A list still being solved, as one with a call among its values is, has
     // no first value yet, and will.
-    let list = passed_list(q, &[]);
+    let list = one_of_the_passed(q, 0).unwrap_or_else(|| passed_list(q, &[]));
     list.names_a_pass() || list.slot(0, class_order(q)).is_some_and(|t| t.is_known())
 }
 
@@ -5303,12 +5358,42 @@ fn may_run_on(q: &ReducerQuery, at: Point, owner: &str) -> bool {
     package.is_some_and(|p| order.ancestry(owner).isa(p) || !order.ancestry_closed(owner))
 }
 
+/// `passed_list` for a question that asks for one place of it, past what the
+/// body has shifted off (`one_of_the_passed`).
+fn the_place_asked(bag: &WitnessBag, q: &ReducerQuery) -> Option<InferredType> {
+    one_of_the_passed(q, bag.passed_at(q.attachment, q.part(), q.point())?)
+}
+
+/// `passed_list` for a reader of the value at `at` alone: the others, which
+/// it does not read, are anything. `None` where an entry may give any number
+/// of values, so that what stands there turns on them.
+fn one_of_the_passed(q: &ReducerQuery, at: usize) -> Option<InferredType> {
+    use crate::model::file_analysis::{EntryGives, ListForm};
+    use super::reducers::PassedAs;
+    let args = q.arg_shape();
+    let places = args.by_place().len();
+    let receiver = q.receiver().as_ref();
+    let one_each = args.passed_as().iter().all(|p| !matches!(p, PassedAs::Place(gives) if *gives != EntryGives::One));
+    // An object with no receiver beside it is the whole list's to place.
+    let placed = receiver.is_some() || !matches!(args.passed_as().last(), Some(PassedAs::Object));
+    if !one_each || !placed || at >= places + usize::from(receiver.is_some()) {
+        return None;
+    }
+    let mut entries: Vec<InferredType> = super::reducers::seen(args.by_place(), super::Binders::ARG_SHAPE).collect();
+    let first = if at == 0 { q.object().or(receiver) } else { receiver }.cloned();
+    if let Some(at) = at.checked_sub(usize::from(first.is_some())) {
+        entries[at] = q.arg(at)?.clone();
+    }
+    let entries = first.into_iter().chain(entries).map(|t| (t, EntryGives::One)).collect();
+    Some(InferredType::listed(entries, ListForm::Values, class_order(q)))
+}
+
 /// The list of values the call `q` entered its callable through passes, its
 /// receiver first, with what it holds where the call says: those it holds
 /// types of, then a spread nothing measured,
 /// then the ones only counted.
 fn passed_list(q: &ReducerQuery, stated: &[crate::model::file_analysis::Held]) -> InferredType {
-    let first = q.args().object().or(q.receiver().as_ref()).cloned();
+    let first = q.object().or(q.receiver().as_ref()).cloned();
     passed_after(q, first, stated)
 }
 
@@ -5385,7 +5470,7 @@ fn window_length(bag: &WitnessBag, q: &ReducerQuery, site: Point, read: &Witness
         _ => return None,
     };
     let owner = q.context?.scopes.get(scope.0 as usize)?.owner?;
-    if !q.args().binds(bag, owner) || !q.args().whole() {
+    if !q.arg_shape().binds(bag, owner) || !q.arg_shape().whole() {
         return None;
     }
     let place = Box::new(crate::model::file_analysis::Place::variable(crate::model::file_analysis::Binding::Arguments(scope)));
@@ -6394,7 +6479,11 @@ impl ReducerRegistry {
                 let args = q.keyed().args;
                 if args.of_a_call().is_some() && !state.asked_the_same(at, q) {
                     match state.entered_with.get(&at).and_then(|e| e.passed.clone()) {
-                        Some((walked, true)) if args.whole() => state.reads_walk(at, WalkRead::Frame { walked, passed: args.passed_values() }),
+                        Some((walked, true)) if args.whole() => {
+                            let order = class_order(q);
+                            let (walked, passed) = (state.solved_args(&walked, order), state.solved_args(&args.passed_values(), order));
+                            state.reads_walk(at, WalkRead::Frame { walked, passed })
+                        },
                         _ => state.assume_cut_at(at),
                     }
                 }
@@ -6565,7 +6654,7 @@ impl ReducerRegistry {
             let at = state.rounds.0[round].at;
             state.close_cut_at(at);
             state.owe_cut_at(at, Some(q));
-            state.reads_round(at, round, &on_this);
+            state.reads_round(at, round, &on_this, order);
             return Some(std::sync::Arc::new(ReducedValue::Type(v)));
         }
         let bodies: Vec<u32> = state.bodies_open.get(&body).into_iter().flatten().copied().filter(|&at| beneath(at)).collect();
@@ -6592,7 +6681,7 @@ impl ReducerRegistry {
                 }
                 v => v,
             };
-            state.reads_round(at, round, &on_this);
+            state.reads_round(at, round, &on_this, order);
             return Some(std::sync::Arc::new(state.read_settled(ReducedValue::Type(v), q)));
         }
         crate::util::ghost_stats::count("args.round_call.path");
@@ -6606,7 +6695,7 @@ impl ReducerRegistry {
         let count = ArgCount::of_call(passed.places(), whole);
         let asked = q.whole().whole_as(q).same_call(held, count);
         let round = state.rounds.0.len() - 1;
-        state.reads_round(at, round, &on_this);
+        state.reads_round(at, round, &on_this, order);
         state.push_effect(Some(q));
         let v = self.query_rec(bag, &asked, state).filed();
         let effect = state.pop_effect(Some(q));
@@ -8660,7 +8749,7 @@ impl ReducerRegistry {
             WitnessPayload::InferredType(t) => Some(t.into_handed_on()),
             _ => None,
         })?;
-        let (Some(ctx), Some(sid), false) = (q.context, q.args().bound_in(bag), q.identity()) else { return Some(class) };
+        let (Some(ctx), Some(sid), false) = (q.context, q.arg_shape().bound_in(bag), q.identity()) else { return Some(class) };
         let handed = bag.handed_members(ctx.scopes, sid);
         let taken = bag.blesses_taken(ctx.scopes, held);
         if handed.is_empty() && !taken {
@@ -9030,10 +9119,13 @@ impl ReducerRegistry {
         let grown = Self::grown_witnesses(q.attachment, raw, grown);
         // The same place in the same body: read under the body's arguments, or
         // a parameter under it reads unbound and the frame answers twice.
-        let base_q = q.derive(q.attachment).for_part(q.part().clone()).uncounted();
+        let base_q = q.derive(q.attachment).uncounted();
         let base_q = match q.attachment.is_temporal() {
-            true => base_q.at(Some(ReadPoint { at, skips: skip.or_else(|| q.point().and_then(|p| p.skips)) })),
-            false => base_q,
+            true => {
+                let before = Some(ReadPoint { at, skips: skip.or_else(|| q.point().and_then(|p| p.skips)) });
+                base_q.for_part(bag.part_before(q.attachment, q.part(), q.point(), before)).at(before)
+            }
+            false => base_q.for_part(q.part().clone()),
         };
         // The base has no frame of its own on the path (it is this frame's
         // attachment again), so it is read in this one.
@@ -9590,9 +9682,9 @@ impl ReducerRegistry {
                     };
                     read.then(|| g.proves.clone())
                 }
-                WitnessPayload::Parameter(p) if q.args().binds(bag, p.callable) => {
+                WitnessPayload::Parameter(p) if q.arg_shape().binds(bag, p.callable) => {
                     use super::reducers::Given;
-                    let given = q.args().given(&p.takes);
+                    let given = q.given(&p.takes);
                     // Whether the call passes every value it could decides
                     // all but one value found where the parameter takes it.
                     if !matches!((&given, &p.takes), (Given::Value(_), super::Takes::One { .. })) {
@@ -12558,6 +12650,8 @@ struct RoundCall {
     read_with: std::collections::HashSet<super::reducers::PassedArgs, super::FixedState>,
     /// The path position of its own frame, while that is open.
     at: u32,
+    /// The serials of the frames it was walked in.
+    walked_in: Vec<u32>,
     /// The frame it comes back round to, or whose solve dispatched it.
     with: u32,
 }
@@ -12577,9 +12671,6 @@ impl Rounds {
     /// would turn on the order.
     fn read(&mut self, asked: &[(u32, usize)], args: &super::reducers::PassedArgs, whole: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> Option<(usize, InferredType)> {
         let &(name, round) = asked.iter().rev().find(|(_, r)| self.0[*r].takes(args, whole, order))?;
-        if !self.0[round].read_with.contains(args) {
-            self.0[round].read_with.insert(args.clone());
-        }
         Some((round, InferredType::pending(name)))
     }
 
@@ -13434,11 +13525,12 @@ impl ReducerRegistry {
         let receiver = args.object().or(q.keyed().receiver.as_ref()).cloned();
         let mut t = eng::instantiate(t, class_order(q), &|k| match k {
             0 => {
-                q.read(super::Binders::RECEIVER.union(if args.object().is_some() { super::Binders::ARGS } else { super::Binders::ARG_SHAPE }));
+                q.read(super::Binders::RECEIVER);
+                q.object();
                 receiver.clone()
             }
             n => {
-                q.read(super::Binders::ARGS);
+                q.arg(n as usize - 1);
                 args.get(n as usize - 1).cloned()
             }
         });
