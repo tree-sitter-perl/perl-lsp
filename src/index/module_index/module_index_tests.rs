@@ -3667,6 +3667,35 @@ fn a_gather_names_what_it_read_before_it_landed() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Every lookup of a method no class declares ends in Perl's root class. The
+/// language says what that has, so the lookup waits for no `UNIVERSAL.pm`:
+/// one landing in the middle of a check drops every answer it kept. A file
+/// that names the class asks for it like any other.
+#[test]
+fn a_lookup_that_ends_in_the_root_class_reads_no_file_of_it() {
+    use crate::util::canonical_path::CanonicalPath;
+    let base = std::env::temp_dir().join(format!("pl-root-class-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::create_dir_all(base.join("proj")).unwrap();
+    let base = CanonicalPath::resolve(base).into_path_buf();
+    std::fs::write(base.join("lib").join("UNIVERSAL.pm"), "package UNIVERSAL;\nsub import { 1 }\n1;\n").unwrap();
+
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    let plain = parse_source_to_cached("package Plain;\nsub new { bless {}, shift }\n1;\n", "File");
+    let (can, pending) = idx.collect_pending(|| plain.analysis.resolve_method_in_ancestors("Plain", "can", Some(&idx)));
+    assert!(matches!(can, Some(crate::model::file_analysis::MethodResolution::Root { .. })), "{can:?}");
+    assert_eq!(pending, Vec::<String>::new());
+
+    let names_it = parse_source_to_cached("UNIVERSAL->import;\n", "File");
+    idx.request_demand_of(&names_it.analysis);
+    idx.set_workspace_root(Some(&crate::util::canonical_path::WorkspaceRoot::resolve(base.join("proj"))));
+    idx.wait_idle();
+    assert!(idx.get_cached("UNIVERSAL", Acquire::Land).is_some());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// A class a dependency's sub returns lands when a read reaches it, not when
 /// the dependency lands: a read that waits asks for it and blocks until it
 /// lands.
