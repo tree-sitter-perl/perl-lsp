@@ -102,6 +102,7 @@ limits! {
     ByReferencePlaces = "by-reference-places", Taken(Php), Loses { example: Gold("limit-php-by-reference-place"), loses: "a call that fills `$this->dog` by reference leaves it `Maybe<Dog>`", veesh: NotAsked };
     CallableClasses = "callable-classes", Taken(Callables), ShippedUnread;
     CallableValues = "callable-values", Taken(Callables), ShippedUnread;
+    CallbackParametersInRows = "callback-parameters-in-rows", Taken(Callables), Loses { example: NotMade("needs a plugin whose class is declared in a third file"), loses: "hover on a sub's parameter misses what a framework callback in another file passes on to it", veesh: NotAsked };
     CapForgetsClasses = "cap-forgets-classes", Taken(Solver), ShippedUnread;
     CatalystAttributeWords = "catalyst-attribute-words", Fits(Small), ShippedUnread;
     ChainDepthCap = "chain-depth-cap", Taken(Solver), ShippedUnread;
@@ -142,6 +143,7 @@ limits! {
     ExceptTupleBinds = "except-tuple-binds", Taken(PackLanguages), ShippedUnread;
     FalsyPart = "falsy-part", Fits(Solver), ShippedUnread;
     FinallyLoopPaths = "finally-loop-paths", Taken(ControlFlow), ShippedUnread;
+    FrameworkCallers = "framework-callers", Taken(Callables), Loses { example: NotMade("closed by the next layers"), loses: "hover on a callback's parameter shows nothing a framework or a code reference passes it", veesh: NotAsked };
     GeneratorElements = "generator-elements", Fits(PackLanguages), ShippedUnread;
     GetVisibilityDiagnostic = "get-visibility-diagnostic", Taken(Php), ShippedUnread;
     GlobPrototypeComputedName = "glob-prototype-computed-name", Taken(FalseWarnings), ShippedUnread;
