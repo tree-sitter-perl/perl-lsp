@@ -2333,3 +2333,43 @@ fn an_exit_unless_both_class_tests_pass_proves_both() {
     assert_after_tests("die unless $x->isa('Reader') && $x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
     assert_after_tests("return if !$x->isa('Reader') || !$x->isa('Writer'); my $r = $x; $r;", "Reader&Writer");
 }
+
+// ── Number guards: `ref $x` failed, `looks_like_number $x` held ──
+
+#[test]
+fn number_guards_narrow_an_unknown_value() {
+    let bodies = [
+        ("die if ref $n; return $n", "Hopefully<Maybe<Numeric|String>>"),
+        ("die unless looks_like_number($n); return $n", "Numeric|…"),
+        ("die unless Scalar::Util::looks_like_number($n); return $n", "Numeric|…"),
+        ("die if ref $n || !looks_like_number($n); return $n", "Numeric"),
+        ("die if !looks_like_number($n) || ref $n; return $n", "Numeric"),
+        ("die if ref $n; die unless looks_like_number($n); return $n", "Numeric"),
+        // The value the second statement reads is `Numeric|…`, which does not
+        // say its open part is an object, so `ref` leaves any plain scalar.
+        ("die unless looks_like_number($n); die if ref $n; return $n", "Maybe<Numeric|String>"),
+        // Text that reads as a number is used as one from there on.
+        ("$n = \"$n\"; die unless looks_like_number($n); return $n", "Numeric"),
+        // An object may overload its number; `ref` rules it out.
+        ("$n = A->new; die unless looks_like_number($n); return $n", "A"),
+        // Truth is no `ref`: an object may overload it.
+        ("die if $n; return $n", "unknown"),
+        ("my @l = @$n; die if grep { !looks_like_number($_) } @l; return $l[0]", "Numeric|…"),
+        ("my @l = @$n; die if grep { ref $_ || !looks_like_number($_) } @l; return $l[0]", "Hopefully<Numeric>"),
+    ];
+    let mut bad = Vec::new();
+    for (body, gives) in bodies {
+        let src = format!("package A; sub new {{ bless {{}}, shift }}\npackage main;\nuse Scalar::Util 'looks_like_number';\nsub f {{ my ($n) = @_; {body} }}\n");
+        let fa = build_fa(&src);
+        let given = fa.sub_return_type_at_arity("f", None).as_ref().map_or_else(|| "-".into(), crate::model::file_analysis::format_type_shape);
+        if given != gives { bad.push(format!("{body}: {given}, not {gives}")); }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A sub of the file's own by that name says nothing.
+#[test]
+fn a_number_test_is_the_librarys_own() {
+    let fa = build_fa("sub looks_like_number { 1 }\nsub f { my ($n) = @_; die unless looks_like_number($n); return $n }\n");
+    assert!(fa.sub_return_type_at_arity("f", None).is_none_or(|t| !t.is_known()));
+}

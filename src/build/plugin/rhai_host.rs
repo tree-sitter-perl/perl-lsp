@@ -23,7 +23,7 @@ use tree_sitter::Point;
 
 use super::{
     AttributeMacro, CheckAnswers, CompletionQueryContext, PluginWarning, ConstraintParam, DispatchVerb, EmitAction,
-    FrameworkModeMaker, FrameworkPlugin, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
+    FrameworkModeMaker, FrameworkPlugin, NumberTest, RefTagFunction, TypeCheckFunction, TypeCheckMethod, ParamType, PluginCompletionAnswer, PluginSigHelpAnswer,
     SigHelpQueryContext, Trigger, TypeOverride, UseContext,
 };
 
@@ -400,7 +400,7 @@ pub(super) const PERL_HOOKS: &[&str] = &[
     "patterns", "on_match", "on_check", "on_use", "on_signature_help", "on_completion",
     "overrides", "dispatch_verbs", "load_verbs", "param_types",
     "type_constraint_names", "type_constraint_inner", "rails",
-    "role_makers", "framework_mode_makers", "ref_tag_functions", "stubs",
+    "role_makers", "framework_mode_makers", "ref_tag_functions", "number_tests", "stubs",
     "type_check_functions", "type_check_methods", "constraint_libraries",
     "column_keyed_verbs", "containers", "input_keys", "callback_contracts", "checks", "meta_methods",
     "topic_route_dsl",
@@ -447,6 +447,7 @@ pub struct RhaiPlugin {
     stubs: Vec<crate::build::plugin::Stub>,
     framework_mode_makers: Vec<FrameworkModeMaker>,
     ref_tag_functions: Vec<RefTagFunction>,
+    number_tests: Vec<NumberTest>,
     type_check_functions: Vec<TypeCheckFunction>,
     type_check_methods: Vec<TypeCheckMethod>,
     constraint_libraries: Vec<String>,
@@ -530,6 +531,8 @@ impl RhaiPlugin {
             read_manifest_list(&engine, &ast, &signatures, &id, "framework_mode_makers")?;
         let ref_tag_functions: Vec<RefTagFunction> =
             read_manifest_list(&engine, &ast, &signatures, &id, "ref_tag_functions")?;
+        let number_tests: Vec<NumberTest> =
+            read_manifest_list(&engine, &ast, &signatures, &id, "number_tests")?;
         let stubs: Vec<crate::build::plugin::Stub> =
             read_manifest_list(&engine, &ast, &signatures, &id, "stubs")?;
         let type_check_functions: Vec<TypeCheckFunction> =
@@ -621,6 +624,7 @@ impl RhaiPlugin {
             stubs,
             framework_mode_makers,
             ref_tag_functions,
+            number_tests,
             type_check_functions,
             type_check_methods,
             constraint_libraries,
@@ -777,6 +781,9 @@ impl FrameworkPlugin for RhaiPlugin {
         &self.framework_mode_makers
     }
 
+    fn number_tests(&self) -> &[NumberTest] {
+        &self.number_tests
+    }
     fn ref_tag_functions(&self) -> &[RefTagFunction] {
         &self.ref_tag_functions
     }

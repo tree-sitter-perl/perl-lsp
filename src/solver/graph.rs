@@ -585,7 +585,7 @@ impl Step {
     pub(super) fn reads_part(&self) -> bool {
         match self {
             Step::UnderKey(_) | Step::P(PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Slot(_)) => true,
-            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
+            Step::W(_) | Step::Refs | Step::Single | Step::P(PStep::Deref(_) | PStep::Values | PStep::Tail(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Numbers { .. } | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_)) => false,
         }
     }
 
@@ -743,6 +743,9 @@ pub enum PStep {
     /// `ProjectionStep::Admits(Use::Failed)`: every arm but those this
     /// test always passes.
     Refuses(NeedTest),
+    /// `ProjectionStep::Admits(Use::Number)`: each arm as the number it may
+    /// read as.
+    Numbers { plain: bool },
     /// `ProjectionStep::Admits(Use::Reference)`: every arm but those that are
     /// no reference.
     Referring,
@@ -810,7 +813,7 @@ impl PStep {
     /// (`keeps_container`).
     pub(super) fn keeps_its_base(&self) -> bool {
         match self {
-            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
+            PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Admits(_) | PStep::Refuses(_) | PStep::Numbers { .. } | PStep::Referring | PStep::Scalar(_) | PStep::Compared(_) | PStep::Named => true,
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Slot(_) | PStep::Tail(_) => false,
             PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::RefTag(_) | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Kept | PStep::Untold(_) | PStep::Unsure(_) | PStep::Other(_) => false,
         }
@@ -824,6 +827,7 @@ pub struct EveryPassed {
     pub refers: bool,
     pub admits: Option<Needs>,
     pub refuses: Option<NeedTest>,
+    pub number: bool,
 }
 
 /// A use of a slot that a right side put off can wait out, noted on it and
@@ -859,11 +863,12 @@ pub struct NeedTest {
     pub hash: bool,
     pub array: bool,
     pub code: bool,
+    pub every: bool,
 }
 
 impl NeedTest {
     /// `RefTest::ANY`.
-    const ANY: NeedTest = NeedTest { hash: true, array: true, code: true };
+    const ANY: NeedTest = NeedTest { hash: true, array: true, code: true, every: false };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -5059,8 +5064,24 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let rest = Val { arms: v.arms.kept(|a| self.refers(a, *test) != Some(true)), ..v.clone() };
+            let mut rest = Val { arms: v.arms.kept(|a| self.refers(a, *test) != Some(true)), ..v.clone() };
+            // Past a test every reference passes, what nothing types is a
+            // plain scalar: by itself, so an arm still to come adds what it
+            // alone would.
+            if v.open && test.every {
+                let plain = ["Numeric", "String"].map(|t| Arm::Atom(t.into()));
+                rest.arms = self.joined(rest.arms.into_iter().chain(plain));
+                rest.abs = Abs::from_flags(v.abs.absent(), true);
+                rest.open = false;
+            }
             return (self.norm(rest), vec![]);
+        }
+        if let PStep::Numbers { plain } = ps {
+            if v.top {
+                return (v.clone(), vec![]);
+            }
+            let n = self.numbers(v, *plain);
+            return (self.norm(n), vec![]);
         }
         if let PStep::Referring = ps {
             if v.top {
@@ -5342,7 +5363,7 @@ impl Core {
             PStep::RefTag(tag) => self.names_invocant_of(&Arm::Atom(tag.text.as_str().into()), own),
             PStep::Untold(part) => self.step_names_invocant_of(part, own),
             PStep::HashKey(_) | PStep::ArrayIndex(_) | PStep::Element | PStep::ListElement { .. } | PStep::Values | PStep::Deref(_) | PStep::Defined | PStep::Unblessed | PStep::Stored | PStep::Present | PStep::Slot(_) | PStep::Tail(_) => false,
-            PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
+            PStep::Admits(_) | PStep::Refuses(_) | PStep::Numbers { .. } | PStep::Referring | PStep::Scalar(_) | PStep::Reference(_) | PStep::Constructed | PStep::Invocant | PStep::List(_) | PStep::Lookup(_) | PStep::Entries(..) | PStep::Every(_) | PStep::Named | PStep::Compared(_) | PStep::Kept | PStep::Other(_) => false,
         }
     }
 
@@ -5564,6 +5585,35 @@ impl Core {
         let undef = v.abs.undef() || v.open && named;
         let empty = texts.admits("");
         Val { arms: self.joined(arms), abs: Abs::from_flags(v.abs.absent() && empty, undef && empty), open: v.open && !named, ..v.clone() }
+    }
+
+    /// `ProjectionStep::Admits(Use::Number)`, as `InferredType::numbers_by`
+    /// reads it: each arm by itself.
+    fn numbers(&mut self, v: &Val, plain: bool) -> Val {
+        let number = || Arm::Atom("Numeric".into());
+        let mut arms: Vec<Arm> = Vec::new();
+        for a in &v.arms {
+            let read = match a {
+                Arm::Hash { form: 0, .. } | Arm::Seq { form: 0, .. } | Arm::Loc { .. } => None,
+                Arm::Hash { .. } | Arm::Seq { .. } => Some(a.clone()),
+                Arm::Class(_) | Arm::Object { .. } => (!plain).then(|| a.clone()),
+                _ if self.is_string_arm(a) => Some(number()),
+                Arm::Atom(x) => match self.opaque.get(&**x) {
+                    Some(value) => match value.as_ref().map_or(WholeKind::Other, |v| self.cfg.engine.kind(v)) {
+                        WholeKind::Code => None,
+                        WholeKind::String => Some(number()),
+                        WholeKind::Object => (!plain).then(|| a.clone()),
+                        WholeKind::Other => Some(a.clone()),
+                    },
+                    None => (!matches!(&**x, "HashRef" | "ArrayRef")).then(|| a.clone()),
+                },
+            };
+            arms.extend(read);
+        }
+        if v.open {
+            arms.push(number());
+        }
+        Val { arms: self.joined(arms), abs: Abs::Proven, open: v.open && !plain, ..v.clone() }
     }
 
     /// `ProjectionStep::RefTag`: the string `ref` makes of the value, one
@@ -6110,12 +6160,13 @@ impl Core {
         if v.top {
             return v.clone();
         }
-        let EveryPassed { defined, refers, admits, refuses } = passed;
+        let EveryPassed { defined, refers, admits, refuses, number } = passed;
         let steps: Vec<Step> = [
             defined.then_some(PStep::Defined),
             refers.then_some(PStep::Referring),
             admits.map(PStep::Admits),
             refuses.map(PStep::Refuses),
+            number.then_some(PStep::Numbers { plain: refuses.is_some_and(|t| t.every) }),
         ]
         .into_iter()
         .flatten()
