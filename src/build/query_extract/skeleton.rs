@@ -689,6 +689,8 @@ impl SkeletonAnalysis {
     pub fn relative_class(&self, rel: super::vocab::RelativeClass, class: &str) -> Option<String> {
         match rel {
             super::vocab::RelativeClass::Enclosing | super::vocab::RelativeClass::Called => Some(class.to_string()),
+            #[cfg(feature = "php")]
+            super::vocab::RelativeClass::Object => Some(class.to_string()),
             super::vocab::RelativeClass::Super => self
                 .parents
                 .iter()

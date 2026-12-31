@@ -290,9 +290,13 @@ impl TemplateReader<EngineKinds> for OfReceiver<'_> {
 pub enum StatedReturn {
     /// This type.
     Type(StatedType),
-    /// The object the call running the code is made on (php's `static`,
+    /// The object the call running the code is made on (php's `$this`,
     /// Perl's `$self`), this type where no call supplies one.
     Receiver(StatedType),
+    /// An object of the class the call is made on, or of one below it: what a
+    /// declaration promises of its class (php's `static`), whichever object
+    /// the body hands back. This type where no call supplies one.
+    Called(StatedType),
     /// Any of these, one of them the receiver (php's `static|false`,
     /// `?static`).
     AnyOf(Vec<StatedReturn>),
@@ -342,7 +346,7 @@ impl StatedReturn {
     /// The type where it is written, no call supplying a receiver.
     pub fn at_the_site(self, order: &dyn TypeOrder) -> Option<StatedType> {
         match self {
-            StatedReturn::Type(t) | StatedReturn::Receiver(t) => Some(t),
+            StatedReturn::Type(t) | StatedReturn::Receiver(t) | StatedReturn::Called(t) => Some(t),
             StatedReturn::AnyOf(arms) => StatedType::any_of(arms.into_iter().map(|a| a.at_the_site(order)), order),
             StatedReturn::Refined { under, .. } => under.at_the_site(order),
             StatedReturn::OfCall { at_site, .. } => at_site,
@@ -355,6 +359,7 @@ impl StatedReturn {
             StatedReturn::OfCall { gives, .. } => *gives,
             StatedReturn::Type(t) => ReturnExpr::Concrete(t.into()),
             StatedReturn::Receiver(otherwise) => ReturnExpr::receiver_or(otherwise),
+            StatedReturn::Called(otherwise) => ReturnExpr::Read(super::ValueRead::Object, Box::new(ReturnExpr::receiver_or(otherwise))),
             StatedReturn::AnyOf(arms) => ReturnExpr::AnyOf(arms.into_iter().map(StatedReturn::of_the_call).collect()),
             StatedReturn::Refined { says, under } => {
                 ReturnExpr::Refined { says: Box::new(says.of_the_call()), under: Box::new(under.of_the_call()) }
@@ -401,7 +406,7 @@ impl StatedReturn {
             StatedReturn::Type(t) => t.may_leave_out(),
             StatedReturn::AnyOf(arms) => arms.iter().any(StatedReturn::may_leave_out),
             StatedReturn::Refined { says, under } => says.may_leave_out() || under.may_leave_out() && says.says_nothing(),
-            StatedReturn::Receiver(_) | StatedReturn::OfCall { .. } => false,
+            StatedReturn::Receiver(_) | StatedReturn::Called(_) | StatedReturn::OfCall { .. } => false,
         }
     }
 

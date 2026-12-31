@@ -814,17 +814,21 @@ pub enum RelativeClass {
     /// The class it is written in (php's `self`).
     Enclosing,
     /// The class the call is made on, the class it is written in where no
-    /// call supplies one (php's `static`).
+    /// call supplies one (php's `static`): of a value, an object of it or of
+    /// one below.
     Called,
+    /// The object the call is made on (a docblock's `$this`).
+    #[cfg(feature = "php")]
+    Object,
     /// The class that class's `@parent.super` edge names (php's `parent`).
     Super,
 }
 
-/// A class named by where it is written: that class, or, late-bound, the
+/// A class code names by where it is written: that class, or, late-bound, the
 /// receiver of the call that runs the code (`StatedReturn::Receiver`, as Perl's
 /// `$self` and a receiver `bless` are), that class where no call supplies
 /// one.
-pub(super) fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
+fn class_by_site(class: String, late_bound: bool) -> StatedReturn {
     let named = StatedType::class(class);
     match late_bound {
         true => StatedReturn::Receiver(named),

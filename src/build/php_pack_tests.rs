@@ -6383,6 +6383,32 @@ AnyStatic::x();
     assert_eq!(unknown_names(&[lib], src), [] as [&str; 0]);
 }
 
+/// A declared `static` promises the called class or one below it, `$this` the
+/// object itself.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_static_may_be_a_class_below() {
+    let src = "<?php
+class Con {
+  /** @return static */
+  static function get() {}
+  static function native(): static {}
+  /** @return $this */
+  function same() {}
+}
+class App extends Con { function locale() {} }
+Con::get()->locale();
+Con::native()->locale();
+(new Con)->same()->locale();
+App::get()->locale();
+App::get()->nope();
+";
+    assert_eq!(
+        unknown_names(&[], src),
+        ["11: Warning: 'locale' is not defined in Con", "13: Warning: 'nope' is not defined in App"]
+    );
+}
+
 /// Asking for a method keeps every call of that name in the file quiet, and
 /// only of that name.
 #[cfg(feature = "php")]

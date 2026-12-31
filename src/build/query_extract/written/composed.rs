@@ -1,6 +1,6 @@
 //! The types a language spells out of others, or by where they stand.
 
-use super::super::vocab::{class_by_site, RelativeClass};
+use super::super::vocab::RelativeClass;
 use super::{WrittenAt, WrittenType};
 use crate::model::file_analysis::{ListForm, TypeOrder};
 use crate::model::file_analysis::CallableForm;
@@ -253,7 +253,13 @@ impl RelativeClass {
     /// What a callable declaring this return returns, given the class the
     /// mark resolves to.
     fn returns(self, class: String) -> StatedReturn {
-        class_by_site(class, self == RelativeClass::Called)
+        let class = StatedType::class(class);
+        match self {
+            RelativeClass::Enclosing | RelativeClass::Super => StatedReturn::Type(class),
+            RelativeClass::Called => StatedReturn::Called(class),
+            #[cfg(feature = "php")]
+            RelativeClass::Object => StatedReturn::Receiver(class),
+        }
     }
 }
 

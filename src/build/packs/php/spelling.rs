@@ -190,7 +190,7 @@ impl<'s> Spelling<'s, '_> {
         }
         if self.names.is_some() {
             if self.next("$") {
-                return (self.word() == "this").then_some(WrittenType::relative(RelativeClass::Called));
+                return (self.word() == "this").then_some(WrittenType::relative(RelativeClass::Object));
             }
             if let Some(quote) = self.rest.chars().next().filter(|c| matches!(c, '\'' | '"')) {
                 let (_, past) = self.rest[1..].split_once(quote)?;
