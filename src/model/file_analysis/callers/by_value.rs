@@ -154,7 +154,7 @@ impl Handed<'_> {
                             self.hands_on(file, args, ahead, w.span, out);
                         }
                         Counted::ByName(_, runs) if deep < SUBS_PER_QUESTION => self.taken_by(file, &runs, args, entered, deep, out),
-                        Counted::ByName(..) | Counted::ByValue(..) | Counted::Uncounted(_) => {}
+                        Counted::ByName(..) | Counted::ByValue(..) | Counted::Constructs(_) | Counted::Uncounted(_) => {}
                     }
                 }
             }

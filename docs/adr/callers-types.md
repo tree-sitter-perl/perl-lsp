@@ -124,7 +124,7 @@ follows a value through at most `SUBS_PER_QUESTION` subs.
 `FileAnalysis::counted` is the one list of the forms a call takes: each gives
 what says which sub runs, or a reason it is not counted (`Uncounted`). It has
 no catch-all arm, so a new form of callee or lookup doesn't compile until it is
-one or the other.
+one or the other. `argument-breaks-sub` reads its calls off the same list.
 
 ## Not counted
 

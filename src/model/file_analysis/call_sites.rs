@@ -57,6 +57,9 @@ pub enum Counted<'c> {
     /// The value at the attachment does (`$cb->(1)`), with the receiver it is
     /// passed first (`$obj->$cb(1)`).
     ByValue(&'c WitnessAttachment, Option<&'c WitnessAttachment>),
+    /// The class `lookup` finds does, by its constructor, in a language where
+    /// that has a name of its own.
+    Constructs(&'c Lookup),
     Uncounted(Uncounted),
 }
 
@@ -68,8 +71,6 @@ pub enum Uncounted {
     /// The build states it to say what one sub returns by another it runs
     /// (a helper by its callback); its own calls are counted.
     Stands,
-    /// A construction in a language whose constructor has a name of its own.
-    Constructs,
     /// Nothing the index can ask is written where the object is.
     UnwrittenReceiver,
     /// The sub called is declared in no package.
@@ -190,7 +191,7 @@ impl FileAnalysis {
                 None => Counted::Uncounted(Uncounted::UnwrittenReceiver),
             },
             Called::Runs(_) => Counted::Uncounted(Uncounted::Stands),
-            Called::Construct { .. } => Counted::Uncounted(Uncounted::Constructs),
+            Called::Construct { lookup } => Counted::Constructs(lookup),
             Called::Code(_) => Counted::Uncounted(Uncounted::PluginsCode),
         }
     }

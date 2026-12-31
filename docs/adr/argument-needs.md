@@ -150,4 +150,5 @@ for the other.
 - A need that turns on another argument's value.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
-- Callbacks, and subs named by a string.
+- A call through a value (`TODO(needs-through-values)`), so callbacks too, and
+  subs named by a string.
