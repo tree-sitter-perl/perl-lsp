@@ -112,6 +112,19 @@ to a class (`$app->helper(pick => ...)`) is read the same way. How a call ends
 (`member_ends`) joins every file that declares the member, whichever program
 it is in: it can keep a line alive that this program never reaches.
 
+**A name is shown in every file of the group.** `do "$os-lib.pl"` runs one of
+several files that each define `list_jobs`, and a type already joins them, so
+go to definition, hover and signature help give each file's declaration too
+(`other_declarations`). They stand after the one the call was resolved to, which
+stays first. A sub of the asker's own file has the group's others beside it: a
+file of site hooks may replace a default. Two things stand alone: a sub the
+module's own copy declares, and a lexical `my sub`. The files of another
+program are listed only when none that runs with the asker declares the name.
+
+This says which files may answer, not which of them surely does. A test that
+loads a library and writes its own `error` is listed beside the library's own,
+for a call in the library too, because the library does run it in that test.
+
 In the languages that find a class by a table, each file declaring a name is a
 copy (`FileIdentity::loads_from`), so nothing there is joined.
 

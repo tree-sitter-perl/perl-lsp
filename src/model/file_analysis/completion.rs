@@ -1069,7 +1069,9 @@ impl FileAnalysis {
     // ---- Internal completion helpers ----
 
     /// Find a sub/method by name, optionally scoped to the classes its receiver
-    /// may be: one per class that defines it, else the name fallbacks.
+    /// may be: those each class that defines it may run, else the name
+    /// fallbacks. More than one where files that only open a package each
+    /// declare it (`other_declarations`).
     /// `ResolvedSub::Local` for same-file symbols, `ResolvedSub::CrossFile`
     /// for inherited methods and imported functions found via `ModuleIndex`.
     fn find_subs_for_call<'s>(
@@ -1104,17 +1106,29 @@ impl FileAnalysis {
 
         // Inheritance-aware class-scoped lookup first: the sub each class the
         // receiver may be dispatches to, one per arm that defines it.
+        let there = |at: &Declared| {
+            let idx = module_index?;
+            let whole = idx.bag_present(&at.module);
+            at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
+        };
+        // The declaration a name was resolved to, then the others the call
+        // may run.
+        let here_and_others = |sym: &'s Symbol| -> Vec<ResolvedSub<'s>> {
+            let others = self.others_of(sym, module_index);
+            std::iter::once(ResolvedSub::Local(sym)).chain(others.iter().filter_map(there)).collect()
+        };
+        let there_and_others = |at: Declared| -> Vec<ResolvedSub<'s>> {
+            let others = module_index.map(|idx| at.others(idx)).unwrap_or_default();
+            std::iter::once(&at).chain(&others).filter_map(there).collect()
+        };
         let per_class: Vec<ResolvedSub<'s>> = classes
             .anywhere()
             .filter_map(|cn| match self.method_run_by(self.resolve_method_in_ancestors(cn, name, module_index)?, module_index) {
-                MethodResolution::Local { sym_id, .. } => Some(ResolvedSub::Local(self.symbol(sym_id))),
-                MethodResolution::CrossFile { at, .. } => {
-                    let (at, idx) = (at?, module_index?);
-                    let whole = idx.bag_present(&at.module);
-                    at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
-                }
-                MethodResolution::Root { member, .. } => Some(ResolvedSub::Root(member)),
+                MethodResolution::Local { sym_id, .. } => Some(here_and_others(self.symbol(sym_id))),
+                MethodResolution::CrossFile { at, .. } => at.map(there_and_others),
+                MethodResolution::Root { member, .. } => Some(vec![ResolvedSub::Root(member)]),
             })
+            .flatten()
             .collect();
         if !per_class.is_empty() {
             return per_class;
@@ -1128,28 +1142,22 @@ impl FileAnalysis {
             && crate::model::conventions::conventions_of(&self.language).runs_over_a_sub(name)
             && self.imports.binding(self.import_scope_at(point), name).is_none();
         if let Some(sym) = here.into_iter().next().filter(|_| !builtin) {
-            let elsewhere = self.defined_elsewhere(sym, module_index).zip(module_index).and_then(|(at, idx)| {
-                let whole = idx.bag_present(&at.module);
-                at.sub_info(&whole).map(|sub_info| cross_file_resolved(&sub_info, Some(idx)))
-            });
-            return vec![elsewhere.unwrap_or(ResolvedSub::Local(sym))];
+            return match self.defined_elsewhere(sym, module_index) {
+                Some(at) => there_and_others(at),
+                None => here_and_others(sym),
+            };
         }
 
-        // Fallback: imported function via ModuleIndex. Resolution routes
-        // through `imported_names` — the SAME bound-set evaluator the
-        // unresolved-function diagnostic reads (symbols.rs) — so goto-def and
-        // the diagnostic can never disagree on whether a name is brought in by
-        // this `use`. A bare `use M;` binds `@EXPORT`; `:tag` binds the tag's
-        // members; `-as` binds local→origin; `use M ();` binds nothing.
+        // Another file's: what a `use` here brings, by the evaluator the
+        // unknown-function warning reads (a bare `use M;` binds `@EXPORT`,
+        // `:tag` the tag's members, `-as` local to origin, `use M ();`
+        // nothing), else what the package has by any of its files.
         if !is_method {
             if let Some(idx) = module_index {
-                if let Some((module, remote)) = self.imported_callable(name, self.import_scope_at(point), idx) {
-                    if let Some(at) = declaration_of(idx, &module, &remote) {
-                        let whole = idx.bag_present(&at.module);
-                        if let Some(sub_info) = at.sub_info(&whole) {
-                            return vec![cross_file_resolved(&sub_info, Some(idx))];
-                        }
-                    }
+                let scope = self.import_scope_at(point);
+                let named = self.imported_callable(name, scope, idx).or_else(|| self.package_callable(name, scope, module_index));
+                if let Some(at) = named.and_then(|(module, remote)| declaration_of(idx, &module, &remote)) {
+                    return there_and_others(at);
                 }
             }
         }

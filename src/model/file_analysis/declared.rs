@@ -70,16 +70,51 @@ impl Declared {
 /// asker reads that defines it, else the first that only declares it
 /// (`sub NAME;`).
 pub fn declared_in_package(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {
+    let first = |files: Vec<Arc<CachedModule>>| files.iter().find_map(|file| declared_by(index, file, package, name));
+    first(index.declaring_files(package, name)).or_else(|| first(index.bodiless_files(package, name)))
+}
+
+/// The callable `name` that `file` declares in `package`.
+fn declared_by(index: &dyn CrossFileLookup, file: &Arc<CachedModule>, package: &str, name: &str) -> Option<Declared> {
     // A gated emission files its name before anyone knows that it applies, so
     // the file's own view has the last word.
-    let first = |files: Vec<std::sync::Arc<CachedModule>>| {
-        files.iter().find_map(|file| {
-            let view = index.symbols_present(file);
-            let sym = view.symbols().qualified_callables(name, package).next()?;
-            Some(Declared::new(file, &view, sym))
-        })
-    };
-    first(index.declaring_files(package, name)).or_else(|| first(index.bodiless_files(package, name)))
+    let view = index.symbols_present(file);
+    let sym = view.symbols().qualified_callables(name, package).next()?;
+    Some(Declared::new(file, &view, sym))
+}
+
+/// The other files whose `package::name` a call that finds the one in
+/// `known` may run instead. Nothing says which file that only opens a package
+/// a program loads (`do "$os-lib.pl"`), so each of a group stands beside the
+/// others, as its types do (`Declarers::openers`); a copy of the module
+/// stands alone.
+pub fn other_declarations(index: &dyn CrossFileLookup, package: &str, name: &str, known: Option<&std::path::Path>) -> Vec<Declared> {
+    let (copies, openers): (Vec<_>, Vec<_>) = index.declaring_files(package, name).into_iter().partition(|f| f.loads_as(package));
+    let declared = |files: Vec<Arc<CachedModule>>| files.iter().filter_map(|f| declared_by(index, f, package, name)).collect::<Vec<_>>();
+    if openers.is_empty() || !declared(copies).is_empty() {
+        return Vec::new();
+    }
+    let mut group = index.by_program(openers).into_iter().map(declared).find(|found| !found.is_empty()).unwrap_or_default();
+    group.retain(|at| Some(at.module.path.as_path()) != known);
+    group
+}
+
+impl Declared {
+    /// `other_declarations` beside this one.
+    pub fn others(&self, index: &dyn CrossFileLookup) -> Vec<Declared> {
+        self.package.as_deref().map_or_else(Vec::new, |package| other_declarations(index, package, &self.name, Some(self.module.path.as_path())))
+    }
+}
+
+impl FileAnalysis {
+    /// `other_declarations` beside `sym`, a callable of this file.
+    pub fn others_of(&self, sym: &Symbol, index: Option<&dyn CrossFileLookup>) -> Vec<Declared> {
+        // A lexical sub (`my sub`) is in no package.
+        let shared = self.names().packages_are_open() && !matches!(sym.detail, SymbolDetail::Sub { lexical: true, .. });
+        let Some(index) = index.filter(|_| shared) else { return Vec::new() };
+        let package = sym.package.as_deref().or(self.names().root_package.as_deref()).unwrap_or_default();
+        other_declarations(index, package, &sym.name, self.origin())
+    }
 }
 
 /// Whether a call `asker` makes of `package`'s own `name` is sure to run one
