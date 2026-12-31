@@ -508,7 +508,11 @@ impl FileAnalysis {
     pub fn signatures_at(&self, at: Point, name: &str, index: Option<&dyn CrossFileLookup>) -> Vec<SignatureInfo> {
         let Some(call) = self.call_named_at(at) else { return Vec::new() };
         let callees = match self.callee_of(call, index) {
-            Some(callee) => vec![callee],
+            Some(callee) => {
+                let others = self.other_free_declarations(call, index);
+                let there = index.into_iter().flat_map(|idx| others.iter().map(move |at| callee_there(idx, at.clone())));
+                std::iter::once(callee).chain(there).collect()
+            }
             None if matches!(call.kind, RefKind::MethodCall { .. }) => {
                 let classes = self.receiver_classes(call, index, ReceiverPolicy::Edge);
                 let receiver = Some(self.names().receiver);

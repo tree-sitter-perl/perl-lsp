@@ -308,6 +308,14 @@ pub enum FreeNameLookup {
     NamespaceThenGlobal,
 }
 
+impl FreeNameLookup {
+    /// Whether a free name is filed under its namespace, so two files that
+    /// file one name declare the same function.
+    pub fn files_identities(self) -> bool {
+        self == FreeNameLookup::NamespaceThenGlobal
+    }
+}
+
 impl LanguageConventions {
     /// A pack language's: its declared lattice and type words. No pack
     /// declares variables or namespaces its runtime owns, so another

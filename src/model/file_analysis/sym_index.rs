@@ -175,13 +175,11 @@ impl FileAnalysis {
     /// and name joined (`Lib\helper`, `Lib\LIMIT`), as a class's name
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
-        use crate::model::conventions::FreeNameLookup;
         let free = sym.kind == SymKind::Sub || sym.is_free_constant();
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free
-                    && crate::model::conventions::conventions_of(&self.language).free_names
-                        == FreeNameLookup::NamespaceThenGlobal =>
+                    && crate::model::conventions::conventions_of(&self.language).free_names.files_identities() =>
             {
                 std::borrow::Cow::Owned(crate::model::conventions::join_qualified(ns, &sym.name, sep))
             }

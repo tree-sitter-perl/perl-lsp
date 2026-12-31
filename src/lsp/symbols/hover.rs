@@ -104,7 +104,7 @@ fn pack_token_hover(cs: &crate::index::resolve::CandidateSet, language: &str) ->
     // template/spec ladders, locals, cross-file functions all arrive here).
     if let Some(loc) = cs.hover_candidate() {
         if let Some(text) = render_candidate_hover(cs, &loc, language, None) {
-            return Some(text);
+            return Some(with_others_run(cs, text, |at, idx| declared_hover(at, None, language, idx)));
         }
     }
     // Cursor on a decl the forward walk didn't self-resolve: render the
@@ -140,13 +140,21 @@ fn cross_file_member_hover(
     language: &str,
     midx: &dyn crate::model::file_analysis::CrossFileLookup,
 ) -> Option<String> {
-    let whole = midx.whole_present(&defining.module);
-    let sym = defining.symbol(&whole)?;
-    let text = crate::util::text::read_source(&defining.module.path).ok()?;
     let fname = defining.module.path.file_name().and_then(|f| f.to_str()).unwrap_or("");
-    let mut out = render_symbol_hover(sym, &text, language, &whole, sym.span.start, Some(midx), Some(via));
-    out.push_str(&format!("\n\n— `{}`", fname));
-    Some(out)
+    declared_hover(defining, Some(via), language, midx).map(|text| format!("{text}\n\n— `{fname}`"))
+}
+
+/// The declaration `at`, rendered from its own file.
+fn declared_hover(
+    at: &Declared,
+    via: Option<&CallView<'_>>,
+    language: &str,
+    midx: &dyn crate::model::file_analysis::CrossFileLookup,
+) -> Option<String> {
+    let whole = midx.whole_present(&at.module);
+    let sym = at.symbol(&whole)?;
+    let text = crate::util::text::read_source(&at.module.path).ok()?;
+    Some(render_symbol_hover(sym, &text, language, &whole, sym.span.start, Some(midx), via))
 }
 
 /// Render the hover projection's candidate: the symbol declared at the
@@ -402,7 +410,7 @@ pub fn perl_hover_markdown(
     syntax: Option<crate::build::syntax_docs::SyntaxDocAt>,
 ) -> Option<String> {
     if let Some(markdown) = perl_hover_named(cs, docs) {
-        return Some(with_others_run(cs, markdown));
+        return Some(with_others_run(cs, markdown, |at, idx| perl_callable_hover(cs.origin_analysis(), at, idx)));
     }
     // Perl's own syntax under the cursor (`if`, `__FILE__`, `<>`, `class`):
     // the section of the core POD that documents it, as the cursor tier
@@ -423,28 +431,40 @@ pub fn perl_hover_markdown(
 
 /// `markdown`, which shows the declaration a call was resolved to, and under
 /// it the ones in other files the call may run instead
-/// (`CandidateSet::others_run`), each named by its file. A hover is read at a
-/// glance, so more than a few are counted; go to definition lists them all.
-fn with_others_run(cs: &crate::index::resolve::CandidateSet, mut markdown: String) -> String {
+/// (`CandidateSet::others_run`), each as `shown` renders it and named by its
+/// file. A hover is read at a glance, so more than a few are counted; go to
+/// definition lists them all.
+fn with_others_run(
+    cs: &crate::index::resolve::CandidateSet,
+    mut markdown: String,
+    shown: impl Fn(&Declared, &dyn crate::model::file_analysis::CrossFileLookup) -> Option<String>,
+) -> String {
     let others = cs.others_run();
-    let shown = if others.len() > 5 { 4 } else { others.len() };
+    let few = if others.len() > 5 { 4 } else { others.len() };
     let (Some(module_index), Some(first)) = (cs.scoped_index(), cs.hover_candidate().filter(|_| !others.is_empty())) else { return markdown };
-    let file = |path: &std::path::Path| path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    markdown.push_str(&format!("\n\n— `{}`", file(&crate::index::resolve::key_for_sort(&first.key))));
-    for at in others.iter().take(shown) {
-        let whole = module_index.bag_present(&at.module);
-        let Some(sub_info) = at.sub_info(&whole) else { continue };
-        let sig = format_imported_signature(cs.origin_analysis(), &at.name, &sub_info, Some(module_index));
-        markdown.push_str(&format!("\n\n---\n\n```perl\n{sig}\n```"));
-        if let Some(doc) = sub_info.doc() {
-            markdown.push_str(&format!("\n\n{doc}"));
-        }
-        markdown.push_str(&format!("\n\n— `{}`", file(&at.module.path)));
+    let file = |path: &std::path::Path| format!("\n\n— `{}`", path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default());
+    let named = file(&crate::index::resolve::key_for_sort(&first.key));
+    if !markdown.ends_with(&named) {
+        markdown.push_str(&named);
     }
-    if others.len() > shown {
-        markdown.push_str(&format!("\n\n---\n\n*and in {} more files*", others.len() - shown));
+    for at in others.iter().take(few) {
+        if let Some(text) = shown(at, module_index) {
+            markdown.push_str(&format!("\n\n---\n\n{text}{}", file(&at.module.path)));
+        }
+    }
+    if others.len() > few {
+        markdown.push_str(&format!("\n\n---\n\n*and in {} more files*", others.len() - few));
     }
     markdown
+}
+
+/// The callable `at`, as a hover on a Perl call shows it.
+fn perl_callable_hover(origin: &FileAnalysis, at: &Declared, module_index: &dyn crate::model::file_analysis::CrossFileLookup) -> Option<String> {
+    let whole = module_index.bag_present(&at.module);
+    let sub_info = at.sub_info(&whole)?;
+    let sig = format_imported_signature(origin, &at.name, &sub_info, Some(module_index));
+    let doc = sub_info.doc().map(|doc| format!("\n\n{doc}")).unwrap_or_default();
+    Some(format!("```perl\n{sig}\n```{doc}"))
 }
 
 /// The name-keyed Perl ladder: whatever the model can render from the ref or
