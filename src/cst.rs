@@ -1355,6 +1355,31 @@ fn indirect_object_of<'a>(node: Node<'a>, inner: Node<'a>, src: &[u8]) -> Option
     Some(IndirectObjectCall { method, class, arguments })
 }
 
+/// The word a call starts with where no parenthesis touches it: `f LIST`,
+/// `f (LIST)`, never `f(LIST)`.
+pub(crate) fn word_before_a_list<'a>(call: Node<'a>, src: &[u8]) -> Option<Node<'a>> {
+    if !call.is(Kind::AmbiguousFunctionCallExpression) && !call.is(Kind::FunctionCallExpression) {
+        return None;
+    }
+    let word = call.field(Field::Function)?;
+    (src.get(word.end_byte()) != Some(&b'(')).then_some(word)
+}
+
+/// The call whose argument list `node` is the first of.
+pub(crate) fn verb_it_opens<'a>(syntax: &SyntaxForest<'a>, node: Node<'a>) -> Option<Node<'a>> {
+    let mut list = node;
+    let mut up = syntax.parent(node)?;
+    if up.is(Kind::ListExpression) {
+        if syntax.element_index(up, node) != Some(0) {
+            return None;
+        }
+        list = up;
+        up = syntax.parent(up)?;
+    }
+    let calls = up.is(Kind::AmbiguousFunctionCallExpression) || up.is(Kind::FunctionCallExpression);
+    (calls && up.field(Field::Arguments).is_some_and(|a| a.id() == list.id())).then_some(up)
+}
+
 /// First named child of `node` (each group-peeled) whose kind satisfies
 /// `pred` — the "pull the single typed operand out of a call" primitive.
 /// The kind-filter callback keeps it reusable across callers.

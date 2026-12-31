@@ -115,7 +115,7 @@ impl<'a> Builder<'a> {
     /// (`Question::IndirectCall`).
     pub(super) fn indirect_reading(&self, node: Node<'a>) -> Option<IndirectReading<'a>> {
         let io = crate::cst::indirect_object_call(node, self.source)?;
-        if self.is_indirect_object_filehandle_call(node) {
+        if self.handle_word(node).is_some() {
             return None;
         }
         let at = node.start_position();

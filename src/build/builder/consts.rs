@@ -226,9 +226,35 @@ impl<'a> Builder<'a> {
                     values.dedup();
                     values
                 }),
-                None => StringPattern::gap(),
+                None => self.path_made(expr, choices).unwrap_or_else(StringPattern::gap),
             },
         }
+    }
+
+    /// Which path `call` gives, where it calls a library's path function
+    /// (`path_functions()`).
+    pub(super) fn path_maker(&self, call: Node<'a>) -> Option<crate::build::plugin::PathMade> {
+        match crate::cst::MethodCall::cast(call) {
+            Some(method) => {
+                let class = method.invocant().filter(|i| i.is(Kind::Bareword))?.utf8_text(self.source).ok()?;
+                self.plugins.path_function(class, method.method()?.utf8_text(self.source).ok()?)
+            }
+            None => {
+                let (module, name) = self.library_callee(crate::cst::callee_word(call, self.source)?, call.start_position())?;
+                self.plugins.path_function(module, name)
+            }
+        }
+    }
+
+    fn path_made(&self, call: Node<'a>, choices: &mut Choices) -> Option<StringPattern> {
+        let made = self.path_maker(call)?;
+        let mut part = |node| self.pattern_in(node, choices);
+        Some(match made {
+            crate::build::plugin::PathMade::Joined => {
+                StringPattern::joined_path(&crate::cst::call_args(call).into_iter().map(part).collect::<Vec<_>>())
+            }
+            crate::build::plugin::PathMade::Absolute => crate::cst::call_arg(call, 0).map(&mut part)?.absolute_path(),
+        })
     }
 
     fn scalar_in(&self, scalar: Node<'a>, choices: &mut Choices) -> StringPattern {

@@ -82,6 +82,37 @@ impl StringPattern {
         out
     }
 
+    /// The path these parts name, one inside the other: `/` between them, and
+    /// never two in a row.
+    pub fn joined_path(parts: &[StringPattern]) -> StringPattern {
+        let slash = StringPattern::text("/");
+        let whole = parts.iter().enumerate().fold(StringPattern::default(), |path, (i, part)| match i {
+            0 => part.clone(),
+            _ => path.then(&slash).then(part),
+        });
+        let mut out = StringPattern::default();
+        for piece in whole.0 {
+            match piece {
+                Piece::Text(text) => {
+                    let mut one = String::with_capacity(text.len());
+                    text.chars().for_each(|c| if c != '/' || !one.ends_with('/') { one.push(c) });
+                    out.push(Piece::Text(one));
+                }
+                gap => out.push(gap),
+            }
+        }
+        out
+    }
+
+    /// The same path from the root: a relative one starts in a directory the
+    /// source does not say.
+    pub fn absolute_path(self) -> StringPattern {
+        match self.0.first() {
+            Some(Piece::Text(text)) if !text.starts_with('/') => StringPattern::joined_path(&[StringPattern::gap(), self]),
+            _ => self,
+        }
+    }
+
     /// The bytes the source fixes.
     pub fn spelled_len(&self) -> usize {
         self.0.iter().map(|p| if let Piece::Text(t) = p { t.len() } else { 0 }).sum()

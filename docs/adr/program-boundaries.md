@@ -18,7 +18,9 @@ looks fine.
 
 1. **A load is a fact.** `do FILE` and `require FILE` land as
    `FileAnalysis::file_loads`, the path kept as far as the source fixes it
-   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`). A
+   (`StringPattern`: `"$dir/FHEM/$m.pm"` is a gap, `/FHEM/`, a gap, `.pm`).
+   A library call that makes a path (`File::Spec->catfile($dir, 'x.pl')`) is read
+   by what a plugin's `path_functions()` says it gives. A
    path that fixes no letter of any file or folder name says nothing and
    records nothing. Module loads are already facts: the imports, and the
    parents a package declares.
