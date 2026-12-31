@@ -100,6 +100,17 @@ fn a_compound_operator_types_its_target_by_its_result() {
     assert_eq!(class(returns("my $s = Bar->new; $s &&= Baz->new; return $s")).as_deref(), Some("Baz"));
 }
 
+/// `my $was = $n++` writes `$n` where the edit ends, after the edit has read
+/// it: the number is made of what `$n` held, not of itself.
+#[test]
+fn an_edit_that_is_assigned_reads_what_it_edits() {
+    for edit in ["$n++", "$n--", "++$n", "--$n"] {
+        for body in [format!("my $n = 1; my $was = {edit}; return $was;"), format!("my $n = 1; my $was = {edit}; return $n;")] {
+            assert_eq!(returns(&body), Some(InferredType::Numeric), "{body}");
+        }
+    }
+}
+
 #[test]
 fn a_fallback_assignment_is_its_short_circuit_spelling() {
     for op in ["||", "//"] {

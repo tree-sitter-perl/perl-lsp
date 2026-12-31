@@ -518,8 +518,13 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
             }
             let Some(at) = written(fa, idx, args, call.receiver, slot) else { break };
             count("needs.arguments_typed");
-            let Some(top) = fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))) else { continue };
-            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| top.dies_used(by, &order, &apart)) {
+            let top = std::cell::LazyCell::new(|| fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))));
+            let dies = |by: &ArgumentUse| match by {
+                ArgumentUse::Method(name) => fa.method_dies_on(at, name, Some(idx)),
+                ArgumentUse::Reference(needs) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Reference(*needs), &order, &apart)),
+                ArgumentUse::Declared(bound) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Declared(bound), &order, &apart)),
+            };
+            if let Some((_, by, handed_on)) = asked.into_iter().find(|(_, by, _)| dies(by)) {
                 out.push(BrokenNeed {
                     at,
                     nth: nth + 1,

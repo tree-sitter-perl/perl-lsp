@@ -963,7 +963,7 @@ impl<'a> Builder<'a> {
         let Some(args) = node.field(Field::Arguments) else { return false };
         for i in 0..args.named_child_count() {
             if let Some(c) = args.named_child(i) {
-                if matches!(c.kind_of(), Kind::AnonymousSubroutineExpression | Kind::RefgenExpression) {
+                if c.is(Kind::RefgenExpression) || crate::cst::is_anonymous_callable(c) {
                     return true;
                 }
             }
@@ -1288,7 +1288,7 @@ impl<'a> Builder<'a> {
             .flatten()
             .collect();
         let at_package = self.import_scope_at(assign_node.start_position()).package().to_string();
-        let written = self.passed_callable(right).filter(|c| c.is(Kind::AnonymousSubroutineExpression)).map(|sub| {
+        let written = self.passed_callable(right).filter(|c| crate::cst::is_anonymous_callable(*c)).map(|sub| {
             let params = self.extract_params(sub);
             self.ensure_anon_sub_symbol(sub, &params)
         });

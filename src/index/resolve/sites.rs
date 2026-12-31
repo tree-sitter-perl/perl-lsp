@@ -147,11 +147,12 @@ enum Space {
 struct CallSite {
     space: Space,
     /// Every namespace the call's own reaches through inline ones, both
-    /// ways. Empty when that is only itself.
-    inline: Vec<String>,
-    /// The namespace a use-map language's lookup landed the bare name in:
-    /// the whole answer when it did.
-    landed: Option<String>,
+    /// ways, and the others a module's import may have the name from. Empty
+    /// when that is only itself.
+    also: Vec<String>,
+    /// The namespaces a use-map language's lookup lands the bare name in:
+    /// the whole answer when there are any.
+    landed: Vec<String>,
     /// `resolved_package` was known: a file-scope value's call has none.
     pinned: bool,
 }
@@ -268,11 +269,11 @@ impl Fact {
             }
             Fact::Member { on, .. } => on.iter().for_each(|r| named(r, &mut out)),
             Fact::Call { call, constructs, class, .. } => {
-                match &call.landed {
-                    Some(ns) => out.push(Under::Named(ns.clone())),
-                    None => call.space.under(names, &mut out),
+                match call.landed.is_empty() {
+                    false => out.extend(call.landed.iter().cloned().map(Under::Named)),
+                    true => call.space.under(names, &mut out),
                 }
-                out.extend(call.inline.iter().cloned().map(Under::Named));
+                out.extend(call.also.iter().cloned().map(Under::Named));
                 constructs.iter().for_each(|r| named(r, &mut out));
                 out.extend(class.clone().map(Under::Named));
                 if lane == Lane::FileValue && !call.pinned {
@@ -402,9 +403,9 @@ impl CallSite {
     fn in_scope(&self, target: &TargetRef, scope: Option<&str>) -> bool {
         // A free name lands in a namespace. One that lands on a method's local
         // carries the method's class, and is no use of a member of it.
-        if let Some(landed) = &self.landed {
-            let member = matches!(target.kind, TargetKind::Method { .. }) || target.method_classes.contains(landed);
-            return !member && landed == scope.unwrap_or_default();
+        if !self.landed.is_empty() {
+            let member = |landed: &str| matches!(target.kind, TargetKind::Method { .. }) || target.method_classes.contains(landed);
+            return self.landed.iter().any(|landed| !member(landed) && landed == scope.unwrap_or_default());
         }
         // Under Hierarchy a call into ANY family class matches; Dispatch
         // keeps the strict single scope.
@@ -418,7 +419,7 @@ impl CallSite {
         };
         let (Space::Exact(package) | Space::Relative(package)) = space;
         space.agrees(&target.names, scope)
-            || self.inline.iter().any(|i| scope == Some(i) || in_family(i))
+            || self.also.iter().any(|i| scope == Some(i) || in_family(i))
             || package.as_deref().is_some_and(in_family)
     }
 }
@@ -824,24 +825,28 @@ impl<'a> SiteReader<'a> {
         let is_pinned = r.resolved_package().is_some();
         let callees = || self.callees.of(analysis);
         // A use-map language's bare name resolves by the one ladder goto-def
-        // walks: the namespace it lands in, not the one it is written in.
-        let landed = (!is_pinned && named && analysis.names().use_map_sep().is_some())
-            .then(|| analysis.free_name_declared(r, index))
-            .flatten()
-            .map(|q| q.namespace);
+        // walks: the namespace it lands in, not the one it is written in. An
+        // import that names one may name a module that re-exports it.
+        let declared: Vec<String> = match named && analysis.names().use_map_sep().is_some() {
+            true => analysis.free_names_declared(r, index).into_iter().map(|q| q.namespace).collect(),
+            false => Vec::new(),
+        };
+        let (landed, reexported) = if is_pinned { (Vec::new(), declared) } else { (declared, Vec::new()) };
+        let mut reexported = reexported.into_iter();
         // A bare imported call the single-file walk couldn't pin
         // (`use Bank;` auto-imports `@EXPORT`) is re-derived here; a plain
         // call inside `namespace fmt` looks up fmt's.
-        let package = (is_pinned || named && landed.is_none())
-            .then(|| analysis.call_package(r, callees()).map(std::borrow::Cow::into_owned))
-            .flatten()
-            .or_else(|| (!is_pinned && named && landed.is_none() && self.relative).then(|| analysis.enclosing_package_of(&r.span)).flatten());
+        let package = reexported
+            .next()
+            .or_else(|| (is_pinned || named && landed.is_empty()).then(|| analysis.call_package(r, callees()).map(std::borrow::Cow::into_owned)).flatten())
+            .or_else(|| (!is_pinned && named && landed.is_empty() && self.relative).then(|| analysis.enclosing_package_of(&r.span)).flatten());
         // Inline-namespace transparency, BOTH directions: `absl::X` keys on
         // the transparent parent while the def sits under an inline child,
         // and an unqualified use in the child names a def attributed to the
         // parent.
-        let inline = package.as_deref().map_or_else(Vec::new, |p| inline_neighbours(analysis, p));
-        let call = CallSite { space: Space::of(package.as_deref(), self.relative), inline, landed, pinned: is_pinned };
+        let mut also = package.as_deref().map_or_else(Vec::new, |p| inline_neighbours(analysis, p));
+        also.extend(reexported);
+        let call = CallSite { space: Space::of(package.as_deref(), self.relative), also, landed, pinned: is_pinned };
         Some(Fact::Call { named, call, constructs, class })
     }
 }

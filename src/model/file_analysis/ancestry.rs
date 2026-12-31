@@ -970,6 +970,12 @@ impl FileAnalysis {
         })
     }
 
+    /// Whether every class has the method: the language gives it to all of
+    /// them (`can`), or source does (`sub UNIVERSAL::dump`).
+    pub fn every_class_has(&self, method: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        self.root_member("", MemberKey::Named(method), module_index, MemberKind::CALLABLE).is_some()
+    }
+
     /// The package whose sub a call of `name` on `class_name` runs, where
     /// the class has it under that name by importing it from a module that
     /// shows it: the call names that sub, not a member of the class.

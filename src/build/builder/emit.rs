@@ -361,7 +361,8 @@ impl<'a> Builder<'a> {
                 )
             }
             // `\%h` / `\@a` take a container's reference; only `\&name` is
-            // code. A `\$x` or `\(...)` is a scalar ref nothing models.
+            // code. A `\$x` or `\(...)` is a scalar ref nothing models:
+            // TODO(scalar-references).
             Kind::RefgenExpression => match crate::cst::refgen_operand(node) {
                 // Which sub a name holds here is known once the file is read,
                 // what a folded name spells only as it is walked: the node
@@ -380,7 +381,7 @@ impl<'a> Builder<'a> {
                 }
                 _ => None,
             },
-            Kind::AnonymousSubroutineExpression => {
+            _ if crate::cst::is_anonymous_callable(node) => {
                 // Pre-create the (anon) Symbol so
                 // `coderef_return_edge_for`'s anon-sub arm resolves
                 // to `Symbol(sym_id)` instead of falling back to

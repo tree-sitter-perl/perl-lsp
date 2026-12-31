@@ -413,17 +413,31 @@ impl FileIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FreeNameLookup {
     /// The global name of that spelling.
-    ///
-    /// TODO(module-functions): Python files its functions by bare name, not
-    /// under their module, so a call names the leaf. Filed under the
-    /// module, a call would resolve through the use-map like a class
-    /// spelling (`from app.a import helper`).
     #[default]
     Global,
     /// The namespace in force first, then the global namespace: PHP's
     /// fallback for an unqualified function or constant, decided at run
     /// time by which of the two is declared.
     NamespaceThenGlobal,
+    /// The file's own module, whose names its imports bind too: Python. A
+    /// name neither gives is one `import *` or the language itself brings,
+    /// which the second rung stands for.
+    Module,
+}
+
+impl FreeNameLookup {
+    /// Whether a free name is filed under its namespace, so two files that
+    /// file one name declare the same function.
+    pub fn files_identities(self) -> bool {
+        self != FreeNameLookup::Global
+    }
+
+    /// Whether a declaration of the same leaf in another namespace may stand
+    /// in for a free name nothing indexed declares. An import that states
+    /// the module it reads from names that module's own.
+    pub fn widens(self) -> bool {
+        self != FreeNameLookup::Module
+    }
 }
 
 impl LanguageConventions {
@@ -921,6 +935,9 @@ pub fn is_argument_array(name: &str) -> bool {
 
 /// The argument array's spelling.
 pub const ARGUMENT_ARRAY: &str = "@_";
+
+/// Where a `method` holds the object it is called on.
+pub const SUPPLIED_RECEIVER: &str = "$self";
 
 /// A parameter no name binds, as a signature spells it (`sub f ($, $x)`).
 pub const UNNAMED_PARAM: &str = "$";

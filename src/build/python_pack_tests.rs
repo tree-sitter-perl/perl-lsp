@@ -3573,3 +3573,212 @@ def every(a):
     assert_eq!(ret("past").as_deref(), Some("Cat|Dog|Hen"));
     assert_eq!(ret("every").as_deref(), Some("Cat|Hen"));
 }
+
+/// A function is filed under its module, so an import names one and a
+/// same-named function of another module is never read for it.
+#[cfg(feature = "python")]
+mod a_function_is_its_modules {
+    use super::*;
+    use crate::index::module_index::ModuleIndex;
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, CandidateSet, OverrideScope, RefLocation};
+
+    const FILES: &[(&str, &str)] = &[
+        ("pkg/__init__.py", "from .core import load, Box\n"),
+        ("pkg/core.py", "def load():\n    return 'x'\n\nclass Box:\n    pass\n"),
+        ("aaa.py", "def load():\n    return 1\n\ndef callable(x):\n    return 1\n"),
+        ("two.py", "from pkg import load\nload()\n"),
+        ("use.py", "from pkg.core import load\nfrom pkg import load as again, Box\nfrom gone import load as lost\na = load()\nb = again()\nc = Box()\nd = lost()\ne = callable(a)\n"),
+    ];
+
+    fn project(tag: &str) -> (Tree, ModuleIndex) {
+        project_of(tag, FILES)
+    }
+
+    fn project_of(tag: &str, files: &[(&str, &str)]) -> (Tree, ModuleIndex) {
+        let t = Tree::new(tag, files);
+        let idx = ModuleIndex::new_for_test();
+        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.py")).unwrap();
+        for (rel, src) in files {
+            let p = t.0.join(rel);
+            idx.insert_workspace_for_test(p.clone(), driver.analyze_with_path(src, Some(&p)));
+        }
+        (t, idx)
+    }
+
+    fn ask<T>((t, idx): &(Tree, ModuleIndex), file: &str, row: usize, column: usize, f: impl FnOnce(&CandidateSet) -> T) -> T {
+        let path = t.0.join(file);
+        let fa = idx.workspace_file_for_test(&path).unwrap();
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
+        f(&resolve(&OpenDocs::new(), &fa, key, Point { row, column }, Some(idx), OverrideScope::default()))
+    }
+
+    fn sites(locs: impl IntoIterator<Item = RefLocation>) -> Vec<(String, usize, usize)> {
+        let site = |l: RefLocation| {
+            let FileKey::Path(p) = &l.key else { panic!("a workspace file") };
+            (p.file_name().unwrap().to_string_lossy().to_string(), l.span.start.row, l.span.start.column)
+        };
+        let mut out: Vec<_> = locs.into_iter().map(site).collect();
+        out.sort();
+        out
+    }
+
+    fn site(file: &str, row: usize, column: usize) -> (String, usize, usize) {
+        (file.to_string(), row, column)
+    }
+
+    #[test]
+    fn a_call_lands_in_the_module_its_import_names() {
+        let p = project("fndefs");
+        let defs = |row| ask(&p, "use.py", row, 4, |set| sites(set.definitions()));
+        assert_eq!(defs(3), [site("core.py", 0, 4)]);
+        assert_eq!(defs(4), [site("core.py", 0, 4)], "through the package that re-exports it");
+        assert_eq!(defs(5), [site("core.py", 3, 6)], "a class it re-exports");
+    }
+
+    /// What nothing indexed declares is not answered by a namesake: a
+    /// module that isn't there, a function of the language's own.
+    #[test]
+    fn a_namesake_never_stands_in() {
+        let p = project("fnnamesake");
+        for row in [6, 7] {
+            assert_eq!(ask(&p, "use.py", row, 4, |set| sites(set.definitions())), [], "row {row}");
+        }
+        assert!(widening_codes(&p.1, &p.0 .0.join("use.py")).is_empty());
+    }
+
+    #[test]
+    fn a_call_gives_what_that_module_s_function_returns() {
+        let p = project("fntypes");
+        let held = |var: &str| {
+            ask(&p, "use.py", 7, 0, |set| {
+                let at = crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 });
+                let ty = set.origin_analysis().variable_type_whole(var, at, set.scoped_index());
+                ty.map(|t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+        };
+        assert_eq!(held("a").as_deref(), Some("String"));
+        assert_eq!(held("b").as_deref(), Some("String"));
+        assert_eq!(held("c").as_deref(), Some("pkg.core.Box"));
+        assert_eq!(held("d"), None);
+    }
+
+    #[test]
+    fn references_and_rename_keep_namesakes_apart() {
+        let p = project("fnrefs");
+        assert_eq!(ask(&p, "aaa.py", 0, 4, |set| sites(set.references())), [site("aaa.py", 0, 4)]);
+        let uses = [
+            site("__init__.py", 0, 18),
+            site("core.py", 0, 4),
+            site("two.py", 0, 16),
+            site("two.py", 1, 0),
+            site("use.py", 0, 21),
+            site("use.py", 3, 4),
+        ];
+        assert_eq!(ask(&p, "pkg/core.py", 0, 4, |set| sites(set.references())), uses);
+        let renamed = ask(&p, "pkg/core.py", 0, 4, |set| sites(set.rename_edits("read").unwrap().into_iter().map(|(l, _)| l)));
+        assert_eq!(renamed, uses);
+    }
+
+    /// `from .a import *` makes each name of `a` one of the module's own, for
+    /// the code in it and for whoever imports the module. The last such import
+    /// wins, a name imported alone wins over it, and one that comes back to
+    /// itself ends.
+    #[test]
+    fn an_import_of_everything_brings_a_module_s_names() {
+        let files = [
+            ("forms/__init__.py", "from .fields import *\nfrom .widgets import *\nfrom .fields import media\n"),
+            ("forms/fields.py", "from . import *\ndef make():\n    return 1\ndef both():\n    return 1\ndef media():\n    return 1\n"),
+            ("forms/widgets.py", "def both():\n    return 'w'\ndef media():\n    return 'w'\nclass Input:\n    pass\n"),
+            ("aaa.py", "def make():\n    return 'no'\nclass Input:\n    pass\n"),
+            ("use.py", "from forms import *\nfrom forms import Input as I\na = make()\nb = both()\nc = media()\nd = Input()\ne = I()\nf = gone()\n"),
+        ];
+        let p = project_of("fnstar", &files);
+        let defs = |row| ask(&p, "use.py", row, 4, |set| sites(set.definitions()));
+        assert_eq!(defs(2), [site("fields.py", 1, 4)]);
+        assert_eq!(defs(3), [site("widgets.py", 0, 4)], "the last import's");
+        assert_eq!(defs(4), [site("fields.py", 5, 4)], "the one imported by name");
+        assert_eq!(defs(5), [site("widgets.py", 4, 6)]);
+        assert_eq!(defs(6), [site("widgets.py", 4, 6)]);
+        assert_eq!(defs(7), []);
+        assert!(widening_codes(&p.1, &p.0 .0.join("use.py")).is_empty());
+        assert_eq!(ask(&p, "forms/fields.py", 1, 4, |set| sites(set.references())), [site("fields.py", 1, 4), site("use.py", 2, 4)]);
+    }
+
+    const EITHER: &[(&str, &str)] = &[
+        ("fast.py", "def loads(s):\n    return 1\n"),
+        ("slow.py", "def loads(s):\n    return 'x'\n"),
+        ("compat.py", "try:\n    from fast import loads\nexcept ImportError:\n    from slow import loads\nv = loads('x')\n"),
+        ("app.py", "from compat import loads\nv = loads('x')\n"),
+        ("own.py", "try:\n    from fast import loads\nexcept ImportError:\n    def loads(s):\n        return 'x'\nv = loads('x')\n"),
+        ("lone.py", "try:\n    from orjson import loads\nexcept ImportError:\n    from slow import loads\nv = loads('x')\n"),
+        ("known.py", "if quick:\n    from fast import loads\n    v = loads('x')\nfrom slow import loads\nw = loads('x')\n"),
+    ];
+
+    /// A name imported on the paths of a branch may be any of them, for the
+    /// code after it and for whoever imports it from there.
+    #[test]
+    fn a_name_imported_on_either_path_lands_in_each() {
+        let p = project_of("fneither", EITHER);
+        let defs = |file, row, column| ask(&p, file, row, column, |set| sites(set.definitions()));
+        let both = [site("fast.py", 0, 4), site("slow.py", 0, 4)];
+        assert_eq!(defs("compat.py", 4, 4), both);
+        assert_eq!(defs("app.py", 1, 4), both);
+        assert_eq!(defs("own.py", 5, 4), [site("fast.py", 0, 4), site("own.py", 3, 8)]);
+        assert_eq!(defs("compat.py", 1, 22), [site("fast.py", 0, 4)], "the import itself names one");
+    }
+
+    /// On the path that imports it, and after an import that always runs,
+    /// the name is that one.
+    #[test]
+    fn a_name_whose_import_has_run_is_that_one() {
+        let p = project_of("fnhasrun", EITHER);
+        let defs = |row, column| ask(&p, "known.py", row, column, |set| sites(set.definitions()));
+        assert_eq!(defs(2, 8), [site("fast.py", 0, 4)]);
+        assert_eq!(defs(4, 4), [site("slow.py", 0, 4)]);
+    }
+
+    /// Each says what it gives, and neither is proof of what a run gives.
+    #[test]
+    fn a_name_imported_on_either_path_is_typed_by_each() {
+        let p = project_of("fneithertype", EITHER);
+        for (file, row, says) in [("compat.py", 4, "Numeric|String|…"), ("app.py", 1, "Numeric|String|…"), ("lone.py", 4, "String|…")] {
+            let held = ask(&p, file, row, 0, |set| {
+                let at = crate::model::witnesses::ReadPoint::position(Point { row: row + 1, column: 0 });
+                let ty = set.origin_analysis().variable_type_whole("v", at, set.scoped_index());
+                ty.map(|t| crate::model::file_analysis::format_inferred_type(&t))
+            });
+            assert_eq!(held.as_deref(), Some(says), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_call_on_either_path_is_a_use_of_each() {
+        let p = project_of("fneitherrefs", EITHER);
+        let refs = |file| ask(&p, file, 0, 4, |set| sites(set.references()));
+        let slow = [
+            site("app.py", 0, 19),
+            site("app.py", 1, 4),
+            site("compat.py", 3, 21),
+            site("compat.py", 4, 4),
+            site("known.py", 3, 17),
+            site("known.py", 4, 4),
+            site("lone.py", 3, 21),
+            site("lone.py", 4, 4),
+            site("slow.py", 0, 4),
+        ];
+        assert_eq!(refs("slow.py"), slow);
+        let fast = [
+            site("app.py", 0, 19),
+            site("app.py", 1, 4),
+            site("compat.py", 1, 21),
+            site("compat.py", 4, 4),
+            site("fast.py", 0, 4),
+            site("known.py", 1, 21),
+            site("known.py", 2, 8),
+            site("own.py", 1, 21),
+            site("own.py", 5, 4),
+        ];
+        assert_eq!(refs("fast.py"), fast);
+    }
+}

@@ -34,6 +34,11 @@ impl Project {
 
     /// The projections at the first `token` in `path`.
     fn at<T>(&self, path: &str, token: &str, read: impl Fn(&CandidateSet<'_>) -> T) -> T {
+        self.at_point(path, token, |set, _| read(&set))
+    }
+
+    /// `at`, with the point asked at.
+    fn at_point<T>(&self, path: &str, token: &str, read: impl Fn(CandidateSet<'_>, tree_sitter::Point) -> T) -> T {
         let source = self.source(path);
         let byte = source.find(token).unwrap();
         let row = source[..byte].matches('\n').count();
@@ -41,7 +46,8 @@ impl Project {
         let analysis = Self::parsed(path, source);
         let store = OpenDocs::new();
         let key = FileKey::Path(CanonicalPath::resolve(path));
-        read(&resolve(&store, &analysis, key, tree_sitter::Point { row, column }, Some(&self.index), OverrideScope::Hierarchy))
+        let point = tree_sitter::Point { row, column };
+        read(resolve(&store, &analysis, key, point, Some(&self.index), OverrideScope::Hierarchy).with_source(source), point)
     }
 
     fn files_of(sites: Vec<RefLocation>) -> Vec<String> {
@@ -237,4 +243,98 @@ fn packages_that_hand_each_other_a_name_answer_nothing() {
     ]);
     let landed = Project::files_of(p.at("/ring/run.pl", "lost();", |set| set.definitions()));
     assert!(!landed.contains(&"B.pm".to_string()), "{landed:?}");
+}
+
+/// Which of the files that match a run-time path a program loads is not
+/// known, so a call may run the sub of any of them.
+mod several_files_may_declare_it {
+    use super::*;
+
+    const APP: (&str, &str) = ("/p/app.pl", "do \"./$ENV{OS}-lib.pl\";\nmy $jobs = list_jobs(1);\n");
+    const BSD: (&str, &str) = ("/p/bsd-lib.pl", "sub only_bsd { 1 }\nsub list_jobs { my ($user) = @_; return [1] }\n1;\n");
+    const LINUX: (&str, &str) = ("/p/linux-lib.pl", "sub list_jobs { my ($queue, $all) = @_; return 'none' }\n1;\n");
+
+    fn lands(project: &Project, path: &str, token: &str) -> Vec<(String, usize)> {
+        let sites = project.at(path, token, |set| set.definitions());
+        sites.iter().map(|s| (Project::files_of(vec![s.clone()]).remove(0), s.span.start.row)).collect()
+    }
+
+    fn at(file: &str, row: usize) -> (String, usize) {
+        (file.to_string(), row)
+    }
+
+    #[test]
+    fn a_call_lands_in_each_of_them() {
+        let project = Project::of(&[APP, LINUX, BSD]);
+        assert_eq!(lands(&project, "/p/app.pl", "list_jobs"), [at("bsd-lib.pl", 1), at("linux-lib.pl", 0)]);
+    }
+
+    #[test]
+    fn a_method_and_a_full_name_land_in_each_that_opens_the_package() {
+        let project = Project::of(&[
+            ("/p/app.pl", "do \"./$ENV{OS}-lib.pl\";\nJobs->list;\nJobs::list();\n"),
+            ("/p/bsd-lib.pl", "package Jobs;\nsub list { 1 }\n1;\n"),
+            ("/p/linux-lib.pl", "package Jobs;\n\nsub list { 2 }\n1;\n"),
+        ]);
+        let both = [at("bsd-lib.pl", 1), at("linux-lib.pl", 2)];
+        assert_eq!(lands(&project, "/p/app.pl", "list;"), both);
+        assert_eq!(lands(&project, "/p/app.pl", "list()"), both);
+    }
+
+    /// The file's own sub comes first: a hooks file may replace it.
+    #[test]
+    fn a_default_lands_with_the_sub_that_may_replace_it() {
+        let project = Project::of(&[
+            ("/p/app.pl", "sub limits { 1 }\ndo \"./$ENV{SITE}-hooks.pl\";\nlimits(2);\n"),
+            ("/p/acme-hooks.pl", "sub limits { 2 }\n1;\n"),
+        ]);
+        assert_eq!(lands(&project, "/p/app.pl", "limits(2)"), [at("app.pl", 0), at("acme-hooks.pl", 0)]);
+    }
+
+    /// A module's own file is the one a load finds; a script that opens the
+    /// package to stand in for a sub is not offered.
+    #[test]
+    fn a_module_s_own_file_answers_alone() {
+        let project = Project::of(&[
+            ("/p/app.pl", "use lib 'lib';\nuse Jobs;\nJobs::list();\n"),
+            ("/p/lib/Jobs.pm", "package Jobs;\nsub list { 1 }\n1;\n"),
+            ("/p/t/jobs.t", "package Jobs;\nsub list { 2 }\n"),
+        ]);
+        assert_eq!(lands(&project, "/p/app.pl", "list()"), [at("Jobs.pm", 1)]);
+    }
+
+    /// A script this one never runs with declares nothing for it.
+    #[test]
+    fn another_program_s_sub_is_not_offered() {
+        let project = Project::of(&[APP, BSD, ("/p/other.pl", "sub list_jobs { 3 }\n")]);
+        assert_eq!(lands(&project, "/p/app.pl", "list_jobs"), [at("bsd-lib.pl", 1)]);
+    }
+
+    #[test]
+    fn a_lexical_sub_answers_alone() {
+        let project = Project::of(&[("/p/app.pl", "do \"./$ENV{OS}-lib.pl\";\nmy sub list_jobs { 1 }\nlist_jobs(1);\n"), BSD]);
+        assert_eq!(lands(&project, "/p/app.pl", "list_jobs(1)"), [at("app.pl", 1)]);
+    }
+
+    #[test]
+    fn hover_shows_each_with_its_type() {
+        let project = Project::of(&[APP, LINUX, BSD]);
+        let docs = ModuleIndex::new_for_test();
+        let hover = project.at_point("/p/app.pl", "list_jobs", |set, _| crate::lsp::symbols::perl_hover_markdown(&set, &docs, None));
+        assert_eq!(
+            hover.unwrap(),
+            "```perl\nsub list_jobs($user) → Sequence<Numeric>\n```\n\n*from `main`*\n\n— `bsd-lib.pl`\n\n---\n\n\
+             ```perl\nsub list_jobs($queue, $all) → 'none'\n```\n\n— `linux-lib.pl`"
+        );
+    }
+
+    #[test]
+    fn signature_help_shows_what_each_takes() {
+        let project = Project::of(&[APP, LINUX, BSD]);
+        let taken: Vec<Vec<String>> = project.at_point("/p/app.pl", "list_jobs", |set, point| {
+            let signatures = set.origin_analysis().signatures_for_call("list_jobs", false, None, point, set.scoped_index());
+            signatures.into_iter().map(|s| s.params.into_iter().map(|p| p.name).collect()).collect()
+        });
+        assert_eq!(taken, [vec!["$user"], vec!["$queue", "$all"]]);
+    }
 }

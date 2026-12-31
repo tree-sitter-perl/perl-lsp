@@ -134,7 +134,7 @@ impl FreeAsk {
             .constructs()
             .filter(|_| first)
             .into_iter()
-            .flat_map(|class| fa.symbols().types_named(class))
+            .flat_map(|class| fa.symbols().types_named(class).chain(fa.symbols().types_named(name).filter(move |_| class != name)))
             .filter(|s| s.kind == SymKind::Class);
         named.chain(constructed).filter(|s| admits(s)).map(|s| s.id).min()
     }
@@ -646,6 +646,10 @@ pub enum Reads<'a> {
     /// which `Top` takes. Such a write leaves what is there as it is, but
     /// makes a container of an undef, so an undef told here may be one.
     Kind,
+    /// `Kind`, for whether a method call dies on the value
+    /// (`Part::Unblessed`): it says no more of a container the code makes
+    /// than that.
+    Unblessed,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
     /// other key, and holds the top at those it has. `WriteKey::Remove` last
@@ -661,6 +665,7 @@ impl Reads<'_> {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
             Reads::Kind => Part::Identity,
+            Reads::Unblessed => Part::Unblessed,
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -6180,7 +6185,7 @@ impl ReducerRegistry {
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
             part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
-            Part::Identity => self.query_rec(bag, &q.whole().for_identity(), state).filed(),
+            part @ (Part::Identity | Part::Unblessed) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
             Part::Whole | Part::Written => self.query_rec(bag, q, state).filed(),
         })
     }
@@ -8006,9 +8011,13 @@ impl ReducerRegistry {
     fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
         let ReducedValue::Type(t) = v else { return v };
         let WitnessAttachment::Place(place) = q.attachment else { return ReducedValue::Type(t) };
-        if q.identity() {
-            return ReducedValue::Type(t);
-        }
+        let unblessed = *q.part() == Part::Unblessed;
+        // An array or hash is what the code made it, whatever it holds.
+        let t = match t.emptied_list().filter(|_| unblessed) {
+            Some(empty) => empty,
+            None if q.identity() && !unblessed => return ReducedValue::Type(t),
+            None => t,
+        };
         let writes_at = WitnessAttachment::PlaceWrites(place.clone());
         if bag.witness_count(&writes_at) == 0 {
             return ReducedValue::Type(t);
@@ -8029,7 +8038,12 @@ impl ReducerRegistry {
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
+            // Handed on by the very use that asks, nobody had it before.
+            .filter(|w| !unblessed || q.point().is_none_or(|p| p.at != w.span.start))
             .filter_map(|w| match &w.payload {
+                // Whoever holds the container itself may bless it; whoever
+                // holds a part of it can't.
+                WitnessPayload::Extend(x) if unblessed && !matches!(x.hops[..], [crate::model::file_analysis::WriteKey::Unknown]) => None,
                 WitnessPayload::Extend(x) => Some((x.hops.clone(), x.how.replaces)),
                 _ => None,
             })
@@ -9090,12 +9104,12 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         let told = |t: InferredType| match reads {
             Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
-            Reads::Keys | Reads::Top | Reads::Kind => t.classes_alone(order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => t.classes_alone(order_in(ctx)),
         };
         let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Keys | Reads::Top | Reads::Kind => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
         told(t)
@@ -10129,8 +10143,13 @@ impl ReducerRegistry {
                     let holds = !q.identity();
                     // An operand that never completes leaves the value unbuilt.
                     let unbuilt = std::cell::Cell::new(false);
+                    let unblessed = *q.part() == Part::Unblessed;
+                    let refers = matches!(&**c, super::Composite::Reference { .. });
                     let mut part_past = |att: &WitnessAttachment, past: u32| {
-                        let sub_q = q.derive(att).uncounted();
+                        let mut sub_q = q.derive(att).uncounted();
+                        if unblessed && refers {
+                            sub_q = sub_q.for_part(Part::Unblessed);
+                        }
                         let t = self.query_rec(bag, &sub_q, state).operand()?;
                         unbuilt.set(unbuilt.get() || matches!(&t, Operand::Known(t) if t.is_never()));
                         match past {
@@ -10141,6 +10160,9 @@ impl ReducerRegistry {
                     let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let given = |t: Option<Operand>| t.map(Operand::handed_on);
                     let value = match &**c {
+                        made if unblessed && made.makes_reference().is_some() => {
+                            made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
+                        }
                         super::Composite::Claimed { says, of } => {
                             let held = given(part(of)).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
@@ -11634,7 +11656,7 @@ impl ReducerRegistry {
         let returns = matches!(ask, FreeAsk::Returns { .. }).then_some(Closing { order: ctx, index: Some(idx) });
         let v = state.fan_out_node(None, key, CallArgs::key_of(args, arity_hint, receiver.is_some()), None, returns, None, |state, _| {
             names.iter().enumerate().find_map(|(i, name)| {
-                self.free_name_fan_out(idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
+                self.free_name_fan_out(ctx, idx, name, ask, i == 0, arity_hint, demand, receiver.clone(), args, state)
             })
             .flatten()
             .map(ReducedValue::Type)
@@ -11648,12 +11670,12 @@ impl ReducerRegistry {
     /// The walk behind `free_name_cross_file`'s fan-out node, for one of
     /// its names (`first`: the ladder's first): `None` when nothing it can
     /// see declares `name` (the next name is asked), `Some(answer)` when
-    /// something does — an untyped or ambiguous declaration still stops the
-    /// ladder. Each file it decodes spends the session's consult budget, as
+    /// something does — an untyped declaration still stops the ladder. Each file it decodes spends the session's consult budget, as
     /// the class ladder's candidates do.
     #[allow(clippy::too_many_arguments)]
     fn free_name_fan_out(
         &self,
+        order: &BagContext,
         idx: &dyn crate::model::file_analysis::CrossFileLookup,
         name: &str,
         free: &FreeAsk,
@@ -11753,53 +11775,84 @@ impl ReducerRegistry {
         // candidate includes the querying file — never a bare name match, so
         // a same-named function in an unrelated TU can't contaminate. A Flat
         // scope (a name-keyed pack) has no closure to gate by: every
-        // candidate is reachable by rule. Disagreeing candidates are a
-        // genuine ambiguity and answer nothing; a prototype and its
-        // definition agree. A host language has neither and skips the arm.
+        // candidate is reachable by rule. Those that run with the asker are
+        // asked first, together, and the others only when none of these
+        // declares the name (`by_program`). Candidates that disagree answer
+        // with what each says, open, since which one runs is not known; a
+        // prototype and its definition agree. A host language has neither
+        // and skips the arm.
         let scope = idx.include_scope().map(|(p, v)| (p.to_string_lossy().into_owned(), v));
         if scope.is_none() && !idx.flat_scope() {
             return declared.then_some(None);
         }
-        let mut answer: Option<InferredType> = None;
-        let mut candidates = idx.def_candidates(name, Acquire::Land);
-        for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c, Acquire::Land)).unwrap_or_default() {
-            if !candidates.iter().any(|c| c.path == cached.path) {
-                candidates.push(cached);
-            }
-        }
-        for cached in candidates {
-            let p = cached.path.to_string_lossy();
-            // Reachability reads pinned fields (path + include_closure), so
-            // gate BEFORE rehydrating: an unreachable candidate never pays a
-            // bag decode.
-            let reachable = match &scope {
-                Some((self_str, visible)) => {
-                    visible.contains(p.as_ref())
-                        || cached.analysis.pack.include_closure.contains(self_str)
+        // A name a module's own import binds is declared under another one.
+        let crate::model::file_analysis::FreeNameFiles { mut found, maybe } = match &scope {
+            Some(_) => crate::model::file_analysis::FreeNameFiles {
+                found: vec![(name.to_string(), idx.def_candidates(name, Acquire::Land))],
+                maybe: false,
+            },
+            None => crate::model::file_analysis::free_name_files(idx, name, &order.pack.names),
+        };
+        if let Some(class) = class.filter(|c| *c != name) {
+            let files = idx.def_candidates(class, Acquire::Land);
+            match found.first_mut() {
+                Some((_, held)) => {
+                    let new = files.into_iter().filter(|f| !held.iter().any(|c| c.path == f.path)).collect::<Vec<_>>();
+                    held.extend(new);
                 }
-                None => true,
-            };
-            if !reachable {
-                continue;
-            }
-            if !super::session::spend_consult(idx) {
-                state.refuse_consult();
-                return Some(None);
-            }
-            let full = idx.bag_present(&cached);
-            let Some(sym) = free.declared_in(&full, name, first, |s| full.is_linkage_visible(s)) else {
-                continue;
-            };
-            declared = true;
-            let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
-            match (t, &answer) {
-                (None, _) if short => return Some(None),
-                (Some(t), Some(existing)) if *existing != t => return Some(None),
-                (Some(t), None) => answer = Some(t),
-                _ => {}
+                None => found.push((name.to_string(), files)),
             }
         }
-        declared.then_some(answer)
+        // Which files run together picks among those that share a name; an
+        // import on the paths of a branch may bind each of its names.
+        let (mut any, mut said) = (false, Vec::new());
+        for (target, candidates) in found {
+            for group in idx.by_program(candidates) {
+                let mut here = false;
+                for cached in group {
+                    let p = cached.path.to_string_lossy();
+                    // Reachability reads pinned fields (path + include_closure), so
+                    // gate BEFORE rehydrating: an unreachable candidate never pays a
+                    // bag decode.
+                    let reachable = match &scope {
+                        Some((self_str, visible)) => {
+                            visible.contains(p.as_ref())
+                                || cached.analysis.pack.include_closure.contains(self_str)
+                        }
+                        None => true,
+                    };
+                    if !reachable {
+                        continue;
+                    }
+                    if !super::session::spend_consult(idx) {
+                        state.refuse_consult();
+                        return Some(None);
+                    }
+                    let full = idx.bag_present(&cached);
+                    let Some(sym) = free.declared_in(&full, &target, first, |s| full.is_linkage_visible(s)) else {
+                        continue;
+                    };
+                    here = true;
+                    let (t, short) = state.noting_refusal(|state| ask(&full, sym, state));
+                    match t {
+                        None if short => return Some(None),
+                        Some(t) if !said.contains(&t) => said.push(t),
+                        _ => {}
+                    }
+                }
+                if here {
+                    any = true;
+                    break;
+                }
+            }
+        }
+        if any {
+            if said.len() > 1 || maybe && !said.is_empty() {
+                said.push(InferredType::Unknown);
+            }
+            return Some(crate::model::file_analysis::join_all(&said, order));
+        }
+        declared.then_some(None)
     }
 
     /// How the first call in `gates` (each its `Expr`) that control does not
@@ -14841,7 +14894,7 @@ impl ReducerRegistry {
                 // the empty container never answers for it alone.
                 let projected = match step {
                     ProjectionStep::Deref { hash } if base_ty.may_be_absent() => {
-                        let empty = crate::model::file_analysis::InferredType::empty_container(*hash);
+                        let empty = crate::model::file_analysis::InferredType::empty_container(*hash, crate::model::file_analysis::ListForm::Values);
                         let present = match projected {
                             None if base_ty.receiver_is_open() => Some(crate::model::file_analysis::InferredType::Unknown),
                             p => p,

@@ -34,12 +34,13 @@ mod pack_facts;
 pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
+mod no_method;
 mod top;
 #[cfg(test)]
 mod top_tests;
 mod types;
 mod list_reads;
-pub use list_reads::{ListOp, COMPUTED_SLOTS};
+pub use list_reads::{ListOp, Takes, UsedAs, COMPUTED_SLOTS};
 mod recursion;
 mod solver_lower;
 mod solver_rules;
@@ -51,7 +52,7 @@ pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, GoesBy, Naming, RecName, Recursion};
-pub use top::Top;
+pub use top::{Top, ValueUse};
 pub use types::*;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
@@ -196,6 +197,9 @@ pub struct FileAnalysis {
     /// query time (cross-file, seen-set bounded) — the closure is NOT baked here
     /// (depth stays a query-time edge property, mirroring the inheritance
     /// edge-walk). Runtime `import`-delegation is deliberately unmodeled.
+    ///
+    /// A pack's are the modules it binds every name of (python's `from m
+    /// import *`), in source order: `FileAnalysis::member_named` reads them.
     #[serde(default)]
     pub reexport_modules: Vec<String>,
 

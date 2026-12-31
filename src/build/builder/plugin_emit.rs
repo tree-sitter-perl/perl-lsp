@@ -780,7 +780,7 @@ impl<'a> Builder<'a> {
         // query time, never typed here.
         let callable = self.passed_callable(arg);
         let sub_params = match callable {
-            Some(c) if c.is(Kind::AnonymousSubroutineExpression) => self.extract_anonymous_sub_params(c),
+            Some(c) if crate::cst::is_anonymous_callable(c) => self.extract_anonymous_sub_params(c),
             _ => Vec::new(),
         };
         // `\&name` refgen — the named sub a registration plugin may want to
@@ -876,11 +876,11 @@ impl<'a> Builder<'a> {
         self.extract_params(sub_node)
             .into_iter()
             .map(|p| plugin::EmittedParam {
+                is_invocant: p.is_invocant(),
                 name: p.name,
                 default: p.default,
                 is_slurpy: false,
                 pass: p.pass,
-                is_invocant: false,
             })
             .collect()
     }

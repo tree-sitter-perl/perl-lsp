@@ -595,7 +595,7 @@ impl<'a> Builder<'a> {
         node: Node<'a>,
     ) -> Option<crate::model::witnesses::WitnessAttachment> {
         match node.kind_of() {
-            Kind::AnonymousSubroutineExpression => {
+            _ if crate::cst::is_anonymous_callable(node) => {
                 // The only caller (`expr_payload`) mints the symbol first.
                 self.anon_sub_symbols
                     .get(&self.syntax.lift(node)?.id())
