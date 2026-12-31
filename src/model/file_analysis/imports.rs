@@ -718,11 +718,26 @@ pub(crate) fn import_run_as_method(
     name: &str,
     index: &dyn CrossFileLookup,
 ) -> Option<ImportedMethod> {
-    let candidates = index.visible_def_candidates(cls, Acquire::Land);
-    let tables = std::iter::once(own).chain(candidates.iter().map(|c| &c.analysis.imports));
-    let found = imported_method(tables, cls, name, ImportEvidence::Listed, index)?;
-    let role = roles.is_role(cls) || candidates.iter().any(|c| c.analysis.is_role_package(cls));
-    (!role).then_some(found)
+    let brought = |cls: &str, name: &str| {
+        let candidates = index.visible_def_candidates(cls, Acquire::Land);
+        let tables = std::iter::once(own).chain(candidates.iter().map(|c| &c.analysis.imports));
+        let found = imported_method(tables, cls, name, ImportEvidence::Listed, index)?;
+        let role = roles.is_role(cls) || candidates.iter().any(|c| c.analysis.is_role_package(cls));
+        (!role).then_some(found)
+    };
+    let found = brought(cls, name)?;
+    // `package M; use M;` hands the package its own missing name, and two
+    // modules may hand one to each other: no `use` on the way brings a sub.
+    let mut seen = vec![(cls.to_string(), name.to_string())];
+    let mut at = (found.module.clone(), found.remote.clone());
+    while index.declaring_files(&at.0, &at.1).is_empty() {
+        if seen.contains(&at) {
+            return None;
+        }
+        let Some(next) = brought(&at.0, &at.1) else { break };
+        seen.push(std::mem::replace(&mut at, (next.module, next.remote)));
+    }
+    Some(found)
 }
 
 /// The sub a method call of `name` finds in the package `cls` because a
