@@ -1078,26 +1078,40 @@
    arguments: (arguments . (argument (_) @ctl.cond))))
  @ctl.branch @ctl.else.throws
  (#eq? @_assert "assert"))
-; `match (true)` runs the first arm a condition of holds, as an `if` chain
-; does; of the conditions an arm lists, any.
-((match_expression
-   condition: (parenthesized_expression (boolean) @_true)
-   body: (match_block . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then)) @ctl.branch)
- (#any-of? @_true "true" "TRUE" "True"))
+; A `match` runs the first arm that fits, as an `if` chain does, or throws
+; where none does. Under `match (true)` an arm fits where one of its
+; conditions holds, so those decide what the code in it knows. Any other
+; subject is compared, which says nothing of a condition written as a test.
 ((match_expression
    condition: (parenthesized_expression (boolean) @_true)
    body: (match_block (_) @tag.tested_clause))
  (#any-of? @_true "true" "TRUE" "True"))
 (match_block . (_) @tag.first_case)
+((match_block . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @_arm) @ctl.branch
+ (#tagged? @_arm "tested_clause"))
 ((match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later
  (#tagged? @ctl.branch.later "tested_clause")
  (#not-tagged? @ctl.branch.later "first_case"))
-((match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later
+((match_block (match_conditional_expression) @ctl.branch.later . ","? . "}" @ctl.else.throws)
  (#tagged? @ctl.branch.later "tested_clause")
  (#not-tagged? @ctl.branch.later "first_case"))
-; TODO(php-match-branches): `match ($x)` is no branch yet, so what an arm writes
-; reads as if it always ran. Rule: a `match` runs one arm, or throws where
-; none matches and there is no `default`.
+((match_block . (match_conditional_expression) @_arm . ","? . "}" @ctl.else.throws) @ctl.branch
+ (#tagged? @_arm "tested_clause"))
+((match_block . (match_conditional_expression "=>" @ctl.cond return_expression: (_) @ctl.then) @_arm . (_)) @ctl.branch
+ (#not-tagged? @_arm "tested_clause"))
+((match_block (match_conditional_expression "=>" @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later . (_))
+ (#not-tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
+; Past a `match` one arm ran, so the last is what runs where no other did.
+((match_block (match_conditional_expression return_expression: (_) @ctl.else) @ctl.branch.later .)
+ (#not-tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
+((match_block (match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later .)
+ (#not-tagged? @ctl.branch.later "first_case"))
+; A `default` ahead of other arms is one more that may run.
+((match_block (match_default_expression "default" @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later . (_))
+ (#not-tagged? @ctl.branch.later "first_case"))
+(match_block . (match_default_expression "default" @ctl.cond return_expression: (_) @ctl.then) . (_)) @ctl.branch
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a
 ; `switch` as they leave a loop, and `break 2` the second around them.
@@ -1152,7 +1166,12 @@
    [(function_call_expression function: [(name) @_exit (qualified_name . (name) @_exit)]) (name) @_exit]) @ctl.leave.exit
  (#any-of? @_exit "die" "exit"))
 ; The right side of a short-circuit leaves the same way (`G || throw …`).
-(binary_expression operator: ["&&" "and" "||" "or"] right: (throw_expression) @ctl.leave.throw)
+(binary_expression operator: ["&&" "and" "||" "or" "??"] right: (throw_expression) @ctl.leave.throw)
+; So does an arm that is a throw.
+(conditional_expression body: (throw_expression) @ctl.leave.throw)
+(conditional_expression alternative: (throw_expression) @ctl.leave.throw)
+(match_conditional_expression return_expression: (throw_expression) @ctl.leave.throw)
+(match_default_expression return_expression: (throw_expression) @ctl.leave.throw)
 ((binary_expression
    operator: ["&&" "and" "||" "or"]
    right: [(function_call_expression function: [(name) @_exit (qualified_name . (name) @_exit)]) (name) @_exit] @ctl.leave.exit)

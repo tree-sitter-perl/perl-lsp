@@ -9137,6 +9137,35 @@ fn a_class_test_is_read_however_it_is_written() {
     assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => 1, $y > 1 => $x = new B, default => 1 }; $x->run();"), "N\\A|N\\B");
 }
 
+/// A `match` runs one of its arms, or throws where none fits: what an arm
+/// stores no other arm sees, and all of them may have run past it.
+#[cfg(feature = "php")]
+#[test]
+fn a_match_runs_one_arm_or_throws() {
+    for (body, says) in [
+        ("match ($y) { 1 => $x = new A, 2, 3 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, default => 1 }; $x->run();", "N\\A|N\\C"),
+        ("$x = new C; match ($y) { default => 1, 1 => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B|N\\C"),
+        ("$x = new C; match ($y) { 0 => 1, default => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B|N\\C"),
+        ("$x = new C; match ($y) { 1 => $x = new A }; $x->run();", "N\\A"),
+        ("$x = new C; match ($y) { default => $x = new A }; $x->run();", "N\\A"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => $x->run() };", "N\\C"),
+        ("$x = new C; match (true) { $y > 1 => $x = new A, $y > 0 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match (true) { default => $x = new A, $y > 0 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => throw new C }; $x->run();", "N\\A"),
+        ("$x = new C; $z = match ($y) { 1 => $x = new A, default => throw new C }; $x->run();", "N\\A"),
+        ("$x = new C; $y ? $x = new A : throw new C; $x->run();", "N\\A"),
+        ("$x = new C; $y ? throw new C : $x = new A; $x->run();", "N\\A"),
+        ("$z = $x ?? throw new C; $x->run();", "unknown"),
+    ] {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        let read = fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t));
+        assert_eq!(read, says, "{body}");
+    }
+}
+
 /// A class's own type parameters are what the object asked is given for
 /// them: by the arguments its type writes, or by what a class between
 /// states (`@extends`, `@implements`, `@use`), in another file too.
