@@ -1070,6 +1070,56 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// A name a package's `use` lines bring from the package itself, straight or
+/// round through another module, is declared nowhere: what a call of it gives
+/// is unknown, and code that reads it runs.
+#[test]
+fn a_name_imported_round_in_a_circle_gives_an_unknown_value() {
+    let shared = "use Exporter;\nour @ISA = 'Exporter';\nour @EXPORT = qw(check);\n";
+    let user = "package A;\nuse V;\nsub f {\n  my (%arg) = check(@_);\n  my $spec = $arg{spec};\n  return $spec->{x};\n}\n1;\n";
+    let straight = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\n1;\n".to_string())];
+    let round = [("/p/V.pm", format!("package V;\n{shared}use W;\n1;\n")), ("/p/W.pm", format!("package W;\n{shared}use V;\n1;\n"))];
+    let declared = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\nsub check { die 'no' }\n1;\n".to_string())];
+    for (files, says) in [(straight, vec![]), (round, vec![]), (declared, vec![5])] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in &files {
+            let mut analysis = parse_analysis(source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test((*path).into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(user), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{files:?}");
+    }
+}
+
+/// A sub put into a class the code computes may be the version an object of a
+/// class below runs, whatever the class it is known by has. A class named
+/// where the sub is put is no other class, and a file that names neither that
+/// class nor one between them overrides nothing of it.
+#[test]
+fn a_sub_put_into_a_computed_class_may_be_the_version_that_runs() {
+    let base = "package Base;\nsub new { bless {}, shift }\nsub parts { return }\nsub go {\n  my ($self) = @_;\n  for my $p ($self->parts) {\n    $p->run;\n  }\n}\n1;\n";
+    for (uses, put, says) in [
+        ("use Base ();", "*{\"${into}::parts\"} = sub { @l };", vec![]),
+        ("use Base ();", "Sub::Install::install_sub({ code => sub { @l }, into => $into, as => 'parts' });", vec![]),
+        ("use Base (); use Mojo::Util 'monkey_patch';", "monkey_patch $into, parts => sub { @l };", vec![]),
+        ("", "*{\"${into}::parts\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"${into}::others\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"Other::parts\"} = sub { @l };", vec![6]),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in [("/p/Base.pm", base.to_string()), ("/p/Setup.pm", format!("package Setup;\n{uses}\nsub import {{\n  my ($c, @l) = @_;\n  my $into = caller;\n  {put}\n}}\n1;\n"))] {
+            let mut analysis = parse_analysis(&source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test(path.into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(base), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{uses} {put}");
+    }
+}
+
 /// `while () { … }` tests nothing, so it goes round until a `last`: the
 /// second loop has what the first one put in `@held`.
 #[test]
@@ -2830,4 +2880,25 @@ fn a_builder_nobody_wrote_yet_is_no_missing_method() {
         .map(|d| d.range.start.line)
         .collect();
     assert_eq!(found, [3], "a method the code calls is still missing");
+}
+
+/// A sub with no name is its file's own. `lib.pl` and `mock.pl` run together
+/// and each has one in `main`: what `lib.pl`'s gives, nothing, is not what
+/// `mock.pl`'s does, and its items have the keys its list was given.
+#[test]
+fn an_unnamed_sub_is_not_another_scripts() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let read = |name: &str, src: &str| {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/p/{name}")));
+        let mut analysis = parse_analysis(src);
+        analysis.set_origin(Some(path.as_path()));
+        idx.register_workspace_resident(path.to_path_buf(), std::sync::Arc::new(analysis));
+        idx.cached_by_path(&path).unwrap()
+    };
+    read("lib.pl", "my $f = sub { return undef };\n1;\n");
+    read("mock.pl", "require './lib.pl';\nmy @jobs = ({ command => 1 });\n*cron::jobs = sub { map { { %$_ } } @jobs };\n1;\n");
+    let user = read("use.pl", "foreach my $j (cron::jobs()) {\n    print $j->{user} eq 1 && $j->{command};\n}\n");
+    let diags = collect_diagnostics(&user.analysis, &idx, DiagnosticOptions::default());
+    let on_command: Vec<&Diagnostic> = diags.iter().filter(|d| d.message.contains("'command'")).collect();
+    assert!(on_command.is_empty(), "{on_command:?}");
 }

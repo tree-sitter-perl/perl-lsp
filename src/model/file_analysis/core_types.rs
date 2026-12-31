@@ -2398,6 +2398,18 @@ pub struct ArgPlace {
     pub as_one: Box<[CountedCall]>,
 }
 
+impl ArgPlace {
+    /// Where the `nth` of the `count` values an argument here passes sits: a
+    /// `qw` passes one per word.
+    pub fn of_value(&self, nth: u32, count: u32) -> ArgPlace {
+        ArgPlace {
+            from_start: self.from_start.map(|n| n + nth),
+            from_end: self.from_end.map(|n| n + (count - 1 - nth)),
+            as_one: self.as_one.clone(),
+        }
+    }
+}
+
 /// Which argument of a call a plugin's slot names, counted as an
 /// [`ArgPlace`] counts and with the receiver left out. One key in a
 /// manifest: `#{ from_start: 1 }`, `#{ from_end: 0 }`, `#{ any: true }`,
@@ -2802,6 +2814,7 @@ impl Ref {
             | RefBinding::CallArgKey { .. }
             | RefBinding::ValueKey { .. }
             | RefBinding::HeldFunction { .. }
+            | RefBinding::ClassArg { .. }
             | RefBinding::CurrentPackage => None,
         }
     }
@@ -2825,6 +2838,15 @@ impl Ref {
     pub fn receiver_method(&self) -> Option<SymbolId> {
         match self.binding.as_ref()? {
             RefBinding::Receiver(method) => Some(*method),
+            _ => None,
+        }
+    }
+
+    /// The call a `ClassArg` is an argument of, and the classes whose method
+    /// takes a class there.
+    pub fn class_arg(&self) -> Option<(crate::model::witnesses::RefIdx, &[String])> {
+        match self.binding.as_ref()? {
+            RefBinding::ClassArg { call, of } => Some((*call, of)),
             _ => None,
         }
     }
@@ -2934,9 +2956,10 @@ impl Ref {
     /// the handler side's hierarchy), never as the cursor's identity. The
     /// one case today is a class-named rail's use (`event(new X)`), a
     /// companion of the class token's own ref — the stacked-refs fork in
-    /// `docs/open-forks.md` is where a second case would reopen the shape.
+    /// `docs/open-forks.md` is where a second case would reopen the shape. A
+    /// `ClassArg` yields too: a token something else is known of is no class.
     pub fn is_cursor_companion(&self, pack: &PackFacts) -> bool {
-        self.constructs() || self.handler_owner().is_some_and(|o| o.names_are_classes(pack))
+        self.constructs() || matches!(self.kind, RefKind::ClassArg) || self.handler_owner().is_some_and(|o| o.names_are_classes(pack))
     }
 
     /// A construction site's call of the constructor (`RefKind::MethodCall`'s
@@ -2972,6 +2995,7 @@ impl Ref {
                 self.hash_key_owner(),
                 Some(o) if !matches!(o, HashKeyOwner::Variable { .. })
             ),
+            RefKind::ClassArg => false,
             _ => true,
         }
     }
@@ -3035,6 +3059,7 @@ impl Ref {
             RefKind::ImportedName => 8,
             RefKind::Constant => 9,
             RefKind::Bareword => 10,
+            RefKind::ClassArg => 11,
         };
         let (qual_kind, qual): (u8, Option<String>) = match &self.kind {
             RefKind::FunctionCall | RefKind::ImportedName | RefKind::Constant | RefKind::Bareword => {
@@ -3069,6 +3094,8 @@ pub struct RowSeeds {
     pub refs: Vec<RefRowSeed>,
     pub syms: Vec<SymRowSeed>,
     pub held: Vec<String>,
+    /// Its calls, by the name each writes.
+    pub calls: std::collections::BTreeMap<String, Vec<CallSite>>,
 }
 
 /// One symbol's projection into the relational store — the enumeration
@@ -3405,6 +3432,10 @@ pub enum RefBinding {
     /// once the file has run (`x(); *x = sub {…}`). Kept at the END for
     /// bincode variant-index stability.
     HeldFunction { package: String, sub: SymbolId },
+    /// A `ClassArg`: the `MethodCall` whose argument it is, and the classes
+    /// whose method takes a class there. Kept at the END for bincode
+    /// variant-index stability.
+    ClassArg { call: crate::model::witnesses::RefIdx, of: Box<[String]> },
 }
 
 /// What kind of entity is being renamed — determines single-file vs cross-file scope.
@@ -3571,6 +3602,13 @@ pub enum RefKind {
     /// kind never sees a word. Kept at the END for bincode variant-index
     /// stability.
     Bareword,
+    /// A string a method call passes where some class's method of that name
+    /// takes a class (`$schema->load('Shop::Row')`), bound to its call and
+    /// those classes (`RefBinding::ClassArg`). Whether the receiver is of one
+    /// of them, so that the string names a class, is resolution's answer:
+    /// `FileAnalysis::resolved_kind` reads it as the `PackageRef` it then is.
+    /// Kept at the END for bincode variant-index stability.
+    ClassArg,
 }
 
 /// The receiver half of a member access, whatever the member's kind — the
@@ -3617,6 +3655,8 @@ pub(super) struct ReceiverSite<'a> {
     /// The member asked for, unqualified: what a plugin's token matches its
     /// class by.
     pub member: &'a str,
+    /// The calls its reader stands in, where it stands in some.
+    pub entered: Option<&'a crate::model::witnesses::EnteredBy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

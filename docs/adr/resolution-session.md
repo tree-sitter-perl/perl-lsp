@@ -235,7 +235,9 @@ session between threads would let chance pick the answer. So each run has a
 session and an answer memo of its own, and which files make a run depends on
 the list alone.
 
-- `SharedWalk` carries the walk's budget. Every run ends at the walk's one
+- `SharedWalk` runs each part in a session of its own
+  (`ResolutionSession::apart`, which reads of a sub's callers use too) and
+  carries the walk's budget. Every run ends at the walk's one
   deadline and starts with the fuel the walk had left when it split; it does
   not get a share, which would turn on the number of runs. A run that was
   refused marks the walk's answer as short.

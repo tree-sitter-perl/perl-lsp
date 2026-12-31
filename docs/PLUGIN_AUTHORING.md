@@ -251,6 +251,24 @@ error, so a field that changes shape breaks nothing loudly on its own.
   there; left out, the callable runs at some later call. `catches: true` says
   a death in that body ends there and the call goes on, as an `eval` block's
   does. Neither applies to a callable held by a name.
+- New manifest `class_names()` (`[#{ at: <place>, inherits: <how> }]`):
+  where a framework takes the name of a class. Each word written there is a
+  reference to that class, so it is found, renamed and jumped from as the one
+  in `use parent` is, and the cursor there completes to classes. A place is an
+  import list, `#{ import_list: #{ "module": "Mojo::Base" } }`, or an argument
+  of a call, `#{ "call": #{ target, place } }`, a slot as above (`call` and
+  `module` are Rhai keywords, so both are quoted). A word of an
+  import list that starts with `-` is a flag; `loads_nothing: "-norequire"`
+  names the first word after which the module loads no file, and completion
+  then offers the file's own packages. `inherits` says what the class
+  becomes to the package the words are written in, and has no default: `"no"`
+  names it and nothing more, `"adds"` makes it one more parent, `"replaces"`
+  makes the classes named the parents in place of those the package had, as
+  Moo's `extends` does, and `"composes"` puts a role into the package, which a
+  later `"replaces"` leaves there. A `Method`
+  row takes only `"no"`: whose method a call runs is known once every file is
+  read, and a package's parents before that. A `Sub` row for `"Moo"` or `"Moose"` holds of every
+  module `framework_mode_makers()` gives that flavor.
 - The actions `VarType` and `NamedSubParamType` are gone: a callback's
   parameter types are a contract. `param_types()` counts `param` as `passes`
   does, the first value the sub receives first.
@@ -482,6 +500,12 @@ The most common emissions:
   program as a `do` would bring them, so each sees the subs of the others,
   and what they declare is only maybe there: no warning rests on it. Emit
   one per pattern.
+- **`UnplacedSub`** — `#{ name, span }`: the code at `span` puts a sub
+  `name` into a package it computes (`install_sub({ into => $class, … })`,
+  `frameworks/sub-install.rhai`). It may be the version a class below one
+  this file names runs, so a method call of `name` on what may be of such a
+  class also gives an unknown value. Where the package is named, emit a `Method`
+  with that `owner`.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what

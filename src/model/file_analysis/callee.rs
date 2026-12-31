@@ -5,6 +5,7 @@
 //! this answer instead of resolving the callee itself.
 
 use super::*;
+use crate::model::class_names::{Called, ClassTable, Inherits};
 use std::sync::Arc;
 
 /// The callable a call runs.
@@ -636,13 +637,67 @@ impl FileAnalysis {
 
     /// The kind `r` is read as where calls are asked for: a bare word that
     /// calls is the `FunctionCall` it would be written with parentheses,
-    /// and every other ref is its own kind. A bare word that calls nothing
-    /// stays a `Bareword`, which no call reader matches.
+    /// a string passed to a method that takes a class there is the
+    /// `PackageRef` it would be in `use parent`, and every other ref is its
+    /// own kind. A bare word that calls nothing stays a `Bareword`, which no
+    /// call reader matches, and a string passed to another class's method a
+    /// `ClassArg`, which no class reader does.
     pub fn resolved_kind<'r>(&self, r: &'r Ref, index: Option<&dyn CrossFileLookup>) -> &'r RefKind {
         static FUNCTION_CALL: RefKind = RefKind::FunctionCall;
+        static PACKAGE_REF: RefKind = RefKind::PackageRef;
         match r.kind {
             RefKind::Bareword if self.bareword_calls(r, index) => &FUNCTION_CALL,
+            RefKind::ClassArg if self.passes_a_class(r, index) => &PACKAGE_REF,
             _ => &r.kind,
+        }
+    }
+
+    /// Whether the call `r` is an argument of runs a method that takes a class
+    /// there: its receiver is of a class that has it.
+    fn passes_a_class(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> bool {
+        let Some((crate::model::witnesses::RefIdx(call), of)) = r.class_arg() else { return false };
+        let receiver = self.receiver_classes(&self.refs[call as usize], index, ReceiverPolicy::Edge);
+        self.any_isa(&receiver, of.iter().map(String::as_str), index)
+    }
+
+    /// Whether one of the classes a receiver may be is one of `targets`, or
+    /// under it. Each class is under Perl's `UNIVERSAL`, and a receiver
+    /// nothing types is of no class.
+    fn any_isa<'t>(
+        &self,
+        receiver: &super::ReceiverClasses,
+        targets: impl Iterator<Item = &'t str> + Clone,
+        index: Option<&dyn CrossFileLookup>,
+    ) -> bool {
+        receiver.anywhere().any(|class| targets.clone().any(|target| self.class_isa(class, target, index)))
+    }
+
+    /// What the class written at `place` of a call at `at` becomes to the
+    /// package there, where the place takes one at all; `None` where it does
+    /// not. What the cursor asks of a call no ref exists for yet, as
+    /// `Builder::name_call_classes` answers it for a written one.
+    pub fn takes_a_class(
+        &self,
+        table: &ClassTable,
+        called: &Called,
+        place: &super::ArgPlace,
+        at: Point,
+        index: Option<&dyn CrossFileLookup>,
+    ) -> Option<Inherits> {
+        match called {
+            Called::Method { name, receiver } => {
+                let name = split_qualified(name, self.names()).1;
+                let of: Vec<&str> = table.of_method(name).filter(|(p, _)| p.admits(place)).map(|(_, class)| class).collect();
+                let any = of.iter().any(|class| crate::model::conventions::is_universal_class(class))
+                    || !of.is_empty() && self.any_isa(&self.written_receiver_classes(Some(receiver), index), of.iter().copied(), index);
+                any.then_some(Inherits::No)
+            }
+            Called::Sub(name) => {
+                let own = split_qualified(name, self.names()).0.is_none() && self.bare_callables(name, at).next().is_some();
+                let callees = self.imports.callees(self.import_scope_at(at), name, self.names());
+                let mut taken = callees.into_iter().filter(|_| !own).flat_map(|(package, name)| table.of_sub(package, name));
+                taken.find(|(p, _)| p.admits(place)).map(|(_, inherits)| inherits)
+            }
         }
     }
 

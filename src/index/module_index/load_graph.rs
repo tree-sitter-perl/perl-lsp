@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 use dashmap::DashMap;
 
 use crate::model::conventions::{perl_module_rel_path, FileIdentity};
-use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, LibFolder, LoadRuns, PathShape, SharedImport, StringPattern, Unseen};
+use crate::model::file_analysis::{Anchor, CachedModule, CrossFileLookup, FileAnalysis, FileRole, Importer, LibFolder, LoadRuns, NamedClasses, PathShape, SharedImport, StringPattern, Unseen};
 use crate::model::witnesses::SourceMark;
 use crate::util::canonical_path::CanonicalPath;
 
@@ -164,12 +164,14 @@ impl HeldFiles {
 }
 
 /// Whether two analyses of one file load the same things, import the same
-/// names, compute the same sub names and name `main` alike.
+/// names, compute the same sub names, name `main` alike and, where they put a
+/// sub into a computed package, name the same classes.
 fn same_loads(a: &FileAnalysis, b: &FileAnalysis) -> bool {
     std::ptr::eq(a, b)
         || a.lib_roots == b.lib_roots
         && is_packageless(a) == is_packageless(b)
-        && a.computed_subs.iter().map(|s| (s.fills(), &s.name)).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name)))
+        && a.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())).eq(b.computed_subs.iter().map(|s| (s.fills(), &s.name, s.is_unplaced())))
+        && (!a.computed_subs.iter().any(|s| s.is_unplaced()) || a.named_classes() == b.named_classes())
         && a.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)).eq(b.file_loads.iter().map(|l| (&l.path, &l.package, l.runs)))
         && modules_loaded(a) == modules_loaded(b)
         && a.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())).eq(b.imports.iter().map(|i| (&i.package, i.empty_import, i.brings())))
@@ -233,6 +235,41 @@ pub(crate) struct LoadGraph {
     imports: Arc<super::shared_imports::SharedImports>,
     /// package → the files that install a sub in it under a computed name.
     computing: Arc<HashMap<String, Vec<u32>>>,
+    unplaced: Arc<Unplaced>,
+}
+
+/// The subs the files put into packages the source computes
+/// (`ComputedSub::is_unplaced`): by name, the classes each such file names.
+#[derive(Default)]
+struct Unplaced {
+    whole: HashMap<String, Vec<NamedClasses>>,
+    /// Those whose name is spelled in part.
+    in_part: Vec<(StringPattern, NamedClasses)>,
+}
+
+impl Unplaced {
+    fn of(files: &[Arc<CachedModule>]) -> Self {
+        let mut out = Unplaced::default();
+        for file in files {
+            let mut subs = file.analysis.computed_subs.iter().filter(|s| s.is_unplaced()).peekable();
+            if subs.peek().is_none() {
+                continue;
+            }
+            let classes = file.analysis.named_classes();
+            for sub in subs {
+                match sub.name.complete() {
+                    Some(name) => out.whole.entry(name.to_string()).or_default().push(classes.clone()),
+                    None => out.in_part.push((sub.name.clone(), classes.clone())),
+                }
+            }
+        }
+        out
+    }
+
+    fn installs(&self, name: &str) -> Vec<NamedClasses> {
+        let in_part = self.in_part.iter().filter(|(p, _)| p.may_spell(name)).map(|(_, classes)| classes);
+        self.whole.get(name).into_iter().flatten().chain(in_part).cloned().collect()
+    }
 }
 
 /// What one file loads.
@@ -281,6 +318,12 @@ impl LoadGraph {
         self.computing.get(package).into_iter().flatten().map(|&id| &self.files[id as usize])
     }
 
+    /// The classes named by each file that puts a sub `name` into a package
+    /// the source computes.
+    pub(super) fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses> {
+        self.unplaced.installs(name)
+    }
+
     fn build(mut files: Vec<Arc<CachedModule>>, roots: LoadRoots) -> LoadGraph {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut graph = LoadGraph {
@@ -295,6 +338,7 @@ impl LoadGraph {
             joins: Joins::default(),
             imports: Arc::new(super::shared_imports::SharedImports::of(&files)),
             computing: Arc::new(computing(&files)),
+            unplaced: Arc::new(Unplaced::of(&files)),
         };
         for file in &files {
             graph.add(&file.path, &file.analysis);
@@ -483,8 +527,12 @@ impl LoadGraph {
     /// (`docs/adr/program-boundaries.md` §Surely there). A file the graph
     /// doesn't hold is one it says nothing of.
     pub(crate) fn always_runs_one_of(&self, asker: &Path, files: &[Arc<CachedModule>], unseen: Unseen) -> bool {
-        let Some(asker) = self.id_of(asker) else { return true };
         let Some(ids) = files.iter().map(|f| self.id_of(&f.path)).collect::<Option<Vec<u32>>>() else { return true };
+        self.surely_with(asker, ids, unseen)
+    }
+
+    fn surely_with(&self, asker: &Path, ids: Vec<u32>, unseen: Unseen) -> bool {
+        let Some(asker) = self.id_of(asker) else { return true };
         self.surely.runs_one_of(asker, ids, unseen, &self.loads, |file| self.programs.starts(file))
     }
 
@@ -572,6 +620,24 @@ impl crate::model::file_analysis::Program for ProgramOf {
             *path != self.file && self.runs(path)
         };
         self.graph.imports.bring(package, name, index, runs).or_else(|| self.from_joined(name, index))
+    }
+
+    fn importer(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<Importer> {
+        let path = |id: u32| &self.graph.files[id as usize];
+        let mut writers = self.graph.imports.writers(package, name, index);
+        writers.retain(|(id, _)| *path(*id) != self.file && self.runs(path(*id)));
+        if writers.is_empty() {
+            return None;
+        }
+        // What is left out is a guess at a mistake, so a file nobody has
+        // shown us is no reason to make it.
+        let always: Vec<u32> = writers.iter().filter(|(_, always)| *always).map(|(id, _)| *id).collect();
+        if !always.is_empty() && self.graph.surely_with(&self.file, always, Unseen::LeftOut) {
+            return Some(Importer::SurelyThere);
+        }
+        writers.sort_unstable();
+        writers.dedup_by_key(|(id, _)| *id);
+        Some(Importer::MaybeThere(writers.iter().map(|(id, _)| Arc::from(path(*id).as_path())).collect()))
     }
 }
 

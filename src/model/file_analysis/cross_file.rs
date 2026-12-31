@@ -509,6 +509,24 @@ pub struct Declarers {
 }
 
 impl Declarers {
+    /// The files that fill `package`, the `main` of `file`'s program: the
+    /// file itself, then those that run with it and declare `callable` there.
+    pub fn in_program_of(idx: &dyn CrossFileLookup, file: &std::sync::Arc<CachedModule>, package: &str, callable: Option<&str>) -> Declarers {
+        let mut others = callable.map(|name| idx.declaring_files(package, name)).unwrap_or_default();
+        others.retain(|f| f.path != file.path);
+        if !others.is_empty() {
+            let program = idx.program_of(&file.analysis, &file.path);
+            others.retain(|f| program.as_ref().is_some_and(|p| p.runs(&f.path)));
+        }
+        Declarers { copies: vec![file.clone()], openers: vec![others] }
+    }
+
+    /// Whether a file of `file`'s program declares the sub `name` in
+    /// `package`, its `main`.
+    pub fn program_declares(idx: &dyn CrossFileLookup, file: &std::sync::Arc<CachedModule>, package: &str, name: &str) -> bool {
+        Self::in_program_of(idx, file, package, Some(name)).each().any(|(_, f)| idx.symbols_present(f).has_sub_in_package(name, package))
+    }
+
     /// Every file, in the order to ask.
     pub fn into_files(self) -> Vec<std::sync::Arc<CachedModule>> {
         self.copies.into_iter().chain(self.openers.into_iter().flatten()).collect()
@@ -696,6 +714,9 @@ pub trait CrossFileLookup {
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The project files that put a sub `name` into a package the source
+    /// computes (`ComputedSub::is_unplaced`), each as the classes it names.
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses>;
     /// Whether `module` was looked for wherever a load would find it and is
     /// nowhere: `false` while nobody has answered.
     fn looked_for_in_vain(&self, module: &str) -> bool;
@@ -865,6 +886,11 @@ pub trait CrossFileLookup {
     /// sweep whole-views every gate-passing file as before. `docs/adr/
     /// relational-ref-index.md`.
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
+    /// Hand `read` the project's files that call `name`, in the order of their
+    /// paths, each with its calls of it, and the project's own index: what a
+    /// caller passes is read as its file sees the project, not as the asker's
+    /// does. No file is opened to find them.
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers);
     /// Path-keyed cached-module lookup — the retrieval above hands back
     /// paths; this maps them onto the resident registration (for the
     /// visibility gate + whole-copy rehydration). Default `None`.
@@ -1187,6 +1213,11 @@ macro_rules! lookup_defaults {
             files
         }
     };
+    (@one unplaced_installs) => {
+        fn unplaced_installs(&self, _name: &str) -> Vec<$crate::model::file_analysis::NamedClasses> {
+            Vec::new()
+        }
+    };
     (@one project_file_at) => {
         fn project_file_at(&self, _module: &str) -> bool {
             false
@@ -1315,6 +1346,10 @@ macro_rules! lookup_defaults {
     (@one ref_indexed_paths) => {
         fn ref_indexed_paths(&self) -> std::collections::HashSet<$crate::util::canonical_path::CanonicalPath> {
             std::collections::HashSet::new()
+        }
+    };
+    (@one with_callers) => {
+        fn with_callers(&self, _name: &str, _read: &mut $crate::model::file_analysis::ReadCallers) {
         }
     };
     (@one cached_by_path) => {
@@ -1518,6 +1553,9 @@ pub trait Program: Send + Sync {
     fn tied(&self, files: &[crate::util::canonical_path::CanonicalPath]) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath>;
     /// What `name` is in `package` by a `use` in another file.
     fn imported_elsewhere(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::SharedImport>;
+    /// How sure it is that a `use` in another file has brought `name` into
+    /// `package`. `None` where no file run with this one has such a `use`.
+    fn importer(&self, package: &str, name: &str, index: &dyn CrossFileLookup) -> Option<super::Importer>;
 }
 
 /// A `CrossFileLookup` decorator scoped to ONE querying file's include-closure
@@ -1785,6 +1823,12 @@ impl VisibilityAxis {
 }
 
 impl<'a> ScopedLookup<'a> {
+    /// How sure it is that another file's `use` has brought `name` into the
+    /// asker's `package` (`Program::importer`).
+    pub fn importer(&self, package: &str, name: &str) -> Option<super::Importer> {
+        self.program.as_ref()?.importer(package, name, self)
+    }
+
     /// The scope `origin` resolves names through: its visibility axis
     /// (`VisibilityAxis::for_origin`, THE derivation) over `inner`. The only
     /// constructor — a scope can't be built with an axis its origin didn't
@@ -2190,6 +2234,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         files.retain(|f| Some(f.path.as_path()) != self.self_path.as_deref());
         files
     }
+    fn unplaced_installs(&self, name: &str) -> Vec<NamedClasses> {
+        self.inner.unplaced_installs(name)
+    }
     fn project_file_at(&self, module: &str) -> bool {
         self.inner.project_file_at(module)
     }
@@ -2384,6 +2431,9 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn ref_indexed_paths(&self) -> std::collections::HashSet<crate::util::canonical_path::CanonicalPath> {
         self.inner.ref_indexed_paths()
+    }
+    fn with_callers(&self, name: &str, read: &mut super::ReadCallers) {
+        self.inner.with_callers(name, read)
     }
     fn cached_by_path(
         &self,

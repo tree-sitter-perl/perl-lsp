@@ -8,7 +8,7 @@
 //! questions left in it, and where a query is cut must not.
 
 use super::lower::{Lower, LowerMemo};
-use super::lower::{held_size, printed_size};
+use super::lower::{held_bytes, held_size, printed_size};
 use super::{Kinds, Value};
 use crate::solver::arms::Arms;
 use crate::solver::graph::{SolveConfig, Step, Store, N};
@@ -137,7 +137,7 @@ impl<K: Kinds> ValueStore<K> {
         let kept = Kept { value: v.clone(), budget, names: names.clone() };
         let holds = |k: &Kept<K>| {
             use std::mem::size_of;
-            (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + held_size(&k.value) * size_of::<Value<K>>()) as u64
+            (size_of::<(N, Kept<K>)>() + size_of_val(&k.names[..]) + held_bytes(&k.value)) as u64
         };
         self.read_bytes = self.read_bytes.saturating_add(holds(&kept));
         if let Some(old) = self.read.insert(n, kept) {

@@ -123,6 +123,11 @@ impl<K: Kinds> KTerm<K> {
         })
     }
 
+    /// What those nodes take in memory, an estimate.
+    pub fn bytes(&self) -> usize {
+        usize::try_from(self.nodes()).unwrap_or(usize::MAX).saturating_mul(size_of::<Value<K>>())
+    }
+
     /// Type nodes the term is written out, a shared list wherever it stands:
     /// an unknown `x` is the `of(x)` nodes it stands for.
     pub fn printed_by(&self, of: &dyn Fn(u32) -> u64) -> u64 {
@@ -1009,6 +1014,11 @@ pub fn held_size<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -
     }
     let mut seen = Default::default();
     values.into_iter().map(|t| go(t, &mut seen)).fold(0, usize::saturating_add)
+}
+
+/// What those nodes take in memory, an estimate.
+pub fn held_bytes<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -> usize {
+    held_size(values).saturating_mul(size_of::<Value<K>>())
 }
 
 /// A slot's term and whether it is hoped for (a `Hopefully` term counts
