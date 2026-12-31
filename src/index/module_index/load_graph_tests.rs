@@ -262,6 +262,16 @@ fn a_name_the_source_leaves_open_may_be_a_file_that_is_not_here() {
 }
 
 #[test]
+fn a_folder_the_source_leaves_open_may_be_one_that_is_not_here() {
+    let g = |load: &str| graph(&[("/p/a.pl", load), ("/p/acme/hooks.pl", "")]);
+    let site = g("do \"$ENV{SITE}/hooks.pl\";");
+    assert!(!surely(&site, "/p/a.pl", &["/p/acme/hooks.pl"]));
+    let held = Arc::new(CachedModule::new(file("/p/acme/hooks.pl"), Arc::new(parsed(""))));
+    assert!(site.always_runs_one_of(&file("/p/a.pl"), &[held], Unseen::LeftOut));
+    assert!(surely(&g("do './acme/hooks.pl';"), "/p/a.pl", &["/p/acme/hooks.pl"]));
+}
+
+#[test]
 fn a_buffer_answers_by_the_loads_it_has_now() {
     let g = graph(&[("/p/a.pl", "require './x.pl';"), ("/p/x.pl", "")]);
     assert!(surely(&g, "/p/a.pl", &["/p/x.pl"]));

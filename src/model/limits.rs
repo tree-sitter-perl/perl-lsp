@@ -142,7 +142,6 @@ limits! {
     ExceptTupleBinds = "except-tuple-binds", Taken(PackLanguages), ShippedUnread;
     FalsyPart = "falsy-part", Fits(Solver), ShippedUnread;
     FinallyLoopPaths = "finally-loop-paths", Taken(ControlFlow), ShippedUnread;
-    FolderLeftOpen = "folder-left-open", Fits(FalseWarnings), Loses { example: Gold("limit-perl-site-folder"), loses: "`do \"$ENV{SITE}/hooks.pl\"; need('ten')` warns by the one `hooks.pl` in the project, though another site has its own", veesh: NotAsked };
     GeneratorElements = "generator-elements", Fits(PackLanguages), ShippedUnread;
     GetVisibilityDiagnostic = "get-visibility-diagnostic", Taken(Php), ShippedUnread;
     GlobPrototypeComputedName = "glob-prototype-computed-name", Taken(FalseWarnings), ShippedUnread;
@@ -204,6 +203,7 @@ limits! {
     ReplacedMethods = "replaced-methods", Fits(WholeProgram), ShippedUnread;
     ReturnedArgument = "returned-argument", Taken(Solver), ShippedUnread;
     ScalarEntryOneValue = "scalar-entry-one-value", Taken(Solver), ShippedUnread;
+    ScriptFolder = "script-folder", Fits(FalseWarnings), Loses { example: Gold("limit-perl-script-folder"), loses: "`require \"$FindBin::Bin/hooks.pl\"; need('ten')` gives a hint where the file is surely loaded and a warning is due", veesh: NotAsked };
     SharedPrint = "shared-print", Taken(Solver), ShippedUnread;
     SingleRegistrationTarget = "single-registration-target", Waits("`docs/prompt-unify-language-paths.md`, parked"), ShippedUnread;
     SlicedReferenceArgument = "sliced-reference-argument", Taken(FalseWarnings), ShippedUnread;

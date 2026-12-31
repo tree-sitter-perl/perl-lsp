@@ -76,11 +76,10 @@ impl PathShape {
     }
 
     /// Whether a file the project does not hold may be the one: some name in
-    /// the path is not spelled out. Which directory a path starts in is where
-    /// the program is installed, and leaves the file the same.
-    /// TODO(folder-left-open): `"$ENV{SITE}/hooks.pl"` leaves which site.
+    /// the path is not spelled out, or the folder it starts in is not.
+    /// TODO(script-folder): `"$FindBin::Bin/x.pl"` does say its folder.
     pub(crate) fn leaves_open(&self) -> bool {
-        self.parts.is_empty() || self.parts.iter().any(|p| p.complete().is_none())
+        self.anchor == Anchor::Anywhere || self.parts.is_empty() || self.parts.iter().any(|p| p.complete().is_none())
     }
 
     /// The directory the parts start in, when they are how `path` ends.
