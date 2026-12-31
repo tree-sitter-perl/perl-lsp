@@ -34,12 +34,13 @@ mod pack_facts;
 pub use pack_facts::*;
 mod plugin_facts;
 pub use plugin_facts::*;
+mod no_method;
 mod top;
 #[cfg(test)]
 mod top_tests;
 mod types;
 mod list_reads;
-pub use list_reads::{ListOp, COMPUTED_SLOTS};
+pub use list_reads::{ListOp, Takes, UsedAs, COMPUTED_SLOTS};
 mod recursion;
 mod solver_lower;
 mod solver_rules;
@@ -51,7 +52,7 @@ pub type KTerm = crate::solver::value::lower::KTerm<EngineKinds>;
 pub type Keyer<'a> = crate::solver::value::lower::Keyer<'a, EngineKinds>;
 pub type Lower<'s> = crate::solver::value::lower::Lower<'s, EngineKinds>;
 pub use recursion::{asked_unsolved_at, close_pass, close_passes, pass_begins, pass_ends, pass_opaque, DeclSite, DefName, GoesBy, Naming, RecName, Recursion};
-pub use top::Top;
+pub use top::{Top, ValueUse};
 pub use types::*;
 pub use crate::solver::order::{Ancestry, Subsumption, TypeOrder, Unordered};
 pub use crate::solver::value::questions::receivers::{object_of, ClassTable, ReceiverClasses};
@@ -595,12 +596,13 @@ impl FileAnalysis {
     /// the refs, less what the file declares: each class reference's identity
     /// as the file spells it with each class its own types name, and each
     /// call's or constant's name where the language files one under an
-    /// identity (a use-map).
+    /// identity (a use-map). A `ClassArg` counts whatever its receiver turns
+    /// out to be.
     fn mint_referenced_names(&self) -> (Vec<String>, Vec<String>) {
         let files_free_names = self.pack.names.use_map_sep().is_some();
         let (mut classes, mut free) = (Vec::new(), Vec::new());
         for r in self.refs().every() {
-            if matches!(r.kind, RefKind::PackageRef) {
+            if matches!(r.kind, RefKind::PackageRef | RefKind::ClassArg) {
                 classes.push(self.spelled_identity(r));
             } else if let Some(table) = r.free_name_table().filter(|_| files_free_names) {
                 let last = self.free_name_identities(r).pop();

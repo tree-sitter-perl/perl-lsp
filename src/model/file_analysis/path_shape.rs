@@ -18,6 +18,9 @@ pub enum Anchor {
     Here { up: usize },
     /// `"$dir/web-lib.pl"`: a directory the source does not name.
     Anywhere,
+    /// `"$os-lib.pl"`: a name beside the loader as `linux-lib.pl` is, or,
+    /// where nothing there fits, a path from a directory `$os` names.
+    NameOrAnywhere,
 }
 
 /// A path by component, each as far as the source fixes it. A gap
@@ -32,10 +35,11 @@ pub struct PathShape {
 impl PathShape {
     pub(crate) fn of(path: &StringPattern) -> PathShape {
         let mut shape = PathShape {
-            anchor: match path.pieces().first() {
-                Some(Piece::Gap) => Anchor::Anywhere,
-                Some(Piece::Here) => Anchor::Here { up: 0 },
-                Some(Piece::Text(t)) if t.starts_with('/') => Anchor::Root,
+            anchor: match path.pieces() {
+                [Piece::Gap, Piece::Text(t), ..] if !t.starts_with('/') => Anchor::NameOrAnywhere,
+                [Piece::Gap, ..] => Anchor::Anywhere,
+                [Piece::Here, ..] => Anchor::Here { up: 0 },
+                [Piece::Text(t), ..] if t.starts_with('/') => Anchor::Root,
                 _ => Anchor::Relative { up: 0 },
             },
             parts: Vec::new(),
@@ -75,6 +79,13 @@ impl PathShape {
         }
     }
 
+    /// Whether a file the project does not hold may be the one: some name in
+    /// the path is not spelled out, or the folder it starts in is not.
+    /// TODO(script-folder): `"$FindBin::Bin/x.pl"` does say its folder.
+    pub(crate) fn leaves_open(&self) -> bool {
+        matches!(self.anchor, Anchor::Anywhere | Anchor::NameOrAnywhere) || self.parts.is_empty() || self.parts.iter().any(|p| p.complete().is_none())
+    }
+
     /// The directory the parts start in, when they are how `path` ends.
     pub(crate) fn start_in<'p>(&self, path: &'p Path) -> Option<&'p Path> {
         let mut names = path.components().rev();
@@ -104,7 +115,7 @@ impl PathShape {
             Anchor::Here { .. } => false,
             Anchor::Relative { up } => bases.iter().any(|base| base.ancestors().nth(up) == Some(start)),
             // No part fixed: any folder at all, which says nothing.
-            Anchor::Anywhere => !self.parts.is_empty(),
+            Anchor::Anywhere | Anchor::NameOrAnywhere => !self.parts.is_empty(),
         })
     }
 }

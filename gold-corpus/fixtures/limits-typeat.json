@@ -226,6 +226,25 @@
       },
       "status": "xfail",
       "note": "TODO(magic-increment)"
+    },
+    {
+      "id": "limit-perl-overloaded-operator",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 36,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Clock"
+        ],
+        "none": [
+          "Numeric"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(overloaded-operators)"
     }
   ]
 }

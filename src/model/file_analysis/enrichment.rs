@@ -957,38 +957,45 @@ impl FileAnalysis {
         };
         // The top decides whether there is anything to say; the arms a
         // message names are read whole.
-        let takes = match self.arms_taking(site, &site.receiver_ty) {
-            top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
-                self.place_type_whole(&site.subject, site.point, module_index).map_or(top, |whole| self.arms_taking(site, &whole))
-            }
-            v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
+        use crate::model::witnesses::RefRep;
+        let takes = match &site.form {
+            _ if site.receiver_ty.is_never() => UseVerdict::NeverRuns,
+            DerefForm::Method(name) => self.method_taken(site, name, module_index),
+            DerefForm::HashKey => self.reference_taken(site, RefRep::Hash, module_index),
+            DerefForm::ArrayIndex => self.reference_taken(site, RefRep::Array, module_index),
+            DerefForm::Call => self.reference_taken(site, RefRep::Code, module_index),
         };
         DerefVerdict { undef, takes }
     }
 
-    /// The arms of `ty` the deref at `site` dies on
-    /// (`InferredType::admitted`), judged on the defined part (an undef
-    /// receiver is [`UndefAtDeref`]'s), and never on an open value, whose
-    /// `…` may be anything the use takes. A string names a package variable
-    /// inside `no strict 'refs'`, so there it dies on nothing.
-    fn arms_taking(&self, site: &DerefSite, ty: &InferredType) -> UseVerdict {
-        use crate::model::witnesses::{UndefAtUse, UseNeeds};
-        if ty.is_never() {
-            return UseVerdict::NeverRuns;
-        }
-        let Some(rep) = site.form.demands_rep() else { return UseVerdict::Takes };
-        if ty.receiver_is_open() || !ty.is_known() {
+    /// What the method call at `site` makes of its receiver. Most receivers
+    /// are objects, which the top already says.
+    fn method_taken(&self, site: &DerefSite, name: &str, module_index: Option<&dyn CrossFileLookup>) -> UseVerdict {
+        let ty = &site.receiver_ty;
+        let nothing_to_die_on = matches!(ty.takes(UsedAs::Method { every_class_has_it: &|| false }), Takes::Yes);
+        if ty.receiver_is_open() || nothing_to_die_on {
             return UseVerdict::Takes;
         }
+        let at = site.span.start;
+        match self.hint_at(self.scope_at(at).unwrap_or(ScopeId(0)), at, LexicalHint::MethodsOnPlainValues) {
+            true => UseVerdict::Takes,
+            false => self.method_verdict(name, module_index, &|reads| self.place_type_reading(&site.subject, site.point, module_index, reads).map(Top::of)),
+        }
+    }
+
+    /// What the deref at `site` makes of its receiver, used as a `rep`. A
+    /// string names a package variable inside `no strict 'refs'`, so there it
+    /// dies on nothing.
+    fn reference_taken(&self, site: &DerefSite, rep: crate::model::witnesses::RefRep, module_index: Option<&dyn CrossFileLookup>) -> UseVerdict {
+        use crate::model::witnesses::{UndefAtUse, UseNeeds};
         let scope = self.scope_at(site.span.start).unwrap_or(ScopeId(0));
-        let strings = self.hint_at(scope, site.span.start, crate::model::file_analysis::LexicalHint::SymbolicRefs);
-        let needs = UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true };
-        let arms = ty.receiver_arms();
-        let dropped: Vec<_> = arms.iter().filter(|a| a.admitted(needs, &super::Unordered).is_never()).cloned().collect();
-        match dropped.len() {
-            0 => UseVerdict::Takes,
-            n if n == arms.len() => UseVerdict::Dies(dropped),
-            _ => UseVerdict::MayDie(dropped),
+        let strings = self.hint_at(scope, site.span.start, LexicalHint::SymbolicRefs);
+        let used = UsedAs::Reference(UseNeeds { rep, strings, undef: UndefAtUse::Vivifies, objects: true });
+        match site.receiver_ty.where_it_dies(used) {
+            top @ (UseVerdict::Dies(_) | UseVerdict::MayDie(_)) => {
+                self.place_type_whole(&site.subject, site.point, module_index).map_or(top, |whole| whole.where_it_dies(used))
+            }
+            v @ (UseVerdict::Takes | UseVerdict::NeverRuns) => v,
         }
     }
 
