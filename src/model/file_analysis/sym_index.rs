@@ -135,15 +135,16 @@ impl FileAnalysis {
     /// and include-closure completion gathering, so "resolvable" and
     /// "offered" never drift apart. A def the pack named for it
     /// (`ANONYMOUS`: an anonymous class, union or sub) has no spelling
-    /// another file could write, so it is never part of the surface.
+    /// another file could write, so it is never part of the surface, unless
+    /// the engine asks for it by the name it has (`UNSPELLED`).
     pub fn is_linkage_visible(&self, sym: &Symbol) -> bool {
-        if sym.flags.contains(SymbolFlags::ANONYMOUS) {
+        if sym.flags.contains(SymbolFlags::ANONYMOUS) && !sym.flags.contains(SymbolFlags::UNSPELLED) {
             return false;
         }
         // A free constant binds in its namespace's table wherever its
         // declaration is written: a braced namespace's body, the function
         // that calls `define`.
-        if super::NameTable::Constant.holds(sym) {
+        if sym.is_free_constant() {
             return true;
         }
         match sym.kind {
@@ -161,6 +162,13 @@ impl FileAnalysis {
         }
     }
 
+    /// Is `sym` filed in the index by name? What another file can name, and
+    /// a method only the engine names: no lookup finds the method by it, but
+    /// whether any file has one is asked before its receiver is typed.
+    pub fn is_filed_by_name(&self, sym: &Symbol) -> bool {
+        sym.kind == SymKind::Method && sym.flags.contains(SymbolFlags::UNSPELLED) || self.is_linkage_visible(sym)
+    }
+
     /// The key another file names linkage-visible `sym` by: a free function
     /// or constant of a language that files its free names under their
     /// namespace (`FreeNameLookup::NamespaceThenGlobal`) is its namespace
@@ -168,7 +176,7 @@ impl FileAnalysis {
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
         use crate::model::conventions::FreeNameLookup;
-        let free = sym.kind == SymKind::Sub || super::NameTable::Constant.holds(sym);
+        let free = sym.kind == SymKind::Sub || sym.is_free_constant();
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free

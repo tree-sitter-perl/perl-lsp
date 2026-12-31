@@ -893,7 +893,7 @@ impl<'a> Builder<'a> {
         let span = node_to_span(path);
         for path in self.string_patterns(path) {
             if path.names_a_file() {
-                self.file_loads.push(FileLoad { path, package: package.clone(), span });
+                self.file_loads.push(FileLoad { path, package: Some(package.clone()), span });
             }
         }
     }

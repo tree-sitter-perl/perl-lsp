@@ -106,6 +106,12 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
         }
         for &(cap, _, span, text, tail) in &m {
             let role = match cap {
+                CtlCap::ElseThrows => {
+                    let arm = Span { start: span.end, end: span.end };
+                    view.leaves.push(Leave { span: arm, kind: LeaveKind::Throw, target: LeaveTarget::default() });
+                    view.constructs[ix].arms.push(Arm { span: arm, role: ArmRole::When(false), tail: arm.end });
+                    continue;
+                }
                 CtlCap::Cond => {
                     let c = &mut view.constructs[ix];
                     if c.cond.is_none() {
@@ -126,7 +132,7 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                     view.constructs[ix].label = Some(name);
                     continue;
                 }
-                CtlCap::Then => ArmRole::When(true),
+                CtlCap::Then | CtlCap::ThenRest => ArmRole::When(true),
                 CtlCap::Else => ArmRole::When(false),
                 CtlCap::ElseUnset => ArmRole::Unset,
                 CtlCap::LoopBody => ArmRole::Body,
@@ -136,6 +142,10 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                 CtlCap::TryElse => ArmRole::Settled,
                 CtlCap::TryFinally => ArmRole::Finally,
                 _ => continue,
+            };
+            let span = match cap {
+                CtlCap::ThenRest => m.iter().find(|c| c.0 == CtlCap::Cond).map_or(span, |cond| Span { start: cond.2.end, ..span }),
+                _ => span,
             };
             let arm = Arm { span, role, tail };
             let c = &mut view.constructs[ix];

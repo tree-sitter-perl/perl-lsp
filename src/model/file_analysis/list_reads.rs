@@ -3,6 +3,7 @@
 //! of reading a list is `solver::value::list`).
 
 use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Seq, SharedKeys, TypeOrder, Unordered};
+use crate::solver::graph::{KindTest, Kinds};
 use crate::model::witnesses::{RefRep, RefTest, ScalarUse, UndefAtUse, Use, UseNeeds};
 
 impl InferredType {
@@ -134,6 +135,7 @@ impl InferredType {
             Use::Ref(needs) => self.admitted_by(needs, order, held),
             Use::Failed(test) => self.refused_by(test, order, held),
             Use::Reference => self.referring_by(order, held),
+            Use::Kind(test) => self.kind_tested(test, order, held),
             Use::Number { plain } => self.numbers_by(plain, order, held),
             Use::Scalar(s) => self.used_in_scalar(s, order, held),
         }
@@ -239,6 +241,34 @@ impl InferredType {
             // yet of their arms.
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => self.clone(),
             T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+        }
+    }
+
+    /// What a test of its kind leaves of the value (`Use::Kind`), by how it
+    /// came out: the arms that may have come out so, and what nothing types
+    /// as the one kind a test that held tells of. Null fails each.
+    fn kind_tested(&self, test: KindTest, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
+        use InferredType as T;
+        let bare = || match test.passes {
+            _ if !test.held => T::Unknown,
+            Kinds::STRING => T::String,
+            Kinds::NUMBER => T::Numeric,
+            Kinds::BOOL => T::Bool,
+            Kinds::ARRAY => T::HashRef,
+            _ => T::Unknown,
+        };
+        match self {
+            T::Unknown => bare(),
+            T::Open(known) => join(&known.kind_tested(test, order, held), &bare(), order),
+            T::Hopefully(inner) | T::Optional(inner) if test.held => inner.kind_tested(test, order, held),
+            T::Hopefully(inner) => T::hoped(inner.kind_tested(test, order, held)),
+            T::Optional(inner) => join(&T::Undef, &inner.kind_tested(test, order, held), order),
+            T::Undef => if test.held { T::Never } else { T::Undef },
+            T::Union(arms) => join_all(&arms.iter().map(|a| a.kind_tested(test, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
+            T::Pending { .. } => held(self),
+            T::Never => T::Never,
+            _ if test.may_stand(self.kinds()) => self.clone(),
+            _ => T::Never,
         }
     }
 

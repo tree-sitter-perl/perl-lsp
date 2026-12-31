@@ -144,3 +144,10 @@ fn a_goto_into_a_loop_goes_round_it() {
     let body = "my $h; my $n = 0; for my $i (1..3) { return $h if $_[0]; L: 1; } $h = B->new; goto L if $n++ < 2; return 1";
     assert_eq!(given(body).as_deref(), Some("Maybe<Numeric|B>"));
 }
+
+/// A bare block whose body ends in a `return` comes out by its `last` alone.
+#[test]
+fn a_block_that_ends_in_a_return_comes_out_by_its_last() {
+    let body = "my $x = 7; { if ($_[0]) { $x = B->new; last } return B->new } return $x";
+    assert_eq!(given(body).as_deref(), Some("B"));
+}

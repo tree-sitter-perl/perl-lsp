@@ -13,16 +13,20 @@ pub fn cmake_pack() -> LangPack {
         member_spaces: crate::model::file_analysis::MemberSpaces::PER_FAMILY,
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
+        root: crate::model::roots::RootSurface::NONE,
         iteration_source: "",
         comments_source: include_str!("../../../queries/cmake/comments.scm"),
+        paths_source: "",
+        imports_source: "",
         lattice: crate::model::file_analysis::LatticeRules::new(&[]),
         type_display: |_| None,
         carrier_display: crate::model::conventions::engine_carriers,
         shape_name: |raw| raw.to_string(),
         default_name: |_, _| None,
+        literal_text: |_| None,
         annot_type: |_| None,
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         // include(util.cmake) is a literal path; add_subdirectory(src)
         // means src/CMakeLists.txt. The whole resolution strategy.
         module_paths: |m| {

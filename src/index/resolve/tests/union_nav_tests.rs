@@ -288,7 +288,11 @@ fn completion_on_an_object_of_two_classes_offers_the_methods_of_each() {
     let fa = idx.workspace_file_for_test(&pipe).unwrap();
     let receiver = crate::model::file_analysis::WrittenReceiver::name("$x", tree_sitter::Point { row: 7, column: 0 });
     let mut labels: Vec<String> =
-        fa.complete_methods(Some(&fa.written_receiver_classes(Some(&receiver), Some(&idx))), Some(&idx)).into_iter().map(|c| c.label).collect();
+        fa.complete_methods(Some(&fa.written_receiver_classes(Some(&receiver), Some(&idx))), Some(&idx))
+            .into_iter()
+            .filter(|c| !c.member_rank.is_some_and(|r| r.waits_for_prefix()))
+            .map(|c| c.label)
+            .collect();
     labels.sort();
     assert_eq!(labels, ["close", "fetch", "new", "put"]);
 }

@@ -161,8 +161,12 @@ impl FileAnalysis {
                     // never right (the `->new` / `'Users#create'` flood, the
                     // libwww untyped-receiver case).
                     match self.member_target(r, module_index) {
-                        Some(MethodTarget::Local { sym_id, .. }) => {
-                            return Some(self.symbol(sym_id).selection_span);
+                        Some(MethodTarget::Local { sym_id, invocant_class }) => {
+                            let named = MethodResolution::Local { class: invocant_class.to_string(), sym_id };
+                            return match self.method_run_by(named, module_index) {
+                                MethodResolution::Local { sym_id, .. } => Some(self.symbol(sym_id).selection_span),
+                                MethodResolution::CrossFile { .. } | MethodResolution::Root { .. } => None,
+                            };
                         }
                         Some(MethodTarget::CrossFile { .. }) | None => {
                             return None;
@@ -1218,7 +1222,7 @@ impl FileAnalysis {
                             // FQ `$o->Foo::Bar::m` renames the bare `m` tail; the
                             // qualifier scopes the class (same as Function above).
                             // A construction names its class's constructor.
-                            if let Some(name) = self.called_member(r, &class, module_index) {
+                            if let Some(name) = self.called_member(r, &class, module_index).and_then(CalledMember::name) {
                                 return Some(RenameKind::Method {
                                     name: name.into_owned(),
                                     class,
@@ -1260,7 +1264,7 @@ impl FileAnalysis {
             }
         }
         if let Some(sym) = self.symbol_at(point) {
-            if NameTable::Constant.holds(sym) {
+            if sym.is_free_constant() {
                 return Some(RenameKind::Constant { name: sym.name.clone(), package: sym.package.clone() });
             }
             return match sym.kind {

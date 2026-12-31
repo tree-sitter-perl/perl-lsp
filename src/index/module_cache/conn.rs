@@ -4,16 +4,7 @@
 
 use super::*;
 
-pub fn cache_base_dir() -> Option<PathBuf> {
-    use crate::util::settings::Host;
-    if let Some(xdg) = Host::XdgCacheHome.value() {
-        return Some(PathBuf::from(xdg).join("perl-lsp"));
-    }
-    if let Some(home) = Host::Home.value() {
-        return Some(PathBuf::from(home).join(".cache").join("perl-lsp"));
-    }
-    None
-}
+pub use crate::util::settings::cache_base_dir;
 
 pub fn cache_dir_for_workspace(workspace_root: Option<&str>) -> Option<PathBuf> {
     let base = cache_base_dir()?;

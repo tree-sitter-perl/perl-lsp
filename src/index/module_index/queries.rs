@@ -123,10 +123,12 @@ impl ModuleIndex {
     }
 
     /// Ask the dependency tier for everything one file names across files
-    /// (`FileAnalysis::used_identities`) — an opened, edited or saved
+    /// (`FileAnalysis::used_identities`, `referenced_free_names`) — an opened, edited or saved
     /// document, a one-shot run's project file, or a query's file.
     pub fn request_demand_of(&self, fa: &FileAnalysis) {
-        self.core.ask(fa.used_identities().into_iter().map(crate::build::dependency_map::Ask::Name));
+        use crate::build::dependency_map::Ask;
+        let free = fa.referenced_free_names.iter().cloned().map(Ask::Free);
+        self.core.ask(fa.used_identities().into_iter().map(Ask::Name).chain(free));
     }
 
     /// Whether a resolver thread serves this index: the served language has
@@ -498,8 +500,8 @@ impl ModuleIndex {
         });
 
         // Tier 2: what the map lists (name only, no analysis yet)
-        for name in self.core.available_names().iter() {
-            if name.to_lowercase().starts_with(&prefix_lower) && !at.contains_key(name) {
+        for (name, table) in self.core.available_names().iter() {
+            if *table == crate::model::file_analysis::NameTable::Class && name.to_lowercase().starts_with(&prefix_lower) && !at.contains_key(name) {
                 at.insert(name.clone(), results.len());
                 results.push((name.clone(), None));
             }

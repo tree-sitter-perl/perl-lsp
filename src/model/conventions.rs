@@ -15,6 +15,7 @@
 //! whose name they handle: nothing in the model assumes a separator or a
 //! sigil (CLAUDE.md rule #12).
 
+use super::roots::{RootMember, RootReach, RootSurface};
 use crate::model::file_analysis::{ClassSpelling, ConstructionKey, FamilyReach, LatticeRules, MemberSpaces, NameSpellings, Subsumption};
 
 /// Perl's namespace separator. Source-side Perl code (the builder, the CST
@@ -60,6 +61,12 @@ pub const PERL_SPELLINGS: NameSpellings = NameSpellings {
     instance_slots: crate::model::file_analysis::InstanceSlots::Apart,
     // A method's receiver is `$_[0]`, whatever the sub names it.
     receiver: crate::model::file_analysis::ReceiverParam::First,
+    // `use overload '&{}'` names the sub, class by class.
+    called_object: None,
+    called_missing: std::borrow::Cow::Borrowed(&[std::borrow::Cow::Borrowed("AUTOLOAD")]),
+    calls_ignore_case: false,
+    // `&$name` runs the sub a string names only without `strict 'refs'`.
+    called_name: None,
 };
 
 /// Perl's language id: the native builder's, and `FileAnalysis::language`'s
@@ -115,6 +122,8 @@ pub struct LanguageConventions {
     pub file_identity: FileIdentity,
     /// What one pass of a loop over a class value binds.
     pub iteration: IterationProtocol,
+    /// What every class has without anyone declaring it.
+    pub root: RootSurface,
 }
 
 /// A closed set of words the runtime reads somewhere a name cannot stand, so
@@ -314,6 +323,7 @@ impl LanguageConventions {
         family_reach: FamilyReach,
         file_identity: FileIdentity,
         iteration: IterationProtocol,
+        root: RootSurface,
     ) -> Self {
         LanguageConventions {
             lattice,
@@ -333,6 +343,7 @@ impl LanguageConventions {
             family_reach,
             file_identity,
             iteration,
+            root,
         }
     }
 
@@ -494,6 +505,26 @@ pub static PERL_CONVENTIONS: LanguageConventions = LanguageConventions {
     family_reach: FamilyReach::Descendants,
     file_identity: FileIdentity::Packages,
     iteration: IterationProtocol { through: Vec::new(), classes: Vec::new(), empty_is_proof: true },
+    root: PERL_ROOT,
+};
+
+/// Every class inherits from `UNIVERSAL`, searched after all of `@ISA`.
+const PERL_ROOT: RootSurface = {
+    const fn method(name: &'static str, params: &'static [&'static str], doc: &'static str) -> RootMember {
+        RootMember { name, reach: RootReach::Name, params, doc }
+    }
+    RootSurface {
+        class: Some("UNIVERSAL"),
+        members: &[
+            method("can", &["$method"], "The code reference a call of `$method` runs, or undef."),
+            method("isa", &["$class"], "Whether this is a `$class`, or a class that inherits from it."),
+            method("DOES", &["$role"], "Whether this takes the role `$role`. The same as `isa` unless the class says otherwise."),
+            method("VERSION", &["$at_least"], "The package's `$VERSION`. Dies when it is below `$at_least`."),
+            // `use` and `no` call these on every module, and skip a missing one.
+            method("import", &["@names"], "Called by `use`. Does nothing in a class that declares none."),
+            method("unimport", &["@names"], "Called by `no`. Does nothing in a class that declares none."),
+        ],
+    }
 };
 
 /// Each pack language's conventions, by `FileAnalysis::language`. The model
@@ -545,6 +576,7 @@ static UNREGISTERED: LanguageConventions =
         family_reach: FamilyReach::Descendants,
         file_identity: FileIdentity::Classes,
         iteration: IterationProtocol::NONE,
+        root: RootSurface::NONE,
     };
 
 fn registered_conventions(language: &str) -> Option<&'static LanguageConventions> {
@@ -600,6 +632,12 @@ pub fn split_qualified<'a>(name: &'a str, names: &NameSpellings) -> (Option<&'a 
         Some((pkg, base)) => (Some(pkg), base),
         None => (None, name),
     }
+}
+
+/// The class and the method a string that is called names, in a language
+/// where one can (`NameSpellings::called_name`).
+pub fn called_member<'a>(text: &'a str, names: &NameSpellings) -> Option<(&'a str, &'a str)> {
+    text.split_once(names.called_name.as_deref()?)
 }
 
 /// Whether `other` is `name` but for case, or has its first part, its last
@@ -1630,6 +1668,24 @@ pub fn wrapper_name(method: &str, nth: u32) -> String {
     format!("(around {nth} {method})")
 }
 
+/// The name of the callable that says what `callable` passes to parameter
+/// `nth` (from 0) of the callback it takes as `argument`: a place (from 0),
+/// or the name a call may pass it by. A declaration that says so has one,
+/// returning that type, so whoever makes the call reads it as it reads what
+/// `callable` itself returns. No call spells it. A constructor's is under
+/// `None`, for a construction never names it.
+pub fn handed_name(callable: Option<&str>, argument: &str, nth: usize) -> String {
+    format!("(argument {nth} of {argument} to {})", callable.unwrap_or("(construction)"))
+}
+
+/// The name of the callable that says what `callable` leaves in the variable
+/// it takes by reference as `argument`, spelled as [`handed_name`] spells its
+/// own. A parameter taken by value has none, so a call finds nothing there and
+/// its variable keeps what it held.
+pub fn left_name(callable: Option<&str>, argument: &str) -> String {
+    format!("(left in {argument} by {})", callable.unwrap_or("(construction)"))
+}
+
 /// Whether a method token re-dispatches to the next class (`next::method`,
 /// `maybe::next::method`): a call of the method the enclosing sub is, which
 /// the token never names.
@@ -1757,12 +1813,7 @@ mod tests {
             namespace_sep: Some(std::borrow::Cow::Borrowed("\\")),
             sigils: std::borrow::Cow::Borrowed(&['$']),
             class_spelling: ClassSpelling::UseMap,
-            root_package: None,
-            imports: NameSpellings::NONE.imports,
-            class_call: NameSpellings::NONE.class_call,
-            enclosing_class: NameSpellings::NONE.enclosing_class,
-            instance_slots: NameSpellings::NONE.instance_slots,
-            receiver: NameSpellings::NONE.receiver,
+            ..NameSpellings::NONE
         };
         assert_eq!(super::split_qualified("App\\Models\\User", &php), (Some("App\\Models"), "User"));
         assert_eq!(super::name_match_key("App\\Models\\User", &php), "User");

@@ -20,9 +20,10 @@ struct Target {
     /// The target token, and its event.
     token: Span,
     ix: usize,
-    /// A `@type.<relative>` annotation's mark and the class body it is
-    /// written in; outside every class body the mark names none.
-    relative: Option<(RelativeClass, Option<String>)>,
+    /// The type its declaration states, where one is there to read.
+    declared: Declared,
+    /// Which values of it the documentation types, where it may.
+    documented: Option<Collects>,
     /// The namespace the token's `@space.*` names: a data member's
     /// declaration is its member identity's, so two members of one name in
     /// one class (php's `const X` and `$X`) never share a fact.
@@ -30,6 +31,8 @@ struct Target {
     /// The token declares a free constant (`@mark.constant`): its value is
     /// the constant's own, never a variable's of its name.
     constant: bool,
+    /// The value it stores, where a comment types it.
+    claimed: Option<Span>,
 }
 
 #[derive(Default)]
@@ -46,30 +49,203 @@ pub(super) struct State {
     /// finished flow edges (`narrowing::finish`): the observed name, its
     /// scope, the observation, and its region before the cutoff.
     pub(super) observations: Vec<(String, ScopeId, crate::model::witnesses::ScalarUse, Span)>,
+    /// The values comments type, their types unread until every row is in.
+    claimed: Vec<Claimed>,
+    /// The writes comments make.
+    claims: Vec<crate::model::file_analysis::FlowEdge>,
+    /// The choices whose value already reads their arms.
+    choices: std::collections::HashSet<crate::cst::NodeId>,
+    /// The targets that take a value apart, as far as the walk has read each.
+    unpacks: HashMap<crate::cst::NodeId, Unpacking>,
+}
+
+/// A `@flow.unpack` target the walk is in.
+#[derive(Clone, Copy)]
+struct Unpacking {
+    /// Where every write in it lands, however deep, when one node is the
+    /// whole write (`@flow.assign`).
+    lands: Option<Point>,
+    /// The position its next element takes.
+    next: u32,
+    /// An element before the next one takes a run of values, so how far
+    /// along the next one's stands is not known.
+    past_rest: bool,
+    /// Its places are keys of the value (`@flow.unpack_keys`).
+    by_key: bool,
 }
 
 /// Where a target event's write lands, and whether it lands there as a
 /// reset. A `@flow.assign` match writes at its assignment's end, after every
 /// read the assignment makes, and resets the variable there
-/// (`docs/adr/flow-narrowing.md`); any other target is bound at its own token.
-fn written_at(ad: &Adorned, e: &Event) -> (Point, bool) {
-    match ad.in_match(e.match_id, Capture::Flow(FlowCap::Assign)) {
-        Some(a) => (a.end, true),
-        None => (e.start, false),
-    }
+/// (`docs/adr/flow-narrowing.md`), and so does every target the assignment
+/// takes its value apart into; any other is bound at its own token.
+fn written_at(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event) -> (Point, bool) {
+    let lands = match ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots)) {
+        Some(holder) => unpacks.get(&holder.site).and_then(|u| u.lands),
+        None => ad.in_match(e.match_id, Capture::Flow(FlowCap::Assign)).map(|a| a.end),
+    };
+    lands.map_or((e.start, false), |at| (at, true))
 }
 
-/// The unpacking target a name sits in and the name's position in it: that
-/// of the target's element it stands in.
-fn tuple_slot<'e>(ad: &'e Adorned, e: &Event) -> Option<(&'e Event<'e>, i32)> {
-    let target = ad.in_match(e.match_id, Capture::Flow(FlowCap::Unpack))?;
-    let holder = ad.tree.node(target.site);
-    let mut node = ad.tree.node(e.site);
-    while node.parent_raw()? != holder {
-        node = node.parent_raw()?;
+/// Where the slot a target takes of a value taken apart is an expression of
+/// its own: at the target's start, before anything of the target itself is
+/// read. A write of the target reads it as it reads any right side.
+pub(super) fn handed(target: &Event) -> Span {
+    Span { start: target.start, end: target.start }
+}
+
+/// The value a write of `target` stores, where its match says: the source,
+/// or its slot of the value the target around it takes apart.
+fn stored_value(ad: &Adorned, target: &Event) -> Option<Span> {
+    let slot = || ad.in_match(target.match_id, Capture::Flow(FlowCap::Slots)).map(|_| handed(target));
+    source_value_span(ad, target.match_id).or_else(slot)
+}
+
+/// The part of `base` match `mid`'s `@drill.*` names: a literal key or index
+/// by its text, a computed one by its value.
+fn drilled(ad: &Adorned, mid: usize, base: &Event) -> Option<WitnessPayload> {
+    use crate::model::witnesses::{Composite, ProjectionStep};
+    let part = |cap: DrillCap| ad.in_match(mid, Capture::Drill(cap));
+    let number = |e: &Event| e.text.trim().parse::<i32>().ok();
+    let base = WitnessAttachment::Expr(base.span());
+    let step = if let Some(k) = part(DrillCap::Key) {
+        ProjectionStep::HashKey(k.text.to_string())
+    } else if let Some(i) = part(DrillCap::Index) {
+        ProjectionStep::ArrayIndex(number(i)?)
+    } else if let Some(i) = part(DrillCap::Ordinal) {
+        ProjectionStep::ArrayIndex(number(i).filter(|&n| n >= 1)? - 1)
+    } else {
+        let key = WitnessAttachment::Expr(part(DrillCap::Computed)?.span());
+        let by = crate::solver::graph::LookupBy::Either;
+        return Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of: base, key, by })));
+    };
+    Some(WitnessPayload::Projected { base, step })
+}
+
+/// The slot target `e` takes of the value the target around it takes apart.
+fn slot_of(ad: &Adorned, unpacks: &HashMap<crate::cst::NodeId, Unpacking>, e: &Event, holder: &Event) -> Option<WitnessPayload> {
+    use crate::model::witnesses::{Composite, ProjectionStep};
+    let taken = unpacks.get(&holder.site)?;
+    let node = ad.tree.node(e.site);
+    let element = std::iter::once(node).chain(node.enclosing_sites()).take_while(|n| n.id() != holder.site).last()?;
+    let marks = || ad.tags.on(element.id()).map(|ix| &ad.events()[ix]);
+    let mut keyed = marks().filter(|m| m.cap == Capture::Flow(FlowCap::Slot)).peekable();
+    if keyed.peek().is_some() {
+        return keyed.find_map(|m| drilled(ad, m.match_id, holder));
     }
-    let n = crate::cst::NodeExt::elements(&holder.ts()).position(|c| c.id() == node.ts().id())?;
-    Some((target, i32::try_from(n).ok()?))
+    if let Some(rest) = marks().find(|m| m.cap == Capture::Flow(FlowCap::SlotRest)) {
+        let form = crate::model::file_analysis::ListForm::Ref;
+        let value = WitnessAttachment::Expr(rest.span());
+        return Some(WitnessPayload::Composite(Box::new(Composite::Each { key: None, value, form })));
+    }
+    let step = match taken.past_rest {
+        true => ProjectionStep::Element,
+        false if taken.by_key => ProjectionStep::HashKey(taken.next.to_string()),
+        false => ProjectionStep::ArrayIndex(i32::try_from(taken.next).ok()?),
+    };
+    Some(WitnessPayload::Projected { base: WitnessAttachment::Expr(holder.span()), step })
+}
+
+/// The value that flows into target `e`, where its match says: its slot of
+/// the value the target around it takes apart, a piece of what a loop
+/// iterates, or the whole source.
+fn inflow(
+    ad: &Adorned,
+    unpacks: &HashMap<crate::cst::NodeId, Unpacking>,
+    witnesses: &mut Vec<Witness>,
+    e: &Event,
+) -> Option<WitnessPayload> {
+    use crate::model::witnesses::ProjectionStep;
+    let part = |cap: FlowCap| ad.in_match(e.match_id, Capture::Flow(cap));
+    let of = |c: &Event| WitnessAttachment::Expr(c.span());
+    if let Some(holder) = part(FlowCap::Slots) {
+        let (slot, at) = (slot_of(ad, unpacks, e, holder)?, handed(e));
+        witnesses.push(skeleton_witness(WitnessAttachment::Expr(at), "inflow", slot, at));
+        return Some(WitnessPayload::Edge(WitnessAttachment::Expr(at)));
+    }
+    let iterated = [
+        (FlowCap::Element, ProjectionStep::Element),
+        (FlowCap::Key, ProjectionStep::Key),
+        (FlowCap::ElementOrKey, ProjectionStep::ElementOrKey),
+    ];
+    iterated
+        .into_iter()
+        .find_map(|(cap, step)| Some(WitnessPayload::Projected { base: of(part(cap)?), step }))
+        .or_else(|| Some(WitnessPayload::Edge(of(part(FlowCap::Source)?))))
+}
+
+/// Whether the match of `target` states a value its write stores.
+pub(super) fn writes_a_value(ad: &Adorned, target: &Event) -> bool {
+    ad.on(target).any(|on| {
+        [FlowCap::Source, FlowCap::Slots, FlowCap::Element, FlowCap::Key, FlowCap::ElementOrKey]
+            .into_iter()
+            .any(|cap| ad.in_match(on.match_id, Capture::Flow(cap)).is_some())
+    })
+}
+
+/// The value a comment types: the comment's `says` over the value `of`,
+/// itself the expression at `at`.
+struct Claimed {
+    says: Written,
+    of: Span,
+    at: Span,
+}
+
+/// Write the variable `name`, where `lands`, the value it holds at `token`,
+/// read as the comment's `said` types it.
+pub(super) fn claim(st: &mut ExtractState, name: String, said: &Claim, at: Span, token: Span, lands: Point) {
+    let says = Written::of(said.ty.clone(), || super::scopes::enclosing_class(st).map(str::to_string));
+    let variable = WitnessAttachment::Variable { name: name.clone(), scope: st.cur_scope };
+    st.out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(token), "skeleton", WitnessPayload::Edge(variable), token));
+    reset(&mut st.out.witnesses, name.clone(), st.cur_scope, lands);
+    st.flow.claimed.push(Claimed { says, of: token, at });
+    st.flow.claims.push(crate::model::file_analysis::FlowEdge {
+        target_name: name,
+        target_scope: st.cur_scope,
+        target_at: lands,
+        target_token: Some(token),
+        source: at,
+        extraction: crate::model::file_analysis::Extraction::Whole,
+        reassigns: true,
+    });
+}
+
+/// The value written to `target`, `of`, as the comment over the statement
+/// types it, where one does.
+fn claimed_write(st: &mut ExtractState, target: &Event, of: Span) -> Option<Span> {
+    let ad = st.adorned;
+    let written = ad.on(target).find(|on| on.cap == Capture::DocWritten)?;
+    let comment = ad.in_match(written.match_id, Capture::Doc)?;
+    let doc = ad.on_ixs(comment).find_map(|i| st.minted[i].doc.clone())?;
+    // A comment that names no variable types the one value the statement
+    // stores or iterates.
+    let one = [FlowCap::Key, FlowCap::Slots].into_iter().all(|cap| ad.in_match(target.match_id, Capture::Flow(cap)).is_none());
+    let name = (st.pack.shape_name)(&target.text);
+    let said = doc.vars.iter().find(|c| c.name.as_ref().map_or(one, |(n, _)| (st.pack.shape_name)(n) == name))?;
+    let says = Written::of(said.ty.clone(), || super::scopes::enclosing_class(st).map(str::to_string));
+    let at = target.span();
+    st.flow.claimed.push(Claimed { says, of, at });
+    Some(at)
+}
+
+/// The member `name`, declared at `token` of the class body `scope` by a
+/// comment that says it holds a `says`.
+pub(super) fn declare_member(st: &mut ExtractState, name: &str, scope: ScopeId, token: Span, says: Written) {
+    use crate::model::witnesses::{BoundType, Enforcement, Evidence, Extent};
+    #[cfg(any(test, feature = "php"))]
+    if let Some(class) = st.generic.get(&scope) {
+        let declared = Declared { says: Some(says.clone()), ..Declared::default() };
+        let gives = declared.on_the_object(&st.out, st.pack, class, token.start);
+        st.out.field_gives.extend(gives.map(|g| (name.to_string(), scope, g)));
+    }
+    let Some(ty) = BoundType::declared(says.value(&st.out, st.pack, token.start)) else { return };
+    let w = Witness {
+        attachment: WitnessAttachment::Variable { name: name.to_string(), scope },
+        source: WitnessSource::Builder("declared_type".into()),
+        payload: WitnessPayload::Bound { ty, evidence: Evidence::Declared(Enforcement::Advisory), extent: Extent::Slot },
+        span: st.out.scopes[scope.0 as usize].span,
+    };
+    st.out.decl_facts.push((scope, token.start, name.to_string(), w));
 }
 
 fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) {
@@ -81,7 +257,7 @@ fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) 
     });
 }
 
-fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: WitnessPayload, span: Span) -> Witness {
+pub(super) fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: WitnessPayload, span: Span) -> Witness {
     Witness { attachment, source: WitnessSource::Builder(source.into()), payload, span }
 }
 
@@ -106,7 +282,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             out.witnesses.push(skeleton_witness(
                 WitnessAttachment::Expr(span),
                 "skeleton",
-                lit.value_type().into(),
+                lit.value_type(&e.text, st.pack.literal_text).into(),
                 span,
             ));
         }
@@ -146,7 +322,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         Capture::Flow(FlowCap::Escape) => {
             // Whoever the value is handed to may write any key of it, from
             // here on.
-            out.key_writes.push(crate::model::file_analysis::KeyWrite {
+            out.key_writes.push((e.span(), crate::model::file_analysis::KeyWrite {
                 var_text: (pack.shape_name)(&e.text),
                 key: WriteKey::Unknown,
                 path: Vec::new(),
@@ -155,7 +331,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                 rhs: None,
                 replaces: false,
                 written_by: None,
-            });
+            }));
         }
         Capture::Receiver => {
             let expr = expr_on(ad, &mut st.minted, out, e);
@@ -176,24 +352,35 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
         }
         Capture::Flow(FlowCap::Target) => {
             let name = (pack.shape_name)(&e.text);
-            let (at, resets) = written_at(ad, e);
+            let (at, resets) = written_at(ad, &f.unpacks, e);
             // Record the declared-type text keyed by (var, DECLARING scope)
             // for the token-less optional-engagement narrowing. cur_scope is
             // only known here (scopes mint during this walk).
-            let mut relative = None;
+            let mut declared = Declared::default();
+            let documented = ad.on(e).find_map(|t| match t.cap {
+                Capture::DocParam(collects) => Some(collects),
+                Capture::DocVar => Some(Collects::One),
+                _ => None,
+            });
+            if documented.is_some() {
+                let own = ad.on_ixs(e).find_map(|i| st.minted[i].doc.as_ref()?.var(&name));
+                let says = own.or_else(|| st.docs.get(&cur_scope)?.param(&name));
+                declared.says = says.map(|t| Written::of(t.clone(), || enclosing.clone()));
+            }
             if let Some((annot, ..)) = ad.annot_in_match(e.match_id) {
                 for &scope in &target_scopes {
                     st.narrowing.annot_text_by_var.insert(((pack.shape_name)(&e.text), scope), annot.text.to_string());
                 }
-                relative = super::defs::names_relative(ad, annot).map(|rel| (rel, enclosing));
+                declared.under = Written::read(pack, &annot.text, || enclosing);
             }
             let space = ad.on(e).find_map(|t| match t.cap {
                 Capture::Space { id, .. } => Some(id),
                 _ => None,
             });
             let constant = ad.on(e).any(|t| t.cap == Capture::Mark(MarkCap::Constant));
-            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, relative, space, constant };
-            f.flow_targets.insert(e.match_id, target);
+            let claimed = source_value_span(ad, e.match_id).and_then(|of| claimed_write(st, e, of));
+            let target = Target { name, scopes: target_scopes, at, resets, token: e.span(), ix, declared, documented, space, constant, claimed };
+            st.flow.flow_targets.insert(e.match_id, target);
         }
         Capture::Flow(FlowCap::Unbind) => {
             let name = (pack.shape_name)(&e.text);
@@ -208,53 +395,70 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             f.flow_rebinds.push((name, cur_scope, at, ix));
         }
         Capture::Flow(FlowCap::Rebind) => {
-            let (at, resets) = written_at(ad, e);
+            let (at, resets) = written_at(ad, &f.unpacks, e);
             if resets {
                 reset(&mut out.witnesses, (pack.shape_name)(&e.text), cur_scope, at);
             }
-            // A loop variable holds a piece of what the loop iterates.
-            let iterated = [
-                (FlowCap::Element, crate::model::witnesses::ProjectionStep::Element),
-                (FlowCap::Key, crate::model::witnesses::ProjectionStep::Key),
-                (FlowCap::ElementOrKey, crate::model::witnesses::ProjectionStep::ElementOrKey),
-            ]
-            .into_iter()
-            .find_map(|(cap, step)| ad.in_match(e.match_id, Capture::Flow(cap)).map(|c| (c.span(), step)));
-            if let Some((collection, step)) = iterated {
-                // With no write node the variable holds an element through
+            if let Some(payload) = inflow(ad, &f.unpacks, &mut out.witnesses, e) {
+                // With no write node the variable holds its value through
                 // its scope: a comprehension's is read before the `for` that
                 // binds it.
                 let at = match resets {
                     true => at,
                     false => out.scopes[cur_scope.0 as usize].span.start,
                 };
-                // A name in a tuple target (`for k, v in pairs`) holds its
-                // slot of the element: the target's value is the element,
-                // stated once by its first name, and each name reads its
-                // position of it.
-                let (base, step) = match tuple_slot(ad, e) {
-                    Some((target, n)) => {
-                        let first = ad.within(target).map(|ix| &ad.events()[ix]).find(|t| t.cap == e.cap);
-                        if first.is_some_and(|t| t.site == e.site) {
-                            out.witnesses.push(skeleton_witness(
-                                WitnessAttachment::Expr(target.span()),
-                                "iteration",
-                                WitnessPayload::Projected { base: WitnessAttachment::Expr(collection), step },
-                                target.span(),
-                            ));
+                let of = handed(e);
+                let payload = match claimed_write(st, e, of) {
+                    Some(said) => {
+                        // A slot is an expression of its own already.
+                        if payload != WitnessPayload::Edge(WitnessAttachment::Expr(of)) {
+                            st.out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(of), "inflow", payload, of));
                         }
-                        (target.span(), crate::model::witnesses::ProjectionStep::ArrayIndex(n))
+                        WitnessPayload::Edge(WitnessAttachment::Expr(said))
                     }
-                    None => (collection, step),
+                    None => payload,
                 };
-                out.witnesses.push(Witness {
+                st.out.witnesses.push(Witness {
                     attachment: WitnessAttachment::Variable { name: (pack.shape_name)(&e.text), scope: cur_scope },
-                    source: WitnessSource::Builder("iteration".into()),
-                    payload: WitnessPayload::Projected { base: WitnessAttachment::Expr(base), step },
+                    source: WitnessSource::Builder("inflow".into()),
+                    payload,
                     span: Span { start: at, end: at },
                 });
             }
-            f.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
+            st.flow.flow_rebinds.push(((pack.shape_name)(&e.text), cur_scope, at, ix));
+        }
+        Capture::Flow(cap @ (FlowCap::Unpack | FlowCap::UnpackKeys)) => {
+            // The target's own value is what flows into it, and each target
+            // in it reads its slot of that.
+            let lands = Some(written_at(ad, &f.unpacks, e)).filter(|w| w.1).map(|w| w.0);
+            if let Some(payload) = inflow(ad, &f.unpacks, &mut out.witnesses, e) {
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
+            }
+            f.unpacks.insert(e.site, Unpacking { lands, next: 0, past_rest: false, by_key: cap == FlowCap::UnpackKeys });
+        }
+        // A place's slot is counted here, where the walk is; the write is
+        // stated once every read it goes through is in (`finish`).
+        Capture::Flow(FlowCap::Place) if ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots)).is_some() => {
+            inflow(ad, &f.unpacks, &mut out.witnesses, e);
+        }
+        Capture::Flow(FlowCap::SlotNext) => {
+            // Counted as the walk passes them, so a position nothing takes
+            // (`[, $b]`) still counts and no target lists its siblings.
+            let holder = ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots));
+            if let Some(u) = holder.and_then(|h| f.unpacks.get_mut(&h.site)) {
+                u.next += 1;
+            }
+        }
+        Capture::Flow(FlowCap::SlotRest) => {
+            // Its name holds a list of any of the values: which ones the
+            // elements beside it take is not said.
+            let holder = ad.in_match(e.match_id, Capture::Flow(FlowCap::Slots));
+            if let Some((holder, u)) = holder.and_then(|h| Some((h, f.unpacks.get_mut(&h.site)?))) {
+                let step = crate::model::witnesses::ProjectionStep::Element;
+                let payload = WitnessPayload::Projected { base: WitnessAttachment::Expr(holder.span()), step };
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "inflow", payload, e.span()));
+                u.past_rest = true;
+            }
         }
         Capture::AnonAggMember => {
             // A field typed by an anonymous aggregate: its members are
@@ -329,6 +533,7 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             ));
         }
         Capture::Expr(ExprCap::Call) => {
+            let expr = expr_on(ad, &mut st.minted, out, e);
             // A call's VALUE is an `Invoke` of its callee, minted in
             // `into_file_analysis`, where the symbol table resolves a free
             // callee (`docs/adr/calls-are-invokes.md`). Record the site and
@@ -348,24 +553,45 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     let recv = in_match(Capture::Member(MemberCap::Recv))?;
                     Some((name, Some(recv)))
                 });
-            if let Some((token, recv)) = callee {
+            if let Some(callable) = in_match(Capture::Expr(ExprCap::Callee)) {
+                let receiver = in_match(Capture::Member(MemberCap::Recv));
+                let receiver_expr = receiver.map(|r| expr_on(ad, &mut st.minted, out, r));
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
+                out.call_sites.push(crate::build::query_extract::CallSite {
+                    span: e.span(),
+                    expr,
+                    callee_expr: None,
+                    callee: String::new(),
+                    callee_at: callable.start,
+                    receiver: receiver.map(Event::span),
+                    receiver_expr,
+                    scope: cur_scope,
+                    args,
+                    calls: Calls::Held(callable.span()),
+                });
+            } else if let Some((token, recv)) = callee {
+                let callee_expr = expr_on(ad, &mut st.minted, out, token);
                 let receiver_expr = recv.map(|recv| expr_on(ad, &mut st.minted, out, recv));
                 let receiver = recv.map(Event::span);
                 // the callee as the match spells it, as its reference reads it
                 let written = in_match(Capture::RefSpelled).map_or(&token.text, |s| &s.text);
                 let (callee, callee_at) = ((pack.shape_name)(written), token.start);
                 let span = e.span();
-                let args = super::members::call_args(ad, e.match_id);
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
+                    expr,
+                    callee_expr: Some(callee_expr),
                     callee,
                     callee_at,
                     receiver,
                     receiver_expr,
                     scope: cur_scope,
                     args,
-                    constructs: false,
-                    forwards: in_match(Capture::Member(MemberCap::Forward)).is_some(),
+                    calls: match in_match(Capture::Member(MemberCap::Forward)) {
+                        Some(_) => Calls::Forward,
+                        None => Calls::Named,
+                    },
                 });
             }
         }
@@ -378,19 +604,21 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             // where the class is in hand; the token names only the class.
             if let Some(recv) = ad.in_match(e.match_id, Capture::Member(MemberCap::Recv)) {
                 let span = e.span();
-                let args = super::members::call_args(ad, e.match_id);
+                let args = super::members::call_args(ad, &mut st.minted, out, e.match_id);
                 let arg_count = args.as_ref().map(|a| super::members::places(a));
                 let recv_expr = expr_on(ad, &mut st.minted, out, recv);
+                let expr = expr_on(ad, &mut st.minted, out, e);
                 out.call_sites.push(crate::build::query_extract::CallSite {
                     span,
+                    expr,
+                    callee_expr: None,
                     callee: recv.text.to_string(),
                     callee_at: recv.start,
                     receiver: Some(recv.span()),
                     receiver_expr: Some(recv_expr),
                     scope: cur_scope,
                     args,
-                    constructs: true,
-                    forwards: false,
+                    calls: Calls::Constructor,
                 });
                 let receiver = match recv.payload.as_deref() {
                     Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), recv_expr)),
@@ -428,32 +656,8 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
             }
         }
         Capture::Expr(ExprCap::Drill) => {
-            // A subscript read edges to its collection with the step its
-            // literal key or index names; a computed one reads by its value.
-            use crate::model::witnesses::{Composite, ProjectionStep};
-            let part = |cap: DrillCap| ad.in_match(e.match_id, Capture::Drill(cap));
-            let step = if let Some(k) = part(DrillCap::Key) {
-                Some(ProjectionStep::HashKey(k.text.to_string()))
-            } else if let Some(i) = part(DrillCap::Index) {
-                i.text.trim().parse::<i32>().ok().map(ProjectionStep::ArrayIndex)
-            } else {
-                part(DrillCap::Ordinal)
-                    .and_then(|i| i.text.trim().parse::<i32>().ok())
-                    .filter(|&n| n >= 1)
-                    .map(|n| ProjectionStep::ArrayIndex(n - 1))
-            };
-            let read = part(DrillCap::Base).and_then(|base| {
-                let base = WitnessAttachment::Expr(base.span());
-                let computed = || {
-                    let key = WitnessAttachment::Expr(part(DrillCap::Computed)?.span());
-                    let by = crate::solver::graph::LookupBy::Either;
-                    Some(WitnessPayload::Composite(Box::new(Composite::Lookup { of: base.clone(), key, by })))
-                };
-                match step {
-                    Some(step) => Some(WitnessPayload::Projected { base, step }),
-                    None => computed(),
-                }
-            });
+            let base = ad.in_match(e.match_id, Capture::Drill(DrillCap::Base));
+            let read = base.and_then(|base| drilled(ad, e.match_id, base));
             if let Some(read) = read {
                 out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "skeleton-drill", read, e.span()));
             }
@@ -468,6 +672,39 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
                     WitnessPayload::Edge(WitnessAttachment::Expr(inner.span())),
                     e.span(),
                 ));
+            }
+        }
+        Capture::Expr(ExprCap::Choice) => {
+            // The value is the fold of its arms, read through one edge
+            // however many matches describe them.
+            if f.choices.insert(e.site) {
+                let arms = WitnessPayload::Edge(WitnessAttachment::BranchArm(e.span()));
+                out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "branch_arm", arms, e.span()));
+            }
+        }
+        Capture::Expr(ExprCap::Throw) => {
+            use crate::model::witnesses::{Effect, Ends};
+            let throws = WitnessPayload::Effect(Effect::Ends(Ends::UNWINDS));
+            out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(e.span()), "leave", throws, e.span()));
+        }
+        Capture::Expr(ExprCap::ChoicePart(part)) => {
+            use crate::build::query_extract::vocab::ChoicePart;
+            use crate::model::witnesses::{tags, FactValue, ProjectionStep, Unstripped};
+            let Some(choice) = ad.in_match(e.match_id, Capture::Expr(ExprCap::Choice)) else { return };
+            let arms = WitnessAttachment::BranchArm(choice.span());
+            let value = WitnessAttachment::Expr(e.span());
+            let mut arm = |source: &str, payload| out.witnesses.push(skeleton_witness(arms.clone(), source, payload, e.span()));
+            match part {
+                ChoicePart::Arm => arm("branch_arm", WitnessPayload::Edge(value)),
+                ChoicePart::Set => {
+                    let set = ProjectionStep::Defined(Unstripped::Itself);
+                    arm("branch_arm", WitnessPayload::Projected { base: value, step: set });
+                }
+                ChoicePart::Floor => {
+                    let family = tags::FACT_SHORT_CIRCUIT;
+                    arm(family, WitnessPayload::Fact { family: family.into(), key: String::new(), value: FactValue::Bool(true) });
+                    arm("fallback_arm", WitnessPayload::Edge(value));
+                }
             }
         }
         Capture::Expr(ExprCap::Member) => {
@@ -731,6 +968,50 @@ pub(super) fn finish(st: &mut ExtractState) {
     // constant they attach to, and whether it declares a constant.
     let mut edges: Vec<(crate::model::file_analysis::FlowEdge, Option<(ScopeId, Point, String, WitnessAttachment, bool)>)> =
         Vec::new();
+    // A variable passed to a call holds past it what the call leaves in it,
+    // in a language whose parameters can be the caller's own variables.
+    // Where a store of the variable lands as the call ends (`$x = f($x)`),
+    // nothing reads what the call left.
+    let mut read_at: Vec<Option<usize>> = vec![None; out.exprs as usize];
+    for (row, r) in out.var_reads.iter().enumerate() {
+        read_at[r.expr.index()] = Some(row);
+    }
+    let own: std::collections::HashSet<_> = out.receivers.iter().map(|(_, _, expr)| *expr).collect();
+    let lists = ad.by_match().filter(|e| e.cap == Capture::Edit(EditCap::List));
+    let edited: std::collections::HashSet<_> = lists.filter_map(|e| st.minted[ad.on_ixs(e).start].expr).collect();
+    use crate::model::file_analysis::{variable_lookup_chain, write_lookup_chain};
+    let stored: std::collections::HashSet<_> = f.flow_targets.values().filter(|t| t.resets).map(|t| (t.name.clone(), t.at)).collect();
+    let declared: std::collections::HashSet<(ScopeId, &str)> =
+        out.symbols.iter().filter(|s| s.kind.sym_kind() == crate::model::file_analysis::SymKind::Variable).map(|s| (s.scope, s.name.as_str())).collect();
+    // A body that took a copy (`fn() => f($x)`) writes the copy.
+    let writes_what_it_reads = |scopes: &[crate::model::file_analysis::Scope], read: &crate::build::query_extract::VarRead| {
+        let home = variable_lookup_chain(scopes, read.scope, &read.name).scopes().find(|&s| declared.contains(&(s, read.name.as_str())));
+        home.is_none_or(|home| write_lookup_chain(scopes, read.scope, &read.name).scopes().any(|s| s == home))
+    };
+    for site in out.call_sites.iter_mut().filter(|_| st.by_reference) {
+        if matches!(site.calls, Calls::Held(_)) {
+            continue;
+        }
+        for arg in site.args.iter_mut().flatten().filter(|a| a.spread.is_none() && !own.contains(&a.value) && !edited.contains(&a.value)) {
+            let Some(read) = read_at[arg.value.index()].map(|row| &out.var_reads[row]) else { continue };
+            if stored.contains(&(read.name.clone(), site.span.end)) || !writes_what_it_reads(&out.scopes, read) {
+                continue;
+            }
+            let at = Span { start: arg.span.start, end: site.span.end };
+            arg.comes_back = Some(at);
+            reset(&mut out.witnesses, read.name.clone(), read.scope, at.end);
+            let edge = crate::model::file_analysis::FlowEdge {
+                target_name: read.name.clone(),
+                target_scope: read.scope,
+                target_at: at.end,
+                target_token: None,
+                source: at,
+                extraction: crate::model::file_analysis::Extraction::Whole,
+                reassigns: true,
+            };
+            edges.push((edge, None));
+        }
+    }
     // Match-id order (deterministic) — two captures targeting the same
     // `Variable{name, scope}` slot land witnesses in this order, and the
     // latest wins.
@@ -740,7 +1021,7 @@ pub(super) fn finish(st: &mut ExtractState) {
     // them to the place of the symbol that token declares. Their fallback
     // attachment is the member, owned by the class its scope names — the one
     // the declaring symbol is filed under (`defs::handle`).
-    for (mid, Target { name, at, resets, token, ix, relative, space, constant, .. }, scope) in targets {
+    for (mid, Target { name, at, resets, token, ix, declared, documented, space, constant, claimed, .. }, scope) in targets {
         let owner = classes.class_of(*scope).filter(|_| field_scope_span.contains_key(&(name.clone(), *scope)));
         let decl = (owner.is_some() || *constant).then(|| (*scope, token.start, name.clone()));
         let declares = decl.is_some();
@@ -763,34 +1044,56 @@ pub(super) fn finish(st: &mut ExtractState) {
             .get(&(name.clone(), *scope))
             .copied()
             .unwrap_or(Span { start: *at, end: *at });
-        if let Some((annot, extent, collects)) = ad.annot_in_match(mid).map(|(a, x, c)| (&a.text, x, c)) {
-            // A type naming a class by where it is written is that class,
-            // already an identity; any other spelling resolves at its site.
+        let annot = ad.annot_in_match(mid);
+        let documented = documented.filter(|_| declared.says.is_some());
+        // A parameter's documentation types what a call passes it, as its
+        // annotation does.
+        let extent = annot.map(|(_, extent, _)| extent).or(documented.map(|_| crate::model::witnesses::Extent::Entry));
+        let collects = annot.map(|(.., collects)| collects).or(documented);
+        if let (Some(extent), Some(collects)) = (extent, collects) {
+            let nullable = [annot.map(|(t, ..)| t), Some(&ad.events()[*ix])].into_iter().flatten().any(|t| super::defs::takes_null(ad, t));
             // `auto`/`void` name nothing and state no bound
             // (`BoundType::declared`).
-            let annot_type = match relative {
-                Some((rel, class)) => class.as_ref().and_then(|c| out.relative_class(*rel, c)).map(StatedType::class),
-                None => (st.pack.annot_type)(annot).map(|t| written_type_at(out, &st.pack.names, t, annot_span.start)),
+            let read = |written: &Option<Written>| {
+                let t = written.clone()?.value(out, st.pack, annot_span.start)?;
+                Some(if nullable { t.maybe_undef() } else { t })
             };
             // A variadic holds what it collects: a list of the places, a map
             // of the names.
-            let annot_type = annot_type.map(|t| match collects {
+            let collected = |t: StatedType| match collects {
                 Collects::One => t,
                 Collects::Places => StatedType::list_of(t, crate::model::file_analysis::ListForm::Ref),
                 Collects::Names => StatedType::map_of(StatedType::string(), t, crate::model::file_analysis::ListForm::Ref),
-            });
+            };
+            let annot_type = read(&declared.under).map(collected);
+            let says = read(&declared.says).map(collected);
             if let (Some(t), true) = (&annot_type, field_scope_span.contains_key(&(name.clone(), *scope))) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
             }
             let is_field = field_scope_span.contains_key(&(name.clone(), *scope));
+            // What the call is held to, whatever a comment says the value is.
+            let refuses = st.pack.annot_enforcement == crate::model::witnesses::Enforcement::Checked;
+            if let (Some(t), true, false) = (&annot_type, refuses && collects == Collects::One, is_field) {
+                out.taken_types.push((name.clone(), *scope, t.clone()));
+            }
+            #[cfg(any(test, feature = "php"))]
+            if let Some(gives) = st.generic.get(scope).filter(|_| is_field).and_then(|class| declared.on_the_object(out, st.pack, class, annot_span.start)) {
+                out.field_gives.push((name.clone(), *scope, gives));
+            }
             let unreadable = annot_type.is_none();
-            if let Some(ty) = crate::model::witnesses::BoundType::declared(annot_type) {
+            let refines = says.is_some();
+            let (says, under) = (crate::model::witnesses::BoundType::declared(says), crate::model::witnesses::BoundType::declared(annot_type));
+            if let Some(ty) = crate::model::witnesses::BoundType::refined(says, under) {
                 // A binding through a pointer or reference holds the
                 // referent, whose type no write converts.
                 let through_reference = ad.of_match(mid).any(|t| {
                     matches!(t.payload.as_deref(), Some(super::Payload::Deref(stack)) if !stack.is_empty())
                 });
-                let enforcement = st.pack.annot_enforcement.of_binding(through_reference);
+                // Nothing holds a value to what a comment says.
+                let enforcement = match refines {
+                    true => crate::model::witnesses::Enforcement::Advisory,
+                    false => st.pack.annot_enforcement.of_binding(through_reference),
+                };
                 // A member declaration declares the slot.
                 let extent = match is_field {
                     true => crate::model::witnesses::Extent::Slot,
@@ -830,7 +1133,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 }
             }
         }
-        if let Some(target_span) = source_value_span(ad, mid) {
+        if let Some(target_span) = claimed.or_else(|| source_value_span(ad, mid)) {
             // Mint a value-flow edge (cpp init is `Whole`); the witness is its
             // lowering, so type inference sees the same `Variable → Edge(Expr)`
             // it always did — now with the source span kept for provenance.
@@ -887,7 +1190,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         match root {
             PartRoot::Var(row) => {
                 let read = &out.var_reads[row];
-                out.key_writes.push(crate::model::file_analysis::KeyWrite {
+                out.key_writes.push((read.token, crate::model::file_analysis::KeyWrite {
                     var_text: read.name.clone(),
                     key,
                     path,
@@ -896,7 +1199,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                     rhs: value,
                     replaces,
                     written_by: None,
-                });
+                }));
             }
             PartRoot::Member(receiver, member) => {
                 let hops = std::iter::once(key).chain(path).collect();
@@ -913,16 +1216,15 @@ pub(super) fn finish(st: &mut ExtractState) {
         }
     };
     for place in ad.by_match().filter(|e| e.cap == Capture::Flow(FlowCap::Place)) {
-        let value = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source)).map(|v| WrittenValue::Of(WitnessAttachment::Expr(v.span())));
+        let stored = stored_value(ad, place);
+        let value = stored.map(|v| WrittenValue::Of(WitnessAttachment::Expr(v)));
         let tail = ad.in_match(place.match_id, Capture::Flow(FlowCap::Remove)).map(|_| WriteKey::Remove).into_iter().collect();
         let flows = value.is_some();
-        part(&st.minted, out, place, tail, written_at(ad, place).0, value, flows);
+        part(&st.minted, out, place, tail, written_at(ad, &f.unpacks, place).0, value, flows);
         if !ad.on_ixs(place).any(|i| st.minted[i].projects.is_some()) {
             continue;
         }
         let expr = expr_on(ad, &mut st.minted, out, place);
-        let source = ad.in_match(place.match_id, Capture::Flow(FlowCap::Source));
-        let value_expr = source.map(|v| expr_on(ad, &mut st.minted, out, v));
         let Some(read) = ad.on_ixs(place).filter_map(|i| st.minted[i].projects.as_deref()).last() else { continue };
         if !out.member_reads[read.row].written {
             out.member_reads[read.row].written = true;
@@ -931,17 +1233,16 @@ pub(super) fn finish(st: &mut ExtractState) {
             }
             out.place_writes.push(crate::build::query_extract::PlaceWrite {
                 token: place.span(),
-                lands: written_at(ad, place).0,
+                lands: written_at(ad, &f.unpacks, place).0,
                 expr,
             });
         }
-        if let (Some(value), Some(value_expr)) = (source, value_expr) {
+        if let Some(value) = stored {
             out.member_writes.push(crate::build::query_extract::MemberWrite {
                 receiver: read.receiver,
                 member: read.member.clone(),
                 spaces: read.spaces,
-                value: value.span(),
-                value_expr,
+                value,
                 place: expr,
             });
         }
@@ -1014,6 +1315,16 @@ pub(super) fn finish(st: &mut ExtractState) {
             extraction: crate::model::file_analysis::Extraction::Rebind,
         };
         edges.push((edge, None));
+    }
+    edges.extend(std::mem::take(&mut f.claims).into_iter().map(|edge| (edge, None)));
+    for Claimed { says, of, at } in std::mem::take(&mut f.claimed) {
+        let of = WitnessAttachment::Expr(of);
+        let says = says.value(out, st.pack, at.start);
+        let payload = match crate::model::witnesses::BoundType::declared(says) {
+            Some(says) => WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Claimed { says, of })),
+            None => WitnessPayload::Edge(of),
+        };
+        out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(at), "claimed", payload, at));
     }
     // Lower the value-flow edges to type-tier witnesses (the bag is canonical
     // for types; the edges are the provenance tier above it).

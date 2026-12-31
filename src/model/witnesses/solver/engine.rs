@@ -218,9 +218,9 @@ pub struct AskCall {
     pub on_receiver: bool,
     pub answer: Option<InferredType>,
     /// What the asking frame answers when the reader's index answers the
-    /// question nothing: the file's own value of the key, which the reader's
-    /// answer stands in for when it has one, as the class ladder's answer
-    /// stands in for the local one when the file is read.
+    /// question nothing: the file's own value of the key. An answer goes
+    /// beside it as a class ladder's goes beside the local one when the file
+    /// is read (`registry::held_answer`).
     pub otherwise: Option<InferredType>,
 }
 
@@ -2124,6 +2124,12 @@ pub fn outside() -> InferredType {
 
 pub fn is_free(name: u32) -> bool {
     (FREE_BASE..AUX_BASE).contains(&name)
+}
+
+/// Whether `t` is a value the row's reader fills in: what it was passed, or
+/// what another file answers.
+pub fn is_left_to_reader(t: &InferredType) -> bool {
+    matches!(t, InferredType::Pending { pass } if is_free(*pass) || with_aux(*pass, |a| matches!(a.op, AuxOp::Ask(_))) == Some(true))
 }
 
 /// The value to put in for a name, where there is one.
@@ -4624,7 +4630,7 @@ mod tests {
     fn a_frame_too_large_for_its_reader_is_solved_where_it_closes() {
         use crate::model::file_analysis::{ListForm, Seq};
         let ask = |n: u32| {
-            let handed = crate::model::witnesses::reducers::Handed { demand: None, forwarded: false };
+            let handed = crate::model::witnesses::reducers::Handed::NONE;
             let ask = AskCall { question: Question::HoldsIf(vec![n].into()), args: Default::default(), arity: crate::model::witnesses::ArgCount::NoCall, demand: handed, on_receiver: false, answer: None, otherwise: None };
             mint_aux(InferredType::String, AuxOp::Ask(Box::new(ask)))
         };
@@ -4764,10 +4770,10 @@ mod tests {
     fn call(args: Vec<InferredType>, cases: Vec<(Receiver, Option<InferredType>)>) -> AuxOp {
         AuxOp::Send(Box::new(SendCall {
             site: tree_sitter::Point::default(),
-            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false },
+            callee: crate::model::witnesses::Callee::Method { name: "m".into(), lookup: crate::model::witnesses::Lookup::Receiver, constructs: false, beside: false },
             passes: crate::model::witnesses::ArgCount::Exactly(args.len() as u32),
             args: crate::model::witnesses::reducers::PassedArgs::new(args),
-            demand: crate::model::witnesses::reducers::Handed { demand: None, forwarded: false },
+            demand: crate::model::witnesses::reducers::Handed::NONE,
             home: SendHome::Index,
             cases,
         }))

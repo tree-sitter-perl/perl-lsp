@@ -1,7 +1,7 @@
 //! The reducer vocabulary (`ReducerQuery` / `BagContext` /
 //! `WitnessReducer`) and the built-in reducer implementations.
 
-use crate::model::file_analysis::EntryGives;
+use crate::model::file_analysis::{fit, names_class, passes, EntryGives, Fit, ListForm};
 use super::*;
 
 // ---- Reducers ----
@@ -618,6 +618,10 @@ impl Drop for ReducerQuery<'_> {
 pub struct Handed {
     pub demand: Option<super::CallDemand>,
     pub forwarded: bool,
+}
+
+impl Handed {
+    pub const NONE: Handed = Handed { demand: None, forwarded: false };
 }
 
 /// A call's argument types, shared: a memo key holding them costs a
@@ -1380,6 +1384,9 @@ impl crate::model::file_analysis::DecideFacts for BagContext<'_> {
     fn index(&self) -> Option<&dyn crate::model::file_analysis::CrossFileLookup> {
         self.index.lookup()
     }
+    fn declares_here(&self, class: &str, name: &str) -> bool {
+        self.symbols.callables_in(name, Some(class)).next().is_some()
+    }
 }
 
 /// A bag's context is the order its joins read: its isa graph (local
@@ -1842,12 +1849,11 @@ fn span_is_zero(span: &Span) -> bool {
 // ---- Branch-arm fold reducer (ternary `$c ? A : B`) ----
 
 /// Folds a ternary's per-arm types on the `BranchArm(span)` attachment.
-/// Agreement across ≥2 arms → that type; a single arm → None (ternaries
-/// always carry both arms syntactically, so one witness means inference
-/// for the other arm failed). Claims by attachment shape — the ternary's
+/// An arm nothing types comes as one (`FACT_UNTYPED_ARM`), so the arms seen
+/// here are all of them. Claims by attachment shape — the ternary's
 /// `Expr(span)` carries one `Edge(BranchArm(span))` so a query on the
 /// expression materializes this fold's answer. Symbol-attached return
-/// arms go through `SymbolReturnArmFold` instead (1+ arms rule).
+/// arms go through `SymbolReturnArmFold` instead.
 pub struct BranchArmFold;
 
 impl WitnessReducer for BranchArmFold {
@@ -1933,9 +1939,7 @@ impl WitnessReducer for BranchArmFold {
         if typed.is_empty() && untyped_arms == 0 && undef_arms > 0 {
             return ReducedValue::Type(InferredType::Undef);
         }
-        // Both arms must have contributed — the ≥2 rule guards a single
-        // materialized arm from masquerading as agreement.
-        if typed.is_empty() || typed.len() + undef_arms + untyped_arms < 2 {
+        if typed.is_empty() {
             return ReducedValue::None;
         }
         // The arms' join; an `undef` arm makes it `Optional`.
@@ -2330,38 +2334,6 @@ impl WitnessReducer for FieldValueReducer {
     }
 }
 
-// ---- Parameter binding ----
-//
-// Claims `Param{package, name, index}` carrying a materialized
-// `InferredType` — the by-reference parameter's aliasing edge
-// (`Edge(Variable{param, body_scope})`) after `materialize` chased it.
-// Latest wins: what the callee last left in the parameter is what the
-// caller's variable holds after the call. The bound-but-untyped answer
-// (`Unknown`) is the registry's, not this reducer's — it needs the raw
-// bag to tell "edge that resolved to nothing" from "no edge".
-
-pub struct ParamBindingReducer;
-
-impl WitnessReducer for ParamBindingReducer {
-    fn name(&self) -> &str {
-        "param_binding"
-    }
-
-    fn claims(&self, w: &Witness) -> bool {
-        matches!(w.attachment, WitnessAttachment::Param { .. })
-            && matches!(w.payload, WitnessPayload::InferredType(_))
-    }
-
-    fn reduce(&self, ws: &[&Witness], _q: &ReducerQuery) -> ReducedValue {
-        for w in ws.iter().rev() {
-            if let WitnessPayload::InferredType(t) = &w.payload {
-                return ReducedValue::Type(t.handed_on().clone());
-            }
-        }
-        ReducedValue::None
-    }
-}
-
 // ---- Domain-coherence fold (int-used-as-enum) ----
 //
 // Claims `Member{owner, name, Holds}` carrying `DomainCompare{enum_type}` — the
@@ -2591,17 +2563,17 @@ fn projects_free_value(re: &ReturnExpr, q: &ReducerQuery) -> bool {
     let free = |inner: &ReturnExpr| {
         matches!(eval_return_expr(inner, q), Some(InferredType::Pending { pass }) if super::solver::engine::is_free(pass))
     };
-    match re {
-        ReturnExpr::Operator(ParametricOp::ParamOf { of: inner, .. }) | ReturnExpr::New(inner) => {
-            free(inner) || projects_free_value(inner, q)
-        }
-        ReturnExpr::Operator(ParametricOp::InstanceOf { args, .. }) => args.iter().any(|a| projects_free_value(a, q)),
-        ReturnExpr::StoredDefault(inner) | ReturnExpr::Constrained(inner) | ReturnExpr::Called(inner) => {
-            projects_free_value(inner, q)
-        }
-        ReturnExpr::UnionOnArgs { branches } => branches.iter().any(|(_, sub)| projects_free_value(sub, q)),
-        ReturnExpr::Concrete(_) | ReturnExpr::Receiver | ReturnExpr::ReceiverOr(_) | ReturnExpr::Arg(_) | ReturnExpr::Of(_) | ReturnExpr::Passed { .. } => false,
-    }
+    let projects = match re {
+        ReturnExpr::Operator(ParametricOp::ParamOf { of, .. }) | ReturnExpr::New(of) | ReturnExpr::Read(_, of) | ReturnExpr::As { of, .. } | ReturnExpr::When { of, .. } => free(of),
+        ReturnExpr::AnyOf(_) | ReturnExpr::AllOf(_) | ReturnExpr::Refined { .. } | ReturnExpr::Filled { .. } | ReturnExpr::Picked { .. } | ReturnExpr::Under { .. } | ReturnExpr::Run { .. } => re.parts().into_iter().any(free),
+        _ => false,
+    };
+    projects || re.parts().into_iter().any(|p| projects_free_value(p, q))
+}
+
+/// What `re` gives, any value where it says nothing.
+fn or_any(re: &ReturnExpr, q: &ReducerQuery) -> InferredType {
+    eval_return_expr(re, q).unwrap_or(InferredType::Unknown)
 }
 
 /// Evaluate a `ReturnExpr` against a query. Pure substitution — the only
@@ -2623,11 +2595,81 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
         // Resolved by the registry under the call it reads; one left here was
         // read outside one.
         ReturnExpr::Called(_) => None,
+        // Resolved by the registry; one left here says no more than is declared.
+        ReturnExpr::Filled { says, .. } => eval_return_expr(says, q),
+        // Resolved by the registry; one left here is of no such class.
+        ReturnExpr::As { .. } => None,
+        // Resolved by the registry; one left here runs nothing it can read.
+        ReturnExpr::Run { .. } => None,
         ReturnExpr::ReceiverOr(fallback) => Some(q.receiver().clone().unwrap_or_else(|| fallback.handed_on().clone())),
         // A class's name stands for the class: `bless {}, ref $x` is `$x`'s
         // class. A string that spells no class known here names no value.
         ReturnExpr::New(inner) => {
             eval_return_expr(inner, q).and_then(InferredType::new_object)
+        }
+        ReturnExpr::AnyOf(arms) => {
+            let arms = arms.iter().map(|a| eval_return_expr(a, q)).collect::<Option<Vec<_>>>()?;
+            crate::model::file_analysis::join_all(&arms, class_order(q))
+        }
+        ReturnExpr::Refined { says, under } => match (eval_return_expr(says, q), eval_return_expr(under, q)) {
+            (Some(s), Some(u)) => Some(crate::model::file_analysis::refined(&s, &u, class_order(q))),
+            (s, u) => u.or(s),
+        },
+        ReturnExpr::Under { of, bound, evidence } => {
+            let bound = eval_return_expr(bound, q).filter(InferredType::is_known);
+            match eval_return_expr(of, q).filter(InferredType::is_known) {
+                Some(t) => Some(evidence.held_under(t, || bound, class_order(q))),
+                None => bound,
+            }
+        }
+        ReturnExpr::Given { takes, default } => match q.args().given(takes) {
+            Given::Value(t) => Some(t),
+            Given::Nothing => default.as_ref().map(|d| or_any(d, q)),
+            Given::Untold => Some(InferredType::Unknown),
+        },
+        ReturnExpr::Read(what, of) => {
+            let t = eval_return_expr(of, q)?;
+            match what {
+                ValueRead::Element => t.any_element(class_order(q)),
+                // An empty one says nothing of the keys it will have.
+                ValueRead::Key if t.holds_no_entry() => None,
+                ValueRead::Key => t.any_key(class_order(q)),
+                ValueRead::Set => t.without_undef(),
+                ValueRead::Object => t.named_object(class_order(q)),
+            }
+        }
+        ReturnExpr::Picked { picks, otherwise } => {
+            let picks: Vec<_> = picks.iter().filter_map(|p| eval_return_expr(p, q)).collect();
+            let otherwise = or_any(otherwise, q);
+            let picked = crate::model::file_analysis::join_all(&picks, class_order(q)).filter(|t| t.is_known());
+            Some(match picked {
+                Some(t) if fit(&t, &otherwise, class_order(q)) != Fit::No => t,
+                _ => otherwise,
+            })
+        }
+        ReturnExpr::AllOf(parts) => {
+            let objects = parts.iter().filter_map(|p| eval_return_expr(p, q)).filter(|t| t.is_object());
+            InferredType::all_of(objects.collect(), class_order(q))
+        }
+        ReturnExpr::When { of, is, then, otherwise } => {
+            let goes = passes(&or_any(of, q), |of| match is {
+                ArgTest::NamesClass => names_class(of),
+                // A class's name reads as the class, so which of the two a
+                // value is does not show.
+                ArgTest::Is(t) if t.handed_on().is_string() && of.is_object() => Fit::Undecided,
+                ArgTest::Is(t) => fit(of, t.handed_on(), class_order(q)),
+                ArgTest::Among(t) => match fit(of, t.handed_on(), class_order(q)) {
+                    Fit::No => Fit::No,
+                    _ => Fit::Undecided,
+                },
+                ArgTest::Unread => Fit::Undecided,
+            });
+            let branch = |e: &ReturnExpr| or_any(e, q);
+            Some(match goes {
+                Fit::Yes => branch(then),
+                Fit::No => branch(otherwise),
+                Fit::Undecided => crate::model::file_analysis::join(&branch(then), &branch(otherwise), class_order(q)),
+            })
         }
         // A slot is open until the whole program vouches for every writer,
         // as a `$self->{k}` read of it is: what the writes seen hold AND `…`.
@@ -2650,15 +2692,16 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                     _ => None,
                 }
             }
-            ParametricOp::InstanceOf { base, args } => {
-                let mut out = Vec::with_capacity(args.len());
-                for a in args {
-                    out.push(eval_return_expr(a, q)?);
-                }
-                Some(InferredType::Parametric(ParametricType::Instance {
-                    base: base.clone(),
-                    args: out,
-                }))
+            ParametricOp::InstanceOf { of, args } => {
+                let args = args.iter().map(|a| eval_return_expr(a, q)).collect::<Option<Vec<_>>>()?;
+                eval_return_expr(of, q)?.with_type_args(&args, class_order(q))
+            }
+            ParametricOp::ListOf(of) => Some(InferredType::list_of(eval_return_expr(of, q)?, ListForm::Ref)),
+            ParametricOp::MapOf(of) => {
+                Some(InferredType::map_of(eval_return_expr(&of.0, q)?, eval_return_expr(&of.1, q)?, ListForm::Ref))
+            }
+            ParametricOp::CallableOf { parts, form } => {
+                Some(InferredType::callable_type(parts.iter().map(|p| or_any(p, q)).collect(), form.clone()))
             }
         },
         ReturnExpr::UnionOnArgs { branches } => {

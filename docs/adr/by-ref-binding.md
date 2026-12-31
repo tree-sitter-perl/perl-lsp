@@ -1,63 +1,80 @@
-# ADR: By-reference parameters bind through the bag, not a bit
+# ADR: A call leaves something in a by-reference argument
 
-A callee that declares a parameter by reference (php `&$out`, C++ `T&`)
-WRITES the caller's variable. The caller's variable is therefore bound
-at the call site — for the undefined-variable lane, for its type after
-the call, for every consumer that asks "what does `$out` hold here".
+```php
+function pick(array $from, &$found) { $found = new Dog; return true; }
 
-## The fact has one shape
-
-The by-reference-ness is a fact about the callee's declaration, so the
-callee's extraction mints it, as a witness on a dedicated attachment:
-
-```
-Param{package, name, index}  →  Edge(Variable{param, body_scope})
+pick($all, $dog);
+$dog->bark();          // $dog is a Dog
 ```
 
-pushed for exactly the positions declared by reference and for nothing
-else. There is no `by_ref` bitmask on `ParamArity`, no boolean a
-consumer tests: the aliasing edge IS the binding mode. A position with
-no `Param` witness is by-value by construction.
+A parameter taken by reference (`&$found`) is the caller's variable under
+another name. What the callee leaves in it is what the caller's variable
+holds from the end of the call on.
 
-The call site pushes, for every bare variable it passes,
+## A callable of its own
 
-```
-Variable(arg)  →  Edge(Param{ns, f, i})                       // a function call
-Variable(arg)  →  Projected{base: receiver, ParamOf{member, i}} // a dispatch
-```
+What a function returns is already asked and answered across files, by class
+and by namespace, with the call's arguments and through parents. What it
+leaves in a parameter is the same kind of question, so it is asked the same
+way: beside each callable, the extractor declares one hidden callable per
+by-reference parameter, whose return is what the parameter holds when the
+callable is done (`conventions::left_name`, `SkeletonAnalysis::declare_left`).
+A parameter that can be passed by place and by name has one for each. No code
+can write such a name (`UNSPELLED`), and nothing lists it.
 
-anchored ZERO-WIDTH at the argument token (rule #14: the fact's own
-site; and to the fold a spanned type witness is a narrowing region, a
-point is a binding — the same convention every write witness follows).
-The chase answers only where the callee aliases the position, so a by-value
-argument's edge resolves to nothing and drops out; the caller never
-learns which positions alias, and never needs to.
+What the hidden callable returns, first one that applies:
 
-## Bound but untyped is `Unknown`, never silence
+1. `@param-out Dog $found`. A docblock that says `mixed`, or no type, says it
+   may be anything.
+2. The body, where there is one: the join of the parameter at each `return`
+   and at the end (`JoinRole::Left`). The parameters are bound under the
+   hidden callable too, so a body that leaves an argument, or a method of
+   one, gives this call's.
+3. Neither (an interface's method): anything.
 
-`function execute($cmd, &$output)` with no type and no nameable write
-still binds `$output`. The registry answers `Unknown` ("a value flowed
-here") when the `Param` attachment carries a witness that materializes
-to nothing. Silence would read as by-value, and the undefined-variable
-lane would report the out-parameter — the exact false positive the
-side-table design carried.
+The mark that a parameter is by reference is the query document's
+(`@arity.by_ref`). PHP's is the only one that has it.
+TODO(cpp-by-reference): C++ `T&`.
 
-## Cross-file is the `Member` ladder
+## The call
 
-`ParamOf` resolves the receiver's class, then chases `Param{class,
-member, i}`; the registry's fallback walks the class's candidate files
-(the callee's own bag is the authority) and then its parents, sharing
-the visited set with every other hop. A `Child` receiver dispatching an
-inherited `execute` reaches the parent's aliasing edge the way a field
-read reaches a parent's slot.
+A variable passed to a call is written at the call's end, with two answers on
+that write: the argument as passed, then the hidden callable's return. The
+last answer stands, and where nothing answers the one before it does
+(`ExprReturn`). So a by-value parameter leaves the variable as it was, and
+the build never has to know which it is.
 
-## What this replaced, and why
+Two calls that pass a variable write nothing to it:
 
-A `variable_arg_sites` table on `PackFacts` (every bare-variable
-argument with its list and position) joined by the diagnostics lane
-through the call ref's span to `ParamArity::binds_arg(position)`. Three
-homes for one fact — the bitmask, the site table, the join in a
-consumer — and the answer was only as good as that one consumer's
-join. The bag carries it once; every reader of the variable's value
-sees the binding by construction, and a type the callee leaves in the
-parameter (`$output = []`) flows to the caller for free.
+- `$x = f($x)`: the store lands where the call ends, so nothing reads what the
+  call left. Two writes at one point would let the first show through while
+  the second is not known yet.
+- `fn() => f($x)` and `function () use ($x) { f($x); }`: the body took a copy
+  (`write_lookup_chain`).
+
+A variable nothing else in its function declares is declared by the first call
+it is passed to (`@def.passed`, `defs::unify_assigned`): `$m` in
+`preg_match($re, $s, $m)` is that function's own, with a place to jump to.
+
+Every call that passes a variable asks, and nearly none passes one by
+reference. The index files the hidden names like any name
+(`FileAnalysis::is_filed_by_name`), so a call whose hidden name no file has
+is answered before its receiver or arguments are typed (`Callee::beside`,
+`nobodys` in `model/witnesses/registry.rs`). A row stored for other files
+can't know what they declare, and keeps the question.
+
+## PHP's own functions
+
+The vendored declarations have no bodies. `scripts/vendor-php-builtins.php`
+writes `@phpstan-param-out` for each by-reference parameter from its declared
+type, without its null (`str_replace` leaves a number in its count), and
+`scripts/php-builtin-docs.php` says it where the declaration is too broad
+(`natsort` leaves the array it was passed).
+
+## What is not followed
+
+- A property or an element as the argument (`sort($this->list)`), a spread
+  (`f(...$all)`), and a by-reference `&...$rest` (`sscanf`).
+  TODO(by-reference-places).
+- A callable in a variable (`$f($x)`).
+- A receiver nothing types: `$x` stays as it was.

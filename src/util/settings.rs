@@ -274,6 +274,14 @@ impl TestNet {
     }
 }
 
+/// The one folder everything kept between runs lives under; `None` when the
+/// environment names no home.
+pub fn cache_base_dir() -> Option<std::path::PathBuf> {
+    let xdg = Host::XdgCacheHome.value().map(std::path::PathBuf::from);
+    let cache = xdg.or_else(|| Some(std::path::PathBuf::from(Host::Home.value()?).join(".cache")))?;
+    Some(cache.join("perl-lsp"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

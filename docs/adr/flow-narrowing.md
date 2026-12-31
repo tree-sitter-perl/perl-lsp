@@ -342,7 +342,8 @@ may answer nothing, leaves its neighbours speaking.
 
 `TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
 and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
-the slot's `Expr`, stored or passed on, reads the guards of its place too.
+the slot's `Expr`, stored or passed on, reads the guards of its place too, as a
+pack's member read does.
 
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
@@ -463,7 +464,9 @@ its subject (`@narrow.var`) and what it proves on the atom's node:
 it fails), `@narrow.set` (a value where it holds, the null value where it
 fails), `@narrow.unset` (the swap) or `@narrow.truthy` (the subject's own
 truth: a value where it holds, nothing where it fails, since the null value
-is false in Python and PHP alike). A **connective** is a node marked
+is false in Python and PHP alike), or `@narrow.kind` (the kinds of value the
+pattern sets: `narrow.passes` are all it holds of, `narrow.surely` those it
+holds of every value of). A **connective** is a node marked
 `@narrow.not`, `@narrow.and`, `@narrow.or` or `@narrow.group` (a
 parenthesis). A **position** match marks a condition `@ctl.cond` and
 what it decides: `@ctl.then` runs where it holds, `@ctl.else` where
@@ -504,16 +507,33 @@ itself). The test and the regions it decides are disjoint, so the base
 never reads its own narrowing. Where the subject token is a name inside
 its read (php's `w` in `$w`), the base is the read the token names.
 
-PHP's document declares its atoms (`instanceof`; a single-argument
+An operand that decides a connective without being the only one that could
+(`A || B` holding) proves alone nothing. Where every operand proves a type of
+one subject, the connective proves it is one of them, as an atom standing
+where the connective does (`Conditions::either`): `$x instanceof A || $x
+instanceof B` is an `A|B`, whatever is nested or negated around it. A write
+past the first of the tests ends it.
+
+A test of the kind of value (`is_string($x)`, `is_array($x)`) carries the same
+edge with its own step (`Admits(Use::Kind(KindTest))`), on both sides: where
+it held, each arm that may have passed stays; where it failed, each arm goes
+that surely would have. The two differ for `is_int` (this engine has one
+number type, and a float fails it) and `is_numeric` (some strings pass). Null
+fails them all. A class type is its objects and its name alike (`Foo::class`),
+so `is_string` keeps it and `is_object` failing does not drop it. A value
+nothing types becomes the one kind the test holds of, or stays untyped where
+the test holds of several.
+
+PHP's document declares its atoms (`is_string` and its kin, `instanceof`, `is_a`, `$x::class ===`,
+`get_class($x) ===`; a single-argument
 `isset`, `!== null`; `=== null`, `is_null`), its connectives and its
 positions; a property of `$this` is a place of the method's object
 (`Binding::Receiver`), so a guard on it narrows the property's receiver,
 and a property of a local is a place of that local. A variable read roots
 its places at its value (`$x`, the node a member read names as its
 receiver), while its reference stays on the name token (`x`). `self`,
-`static` and `parent` on the right of `instanceof` carry the
-`@type.enclosing|called|super` marks a written type does, so the atom
-names the class around the guard or the one it extends; `static` names the
+`static` and `parent` on the right of `instanceof` are read as a written
+type is (`RelativeClass`), so the atom names the class around the guard or the one it extends; `static` names the
 class around it, since the class the call is made on lies beneath it.
 A write ends a place's narrowing where it lands, as it ends a variable's
 (an assignment's end, after every read it makes), so the written access
@@ -522,6 +542,18 @@ own place where a narrowing gives that place a value
 (`Ref::access_place`), and the `readonly-write` rule asks it: a write to
 a member a guard proves unset (`!isset($this->x)`, `$this->x === null`)
 is a lazy init, as `??=` is.
+
+A member read's value is two facts on its `Expr`: the member of its receiver's
+class, and after it, where a guard gives its place a value anywhere, the place
+as it stands at the read. The last to answer speaks, so a read no guard holds
+over is the member's. That is what a tested property stored or passed on gives
+(`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
+write says nothing of the place past it (`if (!$this->dog) { $this->dog = new
+Dog; }`), as it does of a variable: the rule is a write's value over the arm it
+is in, joined past the construct as a variable's is.
+
+No loop joins a part of a variable, so a proof about one ends where a loop
+starts that writes it (`proved_region`).
 
 Python's document declares `isinstance` and C++'s `dynamic_cast` as
 `@narrow.is` atoms naming their `@narrow.type`, read through the

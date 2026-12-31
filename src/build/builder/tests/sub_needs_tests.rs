@@ -21,6 +21,7 @@ fn needs(src: &str) -> Vec<String> {
             RefRep::Code => "code".to_string(),
         },
         ArgumentUse::Method(m) => format!("->{m}"),
+        ArgumentUse::Declared(_) => unreachable!("a Perl body declares no type"),
     };
     fa.sub_needs
         .iter()

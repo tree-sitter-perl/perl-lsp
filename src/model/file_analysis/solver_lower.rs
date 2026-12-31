@@ -54,6 +54,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
             PStep::Every(EveryPassed { defined: *defined, refers: *refers, admits: admits.as_ref().map(needs), refuses: refuses.as_ref().map(need_test), number: *number })
         }
         P::Admits(Use::Reference) => PStep::Referring,
+        P::Admits(Use::Kind(test)) => PStep::Kind(*test),
         P::Admits(Use::Number { plain }) => PStep::Numbers { plain: *plain },
         P::Deref { hash } => PStep::Deref(*hash),
         P::List(op) => PStep::List(*op),
@@ -70,7 +71,7 @@ pub fn projection_step(s: &crate::model::witnesses::ProjectionStep) -> PStep {
         P::Invocant => PStep::Invocant,
         P::Named => PStep::Named,
         P::Compared(texts) => PStep::Compared(texts.clone()),
-        P::ValueHop { .. } | P::Key | P::ParamOf { .. } | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
+        P::ValueHop { .. } | P::Key | P::ConstrainedInner | P::ElementOrKey | P::Splice => PStep::Other(format!("{s:?}")),
     }
 }
 

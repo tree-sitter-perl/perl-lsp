@@ -414,6 +414,9 @@ fn proj_step(v: &Value) -> PStep {
         if let Some(test) = a.get("Failed").and_then(need_test) {
             return PStep::Refuses(test);
         }
+        if let Some(test) = a.get("Kind").and_then(|t| serde_json::from_value(t.clone()).ok()) {
+            return PStep::Kind(test);
+        }
         if let Some(plain) = a.get("Number").and_then(|n| n.get("plain")).and_then(|p| p.as_bool()) {
             return PStep::Numbers { plain };
         }
