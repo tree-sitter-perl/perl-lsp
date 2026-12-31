@@ -149,6 +149,19 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    it only through a use-map, so C++, whose spellings are identities, keeps
    its calls calls.
 
+8. **Python files a function under its module too.** A call reads one
+   ladder (`FreeNameLookup::Module`): what an import binds the name to, else
+   the file's own module, else the bare name. `from slow import loads` names
+   `slow.loads` and never `fast.loads`, for goto-def, types, references and
+   rename alike. Python has one table for every name, so an import row binds
+   in all of them (`UseRow::table` is `None`). A name a package's `__init__`
+   imports is followed to the module that declares it (`free_name_files`), a
+   function as a class is. Such a function never widens
+   (`FreeNameLookup::widens`): the import states the module, so a namesake
+   elsewhere is a different function, and `datetime.date(…)` is not Django's
+   `date` filter. A module's variables are still filed by bare name
+   (`TODO(module-values)`).
+
 ## A name nothing declares
 
 `FileAnalysis::undeclared_references` lists each class and function a file

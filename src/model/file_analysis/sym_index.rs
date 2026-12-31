@@ -171,7 +171,7 @@ impl FileAnalysis {
 
     /// The key another file names linkage-visible `sym` by: a free function
     /// or constant of a language that files its free names under their
-    /// namespace (`FreeNameLookup::NamespaceThenGlobal`) is its namespace
+    /// namespace (`FreeNameLookup::files_identities`) is its namespace
     /// and name joined (`Lib\helper`, `Lib\LIMIT`), as a class's name
     /// already is its identity; every other symbol is its name.
     pub fn linkage_identity<'s>(&self, sym: &'s Symbol) -> std::borrow::Cow<'s, str> {
@@ -179,7 +179,7 @@ impl FileAnalysis {
         match (&sym.package, self.pack.names.use_map_sep()) {
             (Some(ns), Some(sep))
                 if free
-                    && crate::model::conventions::conventions_of(&self.language).free_names.files_identities() =>
+                    && self.free_name_lookup().files_identities() =>
             {
                 std::borrow::Cow::Owned(crate::model::conventions::join_qualified(ns, &sym.name, sep))
             }

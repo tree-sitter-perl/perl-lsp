@@ -824,17 +824,18 @@ impl<'a> SiteReader<'a> {
         let is_pinned = r.resolved_package().is_some();
         let callees = || self.callees.of(analysis);
         // A use-map language's bare name resolves by the one ladder goto-def
-        // walks: the namespace it lands in, not the one it is written in.
-        let landed = (!is_pinned && named && analysis.names().use_map_sep().is_some())
+        // walks: the namespace it lands in, not the one it is written in. An
+        // import that names one may name a module that re-exports it.
+        let declared = (named && analysis.names().use_map_sep().is_some())
             .then(|| analysis.free_name_declared(r, index))
             .flatten()
             .map(|q| q.namespace);
+        let (landed, reexported) = if is_pinned { (None, declared) } else { (declared, None) };
         // A bare imported call the single-file walk couldn't pin
         // (`use Bank;` auto-imports `@EXPORT`) is re-derived here; a plain
         // call inside `namespace fmt` looks up fmt's.
-        let package = (is_pinned || named && landed.is_none())
-            .then(|| analysis.call_package(r, callees()).map(std::borrow::Cow::into_owned))
-            .flatten()
+        let package = reexported
+            .or_else(|| (is_pinned || named && landed.is_none()).then(|| analysis.call_package(r, callees()).map(std::borrow::Cow::into_owned)).flatten())
             .or_else(|| (!is_pinned && named && landed.is_none() && self.relative).then(|| analysis.enclosing_package_of(&r.span)).flatten());
         // Inline-namespace transparency, BOTH directions: `absl::X` keys on
         // the transparent parent while the def sits under an inline child,

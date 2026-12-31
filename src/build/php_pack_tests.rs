@@ -129,7 +129,7 @@ use const App\\Limits\\MAX;
         .pack
         .use_rows
         .iter()
-        .map(|r| (r.table, r.name.namespace.as_str(), r.name.leaf.as_str(), r.alias.as_deref()))
+        .map(|r| (r.table.unwrap(), r.name.namespace.as_str(), r.name.leaf.as_str(), r.alias.as_deref()))
         .collect();
     assert_eq!(
         rows,
@@ -244,7 +244,7 @@ use const Lib\\Limits\\{MAX};
 use Lib\\Mixed\\{function f, const C, Klass};
 ");
     use crate::model::file_analysis::NameTable::{Class, Constant, Function};
-    let rows: Vec<_> = fa.pack.use_rows.iter().map(|r| (r.table, r.name.identity("\\"))).collect();
+    let rows: Vec<_> = fa.pack.use_rows.iter().map(|r| (r.table.unwrap(), r.name.identity("\\"))).collect();
     let row = |t, n: &str| (t, n.to_string());
     assert_eq!(
         rows,

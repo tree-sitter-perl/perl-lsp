@@ -301,7 +301,7 @@ impl FileAnalysis {
                 return Some(self.callee_here(sym));
             }
             if let (Some(idx), Some(table)) = (index, call.free_name_table()) {
-                let (decls, _) = callee_declarations(idx, table, &self.free_name_identities(call), &self.pack.names);
+                let (decls, _) = callee_declarations(idx, table, &self.free_name_identities(call), &self.pack.names, self.free_name_lookup());
                 if let Some(d) = decls.into_iter().next() {
                     return Some(callee_there(idx, d.at));
                 }

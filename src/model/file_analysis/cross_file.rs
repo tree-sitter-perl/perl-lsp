@@ -2483,6 +2483,19 @@ pub struct CalleeDecl {
     pub identity: String,
 }
 
+/// The files that may declare the free name `identity`, and the identity they
+/// declare it under: another one where `identity` is what a module's own
+/// import binds (`CandidateVerdict::Member`).
+pub fn free_name_files(index: &dyn CrossFileLookup, identity: &str) -> (Vec<std::sync::Arc<CachedModule>>, String) {
+    match index.visible_def_candidates_widening(identity, Acquire::Land) {
+        (_, CandidateVerdict::Widened) => (Vec::new(), identity.to_string()),
+        (files, verdict) => {
+            let declared = verdict.identity(identity).to_string();
+            (files, declared)
+        }
+    }
+}
+
 /// Where the free name a reference names (`FileAnalysis::free_name_identities`)
 /// is declared across files, in `table` — a call's function, a constant
 /// read's constant — with the widening verdict: the declarations of the
@@ -2491,30 +2504,32 @@ pub struct CalleeDecl {
 /// language, every one of the table sharing its leaf, stamped widened, as
 /// a class identity nothing indexed declares widens
 /// (`ScopedLookup::use_map_candidates`): the over-approximation dirty code
-/// wants, said out loud by the caller.
+/// wants, said out loud by the caller. A language whose imports state the
+/// module never widens (`FreeNameLookup::widens`).
 pub fn callee_declarations(
     index: &dyn CrossFileLookup,
     table: NameTable,
     identities: &[String],
     names: &NameSpellings,
+    lookup: crate::model::conventions::FreeNameLookup,
 ) -> (Vec<CalleeDecl>, bool) {
     let declared_in = |c: std::sync::Arc<CachedModule>, matches: &dyn Fn(&std::sync::Arc<CachedModule>, &FileAnalysis) -> Option<(Declared, String)>| {
         let fa = index.symbols_present(&c);
         matches(&c, &fa).map(|(at, identity)| CalleeDecl { at, identity })
     };
     for identity in identities {
-        let found: Vec<CalleeDecl> = index
-            .visible_def_candidates(identity, Acquire::Land)
+        let (files, identity) = free_name_files(index, identity);
+        let found: Vec<CalleeDecl> = files
             .into_iter()
             .filter_map(|c| {
-                declared_in(c, &|c, fa| fa.declared_free_name(table, identity).map(|s| (Declared::new(c, fa, s), identity.clone())))
+                declared_in(c, &|c, fa| fa.declared_free_name(table, &identity).map(|s| (Declared::new(c, fa, s), identity.clone())))
             })
             .collect();
         if !found.is_empty() {
             return (found, false);
         }
     }
-    let (Some(first), Some(_)) = (identities.first(), names.use_map_sep()) else {
+    let (Some(first), Some(_)) = (identities.first(), names.use_map_sep().filter(|_| lookup.widens())) else {
         return (Vec::new(), false);
     };
     let leaf = name_match_key(first, names);

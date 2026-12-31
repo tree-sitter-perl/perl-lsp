@@ -56,8 +56,10 @@ pub struct UseRow {
     /// only ever ask `binds_at`.
     pub reach: Span,
     /// Which of the language's name tables the row binds in, as the
-    /// document states it.
-    pub table: NameTable,
+    /// document states it; `None` where the language has one table for
+    /// every name, and the row binds whatever the name turns out to be
+    /// (python's `from m import x`).
+    pub table: Option<NameTable>,
     /// The member of the file's own module the row binds, where the
     /// language makes a top-level import one (`ImportBinding::ModuleMember`):
     /// another file names the imported entity by this name.
@@ -69,6 +71,11 @@ impl UseRow {
     pub fn binds_at(&self, site: Point) -> bool {
         contains_point(&self.reach, site)
     }
+
+    /// Whether a spelling looked up in `table` meets the row.
+    pub fn binds_in(&self, table: NameTable) -> bool {
+        self.table.is_none_or(|t| t == table)
+    }
 }
 
 /// The name table an import row binds in. A spelling is looked up in one
@@ -76,8 +83,7 @@ impl UseRow {
 /// meet (php's `use A\f` beside `use function B\f`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum NameTable {
-    /// Classes, and the namespaces a qualified spelling's head names. A
-    /// language with one table for every name binds every row here.
+    /// Classes, and the namespaces a qualified spelling's head names.
     #[default]
     Class,
     /// Free functions (php's `use function`).
@@ -312,7 +318,7 @@ impl<'a> UseMap<'a> {
     /// binds the alias, never its leaf (`use A\Event as ScriptEvent` leaves
     /// `Event` to the file's own namespace).
     fn row_binding(&self, table: NameTable, head: &str) -> Option<QualifiedName> {
-        let rows = || self.rows.iter().filter(|r| r.table == table && self.site.is_none_or(|p| r.binds_at(p)));
+        let rows = || self.rows.iter().filter(|r| r.binds_in(table) && self.site.is_none_or(|p| r.binds_at(p)));
         rows()
             .find(|r| r.alias.as_deref() == Some(head))
             .or_else(|| rows().find(|r| r.alias.is_none() && r.name.leaf == head))
@@ -327,7 +333,7 @@ impl<'a> UseMap<'a> {
     /// The name a row of `table` that reaches the site gives `name`: its
     /// alias, or its leaf.
     pub fn bound_as(&self, table: NameTable, name: &QualifiedName) -> Option<&'a str> {
-        let row = self.rows.iter().find(|r| r.table == table && r.name == *name && self.site.is_none_or(|p| r.binds_at(p)))?;
+        let row = self.rows.iter().find(|r| r.binds_in(table) && r.name == *name && self.site.is_none_or(|p| r.binds_at(p)))?;
         Some(row.alias.as_deref().unwrap_or(&row.name.leaf))
     }
 
@@ -362,7 +368,7 @@ impl<'a> UseMap<'a> {
         }
         let global = QualifiedName::new("", written);
         match (lookup, self.own_namespace) {
-            (FreeNameLookup::NamespaceThenGlobal, Some(own)) => vec![QualifiedName::new(own, written), global],
+            (FreeNameLookup::NamespaceThenGlobal | FreeNameLookup::Module, Some(own)) => vec![QualifiedName::new(own, written), global],
             _ => vec![global],
         }
     }

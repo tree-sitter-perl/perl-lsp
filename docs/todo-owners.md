@@ -111,7 +111,7 @@ commitment.
 `construction-navigation`, `construction-union-retrieval`,
 `cpp-by-reference`, `cpp-char-pointer-string`, `cpp-out-of-line-static`, `cpp-wrapper-deref`,
 `generator-elements`, `implicit-receiver-nav`, `mandatory-space-tags`,
-`module-functions`, `pack-pure-calls`, `pack-returned-moves`,
+`module-values`, `pack-pure-calls`, `pack-returned-moves`,
 `python-container-escape`, `python-stdlib-roots`, `unknown-constants`,
 `walrus-evaluation-order`, `write-capture-declarations`
 
