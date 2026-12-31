@@ -2640,7 +2640,7 @@ impl FreeCall {
         at: Span,
         declared: &FreeNames,
     ) -> Self {
-        let ladder = match crate::model::file_analysis::row_covering(rows, &at).filter(|row| row.table == table) {
+        let ladder = match crate::model::file_analysis::row_covering(rows, &at).filter(|row| row.binds_in(table)) {
             Some(row) => vec![row.name.clone()],
             None => map.free_name_ladder(table, written, lookup),
         };

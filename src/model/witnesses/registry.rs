@@ -133,7 +133,7 @@ impl FreeAsk {
             .constructs()
             .filter(|_| first)
             .into_iter()
-            .flat_map(|class| fa.symbols().types_named(class))
+            .flat_map(|class| fa.symbols().types_named(class).chain(fa.symbols().types_named(name).filter(move |_| class != name)))
             .filter(|s| s.kind == SymKind::Class);
         named.chain(constructed).filter(|s| admits(s)).map(|s| s.id).min()
     }
@@ -11506,7 +11506,11 @@ impl ReducerRegistry {
         if scope.is_none() && !idx.flat_scope() {
             return declared.then_some(None);
         }
-        let mut candidates = idx.def_candidates(name, Acquire::Land);
+        // A name a module's own import binds is declared under another one.
+        let (mut candidates, target) = match &scope {
+            Some(_) => (idx.def_candidates(name, Acquire::Land), name.to_string()),
+            None => crate::model::file_analysis::free_name_files(idx, name),
+        };
         for cached in class.filter(|c| *c != name).map(|c| idx.def_candidates(c, Acquire::Land)).unwrap_or_default() {
             if !candidates.iter().any(|c| c.path == cached.path) {
                 candidates.push(cached);
@@ -11534,7 +11538,7 @@ impl ReducerRegistry {
                     return Some(None);
                 }
                 let full = idx.bag_present(&cached);
-                let Some(sym) = free.declared_in(&full, name, first, |s| full.is_linkage_visible(s)) else {
+                let Some(sym) = free.declared_in(&full, &target, first, |s| full.is_linkage_visible(s)) else {
                     continue;
                 };
                 here = true;

@@ -124,11 +124,11 @@ impl FileAnalysis {
     /// that run with this one, or, when none that does declares the name, of
     /// the others.
     pub fn other_free_declarations(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Vec<Declared> {
-        let identities = crate::model::conventions::conventions_of(&self.language).free_names.files_identities();
+        let identities = self.free_name_lookup().files_identities();
         let (Some(index), Some(table)) = (index, r.free_name_table().filter(|_| identities)) else { return Vec::new() };
         let here = self.free_name_symbol(r);
         let named = here.map_or_else(|| self.free_name_identities(r), |sym| vec![self.linkage_identity(sym).into_owned()]);
-        let (found, widened) = callee_declarations(index, table, &named, self.names());
+        let (found, widened) = callee_declarations(index, table, &named, self.names(), self.free_name_lookup());
         if widened {
             return Vec::new();
         }

@@ -1160,13 +1160,18 @@ impl FileAnalysis {
         if self.pack.names.use_map_sep().is_none() {
             return bare();
         }
-        if let Some(row) = self.pack.use_row_covering(&r.span).filter(|row| row.table == table) {
+        if let Some(row) = self.pack.use_row_covering(&r.span).filter(|row| row.binds_in(table)) {
             return vec![row.name.clone()];
         }
         match self.use_map_in(r.span.start, r.scope) {
-            Some(map) => map.free_name_ladder(table, &r.target_name, crate::model::conventions::conventions_of(&self.language).free_names),
+            Some(map) => map.free_name_ladder(table, &r.target_name, self.free_name_lookup()),
             None => bare(),
         }
+    }
+
+    /// How this file's language looks a bare free name up.
+    pub fn free_name_lookup(&self) -> crate::model::conventions::FreeNameLookup {
+        crate::model::conventions::conventions_of(&self.language).free_names
     }
 
     /// `free_names`, each as the identity it is filed under
@@ -1199,35 +1204,32 @@ impl FileAnalysis {
     /// never widens.
     pub fn free_name_declared(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<QualifiedName> {
         let table = r.free_name_table()?;
+        let declared = |sym: &Symbol| QualifiedName::new(sym.package.as_deref().unwrap_or_default(), &sym.name);
         if let Some(sym) = self.free_name_symbol(r) {
-            return Some(QualifiedName::new(sym.package.as_deref().unwrap_or_default(), &sym.name));
+            return Some(declared(sym));
         }
-        let sep = self.pack.names.use_map_sep().unwrap_or_default();
-        let names = self.free_names(r);
         let index = index?;
-        names.into_iter().find(|q| {
-            let identity = q.identity(sep);
-            index
-                .visible_def_candidates(&identity, Acquire::Land)
-                .iter()
-                .any(|c| index.symbols_present(c).declared_free_name(table, &identity).is_some())
+        self.free_name_identities(r).iter().find_map(|identity| {
+            let (files, identity) = free_name_files(index, identity);
+            files.iter().find_map(|c| index.symbols_present(c).declared_free_name(table, &identity).map(declared))
         })
     }
 
     /// The class a call-shaped token names, for a use-map language where
     /// calling a class constructs it (python's `from m import User`,
     /// `User()`; `NameSpellings::class_call`): the token's spelled
-    /// identity, when a class is declared under it here or in a file the
-    /// index holds. `None` leaves the token a call — always, in a language
+    /// identity, or the one it is re-exported from, when a class is declared
+    /// under it here or in a file the index holds. `None` leaves the token a call — always, in a language
     /// that constructs with syntax of its own (PHP's `new`).
     pub fn class_named_by_call(&self, r: &Ref, index: Option<&dyn CrossFileLookup>) -> Option<String> {
         self.pack.names.class_call_sep()?;
         let identity = self.spelled_identity(r);
-        let declared = self.find_type_decl(&identity).is_some()
-            || index.is_some_and(|ix| {
-                ix.def_candidates(&identity, Acquire::Land).iter().any(|c| ix.symbols_present(c).find_type_decl(&identity).is_some())
-            });
-        declared.then_some(identity)
+        if self.find_type_decl(&identity).is_some() {
+            return Some(identity);
+        }
+        let index = index?;
+        let (files, declared) = free_name_files(index, &identity);
+        files.iter().any(|c| index.symbols_present(c).find_type_decl(&declared).is_some()).then_some(declared)
     }
 
     /// This file's own Package/Class declaration filed under `identity` —
@@ -1278,7 +1280,7 @@ impl FileAnalysis {
                 if named.iter().any(|id| self.declared_free_name(table, id).is_some()) {
                     return None;
                 }
-                let (decls, widened) = callee_declarations(index, table, &named, self.names());
+                let (decls, widened) = callee_declarations(index, table, &named, self.names(), self.free_name_lookup());
                 match (decls.into_iter().next(), widened) {
                     (Some(_), false) => None,
                     (Some(d), true) => Some(Some(d.identity)),
@@ -1520,7 +1522,7 @@ impl FileAnalysis {
         };
         let mut visible: std::collections::HashMap<String, Vec<String>> =
             std::collections::HashMap::new();
-        for row in self.pack.use_rows.iter().filter(|r| r.table == NameTable::Class) {
+        for row in self.pack.use_rows.iter().filter(|r| r.binds_in(NameTable::Class)) {
             let QualifiedName { namespace: ns, leaf } = &row.name;
             match &row.alias {
                 // An aliased row pins the alias spelling, never the real

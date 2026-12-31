@@ -3573,3 +3573,106 @@ def every(a):
     assert_eq!(ret("past").as_deref(), Some("Cat|Dog|Hen"));
     assert_eq!(ret("every").as_deref(), Some("Cat|Hen"));
 }
+
+/// A function is filed under its module, so an import names one and a
+/// same-named function of another module is never read for it.
+#[cfg(feature = "python")]
+mod a_function_is_its_modules {
+    use super::*;
+    use crate::index::module_index::ModuleIndex;
+    use crate::index::open_docs::{FileKey, OpenDocs};
+    use crate::index::resolve::{resolve, CandidateSet, OverrideScope, RefLocation};
+
+    const FILES: &[(&str, &str)] = &[
+        ("pkg/__init__.py", "from .core import load, Box\n"),
+        ("pkg/core.py", "def load():\n    return 'x'\n\nclass Box:\n    pass\n"),
+        ("aaa.py", "def load():\n    return 1\n\ndef callable(x):\n    return 1\n"),
+        ("two.py", "from pkg import load\nload()\n"),
+        ("use.py", "from pkg.core import load\nfrom pkg import load as again, Box\nfrom gone import load as lost\na = load()\nb = again()\nc = Box()\nd = lost()\ne = callable(a)\n"),
+    ];
+
+    fn project(tag: &str) -> (Tree, ModuleIndex) {
+        let t = Tree::new(tag, FILES);
+        let idx = ModuleIndex::new_for_test();
+        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.py")).unwrap();
+        for (rel, src) in FILES {
+            let p = t.0.join(rel);
+            idx.insert_workspace_for_test(p.clone(), driver.analyze_with_path(src, Some(&p)));
+        }
+        (t, idx)
+    }
+
+    fn ask<T>((t, idx): &(Tree, ModuleIndex), file: &str, row: usize, column: usize, f: impl FnOnce(&CandidateSet) -> T) -> T {
+        let path = t.0.join(file);
+        let fa = idx.workspace_file_for_test(&path).unwrap();
+        let key = FileKey::Path(crate::util::canonical_path::CanonicalPath::resolve(path));
+        f(&resolve(&OpenDocs::new(), &fa, key, Point { row, column }, Some(idx), OverrideScope::default()))
+    }
+
+    fn sites(locs: impl IntoIterator<Item = RefLocation>) -> Vec<(String, usize, usize)> {
+        let site = |l: RefLocation| {
+            let FileKey::Path(p) = &l.key else { panic!("a workspace file") };
+            (p.file_name().unwrap().to_string_lossy().to_string(), l.span.start.row, l.span.start.column)
+        };
+        let mut out: Vec<_> = locs.into_iter().map(site).collect();
+        out.sort();
+        out
+    }
+
+    fn site(file: &str, row: usize, column: usize) -> (String, usize, usize) {
+        (file.to_string(), row, column)
+    }
+
+    #[test]
+    fn a_call_lands_in_the_module_its_import_names() {
+        let p = project("fndefs");
+        let defs = |row| ask(&p, "use.py", row, 4, |set| sites(set.definitions()));
+        assert_eq!(defs(3), [site("core.py", 0, 4)]);
+        assert_eq!(defs(4), [site("core.py", 0, 4)], "through the package that re-exports it");
+        assert_eq!(defs(5), [site("core.py", 3, 6)], "a class it re-exports");
+    }
+
+    /// What nothing indexed declares is not answered by a namesake: a
+    /// module that isn't there, a function of the language's own.
+    #[test]
+    fn a_namesake_never_stands_in() {
+        let p = project("fnnamesake");
+        for row in [6, 7] {
+            assert_eq!(ask(&p, "use.py", row, 4, |set| sites(set.definitions())), [], "row {row}");
+        }
+        assert!(widening_codes(&p.1, &p.0 .0.join("use.py")).is_empty());
+    }
+
+    #[test]
+    fn a_call_gives_what_that_module_s_function_returns() {
+        let p = project("fntypes");
+        let held = |var: &str| {
+            ask(&p, "use.py", 7, 0, |set| {
+                let at = crate::model::witnesses::ReadPoint::position(Point { row: 8, column: 0 });
+                let ty = set.origin_analysis().variable_type_whole(var, at, set.scoped_index());
+                ty.map(|t| crate::model::file_analysis::format_inferred_type(&t))
+            })
+        };
+        assert_eq!(held("a").as_deref(), Some("String"));
+        assert_eq!(held("b").as_deref(), Some("String"));
+        assert_eq!(held("c").as_deref(), Some("pkg.core.Box"));
+        assert_eq!(held("d"), None);
+    }
+
+    #[test]
+    fn references_and_rename_keep_namesakes_apart() {
+        let p = project("fnrefs");
+        assert_eq!(ask(&p, "aaa.py", 0, 4, |set| sites(set.references())), [site("aaa.py", 0, 4)]);
+        let uses = [
+            site("__init__.py", 0, 18),
+            site("core.py", 0, 4),
+            site("two.py", 0, 16),
+            site("two.py", 1, 0),
+            site("use.py", 0, 21),
+            site("use.py", 3, 4),
+        ];
+        assert_eq!(ask(&p, "pkg/core.py", 0, 4, |set| sites(set.references())), uses);
+        let renamed = ask(&p, "pkg/core.py", 0, 4, |set| sites(set.rename_edits("read").unwrap().into_iter().map(|(l, _)| l)));
+        assert_eq!(renamed, uses);
+    }
+}

@@ -1049,7 +1049,7 @@ impl<'a> CandidateSet<'a> {
         if let Some(r) = analysis.ref_at(point) {
             if let Some(table) = r.free_name_table() {
                 let identities = analysis.free_name_identities(r);
-                let (decls, widened) = crate::model::file_analysis::callee_declarations(idx, table, &identities, analysis.names());
+                let (decls, widened) = crate::model::file_analysis::callee_declarations(idx, table, &identities, analysis.names(), analysis.free_name_lookup());
                 let mut decls = decls.into_iter().filter(|d| Url::from_file_path(&d.at.module.path).is_ok()).peekable();
                 if !widened {
                     if let Some(d) = decls.next() {
@@ -1069,13 +1069,16 @@ impl<'a> CandidateSet<'a> {
                         .collect();
                 }
             }
-            if matches!(r.kind, RefKind::Variable) {
+            let shared = analysis.names().values_share_function_names();
+            // TODO(module-values): python files a module's variables by bare
+            // name, so a call or a read of an imported one names the leaf.
+            if matches!(r.kind, RefKind::Variable) || shared && r.free_name_table() == Some(crate::model::file_analysis::NameTable::Function) {
                 let name = r.unqualified_target_name(analysis.names());
                 for cached in idx.visible_def_candidates(name, Acquire::Land) {
                     let whole = idx.whole_present(&cached);
                     if let Some(sym) = whole.symbols().named(name).find(|s| {
                         matches!(s.kind, SymKind::Variable | SymKind::Enumerator)
-                            || s.kind == SymKind::Sub && analysis.names().values_share_function_names()
+                            || s.kind == SymKind::Sub && shared && r.kind == RefKind::Variable
                     }) {
                         if Url::from_file_path(&cached.path).is_ok() {
                             // A call resolving to a header PROTOTYPE offers

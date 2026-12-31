@@ -66,9 +66,9 @@ fn name_row(st: &mut ExtractState, e: &Event) {
     use crate::model::file_analysis::NameTable;
     let in_match = |cap: ImportCap| st.adorned.in_match(e.match_id, Capture::Import(cap));
     let table = match (in_match(ImportCap::Function), in_match(ImportCap::Constant)) {
-        (Some(_), _) => NameTable::Function,
-        (None, Some(_)) => NameTable::Constant,
-        (None, None) => NameTable::Class,
+        (Some(_), _) => Some(NameTable::Function),
+        (None, Some(_)) => Some(NameTable::Constant),
+        (None, None) => (names.imports.binds != ImportBinding::ModuleMember).then_some(NameTable::Class),
     };
     let alias = in_match(ImportCap::Alias).map(|a| a.text.to_string());
     // Only a top-level row is a member of the module: an import inside a
@@ -88,7 +88,7 @@ fn name_row(st: &mut ExtractState, e: &Event) {
         table,
         member,
     };
-    if table == NameTable::Class {
+    if row.binds_in(NameTable::Class) {
         push_import(st, &row.name.identity(sep));
     }
     st.out.use_rows.push(row);
