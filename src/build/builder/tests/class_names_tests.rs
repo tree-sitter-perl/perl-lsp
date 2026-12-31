@@ -14,11 +14,11 @@ const SHOP: &str = r#"
     }
     fn class_names() {
         // The first is said twice, as by two plugins, and counts once.
-        [ sub_row("load_class", #{ from_start: 0 }, false),
-          sub_row("load_class", #{ from_start: 0 }, false),
-          sub_row("load_last", #{ from_end: 0 }, false),
-          sub_row("load_all", #{ any: true }, false),
-          sub_row("mixin", #{ from_start: 1 }, true) ]
+        [ sub_row("load_class", #{ from_start: 0 }, "no"),
+          sub_row("load_class", #{ from_start: 0 }, "no"),
+          sub_row("load_last", #{ from_end: 0 }, "no"),
+          sub_row("load_all", #{ any: true }, "no"),
+          sub_row("mixin", #{ from_start: 1 }, "adds") ]
     }
 "#;
 
@@ -133,4 +133,20 @@ fn a_type_library_names_the_libraries_it_extends() {
 fn jojo_base_composes_roles() {
     let fa = build_fa("package Shop;\nuse Jojo::Base -base;\nwith 'Shop::Priced';\n1;\n");
     assert_eq!(fa.declared_parents("Shop"), ["Jojo::Base", "Shop::Priced"]);
+}
+
+/// `extends` assigns `@ISA`, so the parents the package had are gone, the
+/// framework's own base with them. A role is composed, and stays.
+#[test]
+fn a_row_says_whether_its_classes_replace_the_parents() {
+    for (code, want) in [
+        ("use parent 'Core'; use Moose; with 'Priced'; extends 'Jobs';", &["Jobs", "Priced"][..]),
+        ("use Moose; extends 'Core'; extends 'Jobs'; with 'Priced';", &["Jobs", "Priced"]),
+        ("use Moose; with 'Priced'; with 'Named';", &["Priced", "Named", "Moose::Object"]),
+        // Its parent is not known, and is not Moose::Object.
+        ("use Moose; extends $base;", &[]),
+        ("use Shop::Load; use parent 'Core'; mixin(1, 'Jobs');", &["Core", "Jobs"]),
+    ] {
+        assert_eq!(parents(&format!("package Shop;\n{code}\n1;\n"), "Shop"), want, "{code}");
+    }
 }

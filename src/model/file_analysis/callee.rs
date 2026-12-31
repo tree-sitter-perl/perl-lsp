@@ -5,7 +5,7 @@
 //! this answer instead of resolving the callee itself.
 
 use super::*;
-use crate::model::class_names::{Called, ClassTable};
+use crate::model::class_names::{Called, ClassTable, Inherits};
 use std::sync::Arc;
 
 /// The callable a call runs.
@@ -606,8 +606,8 @@ impl FileAnalysis {
         receiver.anywhere().any(|class| targets.clone().any(|target| self.class_isa(class, target, index)))
     }
 
-    /// Whether the package at `at` inherits from the class written at `place`
-    /// of a call there, where the place takes one at all; `None` where it does
+    /// What the class written at `place` of a call at `at` becomes to the
+    /// package there, where the place takes one at all; `None` where it does
     /// not. What the cursor asks of a call no ref exists for yet, as
     /// `Builder::name_call_classes` answers it for a written one.
     pub fn takes_a_class(
@@ -617,14 +617,14 @@ impl FileAnalysis {
         place: &super::ArgPlace,
         at: Point,
         index: Option<&dyn CrossFileLookup>,
-    ) -> Option<bool> {
+    ) -> Option<Inherits> {
         match called {
             Called::Method { name, receiver } => {
                 let name = split_qualified(name, self.names()).1;
                 let of: Vec<&str> = table.of_method(name).filter(|(p, _)| p.admits(place)).map(|(_, class)| class).collect();
                 let any = of.iter().any(|class| crate::model::conventions::is_universal_class(class))
                     || !of.is_empty() && self.any_isa(&self.written_receiver_classes(Some(receiver), index), of.iter().copied(), index);
-                any.then_some(false)
+                any.then_some(Inherits::No)
             }
             Called::Sub(name) => {
                 let own = split_qualified(name, self.names()).0.is_none() && self.bare_callables(name, at).next().is_some();

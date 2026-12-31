@@ -2548,7 +2548,7 @@ fn a_string_passed_to_a_classes_method_is_a_reference_by_its_receiver() {
         fn language() { "perl" }
         fn triggers() { [] }
         fn class_names() {
-            [#{ at: #{ "call": #{ target: #{ Method: #{ class: "Schema", name: "load" } }, place: #{ from_start: 0 } } }, inherits: false }]
+            [#{ at: #{ "call": #{ target: #{ Method: #{ class: "Schema", name: "load" } }, place: #{ from_start: 0 } } }, inherits: "no" }]
         }
     "#;
     let mut plugins = PluginRegistry::new();

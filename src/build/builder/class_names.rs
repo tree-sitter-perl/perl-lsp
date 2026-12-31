@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::cst::LiteralShape;
-use crate::model::class_names::{ClassNames, ClassTable};
+use crate::model::class_names::{ClassNames, ClassTable, Inherits};
 use crate::model::conventions::{is_universal_class, PERL_SPELLINGS};
 use crate::model::file_analysis::{ArgPlace, SlotPlace};
 
@@ -18,8 +18,8 @@ impl<'a> Builder<'a> {
             }
         }
         let classes: Vec<String> = words.iter().filter(|word| row.names_class(word)).cloned().collect();
-        if let Some(pkg) = self.current_package.clone().filter(|_| row.inherits && !classes.is_empty()) {
-            self.package_parents.extend(pkg, classes);
+        if let Some(pkg) = self.current_package.clone().filter(|_| row.inherits.at_all()) {
+            self.inherit(pkg, classes, row.inherits);
         }
     }
 
@@ -62,21 +62,21 @@ impl<'a> Builder<'a> {
         let Some(called) = self.called_sub_name(call) else { return };
         let at = call.start_position();
         let callees = self.imports.callees(self.import_scope_at(at), &called, &PERL_SPELLINGS);
-        let rows: Vec<(SlotPlace, bool)> = callees.into_iter().flat_map(|(package, name)| table.of_sub(package, name)).collect();
+        let rows: Vec<(SlotPlace, Inherits)> = callees.into_iter().flat_map(|(package, name)| table.of_sub(package, name)).collect();
         // The package's own sub of the name is what a bare one calls.
         if rows.is_empty() || qualifier_of(&called).is_none() && self.find_callee_symbol(&called, at).is_some() {
             return;
         }
         for (place, inherits) in rows {
-            match self.current_package.clone().filter(|_| inherits) {
-                Some(pkg) => self.inherit_from_arguments(pkg, args, place),
+            match self.current_package.clone().filter(|_| inherits.at_all()) {
+                Some(pkg) => self.inherit_from_arguments(pkg, args, place, inherits),
                 None => self.add_class_refs(call, args, place, None),
             }
         }
     }
 
     /// `pkg` inherits from the classes at `place` of a call's `args`.
-    fn inherit_from_arguments(&mut self, pkg: String, args: Node<'a>, place: SlotPlace) {
+    fn inherit_from_arguments(&mut self, pkg: String, args: Node<'a>, place: SlotPlace, how: Inherits) {
         let mut parents: Vec<String> = Vec::new();
         for (argument, counted) in arguments_at(args, place) {
             let (named, residue) = crate::cst::string_list_with_residue(argument, self.source, &mut |n| self.fold_list_item(n));
@@ -95,8 +95,29 @@ impl<'a> Builder<'a> {
             }
             parents.extend(named.into_iter().map(|(class, _)| String::from(class)));
         }
-        if !parents.is_empty() {
-            self.package_parents.extend(pkg, parents);
+        self.inherit(pkg, parents, how);
+    }
+
+    /// `classes` become what a row says to `pkg`.
+    fn inherit(&mut self, pkg: String, mut classes: Vec<String>, how: Inherits) {
+        // Even where no class could be read, the framework's own base is gone.
+        if how == Inherits::Replaces {
+            self.extended_packages.insert(pkg.clone());
+        }
+        if classes.is_empty() {
+            return;
+        }
+        match how {
+            Inherits::No => {}
+            Inherits::Adds => self.package_parents.extend(pkg, classes),
+            Inherits::Composes => {
+                self.composed_roles.entry(pkg.clone()).or_default().extend(classes.iter().cloned());
+                self.package_parents.extend(pkg, classes);
+            }
+            Inherits::Replaces => {
+                classes.extend(self.composed_roles.get(&pkg).into_iter().flatten().cloned());
+                self.package_parents.replace(pkg, classes);
+            }
         }
     }
 

@@ -458,15 +458,6 @@ impl<'a> Builder<'a> {
                         self.visit_has_call(node, mode);
                     }
                 }
-                // Moose/Moo `extends 'Parent'` takes the place of the
-                // framework's own base class.
-                if name == "extends" {
-                    if let Some(pkg) = self.current_package.clone() {
-                        if self.framework_modes.contains_key(&pkg) {
-                            self.extended_packages.insert(pkg);
-                        }
-                    }
-                }
                 // Moo/Moose role `requires NAMES` — declared method
                 // contracts the composer must fulfill. Gated on the
                 // role sugar actually being in scope (a plain class

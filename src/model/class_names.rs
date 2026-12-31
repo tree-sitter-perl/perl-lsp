@@ -20,8 +20,31 @@ use crate::model::file_analysis::{SlotPlace, WrittenReceiver};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassNames {
     pub at: ClassPlace,
-    /// Whether the package it is written in inherits from the class.
-    pub inherits: bool,
+    /// What the class becomes to the package it is written in.
+    pub inherits: Inherits,
+}
+
+/// What a class named at a place is to the package that names it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Inherits {
+    /// Nothing: the class is only named (`$x->isa('Foo')`).
+    No,
+    /// One more parent, after those it has (`use parent 'Foo'`).
+    Adds,
+    /// Its parents from here on: those it had are gone, as `extends` assigns
+    /// `@ISA`. The roles it composed stay.
+    Replaces,
+    /// A role put into the package itself (`with 'Foo'`), which no later
+    /// change of its parents takes out.
+    Composes,
+}
+
+impl Inherits {
+    /// Whether the package answers with the class's methods.
+    pub fn at_all(self) -> bool {
+        self != Inherits::No
+    }
 }
 
 /// Where the words are.
@@ -47,19 +70,19 @@ impl ClassNames {
             Some(flag) => Some(Cow::Borrowed(flag)),
             None => None,
         };
-        Self { at: ClassPlace::ImportList { module: Cow::Borrowed(module), loads_nothing }, inherits: true }
+        Self { at: ClassPlace::ImportList { module: Cow::Borrowed(module), loads_nothing }, inherits: Inherits::Adds }
     }
 
     /// `$x->NAME('Foo')`, which every class answers.
     pub const fn universal_method(name: &'static str) -> Self {
         let target = OverrideTarget::Method { class: Cow::Borrowed(PERL_UNIVERSAL), name: Cow::Borrowed(name) };
-        Self { at: ClassPlace::Call(ArgSlot { target, place: SlotPlace::FromStart(0) }), inherits: false }
+        Self { at: ClassPlace::Call(ArgSlot { target, place: SlotPlace::FromStart(0) }), inherits: Inherits::No }
     }
 
     /// `UNIVERSAL::NAME($x, 'Foo')`, the same called as a function.
     pub const fn universal_sub(name: &'static str) -> Self {
         let target = OverrideTarget::Sub { package: Some(Cow::Borrowed(PERL_UNIVERSAL)), name: Cow::Borrowed(name) };
-        Self { at: ClassPlace::Call(ArgSlot { target, place: SlotPlace::FromStart(1) }), inherits: false }
+        Self { at: ClassPlace::Call(ArgSlot { target, place: SlotPlace::FromStart(1) }), inherits: Inherits::No }
     }
 
     /// The flag that keeps an import list from loading files.
@@ -88,8 +111,8 @@ impl ClassNames {
         match (&slot.target, slot.place) {
             (_, SlotPlace::NamesAfter(_)) => Err(format!("`names_after` counts a callable's names, and no name is a class: {:?}", slot.target)),
             (OverrideTarget::Sub { package: None, .. }, _) => Err(format!("the target needs its `package`: {:?}", slot.target)),
-            (OverrideTarget::Method { .. }, _) if self.inherits => Err(format!(
-                "`inherits: true` is for an import list or a `Sub`: whose method a call runs is known once every file is read, \
+            (OverrideTarget::Method { .. }, _) if self.inherits.at_all() => Err(format!(
+                "a `Method` row takes `inherits: \"no\"`, the others are for an import list or a `Sub`: whose method a call runs is known once every file is read, \
                  and a package's parents before that, not {:?}",
                 slot.target
             )),
@@ -105,7 +128,7 @@ pub struct ClassTable {
     /// By the module whose import list it is.
     imports: std::collections::HashMap<String, ClassNames>,
     /// By the name of the callable, its package or class left out.
-    calls: std::collections::HashMap<String, Vec<(ArgSlot, bool)>>,
+    calls: std::collections::HashMap<String, Vec<(ArgSlot, Inherits)>>,
     /// By a module that brings a framework's keywords, the framework: a row
     /// for Moo's `with` holds of the one Moo::Role installs.
     frameworks: std::collections::HashMap<String, String>,
@@ -138,8 +161,8 @@ impl ClassTable {
     }
 
     /// The arguments of the sub `name` of `package` that take a class, each
-    /// with whether the calling package inherits from it.
-    pub fn of_sub<'a>(&'a self, package: &'a str, name: &str) -> impl Iterator<Item = (SlotPlace, bool)> + 'a {
+    /// with what the class becomes to the calling package.
+    pub fn of_sub<'a>(&'a self, package: &'a str, name: &str) -> impl Iterator<Item = (SlotPlace, Inherits)> + 'a {
         let framework = self.frameworks.get(package).map(String::as_str);
         self.calls.get(name).into_iter().flatten().filter_map(move |(slot, inherits)| match &slot.target {
             OverrideTarget::Sub { package: Some(p), .. } if p == package || Some(&**p) == framework => Some((slot.place, *inherits)),

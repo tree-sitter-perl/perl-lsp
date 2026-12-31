@@ -9,7 +9,7 @@ use tree_sitter::{Node, Point, Tree};
 
 use crate::cst::{node_to_span, Field, Kind, KnownText, NodeExt};
 use crate::build::cursor_positions::CursorPosition;
-use crate::model::class_names::{Called, ClassTable};
+use crate::model::class_names::{Called, ClassTable, Inherits};
 use crate::model::conventions::{LanguageConventions, RuntimeVocabulary};
 use crate::model::file_analysis::{
     object_of, ArgPlace, CrossFileLookup, FileAnalysis, InferredType, ParamInfo, ParamPass, Passed, Span, WrittenReceiver,
@@ -477,7 +477,7 @@ pub fn context_of_position(
     position: CursorPosition,
     conventions: &LanguageConventions,
     classes: &ClassTable,
-    takes_a_class: impl Fn(&Called, &ArgPlace) -> Option<bool>,
+    takes_a_class: impl Fn(&Called, &ArgPlace) -> Option<Inherits>,
 ) -> Option<CursorContext> {
     let word = |vocabulary, typed, unquoted| CursorContext::RuntimeWord(RuntimeWordAt { vocabulary, typed, unquoted });
     Some(match position {
@@ -491,7 +491,7 @@ pub fn context_of_position(
                     typed,
                     unquoted,
                     declared_here: row.finds_declared(first.as_deref()),
-                    inherits: row.inherits,
+                    inherits: row.inherits.at_all(),
                     flag: row.flag().filter(|_| first.is_none()).map(str::to_string),
                 }));
             }
@@ -503,7 +503,7 @@ pub fn context_of_position(
             CursorContext::UseStatement { module_prefix: String::new(), in_import_list: true, module_name: Some(module) }
         }
         CursorPosition::Argument { called, place, prefix, typed } => {
-            let inherits = takes_a_class(&called, &place)?;
+            let inherits = takes_a_class(&called, &place)?.at_all();
             CursorContext::Class(ClassAt { prefix, typed, unquoted: false, declared_here: true, inherits, flag: None })
         }
         CursorPosition::Version { typed } => word(RuntimeVocabulary::Versions, typed, false),
