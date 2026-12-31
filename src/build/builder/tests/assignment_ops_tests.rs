@@ -65,12 +65,13 @@ fn an_assignment_is_worth_the_value_it_stores() {
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(want), "{body}");
+        assert_eq!(returns(&body), Some(or_overloaded(want)), "{body}");
     }
-    // Neither side is a number: Perl works on the characters.
+    // Neither side is a number: Perl works on the characters, or runs
+    // what `Bar` overloads.
     for op in ["|=", "&=", "^="] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
+        assert_eq!(returns(&body), Some(or_overloaded(number_or_text())), "{body}");
     }
 }
 
@@ -78,14 +79,20 @@ fn number_or_text() -> InferredType {
     InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
 }
 
+/// What an operator makes, or what the overload of an object's class gives:
+/// the operand is no plain value by its text.
+fn or_overloaded(t: InferredType) -> InferredType {
+    InferredType::Open(Box::new(t))
+}
+
 #[test]
 fn a_compound_operator_types_its_target_by_its_result() {
     for (body, want) in [
-        (r#"my $s = "a"; $s .= 2; return $s"#, InferredType::String),
-        (r#"my $s = "a"; $s .= Bar->new; return $s"#, InferredType::String),
-        (r#"my $s = 1; $s += Bar->new; return $s"#, InferredType::Numeric),
-        (r#"my $s = "a"; $s x= 3; return $s"#, InferredType::String),
-        (r#"my $s = 1; $s .= "x"; return $s"#, InferredType::String),
+        (r#"my $s = "a"; $s .= 2; return $s"#, or_overloaded(InferredType::String)),
+        (r#"my $s = "a"; $s .= Bar->new; return $s"#, or_overloaded(InferredType::String)),
+        (r#"my $s = 1; $s += Bar->new; return $s"#, or_overloaded(InferredType::Numeric)),
+        (r#"my $s = "a"; $s x= 3; return $s"#, or_overloaded(InferredType::String)),
+        (r#"my $s = 1; $s .= "x"; return $s"#, or_overloaded(InferredType::String)),
         (r#"my $s = "a"; $s |= 1; return $s"#, InferredType::Numeric),
         (r#"my $s = 1; $s ^= "b"; return $s"#, InferredType::Numeric),
     ] {
@@ -188,7 +195,8 @@ sub g6 { my $x = maybe(1); return unless defined $x; $x ||= Baz->new; return $x 
     assert_eq!(ret("g1"), opt(InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![bar_or_a_child, baz]))));
     // The RHS reads the narrowed value; the write then ends the region.
     assert_eq!(ret("g2"), opt(InferredType::ClassName(ObjectOf::exactly("Baz"))));
-    assert_eq!(ret("g3"), opt(InferredType::String));
+    // Undef where the guard fails is one of the values the `…` stands for.
+    assert_eq!(ret("g3"), Some(or_overloaded(InferredType::String)));
     // `my $x;` is undef, so `||=` always takes the RHS.
     assert_eq!(ret("g4"), Some(bar()));
     // An optional LHS falls back to the RHS floor.
@@ -217,7 +225,7 @@ fn element_writes_extend_an_empty_hash() {
         returns("my $h = {}; $h->{k} = Bar->new; $h->{k} ||= Baz->new; return $h->{k};"),
         Some(either("Bar", "Baz")),
     );
-    assert_eq!(returns("my $h = {}; $h->{k} .= 'x'; return $h->{k};"), Some(InferredType::String));
+    assert_eq!(returns("my $h = {}; $h->{k} .= 'x'; return $h->{k};"), Some(or_overloaded(InferredType::String)));
     // The memoized-accessor idiom on a file-level cache.
     let src = format!("{PRELUDE}my $cache = {{}};\nsub user {{ $cache->{{user}} ||= Bar->new }}\n1;\n");
     let got = build_fa(&src).sub_return_type_at_arity("user", None);
@@ -764,7 +772,7 @@ sub picked_used { my $x = picked(\\&g); return 'x' }
         ("early", "Numeric|'x'"),
         ("by_ref", "Numeric"),
         ("picked", "unknown"),
-        ("again", "Numeric"),
+        ("again", "Numeric|…"),
         ("used", "Numeric"),
         ("after", "'x'"),
         ("picked_used", "'x'"),

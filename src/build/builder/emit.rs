@@ -611,10 +611,10 @@ impl<'a> Builder<'a> {
                     Some(self.slot_value(rhs))
                 }
                 crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
-                    Some(StatedType::string().into())
+                    Some(self.operator_value(node, StatedType::string()).into())
                 }
                 crate::cst::AssignOp::Numeric => {
-                    Some(StatedType::number().into())
+                    Some(self.operator_value(node, StatedType::number()).into())
                 }
                 crate::cst::AssignOp::Bitwise => {
                     let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
@@ -2115,20 +2115,22 @@ impl<'a> Builder<'a> {
             });
         Some(match undef_among_parts {
             true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
+            false if crate::model::conventions::is_overloaded_builtin(name) => self.operator_value(node, held.into()),
             false => held.into(),
         })
     }
 
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
-    /// TODO(overloaded-operators): the operands' class may say otherwise.
+    /// TODO(overloaded-operators): the operands' class says what its overload
+    /// gives; here that is a guess (`operator_value`).
     pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
         match node.kind_of() {
             Kind::BinaryExpression => {
                 let op = self.get_operator_text(node);
                 match op.as_deref() {
-                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(StatedType::number()),
-                    Some("." | "x") => Some(StatedType::string()),
+                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(self.operator_value(node, StatedType::number())),
+                    Some("." | "x") => Some(self.operator_value(node, StatedType::string())),
                     _ => crate::cst::pattern_op(node, self.source).map(pattern_value),
                 }
             }
@@ -2138,20 +2140,20 @@ impl<'a> Builder<'a> {
             // `lt`/`gt`/… under relational.
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 match self.get_operator_text(node).as_deref() {
-                    Some("<=>" | "cmp") => Some(StatedType::number()),
-                    Some(_) => Some(StatedType::boolean()),
+                    Some("<=>" | "cmp") => Some(self.operator_value(node, StatedType::number())),
+                    Some(_) => Some(self.operator_value(node, StatedType::boolean())),
                     None => None,
                 }
             }
             // `!$x` / `!!$x` is the boolify idiom; `not $x` its low-prec
             // spelling. `-$x` / `+$x` / `\$x` are also `unary_expression`,
             // so gate on the operator.
-            Kind::LogicalNotExpression => Some(StatedType::boolean()),
+            Kind::LogicalNotExpression => Some(self.operator_value(node, StatedType::boolean())),
             Kind::UnaryExpression => match self.get_operator_text(node).as_deref() {
-                Some("!") => Some(StatedType::boolean()),
+                Some("!") => Some(self.operator_value(node, StatedType::boolean())),
                 _ => None,
             },
-            Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
+            Kind::PostincExpression | Kind::PreincExpression => Some(self.operator_value(node, StatedType::number())),
             Kind::ReadlineExpression | Kind::CommandString | Kind::CommandHeredocToken | Kind::FileglobExpression => {
                 self.builtin_value(crate::cst::builtin_written_as_operator(node)?, node)
             }

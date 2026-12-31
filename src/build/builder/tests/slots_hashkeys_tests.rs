@@ -2402,7 +2402,7 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     );
     let shape = |name| format_type_shape(&fa.sub_return_type_at_arity(name, None).expect("typed"));
     assert_eq!(shape("grow"), "Sequence<Numeric>");
-    assert_eq!(shape("count"), "Numeric");
+    assert_eq!(shape("count"), "Numeric|…");
     assert_eq!(shape("kids"), "μT1. { kids?: Sequence<T1>|…, … }");
 }
 

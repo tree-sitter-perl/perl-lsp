@@ -149,6 +149,12 @@ impl<K: Kinds> Stated<K> {
         Stated(Value::shape_of(keys, rest.map(|(k, v)| (k.0, v.0)), form))
     }
 
+    /// This type or any other: what a site has reason to expect and can't
+    /// answer for.
+    pub fn or_anything(self) -> Self {
+        Stated(super::super::join::join(&self.0, &Value::Unknown, &crate::solver::order::Unordered))
+    }
+
     /// This, or the null value.
     pub fn maybe_undef(self) -> Self {
         Stated(self.0.or_undef())

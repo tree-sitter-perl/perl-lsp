@@ -593,6 +593,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         separator_writes: std::cell::OnceCell::new(),
         cond_ways: Default::default(),
         one_texts: Default::default(),
+        plain_operators: Default::default(),
         past_exits: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),

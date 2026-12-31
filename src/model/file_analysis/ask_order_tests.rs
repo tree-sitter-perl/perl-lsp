@@ -256,7 +256,7 @@ fn a_parent_constructor_blesses_into_the_class_either_arm_names() {
 fn a_part_stored_over_holds_the_value_stored() {
     for (stored, want) in [
         ("$h->{l}[0]", InferredType::text("a")),
-        ("$h->{l}[0] . 'x'", InferredType::String),
+        ("$h->{l}[0] . 'x'", InferredType::Open(Box::new(InferredType::String))),
         ("scalar @{ $h->{l} }", InferredType::Numeric),
         ("1 + push @{ $h->{l} }, 'b'", InferredType::Numeric),
     ] {
@@ -614,7 +614,7 @@ fn read_past_all_writes(classes: &str, n: usize, kinds: &[&str], closures: bool)
 /// would hold over 1,296 arms.
 #[test]
 fn a_sub_reads_every_value_that_many_subs_write() {
-    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|'a'".into(), 171));
+    assert_eq!(read_past_all_writes("", 36, &["$x + 1", "'a'"], true), ("Numeric|'a'|…".into(), 171));
     assert_eq!(read_past_all_writes("", 36, &["Foo->new", "undef"], true), ("Maybe<Numeric|Foo>".into(), 172));
 }
 
@@ -627,10 +627,10 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
     use crate::model::file_analysis::format_type_shape;
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
     for (first, last, closures, want) in [
-        ("$x + 1", "$x + 1", false, "Numeric"),
-        ("Foo->new", "'a'", false, "Numeric|Foo|'a'"),
-        ("Foo->new", "'a'", true, "Numeric|Foo|'a'"),
-        ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),
+        ("$x + 1", "$x + 1", false, "Numeric|…"),
+        ("Foo->new", "'a'", false, "Numeric|Foo|'a'|…"),
+        ("Foo->new", "'a'", true, "Numeric|Foo|'a'|…"),
+        ("undef", "Foo->new", false, "Numeric|Foo|…"),
         // A list that holds the variable holds whatever it held.
         ("[$x]", "unknown()", false, "μT1. Numeric|Sequence<T1, unknown…>|…"),
     ] {

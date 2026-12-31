@@ -10270,11 +10270,23 @@ impl ReducerRegistry {
                             // one, and on the characters of two strings
                             // elsewhere (`use feature 'bitwise'` aside, which
                             // makes it a number always).
-                            let is_number = |t: Option<Operand>| matches!(t, Some(Operand::Known(InferredType::Numeric | InferredType::Bool)));
-                            let number = [part(left), part(right)].map(is_number).contains(&true);
-                            Some(match number {
+                            // A number by all that is known of it counts as
+                            // one: what it may be besides opens the answer.
+                            let is_number = |t: &Option<Operand>| {
+                                let Some(Operand::Known(t)) = t else { return false };
+                                let known = if let InferredType::Open(known) = t { known } else { t };
+                                matches!(known, InferredType::Numeric | InferredType::Bool)
+                            };
+                            // An object's class may overload it.
+                            let is_plain = |t: &Option<Operand>| matches!(t, Some(Operand::Known(t)) if !t.receiver_is_open() && !t.receiver_arms().iter().any(|a| a.is_object()));
+                            let sides = [part(left), part(right)];
+                            let gives = match sides.iter().any(is_number) {
                                 true => InferredType::Numeric,
                                 false => crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, class_order(q)),
+                            };
+                            Some(match sides.iter().all(is_plain) {
+                                true => gives,
+                                false => crate::model::file_analysis::join(&gives, &InferredType::Unknown, class_order(q)),
                             })
                         }
                         super::Composite::Reference { of, hash } => {

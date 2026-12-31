@@ -4432,7 +4432,7 @@ fn an_escape_in_a_loop_reaches_past_it() {
 /// answer depended on which read solved the loop first.
 #[test]
 fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
-    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = defined $i)) { f() }\n    my $z = $r;\n}\n";
     let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
     let after_if_first = {
         let fa = build_fa_from_source(src);

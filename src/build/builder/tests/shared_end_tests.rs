@@ -114,7 +114,7 @@ fn an_assignment_stands_past_every_construct_in_its_value() {
             ("$v = $f ? do { $v = 5; Bar->new } : do { $v = 6; Bar->new };", "Bar"),
             ("$v = Bar->new(do { $v = 5; 1 });", "Bar"),
             ("($v) = do { $v = 5; Bar->new };", "Bar"),
-            ("$v = 7 + ($f ? ($v = Bar->new) : 1);", "Numeric"),
+            ("$v = 7 + ($f ? ($v = Bar->new) : 1);", "Numeric|…"),
             // The assignment is in one arm: past it all, the old value too.
             ("$f and $v = do { $v = 5; Bar->new };", "Bar|'s'"),
             // A write to a part, or by the construct itself, replaces nothing.

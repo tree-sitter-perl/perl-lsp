@@ -114,7 +114,7 @@ my $given = Q->new->give('a')->{with};
 #[test]
 fn a_recursive_call_on_the_same_types_reads_the_call_it_is_in() {
     let [counted] = at_the_end(
-        "sub count { my ($n) = @_; return $n if $n > 10; return count($n + 1) }\nmy $counted = count(1);\n",
+        "sub count { my ($n) = @_; return $n if $n < 10; return count(length $n) }\nmy $counted = count(1);\n",
         ["$counted"],
     );
     assert_eq!(counted, InferredType::Numeric);
