@@ -1070,6 +1070,29 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// A name a package's `use` lines bring from the package itself, straight or
+/// round through another module, is declared nowhere: what a call of it gives
+/// is unknown, and code that reads it runs.
+#[test]
+fn a_name_imported_round_in_a_circle_gives_an_unknown_value() {
+    let shared = "use Exporter;\nour @ISA = 'Exporter';\nour @EXPORT = qw(check);\n";
+    let user = "package A;\nuse V;\nsub f {\n  my (%arg) = check(@_);\n  my $spec = $arg{spec};\n  return $spec->{x};\n}\n1;\n";
+    let straight = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\n1;\n".to_string())];
+    let round = [("/p/V.pm", format!("package V;\n{shared}use W;\n1;\n")), ("/p/W.pm", format!("package W;\n{shared}use V;\n1;\n"))];
+    let declared = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\nsub check { die 'no' }\n1;\n".to_string())];
+    for (files, says) in [(straight, vec![]), (round, vec![]), (declared, vec![5])] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in &files {
+            let mut analysis = parse_analysis(source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test((*path).into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(user), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{files:?}");
+    }
+}
+
 /// `while () { … }` tests nothing, so it goes round until a `last`: the
 /// second loop has what the first one put in `@held`.
 #[test]
