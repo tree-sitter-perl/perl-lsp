@@ -419,6 +419,16 @@ pub built_by: Vec<String>,
 pub unkept: Vec<String>,
 #[serde(default)]
 pub set_by: Vec<String>,
+#[serde(default)]
+pub accessors: Vec<AccessorOption>,
+}
+
+pub struct AccessorOption {
+pub option: String,
+#[serde(default)]
+pub reads: bool,
+#[serde(default)]
+pub writes: bool,
 }
 
 pub struct InputAlias {
