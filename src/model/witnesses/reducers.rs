@@ -2622,7 +2622,7 @@ pub(super) fn eval_return_expr(re: &ReturnExpr, q: &ReducerQuery) -> Option<Infe
                 None => bound,
             }
         }
-        ReturnExpr::Given { takes, default } => match q.args().given(takes) {
+        ReturnExpr::Given { takes, default } => match q.given(takes) {
             Given::Value(t) => Some(t),
             Given::Nothing => default.as_ref().map(|d| or_any(d, q)),
             Given::Untold => Some(InferredType::Unknown),
