@@ -2016,11 +2016,12 @@ fn language_spellings_have_one_home() {
 const UNTWINNED_ATTRIBUTES: &[&str] = &[];
 
 /// Every string literal on a line that reads a symbol's `attributes`: the
-/// shape of an attribute comparison in a consumer.
+/// shape of an attribute comparison in a consumer. The word inside a literal
+/// reads nothing (the limit tagged `changed-attributes`).
 fn attribute_literals(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
-        if !line.contains("attributes") {
+        if !line.split('"').step_by(2).any(|code| code.contains("attributes")) {
             continue;
         }
         for (i, part) in line.split('"').enumerate() {
