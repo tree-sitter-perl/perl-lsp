@@ -4,7 +4,7 @@
 //! another file without reading that file back.
 
 use super::*;
-use crate::model::witnesses::UseNeeds;
+use crate::model::witnesses::{BagType, UseNeeds};
 
 /// The needs of one body. A body that needs nothing has no row.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +46,9 @@ pub enum ArgumentUse {
     Reference(UseNeeds),
     /// The method is called on it.
     Method(Box<str>),
+    /// As a parameter declared of this type, by a language that refuses the
+    /// call for any other.
+    Declared(Box<BagType>),
 }
 
 /// The sub an argument is handed on to, as far as the call site says it.
@@ -102,6 +105,28 @@ impl FileAnalysis {
         Some(runs)
     }
 
+    /// The one class what is written at `at` is of (`Top::one_class`).
+    pub fn class_written_at(&self, at: Span, index: &dyn CrossFileLookup) -> Option<OnClass> {
+        self.expr_top(at, Some(index))?.one_class(&self.bag_context(Some(index)))
+    }
+
+    /// What a call of `name` runs on what is of class `on`, or what making an
+    /// object of it runs, its constructor (`method_run`).
+    pub fn member_run(&self, on: &OnClass, name: Option<&str>, index: &dyn CrossFileLookup) -> Option<CalleeAt> {
+        match name {
+            Some(name) => self.method_run(on, name, index),
+            None => self.method_run(on, &self.constructor_of(&on.class, Some(index))?.1, index),
+        }
+    }
+
+    /// The type a use declares, to show.
+    pub fn shown_need(&self, by: &ArgumentUse, index: Option<&dyn CrossFileLookup>) -> Option<Shown> {
+        match by {
+            ArgumentUse::Declared(t) => self.shown(t.handed_on().clone(), index),
+            ArgumentUse::Reference(_) | ArgumentUse::Method(_) => None,
+        }
+    }
+
     /// The body `on` names in another file or class, asked of this file or a
     /// stripped copy of it; none where a wrapper runs in its place.
     pub fn handed_to(&self, on: &HandedTo, index: &dyn CrossFileLookup) -> Option<CalleeAt> {
@@ -122,7 +147,7 @@ impl FileAnalysis {
     /// file's own view, which says whose `main` a plain call runs.
     pub fn body_run(&self, call: &Ref, types: &dyn CrossFileLookup, scope: &ScopedLookup<'_>, known: &mut NamesRun) -> Option<(CalleeAt, Option<OnClass>)> {
         if let RefKind::MethodCall { invocant_span, .. } = &call.kind {
-            let on = self.expr_top((*invocant_span)?, Some(types))?.one_class(&self.bag_context(Some(types)))?;
+            let on = self.class_written_at((*invocant_span)?, types)?;
             let (qualifier, name) = split_qualified(&call.target_name, self.names());
             // `$o->Other::m`, `$o->SUPER::m`: the name says whose, whatever
             // the object is.

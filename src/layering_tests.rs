@@ -3357,7 +3357,7 @@ fn whole_table_reads_are_listed() {
             ("build/builder/pipeline.rs", 7, "once per pass of the build"),
             ("build/builder/plugin_emit.rs", 3, "once per pass of the build"),
             ("build/builder/visit_decl.rs", 2, "once per pass of the build"),
-            ("build/query_extract/skeleton.rs", 13, "once per pass of the build"),
+            ("build/query_extract/skeleton.rs", 14, "once per pass of the build"),
             ("index/document.rs", 1, "once per file landed or listed"),
             ("index/module_index/mod.rs", 3, "once per file landed or listed"),
             ("index/module_index/parts.rs", 2, "once per file landed or listed"),

@@ -1259,6 +1259,7 @@ fn remap_spans(
         control_bounds,
         // scope-keyed — no spans to fix.
         class_scopes: _,
+        taken_types: _,
     } = skel;
 
     for s in symbols.iter_mut().chain(slot_writes.iter_mut().map(|w| &mut w.symbol)) {

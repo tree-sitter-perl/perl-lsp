@@ -7,8 +7,11 @@ use crate::index::module_index::ModuleIndex;
 
 /// `line: argument: message` of each finding, over an index of `files`.
 fn broken_in(src: &str, idx: &ModuleIndex) -> Vec<String> {
-    let on = DiagnosticOptions::default();
-    collect_diagnostics(&parse_analysis(src), idx, on)
+    shown(&parse_analysis(src), src, idx)
+}
+
+fn shown(fa: &FileAnalysis, src: &str, idx: &ModuleIndex) -> Vec<String> {
+    collect_diagnostics(fa, idx, DiagnosticOptions::default())
         .into_iter()
         .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "argument-breaks-sub"))
         .map(|d| {
@@ -362,4 +365,96 @@ sub fill { my ($k) = @_; my $o; $o->{$k} = 1; return list($o) }
 "#;
     let found = broken(src);
     assert!(matches!(&found[..], [one] if one.ends_with("and 'list' dies on it, using it as an array reference")), "{found:?}");
+}
+
+#[cfg(feature = "php")]
+mod declared {
+    use super::*;
+
+    const LIB: &str = r#"<?php
+interface Walks {}
+class Animal {}
+class Dog extends Animal {}
+class Car {}
+class Kennel {
+    public function __construct(array $dogs) {}
+    public function add(Dog $dog, int $n = 1) {}
+    public static function open(Kennel|array $of) {}
+}
+function names(array $of) {}
+function pet(Animal $a) {}
+function say(string $s) {}
+function count_up(int $n) {}
+function each_of(callable $f) {}
+function walk(Walks $w) {}
+function maybe(?Dog $dog) {}
+function all(Dog ...$dogs) {}
+/** @param Dog $dog */
+function told($dog) {}
+"#;
+
+    /// `line: argument: message` of each finding in `src`, beside `LIB`.
+    fn flagged(src: &str) -> Vec<String> {
+        let driver = crate::build::language_driver::LanguageRegistry::compiled().for_id("php").unwrap();
+        let idx = ModuleIndex::new_for_test();
+        idx.insert_workspace_for_test("/w/Lib.php".into(), driver.analyze(LIB));
+        idx.insert_workspace_for_test("/w/Ask.php".into(), driver.analyze(src));
+        shown(&driver.analyze(src), src, &idx)
+    }
+
+    /// PHP refuses each of these calls with a TypeError.
+    #[test]
+    fn an_argument_of_no_declared_type_is_flagged_at_the_call() {
+        let src = r#"<?php
+class Pound extends Kennel {
+    function __construct() { parent::__construct('no'); }
+}
+names('a');
+names(null);
+pet(new Car);
+new Kennel(new Dog);
+$k = new Kennel([]);
+$k->add(new Car, 2);
+Kennel::open(5);
+"#;
+        assert_eq!(
+            flagged(src),
+            [
+                "2: 'no': argument 1 is 'no', but '__construct' takes array",
+                "4: 'a': argument 1 is 'a', but 'names' takes array",
+                "5: null: argument 1 is null, but 'names' takes array",
+                "6: new Car: argument 1 is Car, but 'pet' takes Animal",
+                "7: new Dog: argument 1 is Dog, but 'Kennel' takes array",
+                "9: new Car: argument 1 is Car, but 'add' takes Dog",
+                "10: 5: argument 1 is int|float, but 'open' takes array|Kennel",
+            ]
+        );
+    }
+
+    /// PHP takes each of these, or may: a scalar it converts, a value that
+    /// may be of the type, and one only a comment declares.
+    #[test]
+    fn an_argument_the_call_may_take_is_not_flagged() {
+        let src = r#"<?php
+function ask($unknown, Animal $animal, ?array $some, Walks $walks) {
+    names($unknown);
+    names($some);
+    walk($animal);
+    maybe($animal);
+    pet($walks);
+}
+names([1]);
+pet(new Dog);
+say(5);
+count_up('5');
+say(null);
+say(new Car);
+each_of('strlen');
+each_of([new Dog, 'bark']);
+maybe(null);
+all(new Dog, new Dog);
+told(new Car);
+"#;
+        assert_eq!(flagged(src), [] as [&str; 0]);
+    }
 }

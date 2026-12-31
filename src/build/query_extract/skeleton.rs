@@ -286,6 +286,9 @@ pub struct SkeletonAnalysis {
     /// What a data member documented over them holds, by the object it is
     /// read on; keyed as `field_types`.
     pub field_gives: Vec<(String, crate::model::file_analysis::ScopeId, crate::model::witnesses::ReturnExpr)>,
+    /// The type a call's argument must be of, by the name and scope of the
+    /// parameter it fills, where the language refuses any other.
+    pub taken_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
     /// A data member's, enumerator's or free constant's declaration facts
     /// (its annotation, its initializer, its enum), each with the scope, token and name
     /// that declare it, until `into_file_analysis` lowers it to the place of
@@ -2443,6 +2446,7 @@ impl SkeletonAnalysis {
             param_regions: std::mem::take(&mut self.param_regions).into(),
             ..Default::default()
         };
+        let sub_needs = declared_needs(&self.symbols, &symbols, std::mem::take(&mut self.taken_types));
         let fold_ranges = fold_ranges_of(&self.scopes);
         let ref_delegates = stamp_delegates(&refs, &names);
         let mut fa = FileAnalysis::new(FileAnalysisParts {
@@ -2459,6 +2463,7 @@ impl SkeletonAnalysis {
             unreadable: std::mem::take(&mut self.unreadable),
             ignores: std::mem::take(&mut self.ignores),
             file_loads: std::mem::take(&mut self.file_loads),
+            sub_needs,
             ..Default::default()
         });
         fa.language = self.language.to_string();
@@ -2802,6 +2807,41 @@ fn parameters(callable: crate::model::file_analysis::SymbolId, params: &[SkelPar
         Some((p.binds.clone(), p.info.binding_site?, Parameter { callable, takes, default: p.default.map(WitnessAttachment::Expr), handed: None }))
     };
     taken(params).filter_map(parameter).collect()
+}
+
+/// What each function and method that types its parameters needs of the
+/// arguments they take (`docs/adr/argument-needs.md`), in source order.
+fn declared_needs(
+    skels: &[SkelSymbol],
+    symbols: &crate::model::file_analysis::SymbolTable,
+    taken_types: Vec<(String, crate::model::file_analysis::ScopeId, StatedType)>,
+) -> Vec<crate::model::file_analysis::SubNeeds> {
+    use crate::model::file_analysis::{ArgumentUse, SubNeeds};
+    use crate::model::witnesses::Takes;
+    let mut types: std::collections::HashMap<_, _> = taken_types.into_iter().map(|(name, scope, t)| ((scope, name), t)).collect();
+    if types.is_empty() {
+        return Vec::new();
+    }
+    let mut rows: Vec<SubNeeds> = Vec::new();
+    // A call of a name declared twice may run either.
+    let declared_once = |sym: &crate::model::file_analysis::Symbol| symbols.callables_in(&sym.name, sym.package.as_deref()).nth(1).is_none();
+    for (sym, skel) in symbols.every().zip(skels).filter(|(sym, _)| declared_once(sym)) {
+        let (DefCap::Sub | DefCap::Method, Some(params), Some(scope)) = (&skel.kind, &skel.params, skel.body) else { continue };
+        let receiver = u32::from(skel.kind == DefCap::Method);
+        let uses: Box<[_]> = taken(params)
+            .filter_map(|(p, takes)| {
+                let Takes::One { place: Some(place), .. } = takes else { return None };
+                let t = types.remove(&(scope, p.binds.clone()))?;
+                Some((u16::try_from(place + receiver).ok()?, ArgumentUse::Declared(Box::new(t.into()))))
+            })
+            .collect();
+        if !uses.is_empty() {
+            rows.push(SubNeeds { at: sym.span.start, names: Box::new([sym.name.as_str().into()]), uses, hands: Box::new([]) });
+        }
+    }
+    rows.sort_by_key(|row| row.at);
+    rows.dedup_by_key(|row| row.at);
+    rows
 }
 
 /// What a call gives the parameter that binds `name`: one value of those a

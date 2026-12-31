@@ -77,6 +77,7 @@ rows! { PERL:
 }
 
 rows! { PACKS:
+    ArgumentBreaksSub    WARNING     on(|o| !o.disable_argument_breaks_sub) reads(BrokenArguments) => values::argument_breaks_sub;
     MemberAccessOperator WARNING     on(|_| true)            reads(ArrowUses) => packs::member_access_operator;
     MemberAccessPeel     WARNING     on(|_| true)            reads(ArrowUses) => packs::member_access_peel;
     ResolvedByWidening   INFORMATION on(|_| true)            reads(WidenedNames) => packs::resolved_by_widening;

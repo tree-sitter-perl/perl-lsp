@@ -1101,10 +1101,25 @@ impl FileAnalysis {
         }
     }
 
+    /// Whether no object is of both classes: a class extends one other at
+    /// most, neither is an interface, and neither is above the other.
+    pub fn classes_apart(&self, a: &str, b: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let order = self.bag_context(module_index);
+        let is_class = |class: &str| {
+            let other = SymbolFlags::INTERFACE | SymbolFlags::TRAIT;
+            !self.declares_class_with(class, other)
+                && !module_index.is_some_and(|i| i.visible_def_candidates(class, Acquire::Land).iter().any(|c| c.analysis.declares_class_with(class, other)))
+        };
+        order.holds(Subsumption::OneParent)
+            && !order.ancestry(a).isa(b)
+            && !order.ancestry(b).isa(a)
+            && [a, b].iter().all(|class| order.ancestry_closed(class) && is_class(class))
+    }
+
     /// Does THIS file declare `class` with the flavor `flag` (an interface,
     /// a trait)? Answers on a stripped copy too.
     pub fn declares_class_with(&self, class: &str, flag: SymbolFlags) -> bool {
-        self.packages.get(class).is_some_and(|f| f.flavor.contains(flag))
+        self.packages.get(class).is_some_and(|f| f.flavor.intersects(flag))
     }
 
     /// `$self->SUPER::m` dispatch: resolve `method_name` over `enclosing`'s

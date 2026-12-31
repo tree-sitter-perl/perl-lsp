@@ -21,7 +21,7 @@ pub struct Opener(pub(in crate::model) ());
 /// on the value there. A chase puts what it answered in a payload too, so the
 /// value may be one the solver still holds: a rule that looks at its shape
 /// asks [`Self::read`] and says what it does with each.
-#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BagType(InferredType);
 

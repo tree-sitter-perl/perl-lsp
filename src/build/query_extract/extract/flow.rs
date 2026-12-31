@@ -1027,6 +1027,11 @@ pub(super) fn finish(st: &mut ExtractState) {
                 out.field_types.push((name.clone(), *scope, t.clone()));
             }
             let is_field = field_scope_span.contains_key(&(name.clone(), *scope));
+            // What the call is held to, whatever a comment says the value is.
+            let refuses = st.pack.annot_enforcement == crate::model::witnesses::Enforcement::Checked;
+            if let (Some(t), true, false) = (&annot_type, refuses && collects == Collects::One, is_field) {
+                out.taken_types.push((name.clone(), *scope, t.clone()));
+            }
             #[cfg(any(test, feature = "php"))]
             if let Some(gives) = st.generic.get(scope).filter(|_| is_field).and_then(|class| declared.on_the_object(out, st.pack, class, annot_span.start)) {
                 out.field_gives.push((name.clone(), *scope, gives));
