@@ -1499,6 +1499,20 @@ impl FileAnalysis {
         })
     }
 
+    /// What the name `leaf` of `module` may be where this file is `module` and
+    /// does not declare it: what an import binds it to, else that name in
+    /// each module it binds every name of, the last import's first.
+    pub fn member_named(&self, module: &str, leaf: &str) -> Vec<String> {
+        let Some(sep) = self.pack.names.use_map_sep() else { return Vec::new() };
+        let member = crate::model::conventions::join_qualified(module, leaf, sep);
+        if let Some((_, target)) = self.module_members().find(|(m, _)| *m == member) {
+            return vec![target];
+        }
+        let this = self.pack.file_module.as_ref().is_some_and(|m| m.identity(sep) == module);
+        let from = self.reexport_modules.iter().rev().filter(|_| this);
+        from.map(|m| crate::model::conventions::join_qualified(m, leaf, sep)).collect()
+    }
+
     /// `use_map_at` for a spelling whose scope is in hand — a ref's, which
     /// extraction minted (a header's code, a base class's, is the header
     /// scope's, outside the def's own).

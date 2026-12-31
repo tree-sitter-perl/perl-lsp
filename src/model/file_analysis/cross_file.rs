@@ -643,7 +643,7 @@ pub trait CrossFileLookup {
     /// `FileAnalysis::module_members`) in the files this lookup holds; one
     /// hop — `ScopedLookup::use_map_candidates` follows a chain. Default:
     /// none, so no member resolves.
-    fn module_member_target(&self, _member: &str) -> Option<String>;
+    fn module_member_targets(&self, _module: &str, _leaf: &str, _names: &NameSpellings) -> Vec<String>;
     /// `def_candidates` AS SEEN from the querying scope — the forward-
     /// resolution face of the candidate table. Raw indexes pass the full
     /// relation through; `ScopedLookup` narrows a CLOSURE-scoped origin
@@ -1117,9 +1117,9 @@ macro_rules! lookup_defaults {
             Vec::new()
         }
     };
-    (@one module_member_target) => {
-        fn module_member_target(&self, _member: &str) -> Option<String> {
-            None
+    (@one module_member_targets) => {
+        fn module_member_targets(&self, _module: &str, _leaf: &str, _names: &$crate::model::file_analysis::NameSpellings) -> Vec<String> {
+            Vec::new()
         }
     };
     (@one visible_def_candidates) => {
@@ -1929,7 +1929,7 @@ impl<'a> ScopedLookup<'a> {
             if !agree.is_empty() {
                 return (agree, CandidateVerdict::Exact);
             }
-            if let Some((target, cands)) = self.member_declarations(name, acquire) {
+            if let Some((target, cands)) = self.member_declarations(name, &pins.names, acquire) {
                 return (cands, CandidateVerdict::Member(target));
             }
             let verdict = if rest.is_empty() { CandidateVerdict::Exact } else { CandidateVerdict::Widened };
@@ -1981,23 +1981,34 @@ impl<'a> ScopedLookup<'a> {
 
     /// The declarations a module member names, and their identity: the
     /// member's chain followed (`flask.Response` → `flask.wrappers.Response`,
-    /// itself a class) to the first identity something indexed declares.
-    /// A cycle or a chain past its cap names nothing.
-    fn member_declarations(&self, member: &str, acquire: Acquire) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
-        const MAX_HOPS: usize = 8;
-        let mut seen: Vec<String> = vec![member.to_string()];
-        let mut at = member.to_string();
-        for _ in 0..MAX_HOPS {
-            let target = self.inner.module_member_target(&at)?;
-            if seen.contains(&target) {
-                return None;
+    /// itself a class) to the first identity something indexed declares. A
+    /// module that binds every name of several is followed into each, one
+    /// import's chain to its end before the next.
+    fn member_declarations(
+        &self,
+        member: &str,
+        names: &NameSpellings,
+        acquire: Acquire,
+    ) -> Option<(String, Vec<std::sync::Arc<CachedModule>>)> {
+        const MAX_NAMES: usize = 64;
+        let mut seen = std::collections::HashSet::new();
+        let mut next = vec![member.to_string()];
+        while let Some(at) = next.pop() {
+            if seen.len() == MAX_NAMES {
+                break;
             }
-            let cands = self.inner.def_candidates(&target, acquire);
-            if !cands.is_empty() {
-                return Some((target, cands));
+            if !seen.insert(at.clone()) {
+                continue;
             }
-            seen.push(target.clone());
-            at = target;
+            if at != member {
+                let cands = self.inner.def_candidates(&at, acquire);
+                if !cands.is_empty() {
+                    return Some((at, cands));
+                }
+            }
+            if let (Some(module), leaf) = split_qualified(&at, names) {
+                next.extend(self.inner.module_member_targets(module, leaf, names).into_iter().rev());
+            }
         }
         None
     }
@@ -2196,8 +2207,8 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn leaf_def_candidates(&self, leaf: &str) -> Vec<std::sync::Arc<CachedModule>> {
         self.inner.leaf_def_candidates(leaf)
     }
-    fn module_member_target(&self, member: &str) -> Option<String> {
-        self.inner.module_member_target(member)
+    fn module_member_targets(&self, module: &str, leaf: &str, names: &NameSpellings) -> Vec<String> {
+        self.inner.module_member_targets(module, leaf, names)
     }
     /// A class whose short name alone is the asked one's stands in for it and
     /// declares nothing of it.

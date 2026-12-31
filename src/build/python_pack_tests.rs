@@ -3592,10 +3592,14 @@ mod a_function_is_its_modules {
     ];
 
     fn project(tag: &str) -> (Tree, ModuleIndex) {
-        let t = Tree::new(tag, FILES);
+        project_of(tag, FILES)
+    }
+
+    fn project_of(tag: &str, files: &[(&str, &str)]) -> (Tree, ModuleIndex) {
+        let t = Tree::new(tag, files);
         let idx = ModuleIndex::new_for_test();
         let driver = crate::build::language_driver::LanguageRegistry::compiled().for_path(std::path::Path::new("x.py")).unwrap();
-        for (rel, src) in FILES {
+        for (rel, src) in files {
             let p = t.0.join(rel);
             idx.insert_workspace_for_test(p.clone(), driver.analyze_with_path(src, Some(&p)));
         }
@@ -3674,5 +3678,30 @@ mod a_function_is_its_modules {
         assert_eq!(ask(&p, "pkg/core.py", 0, 4, |set| sites(set.references())), uses);
         let renamed = ask(&p, "pkg/core.py", 0, 4, |set| sites(set.rename_edits("read").unwrap().into_iter().map(|(l, _)| l)));
         assert_eq!(renamed, uses);
+    }
+
+    /// `from .a import *` makes each name of `a` one of the module's own, for
+    /// the code in it and for whoever imports the module. The last such import
+    /// wins, a name imported alone wins over it, and one that comes back to
+    /// itself ends.
+    #[test]
+    fn an_import_of_everything_brings_a_module_s_names() {
+        let files = [
+            ("forms/__init__.py", "from .fields import *\nfrom .widgets import *\nfrom .fields import media\n"),
+            ("forms/fields.py", "from . import *\ndef make():\n    return 1\ndef both():\n    return 1\ndef media():\n    return 1\n"),
+            ("forms/widgets.py", "def both():\n    return 'w'\ndef media():\n    return 'w'\nclass Input:\n    pass\n"),
+            ("aaa.py", "def make():\n    return 'no'\nclass Input:\n    pass\n"),
+            ("use.py", "from forms import *\nfrom forms import Input as I\na = make()\nb = both()\nc = media()\nd = Input()\ne = I()\nf = gone()\n"),
+        ];
+        let p = project_of("fnstar", &files);
+        let defs = |row| ask(&p, "use.py", row, 4, |set| sites(set.definitions()));
+        assert_eq!(defs(2), [site("fields.py", 1, 4)]);
+        assert_eq!(defs(3), [site("widgets.py", 0, 4)], "the last import's");
+        assert_eq!(defs(4), [site("fields.py", 5, 4)], "the one imported by name");
+        assert_eq!(defs(5), [site("widgets.py", 4, 6)]);
+        assert_eq!(defs(6), [site("widgets.py", 4, 6)]);
+        assert_eq!(defs(7), []);
+        assert!(widening_codes(&p.1, &p.0 .0.join("use.py")).is_empty());
+        assert_eq!(ask(&p, "forms/fields.py", 1, 4, |set| sites(set.references())), [site("fields.py", 1, 4), site("use.py", 2, 4)]);
     }
 }
