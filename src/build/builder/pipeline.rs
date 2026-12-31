@@ -798,7 +798,14 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
-    let part_reads = std::mem::take(&mut b.part_reads);
+    // A place the file says nothing of has nothing to add to its reads, and an
+    // access nobody read as a value (a write's target) has no read to add to.
+    let mut part_reads = std::mem::take(&mut b.part_reads);
+    use crate::model::witnesses::WitnessAttachment;
+    part_reads.retain(|(span, place)| {
+        let said = |of: &WitnessAttachment| !b.bag.for_attachment(of).is_empty();
+        said(&WitnessAttachment::Expr(*span)) && said(&WitnessAttachment::Place(Box::new(place.clone())))
+    });
     b.bag.read_parts_as_places(part_reads);
     b.state_constructors(&reassigned_vars);
 

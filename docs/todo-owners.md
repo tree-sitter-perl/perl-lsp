@@ -45,7 +45,7 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 `no-arity-case-terms`, `one-rest-per-map`, `open-into-binder`,
 `open-stored-rest`, `recursion-normal-form`,
 `reference-gate`, `returned-argument`, `scalar-entry-one-value`,
-`shared-print`, `slot-guard-value`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `waited-concat`,
+`shared-print`, `slurpy-parameter`, `tests-keep-nothing`, `waited-callee`, `waited-concat`,
 `waited-marks`, `write-spelling`
 
 ### C/C++ macros

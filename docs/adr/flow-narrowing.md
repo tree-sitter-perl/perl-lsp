@@ -340,11 +340,6 @@ read takes the last one's facts alone (`Witness::restates_from`,
 `LiveWindow::is_dead`): N lines cost N. A guard that states a type of its own, or
 may answer nothing, leaves its neighbours speaking.
 
-`TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
-and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
-the slot's `Expr`, stored or passed on, reads the guards of its place too, as a
-pack's member read does.
-
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
 where it counted as many as the list holds, each passed. The subject is the
@@ -543,11 +538,13 @@ own place where a narrowing gives that place a value
 a member a guard proves unset (`!isset($this->x)`, `$this->x === null`)
 is a lazy init, as `??=` is.
 
-A member read's value is two facts on its `Expr`: the member of its receiver's
-class, and after it, where a guard gives its place a value anywhere, the place
-as it stands at the read. The last to answer speaks, so a read no guard holds
-over is the member's. That is what a tested property stored or passed on gives
-(`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
+A read of a part of a variable, a Perl slot (`$h->{x}`) or a pack's member,
+holds two facts on its `Expr`: the container's part, and after it, where the
+file says anything of its place, the place as it stands at the read
+(`WitnessBag::read_parts_as_places`). The last to answer speaks, so a read no
+guard holds over is the container's part. That is what a tested slot or property
+stored or passed on gives (`if ($h->{x}->isa('Foo')) { f($h->{x}) }`,
+`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
 write says nothing of the place past it (`if (!$this->dog) { $this->dog = new
 Dog; }`), as it does of a variable: the rule is a write's value over the arm it
 is in, joined past the construct as a variable's is.

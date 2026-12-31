@@ -1989,20 +1989,10 @@ impl SkeletonAnalysis {
                     }
                 }
             }
-            bag.read_parts_as_places(places.reads_among(&valued));
         }
-        // A member read is the member of its receiver's class, and where a
-        // test of its place holds, what the test left: said after, so it
+        // Said after the member of the receiver's class, so what a test left
         // speaks first and the member answers where the place says nothing.
-        for read in member_reads.iter().filter(|r| !r.written) {
-            let Some(place) = places.at(read.expr).filter(|p| valued.contains(p)) else { continue };
-            bag.push(crate::model::witnesses::Witness {
-                attachment: crate::model::witnesses::WitnessAttachment::Expr(read.span),
-                source: crate::model::witnesses::WitnessSource::Builder("skeleton-member".into()),
-                payload: crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Place(Box::new(place))),
-                span: read.span,
-            });
-        }
+        bag.read_parts_as_places(places.reads_among(&valued));
         // A constant read's value is the constant's own binding, the one its
         // declaration's facts land on; a read of a constant another file
         // declares carries the names it may be, for the registry to ask

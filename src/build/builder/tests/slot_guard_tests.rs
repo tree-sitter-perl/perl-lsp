@@ -1,0 +1,88 @@
+//! What a test says of a hash or array slot is what a read of the slot gives,
+//! stored or passed on (`docs/adr/flow-narrowing.md` §Subjects: variables and places).
+
+use super::*;
+use crate::model::file_analysis::format_type_shape;
+use crate::model::witnesses::ReadPoint;
+
+const PRELUDE: &str = "\
+package Foo;
+sub new { bless {}, shift }
+sub kid { return 5 }
+package main;
+";
+
+/// Each `$name` the body of `f($h, $o, @l)` sets, and what it holds at the end
+/// of the line that sets it.
+fn holds(body: &str, wants: &[(&str, &str)]) {
+    let src = format!("{PRELUDE}sub f {{\nmy ($h, $o, @l) = @_;\n{body}\n}}\n");
+    let fa = build_fa(&src);
+    let wrong: Vec<String> = wants
+        .iter()
+        .filter_map(|(name, want)| {
+            let row = src.lines().position(|l| l.contains(&format!("my {name} = "))).expect("a line sets it");
+            let end = ReadPoint::position(tree_sitter::Point::new(row, src.lines().nth(row).unwrap().len()));
+            let got = fa.inferred_type_via_bag_ctx(name, end, None).map_or_else(|| "-".into(), |t| format_type_shape(&t));
+            (got != *want).then(|| format!("{name}: {got}, not {want}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_tested_slot_stored_is_what_the_test_left() {
+    holds(
+        "if ($h->{x}->isa('Foo')) {
+my $object = $h->{x};
+my $passed = same($h->{x});
+}
+if ($h->{mode} eq 'read') {
+my $text = $h->{mode};
+}
+if (ref $h->{l} eq 'ARRAY') {
+my $list = $h->{l};
+}
+if ($l[0]->isa('Foo')) {
+my $first = $l[0];
+}
+my $untested = $h->{x};
+}
+sub same { my ($p) = @_; return $p",
+        &[("$object", "Foo"), ("$passed", "Foo"), ("$text", "'read'"), ("$list", "ArrayRef"), ("$first", "Foo"), ("$untested", "unknown")],
+    );
+}
+
+#[test]
+fn a_write_ends_what_the_test_said() {
+    holds(
+        "if ($h->{x}->isa('Foo')) {
+$h->{x} = 3;
+my $written = $h->{x};
+}
+if ($h->{y}->isa('Foo')) {
+my $l = $h;
+$l->{y} = 2;
+my $aliased = $h->{y};
+}
+if ($h->{z}->isa('Foo')) {
+delete $h->{z};
+my $deleted = $h->{z};
+}
+if ($h->{w}->isa('Foo')) {
+change($h);
+my $handed = $h->{w};
+}",
+        &[("$written", "Numeric"), ("$aliased", "unknown"), ("$deleted", "unknown"), ("$handed", "unknown")],
+    );
+}
+
+/// The right side of a write reads the slot as it held before the write.
+#[test]
+fn a_write_reads_what_it_replaces() {
+    holds(
+        "return unless $h->{x}->isa('Foo');
+$h->{x} = $h->{x}->kid;
+my $kid = $h->{x};",
+        &[("$kid", "Numeric")],
+    );
+}
