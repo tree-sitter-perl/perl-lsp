@@ -306,6 +306,7 @@ impl FileAnalysis {
             plugin_code,
             asked_in: _,          // whose question it is, which the caller says
             stands_in: _,         // only code has one, and this is a file
+            row_of: _,            // nor is a file a row of one
             equations: _, // this hash
             // The language's own, the same for each of its files.
             lattice: _,

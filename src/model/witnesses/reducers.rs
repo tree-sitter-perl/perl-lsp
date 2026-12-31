@@ -1327,6 +1327,10 @@ pub struct BagContext<'a> {
     /// For code that stands in another file: that file, which answers what
     /// is asked of a class or its members.
     pub stands_in: Option<(&'a super::WitnessBag, &'a BagContext<'a>)>,
+    /// The file whose stored rows are read in place of a bag: its `main` is
+    /// the one they speak of, which an index asked for no file in particular
+    /// can't say. `None` for a bag of witnesses.
+    pub row_of: Option<&'a std::sync::Arc<crate::model::file_analysis::CachedModule>>,
     /// Which equations the bag holds: what a stored row of the file is held
     /// against. `None` for a bag that was never sealed.
     pub equations: Option<Equations>,
@@ -1345,6 +1349,12 @@ pub struct BagContext<'a> {
 }
 
 impl BagContext<'_> {
+    /// The file whose program `package` is the `main` of, where what is read
+    /// is a stored row of it.
+    pub(super) fn whose(&self, package: &str) -> Option<&std::sync::Arc<crate::model::file_analysis::CachedModule>> {
+        self.row_of.filter(|_| Some(package) == self.pack.names.root_package.as_deref())
+    }
+
     /// The package that declares what `package` calls `name`, and the name it
     /// has there: brought by a `use` in this file, else declared or brought by
     /// another file of the package. `None` when nothing says.
@@ -1355,11 +1365,18 @@ impl BagContext<'_> {
         let from = own.or_else(|| {
             // A script's `main` is its own program's, which an index asked
             // for no file in particular can't tell apart.
-            let named = package != crate::model::conventions::PERL_ROOT_PACKAGE;
-            if named && !idx.declaring_files(package, name).is_empty() {
+            let whose = self.whose(package);
+            let declared = match whose {
+                Some(file) => crate::model::file_analysis::Declarers::program_declares(idx, file, package, name),
+                None => package != crate::model::conventions::PERL_ROOT_PACKAGE && !idx.declaring_files(package, name).is_empty(),
+            };
+            if declared {
                 return Some(crate::model::file_analysis::SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false });
             }
-            idx.imported_elsewhere(package, name)
+            match whose {
+                Some(file) => idx.program_of(&file.analysis, &file.path)?.imported_elsewhere(package, name, idx),
+                None => idx.imported_elsewhere(package, name),
+            }
         })?;
         let owner = declaring_package(idx, &from.module, &from.remote).unwrap_or(from.module);
         Some((owner, from.remote))
@@ -1381,8 +1398,8 @@ impl<'a> BagContext<'a> {
     where
         'a: 'b,
     {
-        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports } = *self;
-        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports }
+        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, row_of, equations, lattice, member_spaces, iteration, variable_holds, pack, imports } = *self;
+        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, row_of, equations, lattice, member_spaces, iteration, variable_holds, pack, imports }
     }
 }
 

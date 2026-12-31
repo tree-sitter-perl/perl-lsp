@@ -81,7 +81,9 @@ type VisitedSet = super::QueryMap<VisitedKey, u32>;
 /// and linkage-visible definitions (`free_name_cross_file`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum FanOut {
-    Class(WitnessAttachment),
+    /// `of`: the file whose own package this is, where the name alone does
+    /// not say which package is meant (`BagContext::whose`).
+    Class { asked: WitnessAttachment, of: Option<crate::util::canonical_path::CanonicalPath> },
     Free { names: Vec<String>, ask: FreeAsk },
     /// Not files but the callables of one name in the asking bag: whether one
     /// of them may not come back (`name_may_not_complete`). Every call on the
@@ -2866,7 +2868,7 @@ fn frame_name(bag: &WitnessBag, q: &ReducerQuery) -> Option<crate::model::file_a
 fn fan_out_name(key: &FanOutKey) -> Option<crate::model::file_analysis::DefName> {
     use crate::model::file_analysis::{DefName, RecName};
     match &key.0 {
-        FanOut::Class(attachment) => attachment.recursion_name(None, SymbolTable::empty(), None),
+        FanOut::Class { asked, .. } => asked.recursion_name(None, SymbolTable::empty(), None),
         FanOut::Free { names, ask: FreeAsk::Returns { constructs: None } } => {
             names.first().map(|n| DefName::new(RecName::Returns(n.clone()), None))
         }
@@ -6179,7 +6181,7 @@ impl ReducerRegistry {
         let answered = row.and_then(|row| {
             let mut held = true;
             let (v, _) = self.query_effect_by(&bag, &q, reads, |state| {
-                let v = self.answer_stored(&cached.path, &bag, &q, &ladder, state, &row, None, CallArgs::default());
+                let v = self.answer_stored(cached, &bag, &q, &ladder, state, &row, None, CallArgs::default());
                 held = v.is_some();
                 std::sync::Arc::new(v.unwrap_or(ReducedValue::None))
             });
@@ -7511,7 +7513,7 @@ impl ReducerRegistry {
         ladder: &ClassLadder,
     ) -> Option<ReducedValue> {
         let key = (
-            FanOut::Class(q.attachment.clone()),
+            FanOut::Class { asked: q.attachment.clone(), of: q.context.and_then(|c| c.whose(ladder.owner)).map(|f| f.path.clone()) },
             receiver_key(q.keyed().receiver),
             ladder.callable.map_or(ArgCount::NoCall, |_| q.keyed().arity_hint),
             ladder.callable.and(q.keyed().demand),
@@ -7619,7 +7621,10 @@ impl ReducerRegistry {
         // declares the class and bridges to it may answer for a member its
         // rows file under another container.
         let candidates = match hop {
-            CandidateHop::Declarers => super::session::visible_declarers(idx, package),
+            CandidateHop::Declarers => match q.context.and_then(|c| c.whose(package)) {
+                Some(file) => std::sync::Arc::new(crate::model::file_analysis::Declarers::in_program_of(idx, file, package, ladder.callable)),
+                None => super::session::visible_declarers(idx, package),
+            },
             CandidateHop::Installers => {
                 let mut installing = idx.declaring_files(package, ladder.callable?);
                 if installing.is_empty() {
@@ -7825,7 +7830,7 @@ impl ReducerRegistry {
             if let Some(row) = row {
                 let answered = stored_key.as_ref().and_then(|(_, stamp)| {
                     let bag = WitnessBag::of_rows(&cached.path, *stamp);
-                    crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(&cached.path, &bag, q, ladder, state, &row, handed_receiver.clone(), handed_args.clone()))
+                    crate::util::ghost_stats::timed("consult.stored", || self.answer_stored(cached, &bag, q, ladder, state, &row, handed_receiver.clone(), handed_args.clone()))
                 });
                 if let Some(v) = answered {
                     crate::util::ghost_stats::count("consult.stored_answer");
@@ -12404,6 +12409,11 @@ pub(super) fn package_sub(bag: &WitnessBag, ctx: &BagContext, package: &str, nam
         return own();
     }
     let idx = ctx.index.lookup()?;
+    if let Some(file) = ctx.whose(package) {
+        if crate::model::file_analysis::Declarers::program_declares(idx, file, package, name) {
+            return own();
+        }
+    }
     // Another script's `main` is no package of this one's.
     let told_apart = package != crate::model::conventions::PERL_ROOT_PACKAGE || idx.is_scoped();
     if told_apart && crate::model::file_analysis::declared_in_package(idx, package, name).is_some() {
@@ -13719,24 +13729,25 @@ impl ReducerRegistry {
     /// facts read through the index alone. `None` when it could not be.
     /// `row` answering `q`, instantiated with the receiver and arguments
     /// the asker hands another file (`arg_leaving`).
-    fn answer_stored(&self, file: &std::path::Path, bag: &WitnessBag, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &super::solver::stored::StoredRow, receiver: Option<InferredType>, args: CallArgs) -> Option<ReducedValue> {
+    fn answer_stored(&self, cached: &std::sync::Arc<crate::model::file_analysis::CachedModule>, bag: &WitnessBag, q: &ReducerQuery, ladder: &ClassLadder, state: &mut QueryState, row: &super::solver::stored::StoredRow, receiver: Option<InferredType>, args: CallArgs) -> Option<ReducedValue> {
         let ctx = q.context?;
         let no_packages: crate::model::file_analysis::PackageTable = Default::default();
         let no_scopes = Default::default();
         let pack = crate::model::file_analysis::PackFacts { names: ctx.pack.names.clone(), ..Default::default() };
         let bare = BagContext {
             file: None,
-            asked_in: Some(file),
+            asked_in: Some(&cached.path),
             scopes: &no_scopes,
             symbols: SymbolTable::empty(),
             pack: &pack,
-            imports: &Default::default(),
+            imports: &cached.analysis.imports,
             index: super::IndexReads::new(ctx.index.answering()),
             package_parents: &no_packages,
             rails: ctx.rails,
             containers: ctx.containers,
             plugin_code: crate::model::file_analysis::PluginCode::NONE,
             stands_in: None,
+            row_of: Some(cached),
             equations: None,
             lattice: ctx.lattice,
             member_spaces: ctx.member_spaces,
@@ -14693,10 +14704,12 @@ fn named_by(bag: &WitnessBag, sid: SymbolId, att: WitnessAttachment) -> Option<W
 }
 
 /// The key another file asks this file's callable `sid` by. `None` for a
-/// sub only its own scope can name.
+/// sub only its own scope can name, and for one with no name: `main` of
+/// another file has unnamed subs too, and they are not this one.
 fn callable_key(ctx: &BagContext, sid: SymbolId) -> Option<WitnessAttachment> {
     let sym = ctx.symbols.get(sid.0 as usize)?;
-    if matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
+    let unnamed = sym.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS);
+    if unnamed || matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
         return None;
     }
     super::ConclusionKey::returns_of(sym.package.clone()?, sym.name.clone()).to_attachment()
@@ -14729,7 +14742,7 @@ fn another_key(bag: &WitnessBag, q: &ReducerQuery, state: &QueryState) -> Option
             if matches!(sym.detail, crate::model::file_analysis::SymbolDetail::Sub { lexical: true, .. }) {
                 return None;
             }
-            if ctx.index.left_open().is_none() && named_by(bag, *sid, super::ConclusionKey::returns_of(sym.package.clone()?, sym.name.clone()).to_attachment()?).is_none() {
+            if ctx.index.left_open().is_none() && callable_key(ctx, *sid).and_then(|att| named_by(bag, *sid, att)).is_none() {
                 return None;
             }
             let apart = ctx.index.left_open().and_then(|reads| reads.told_apart(ctx.symbols, sym));

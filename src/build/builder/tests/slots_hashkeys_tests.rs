@@ -140,6 +140,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        row_of: None,
         equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
