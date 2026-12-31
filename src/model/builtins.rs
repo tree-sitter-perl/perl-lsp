@@ -768,6 +768,9 @@ pub fn builtin_returns(name: &str) -> Option<HeldKind> {
     row(name).and_then(|r| r.2)
 }
 
+/// What reads up to the record separator, each time it is asked for a value.
+pub const READS_RECORDS: &[&str] = &["readline", "readpipe"];
+
 /// The builtins a `while` assigns to `$_` when a call to one is its whole
 /// test, and asks whether what it gave is defined (perlop, "I/O Operators").
 pub const LOOPS_INTO_THE_TOPIC: &[&str] = &["each", "glob", "readdir", "readline"];

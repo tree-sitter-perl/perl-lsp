@@ -2070,6 +2070,10 @@ impl<'a> Builder<'a> {
     fn builtin_value(&self, name: &str, node: Node<'a>) -> Option<StatedType> {
         use crate::cst::Groups;
         let held = crate::model::builtins::builtin_returns(name)?;
+        if crate::model::builtins::READS_RECORDS.contains(&name) && self.reads_whole(node) {
+            // Nothing left to read gives no value.
+            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values));
+        }
         let undef_among_parts = crate::model::builtins::cuts_by_a_pattern(name)
             && crate::cst::call_arg(node, 0).is_some_and(|by| match by.kind_of() {
                 Kind::MatchRegexp => crate::cst::groups_of(by, self.source) != Groups::None,

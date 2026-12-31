@@ -705,6 +705,9 @@ pub const UNNAMED_PARAM: &str = "$";
 /// The rest of the arguments, taken but kept in no variable (`sub f ($x, @)`).
 pub const UNNAMED_REST_PARAM: &str = "@";
 
+/// What a handle read ends each line at; undef reads all that is left as one.
+pub const RECORD_SEPARATOR: &str = "$/";
+
 /// The topic: what a loop without a variable, and a `map` / `grep` block,
 /// binds to each element.
 pub const TOPIC_VARIABLE: &str = "$_";

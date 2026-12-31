@@ -113,3 +113,26 @@ fn a_sub_that_ends_in_a_match_gives_what_its_caller_asks() {
         assert_eq!(ret(sub), gives, "{sub}");
     }
 }
+
+/// With the record separator undef, a read in a list is one string, or no
+/// value where nothing is left.
+#[test]
+fn a_whole_read_is_one_value() {
+    for (body, one) in [
+        ("local $/; return <$fh>", true),
+        ("local $/ = undef; return <$fh>", true),
+        ("local ($/, @ARGV) = (undef, 'x'); return <$fh>", true),
+        ("local (@ARGV, $/) = 'x'; return <$fh>", true),
+        ("$/ = undef; if ($fh) { return <$fh> } return 'x'", true),
+        ("undef $/; return <$fh>", true),
+        ("return <$fh>", false),
+        ("local $/ = ''; return <$fh>", false),
+        ("local $/; $/ = \"\\n\"; return <$fh>", false),
+        ("{ local $/; } return <$fh>", false),
+        ("my $was = $/; return <$fh>", false),
+    ] {
+        let src = format!("sub text {{ my ($fh) = @_; {body} }}\nsub f {{ Lib->new(text => text(1), size => 2) }}\n");
+        let fa = build_fa(&src);
+        assert_eq!(fa.misread_pairs(None).is_empty(), one, "{body}");
+    }
+}

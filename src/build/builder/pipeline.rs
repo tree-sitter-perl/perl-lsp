@@ -588,6 +588,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         escape_recorded: std::collections::HashMap::new(),
         run_before: Default::default(),
         control_roles: std::cell::OnceCell::new(),
+        separator_writes: std::cell::OnceCell::new(),
         cond_ways: Default::default(),
         one_texts: Default::default(),
         past_exits: Default::default(),
