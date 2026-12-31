@@ -2933,17 +2933,34 @@ impl QueryState {
     }
 
     /// Where this query holds an answer to `key`'s question asked with other
-    /// binders, none of which it read (`ReadKeyed`), nor may yet: one cut at
-    /// a frame still open owes that frame's reads (`CutRead`).
+    /// binders, none of which it read (`ReadKeyed`). One cut at a frame still
+    /// open is no other question's: that walk may yet look at all it was
+    /// handed (`looked_at`).
     fn answered_by_reads(&self, key: &VisitedKey, q: &ReducerQuery) -> Option<PathMemoKey> {
         if self.memo_by_reads.is_empty() || super::read_audit::enabled() {
             return None;
         }
         let find = |key: VisitedKey| {
             let fk = fold_memo_key(key, q);
-            self.memo_by_reads.get(&audit_base(&fk))?.iter().find_map(|(read, by)| by.get(&bound_to(&fk, *read)).filter(|at| self.memo.contains_key(*at)))
+            self.memo_by_reads.get(&audit_base(&fk))?.iter().find_map(|(read, by)| by.get(&bound_to(&fk, *read)).filter(|at| self.memo.get(*at).is_some_and(|(_, effect, ..)| !self.owes_an_open_frame(&effect.cuts))))
         };
         find(key.clone()).or_else(|| find(at_its_point(key, q)?)).cloned()
+    }
+
+    /// Whether a frame `cuts` name, or one that frame was cut at, is open.
+    fn owes_an_open_frame(&self, cuts: &[CutRead]) -> bool {
+        let mut seen: super::QuerySet<u32> = Default::default();
+        let mut left: Vec<u32> = cuts.iter().map(|c| c.frame).collect();
+        while let Some(frame) = left.pop() {
+            if !seen.insert(frame) {
+                continue;
+            }
+            match self.closed.get(&frame) {
+                None => return true,
+                Some(closed) => left.extend(closed.cuts.iter().map(|c| c.frame)),
+            }
+        }
+        false
     }
 
     /// File where `at` holds its answer by what the answer read.

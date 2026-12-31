@@ -307,6 +307,10 @@ shifts it on one path only or hands it to code that runs later, and where a
 call passes a list among its arguments, since what stands in a place then
 turns on the others. Past the 24th argument they are recorded together.
 
+Within one question the same index serves an answer only once every frame it
+was cut at has closed: a walk still open may yet look at any argument it was
+handed, so what it gives so far is no other call's (`Solver/JoinWalk.lean`).
+
 Sharing by reads comes after the answer, so it saves nothing while the
 question is still being asked. Methods that each write a key of their class
 from another's ask for that key from inside each other, every time with their
