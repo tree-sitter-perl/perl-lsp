@@ -162,6 +162,12 @@ impl<'a> Builder<'a> {
             .map(|f| f.tag)
     }
 
+    /// Whether a call to `name` asks if its operand reads as a number
+    /// (`number_tests()`), gated as [`Self::ref_tag_fn`]'s are.
+    pub(super) fn is_number_test(&self, name: &str, at: Point) -> bool {
+        self.library_callee(name, at).is_some_and(|(module, remote)| self.plugins.number_tests().any(|t| t.module == module && t.name == remote))
+    }
+
     /// The type check a call spelled `name` at `at` makes, read off the
     /// library function it names.
     pub(super) fn type_check_fn(&self, name: &str, at: Point) -> Option<plugin::TypeCheck> {
