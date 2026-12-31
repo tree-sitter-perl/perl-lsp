@@ -744,11 +744,11 @@ fn record_matches<'t>(
         }
         match_counter += 1;
         tags.ask(match_counter, m, &compiled.tag_asks[m.pattern_index]);
-        let from = m.captures.iter().find_map(|c| match cap_of(c) {
+        let from = m.captures().iter().find_map(|c| match cap_of(c) {
             Some(Capture::LinkFrom(walk)) => Some((walk, c.node)),
             _ => None,
         });
-        for c in m.captures {
+        for c in m.captures() {
             match cap_of(c) {
                 None | Some(Capture::LinkFrom(_)) => {}
                 Some(Capture::Link(rel)) => {

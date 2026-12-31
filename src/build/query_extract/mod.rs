@@ -234,7 +234,7 @@ pub fn document_matches<'s, V: DocumentVocab>(
     crate::util::timings::phase("document::match", || {
         crate::build::query_run::each_match(&query, tree.root_node(), source.as_bytes(), crate::build::query_run::From::Tree, |m| {
             out.push(
-                m.captures
+                m.captures()
                     .iter()
                     .filter_map(|c| Some((vocab[c.index as usize], c.node.utf8_text(source.as_bytes()).ok()?)))
                     .collect(),

@@ -208,7 +208,7 @@ impl<'a> Finished<'a> {
         crate::build::query_run::each_match(&self.doc.query, root, self.text.as_bytes(), from, |m| {
             let forest = || syntax.get_or_init(|| crate::cst::SyntaxForest::new(root));
             if crate::build::query_predicates::admits(&self.doc.query, m, forest) {
-                marks.extend(m.captures.iter().map(|c| (self.doc.marks[c.index as usize], c.node)));
+                marks.extend(m.captures().iter().map(|c| (self.doc.marks[c.index as usize], c.node)));
             }
         });
         marks

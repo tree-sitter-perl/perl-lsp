@@ -15,7 +15,7 @@ fn view_of(tree: &tree_sitter::Tree, source: &str) -> ControlView {
     let mut it = cursor.matches(query, tree.root_node(), source.as_bytes());
     use tree_sitter::StreamingIterator;
     while let Some(m) = it.next() {
-        out.push(captured(&syntax, m.captures.iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
+        out.push(captured(&syntax, m.captures().iter().map(|c| (caps[c.index as usize], c.node)), source.as_bytes()));
     }
     control_view(out)
 }
@@ -39,7 +39,7 @@ fn disagreements(source: &str) -> Vec<String> {
     let mut stack = vec![tree.root_node()];
     while let Some(n) = stack.pop() {
         for i in (0..n.named_child_count()).rev() {
-            stack.push(n.named_child(i).unwrap());
+            stack.push(n.named_child(i as u32).unwrap());
         }
         if matches!(n.kind(), "label" | "source_file") {
             continue;
@@ -113,7 +113,7 @@ fn the_view_around_the_writes_holds_what_the_whole_view_does() {
             let mut writes = Vec::new();
             let mut stack = vec![tree.root_node()];
             while let Some(n) = stack.pop() {
-                stack.extend((0..n.named_child_count()).filter_map(|i| n.named_child(i)));
+                stack.extend((0..n.named_child_count()).filter_map(|i| n.named_child(i as u32)));
                 if n.kind() == "assignment_expression" {
                     writes.push(n);
                 }

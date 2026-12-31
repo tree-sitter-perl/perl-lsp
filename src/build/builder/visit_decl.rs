@@ -618,7 +618,7 @@ impl<'a> Builder<'a> {
         let mut roles = Vec::new();
         if let Some(attrlist) = node.field(Field::Attributes) {
             for i in 0..attrlist.named_child_count() {
-                if let Some(attr) = attrlist.named_child(i) {
+                if let Some(attr) = attrlist.named_child(i as u32) {
                     if attr.is(Kind::Attribute) {
                         let attr_name = attr.field(Field::Name)
                             .and_then(|n| n.utf8_text(self.source).ok());
@@ -703,7 +703,7 @@ impl<'a> Builder<'a> {
 
     pub(super) fn try_parse_field_detail(&self, expr_stmt: Node<'a>) -> Option<FieldDetail> {
         for i in 0..expr_stmt.named_child_count() {
-            let child = expr_stmt.named_child(i)?;
+            let child = expr_stmt.named_child(i as u32)?;
             let var_decl = if child.is(Kind::VariableDeclaration) {
                 child
             } else if child.is(Kind::AssignmentExpression) {
@@ -724,7 +724,7 @@ impl<'a> Builder<'a> {
             let mut attributes = Vec::new();
             if let Some(attrlist) = var_decl.field(Field::Attributes) {
                 for j in 0..attrlist.named_child_count() {
-                    if let Some(attr) = attrlist.named_child(j) {
+                    if let Some(attr) = attrlist.named_child(j as u32) {
                         if attr.is(Kind::Attribute) {
                             if let Some(name_node) = attr.field(Field::Name) {
                                 if let Ok(attr_name) = name_node.utf8_text(self.source) {
@@ -1265,7 +1265,7 @@ impl<'a> Builder<'a> {
     pub(super) fn extract_signature_params(&self, sig: Node<'a>) -> Vec<ParamInfo> {
         let mut params = Vec::new();
         for j in 0..sig.named_child_count() {
-            if let Some(param) = sig.named_child(j) {
+            if let Some(param) = sig.named_child(j as u32) {
                 match param.kind_of() {
                     Kind::MandatoryParameter => {
                         if let Some(var) = self.first_var_child(param) {
@@ -1277,7 +1277,7 @@ impl<'a> Builder<'a> {
                         let default = param.field(Field::Default)
                             .or_else(|| {
                                 let nc = param.named_child_count();
-                                if nc >= 2 { param.named_child(nc - 1) } else { None }
+                                if nc >= 2 { param.named_child((nc - 1) as u32) } else { None }
                             })
                             .and_then(|d| d.utf8_text(self.source).ok())
                             .map(|s| s.to_string());
@@ -1326,7 +1326,7 @@ impl<'a> Builder<'a> {
                     let scope = self.current_scope();
                     let mut slot = param_idx as u32;
                     for j in 0..sig.named_child_count() {
-                        if let Some(param_node) = sig.named_child(j) {
+                        if let Some(param_node) = sig.named_child(j as u32) {
                             if param_idx < params.len() {
                                 let p = &params[param_idx];
                                 let sigil = p.name.chars().next().unwrap_or('$');
@@ -2001,7 +2001,7 @@ impl<'a> Builder<'a> {
         let mut attrs = Vec::new();
         if let Some(attrlist) = node.field(Field::Attributes) {
             for i in 0..attrlist.named_child_count() {
-                if let Some(attr) = attrlist.named_child(i) {
+                if let Some(attr) = attrlist.named_child(i as u32) {
                     if attr.is(Kind::Attribute) {
                         if let Some(name_node) = attr.field(Field::Name) {
                             if let Ok(name) = name_node.utf8_text(self.source) {

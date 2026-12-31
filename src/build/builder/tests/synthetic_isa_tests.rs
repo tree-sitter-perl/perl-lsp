@@ -792,7 +792,7 @@ fn instanceof_accessor_chains_into_method_call() {
             }
         }
         for i in 0..n.named_child_count() {
-            if let Some(c) = n.named_child(i) {
+            if let Some(c) = n.named_child(i as u32) {
                 if let Some(f) = find_call(c, src, m) { return Some(f); }
             }
         }

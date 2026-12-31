@@ -146,7 +146,7 @@ pub(super) fn code_deref_in<'a>(node: Node<'a>) -> Option<Node<'a>> {
         return Some(node);
     }
     for i in 0..node.named_child_count() {
-        let child = node.named_child(i)?;
+        let child = node.named_child(i as u32)?;
         if child.is(Kind::CodeDerefExpression) {
             return Some(child);
         }
@@ -217,7 +217,7 @@ pub(super) fn extract_data_section_params(sub_node: Node, source: &[u8]) -> Vec<
     }
     let Some(sig) = sig else { return params };
     for i in 0..sig.named_child_count() {
-        let Some(p) = sig.named_child(i) else { continue };
+        let Some(p) = sig.named_child(i as u32) else { continue };
         if matches!(p.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) {
             if let Ok(text) = p.utf8_text(source) {
                 params.push(ParamInfo {

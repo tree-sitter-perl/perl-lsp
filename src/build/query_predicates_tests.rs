@@ -23,7 +23,7 @@ fn admitted(query_src: &str) -> Vec<String> {
     while let Some(m) = it.next() {
         if admits(&query, m, || &syntax) {
             out.extend(
-                m.captures
+                m.captures()
                     .iter()
                     .filter(|c| query.capture_names()[c.index as usize] == "s")
                     .map(|c| c.node.utf8_text(SRC.as_bytes()).unwrap().to_string()),

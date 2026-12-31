@@ -336,7 +336,7 @@ pub fn admits<'s, 't: 's>(
     }
     let syn = syntax();
     preds.iter().filter_map(parse).filter_map(Result::ok).all(|s| {
-        m.captures
+        m.captures()
             .iter()
             .filter(|c| c.index == s.capture)
             .all(|c| holds(&s, c.node, syn) != s.negated)

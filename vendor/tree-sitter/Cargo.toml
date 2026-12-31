@@ -10,10 +10,10 @@
 # See Cargo.toml.orig for the original contents.
 
 [package]
-edition = "2021"
-rust-version = "1.76"
+edition = "2024"
+rust-version = "1.90"
 name = "tree-sitter"
-version = "0.25.10"
+version = "0.27.3"
 authors = [
     "Max Brunsfeld <maxbrunsfeld@gmail.com>",
     "Amaan Qureshi <amaanq12@gmail.com>",
@@ -27,8 +27,9 @@ include = [
     "/src/*.c",
     "/src/portable/*",
     "/src/unicode/*",
-    "/src/wasm/*",
+    "/src/wasm-stdlib/**/*",
     "/include/tree_sitter/api.h",
+    "/LICENSE",
 ]
 autolib = false
 autobins = false
@@ -37,6 +38,7 @@ autotests = false
 autobenches = false
 description = "Rust bindings to the Tree-sitter parsing library"
 homepage = "https://tree-sitter.github.io/tree-sitter"
+documentation = "https://docs.rs/tree-sitter"
 readme = "binding_rust/README.md"
 keywords = [
     "incremental",
@@ -50,6 +52,7 @@ categories = [
 ]
 license = "MIT"
 repository = "https://github.com/tree-sitter/tree-sitter"
+resolver = "2"
 
 [package.metadata.docs.rs]
 all-features = true
@@ -67,7 +70,6 @@ default = ["std"]
 std = [
     "regex/std",
     "regex/perf",
-    "regex-syntax/unicode",
 ]
 wasm = [
     "std",
@@ -79,80 +81,53 @@ name = "tree_sitter"
 path = "binding_rust/lib.rs"
 
 [dependencies.regex]
-version = "1.11.1"
+version = "1.12.3"
 features = ["unicode"]
-default-features = false
-
-[dependencies.regex-syntax]
-version = "0.8.5"
 default-features = false
 
 [dependencies.streaming-iterator]
 version = "0.1.9"
 
 [dependencies.tree-sitter-language]
-version = "0.1"
+version = "0.1.9"
 
 [dependencies.wasmtime-c-api]
-version = "29.0.1"
+version = "48.0.11"
 features = [
     "cranelift",
-    "gc-drc",
+    "gc",
+    "gc-null",
 ]
 optional = true
 default-features = false
 package = "wasmtime-c-api-impl"
 
 [build-dependencies.bindgen]
-version = "0.71.1"
+version = "0.72.1"
 optional = true
 
 [build-dependencies.cc]
-version = "1.2.10"
-
-[build-dependencies.serde_json]
-version = "1.0.137"
-features = ["preserve_order"]
+version = "1.2.63"
 
 [lints.clippy]
-branches_sharing_code = "allow"
-cast_lossless = "allow"
 cast_possible_truncation = "allow"
 cast_possible_wrap = "allow"
 cast_precision_loss = "allow"
 cast_sign_loss = "allow"
-checked_conversions = "allow"
-cognitive_complexity = "allow"
-collection_is_never_read = "allow"
 dbg_macro = "deny"
-fallible_impl_from = "allow"
-fn_params_excessive_bools = "allow"
+disallowed_methods = "deny"
 if_not_else = "allow"
-inline_always = "allow"
 items_after_statements = "allow"
-match_wildcard_for_single_variants = "allow"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
-module_name_repetitions = "allow"
 multiple_crate_versions = "allow"
-needless_for_each = "allow"
-obfuscated_if_else = "allow"
 option_if_let_else = "allow"
-or_fun_call = "allow"
-range_plus_one = "allow"
-redundant_clone = "allow"
-redundant_closure_for_method_calls = "allow"
-ref_option = "allow"
 similar_names = "allow"
 string_lit_as_bytes = "allow"
 struct_excessive_bools = "allow"
-struct_field_names = "allow"
 todo = "deny"
 too_many_lines = "allow"
-transmute_undefined_repr = "allow"
-unnecessary_wraps = "allow"
-unused_self = "allow"
-used_underscore_items = "allow"
+tuple_array_conversions = "allow"
 
 [lints.clippy.cargo]
 level = "warn"

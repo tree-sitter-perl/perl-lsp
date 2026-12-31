@@ -40,7 +40,7 @@ fn test_incremental_update_preserves_tree() {
     let root = doc.tree.root_node();
     let mut found_sub = false;
     for i in 0..root.named_child_count() {
-        if let Some(child) = root.named_child(i) {
+        if let Some(child) = root.named_child(i as u32) {
             if child.kind() == "subroutine_declaration_statement" {
                 found_sub = true;
                 break;

@@ -247,7 +247,7 @@ impl<'a> Builder<'a> {
     /// combined form nests both arg shapes under a `list_expression`, so recurse.
     pub(super) fn collect_class_tiny_attrs(&self, node: Node<'a>, names: &mut Vec<(KnownText, Span)>) {
         for i in 0..node.named_child_count() {
-            let Some(child) = node.named_child(i) else { continue };
+            let Some(child) = node.named_child(i as u32) else { continue };
             match crate::cst::literal_shape(child) {
                 Some(LiteralShape::Qw) => self.extract_qw_word_spans(child, names),
                 Some(LiteralShape::HashRef) => self.extract_class_tiny_hash_keys(child, names),
@@ -1024,7 +1024,7 @@ impl<'a> Builder<'a> {
         let mut return_expr: Option<Node<'a>> = None;
         let mut tail_expr: Option<Node<'a>> = None;
         for i in 0..body.named_child_count() {
-            let Some(stmt) = body.named_child(i) else { continue };
+            let Some(stmt) = body.named_child(i as u32) else { continue };
             if stmt.is(Kind::ExpressionStatement) {
                 if let Some(inner) = stmt.named_child(0) {
                     if inner.is(Kind::ReturnExpression) {
@@ -1195,7 +1195,7 @@ impl<'a> Builder<'a> {
         let left_id = node.field(Field::Left).map(|l| l.id());
         let mut rhs = None;
         for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
+            if let Some(c) = node.named_child(i as u32) {
                 if Some(c.id()) != left_id {
                     rhs = Some(c);
                 }

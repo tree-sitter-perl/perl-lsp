@@ -300,7 +300,7 @@ pub(crate) fn verify_pattern_expects(spec: &PatternSpec) -> Result<(), String> {
                 }
                 count += 1;
                 let text = |n: Node<'_>| n.utf8_text(ex.src.as_bytes()).unwrap_or("").to_string();
-                for c in m.captures {
+                for c in m.captures() {
                     let name = query.capture_names()[c.index as usize];
                     texts.insert(name.to_string(), text(c.node));
                     if let Some(bind) = spec.bind_args.as_ref().filter(|b| b.of == name) {
@@ -565,7 +565,7 @@ impl<'a> Builder<'a> {
                     return;
                 }
                 let caps: Vec<(u32, Node<'a>)> = m
-                    .captures
+                    .captures()
                     .iter()
                     .map(|cap| (cap.index, crate::cst::captured_value(self.syntax.parent_raw(cap.node), cap.node)))
                     .collect();

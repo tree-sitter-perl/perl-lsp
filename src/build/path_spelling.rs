@@ -46,7 +46,7 @@ pub fn path_spelled(node: Node, source: &[u8], document: &'static str) -> String
         let mut whole = None;
         let mut part = None;
         let mut levels = None;
-        for c in m.captures {
+        for c in m.captures() {
             match query.capture_names()[c.index as usize] {
                 "part" => part = Some(c.node),
                 "levels" => levels = c.node.utf8_text(source).ok().and_then(|n| n.parse().ok()),

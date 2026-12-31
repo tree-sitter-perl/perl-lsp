@@ -2,9 +2,11 @@
 
 ## tree-sitter/
 
-The `tree-sitter` crate 0.25.10, exactly as crates.io ships it, except for
-`src/query.c`. `tree-sitter-query-analysis.patch` is that one change, written
-against upstream's `lib/src/query.c`. `Cargo.toml`'s `[patch.crates-io]` points
+The `tree-sitter` crate 0.27.3, exactly as crates.io ships it, except for
+`src/query.c` and eight `cfg` lines in `binding_rust/lib.rs`.
+`tree-sitter-query-analysis.patch` is the first change, written against
+upstream's `lib/src/query.c`; `tree-sitter-wasm-threads.patch` is the second
+(see "Threaded wasm" below). `Cargo.toml`'s `[patch.crates-io]` points
 every build from this repo here. `cargo install perl-lsp` builds the published
 crate, which drops the patch and uses crates.io's tree-sitter, so the gold job
 builds that way too.
@@ -48,4 +50,29 @@ tree-sitter release perl-lsp depends on has the fix.
 
 **Interaction.** An edge holds an index into the subgraph's `nodes`, so `nodes`
 must not change once the analysis starts. That holds today, because they are all
-built before the first analysis, but nothing enforces it.
+built before the first analysis, but nothing enforces it. After every
+tree-sitter upgrade, rerun the checking build in the project's
+`bench/tree-sitter-query-load-2026-12-27/side-effects-2026-12-31/` (it
+compares every answer the memo gives with stock's own lookup), and the threaded
+wasm check (`thr.c`, `thr.mjs`) in the same folder.
+
+## Threaded wasm
+
+From 0.27, `Language`, `Parser` and the two lookahead iterators are `Send` and
+`Sync` everywhere but on wasm. Our wasm build (`wasm32-wasip1-threads`) is
+threaded and shares a `Language` between Rayon workers (`cst::is_perl`'s
+static, the C++ header gather's pooled parsers), so it stopped compiling. The
+patch keeps upstream's exclusion only for wasm without the `atomics` feature,
+which has no threads to share with; with threads, these types are `Send` and
+`Sync` as they were in 0.25.10, which the wasm build used. The C library's
+reference counts use real atomics under clang, and wasip1's `malloc` is
+thread-safe; the crate's own non-thread-safe allocator shim is compiled only for
+`wasm32-unknown-unknown`. `cargo install` builds natively, where nothing
+changes.
+
+The same upstream change (tree-sitter PR 5851) makes `tree.language()` and
+`node.language()`, asked on another thread than the one that parsed the tree,
+return a copy of the grammar without its lexer and scanner: a different
+pointer, so it compares unequal to the grammar. Compare grammars by name
+(`cst::is_perl`), never by `Language` equality. Checked with wasmtime 40 on a
+wasip1-threads build, 2026-12-31.

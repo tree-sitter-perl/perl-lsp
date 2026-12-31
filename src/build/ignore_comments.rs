@@ -141,7 +141,7 @@ impl Roles {
         let mut roles = Roles::default();
         let mut values = HashSet::new();
         each_match(query, root, source, From::Tree, |m| {
-            for c in m.captures {
+            for c in m.captures() {
                 let into = match query.capture_names()[c.index as usize] {
                     "comment" => &mut roles.comments,
                     "body" => &mut roles.bodies,

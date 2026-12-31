@@ -2236,7 +2236,7 @@ impl<'a> Builder<'a> {
             // Numeric operators: both operands are Numeric
             Some("+" | "-" | "*" | "/" | "%" | "**") => {
                 for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
+                    if let Some(child) = node.named_child(i as u32) {
                         self.observe(child, node, ScalarUse::Numeric);
                     }
                 }
@@ -2244,7 +2244,7 @@ impl<'a> Builder<'a> {
             // String operators: both operands are String
             Some("." | "x") => {
                 for i in 0..node.named_child_count() {
-                    if let Some(child) = node.named_child(i) {
+                    if let Some(child) = node.named_child(i as u32) {
                         self.observe(child, node, ScalarUse::String);
                     }
                 }
@@ -2272,7 +2272,7 @@ impl<'a> Builder<'a> {
         };
         if let Some(obs) = observed {
             for i in 0..node.named_child_count() {
-                if let Some(child) = node.named_child(i) {
+                if let Some(child) = node.named_child(i as u32) {
                     self.observe(child, node, obs.clone());
                 }
             }

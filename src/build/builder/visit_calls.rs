@@ -666,7 +666,7 @@ impl<'a> Builder<'a> {
             }
         }
         for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
+            if let Some(child) = node.named_child(i as u32) {
                 if self.find_symbolic_export_push(child, loop_var_bare) {
                     return true;
                 }
@@ -732,7 +732,7 @@ impl<'a> Builder<'a> {
                 // The interpolated scalar (`${m}`) is a `scalar` child whose
                 // varname is the loop var.
                 for i in 0..content.named_child_count() {
-                    if let Some(child) = content.named_child(i) {
+                    if let Some(child) = content.named_child(i as u32) {
                         if child.is(Kind::Scalar) {
                             if let Some(vn) = child.named_child(0) {
                                 if vn.utf8_text(source) == Ok(loop_var_bare) {
@@ -745,7 +745,7 @@ impl<'a> Builder<'a> {
             }
         }
         for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
+            if let Some(child) = node.named_child(i as u32) {
                 Self::scan_interpolated_export_target(
                     child, source, loop_var_bare, refs_loop_var, targets_export,
                 );
@@ -800,7 +800,7 @@ impl<'a> Builder<'a> {
             }
         }
         for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
+            if let Some(child) = node.named_child(i as u32) {
                 Self::collect_export_var_derefs(child, source, out);
             }
         }
@@ -946,7 +946,7 @@ impl<'a> Builder<'a> {
     pub(super) fn is_export_pair_call(&self, node: Node<'a>) -> bool {
         let Some(args) = node.field(Field::Arguments) else { return false };
         for i in 0..args.named_child_count() {
-            if let Some(c) = args.named_child(i) {
+            if let Some(c) = args.named_child(i as u32) {
                 if c.is(Kind::RefgenExpression) || crate::cst::is_anonymous_callable(c) {
                     return true;
                 }
@@ -987,7 +987,7 @@ impl<'a> Builder<'a> {
         let Some(attrs) = node.field(Field::Attributes) else { return };
         let mut has_export_attr = false;
         for i in 0..attrs.named_child_count() {
-            let Some(attr) = attrs.named_child(i) else { continue };
+            let Some(attr) = attrs.named_child(i as u32) else { continue };
             if !attr.is(Kind::Attribute) { continue; }
             let attr_name = attr
                 .field(Field::Name)
@@ -1037,7 +1037,7 @@ impl<'a> Builder<'a> {
             out.push(node);
         }
         for i in 0..node.named_child_count() {
-            if let Some(c) = node.named_child(i) {
+            if let Some(c) = node.named_child(i as u32) {
                 Self::collect_list_expressions(c, out);
             }
         }

@@ -41,7 +41,7 @@ pub fn extract_head2_section(sub_name: &str, pod_text: &str) -> Option<String> {
     let mut section = String::new();
 
     for i in 0..root.named_child_count() {
-        let child = root.named_child(i)?;
+        let child = root.named_child(i as u32)?;
         if child.is(Kind::CommandParagraph) {
             let cmd = get_command_name(&child, bytes);
             if cmd == "=head2" {
@@ -121,7 +121,7 @@ pub fn extract_item_section(sub_name: &str, pod_text: &str) -> Option<String> {
     let mut section = String::new();
 
     for i in 0..root.named_child_count() {
-        let child = root.named_child(i)?;
+        let child = root.named_child(i as u32)?;
         if child.is(Kind::CommandParagraph) {
             let cmd = get_command_name(&child, bytes);
             if cmd == "=item" {
@@ -183,7 +183,7 @@ pub fn extract_perlfunc_items(pod_text: &str) -> std::collections::HashMap<Strin
     };
 
     for i in 0..root.named_child_count() {
-        let child = match root.named_child(i) {
+        let child = match root.named_child(i as u32) {
             Some(c) => c,
             None => continue,
         };
@@ -250,7 +250,7 @@ pub fn extract_sub_doc_sections(pod_text: &str) -> std::collections::HashMap<Str
     };
 
     for i in 0..root.named_child_count() {
-        let child = match root.named_child(i) {
+        let child = match root.named_child(i as u32) {
             Some(c) => c,
             None => continue,
         };
@@ -323,14 +323,14 @@ fn render_children(node: Node, source: &[u8], out: &mut String) {
     let count = node.named_child_count();
     let mut i = 0;
     while i < count {
-        if let Some(child) = node.named_child(i) {
+        if let Some(child) = node.named_child(i as u32) {
             // Merge consecutive verbatim paragraphs into one code block
             if child.is(Kind::VerbatimParagraph) {
                 out.push_str("```perl\n");
                 render_verbatim_content(child, source, out);
                 i += 1;
                 while i < count {
-                    if let Some(next) = node.named_child(i) {
+                    if let Some(next) = node.named_child(i as u32) {
                         if next.is(Kind::VerbatimParagraph) {
                             out.push('\n');
                             render_verbatim_content(next, source, out);
@@ -440,7 +440,7 @@ fn render_begin(node: Node, source: &[u8], out: &mut String) {
         .unwrap_or("text");
     // Render data as fenced code block with format name
     for i in 0..node.named_child_count() {
-        if let Some(child) = node.named_child(i) {
+        if let Some(child) = node.named_child(i as u32) {
             if child.is(Kind::Data) {
                 if let Ok(text) = child.utf8_text(source) {
                     let text = text.trim();
@@ -469,7 +469,7 @@ fn render_for(node: Node, source: &[u8], out: &mut String) {
 fn render_inline_content(node: &Node, source: &[u8]) -> String {
     // Find the content child node
     for i in 0..node.named_child_count() {
-        if let Some(child) = node.named_child(i) {
+        if let Some(child) = node.named_child(i as u32) {
             if child.is(Kind::Content) {
                 return render_content_node(child, source);
             }
@@ -491,7 +491,7 @@ fn render_content_node(node: Node, source: &[u8]) -> String {
     let mut pos = content_start;
 
     for i in 0..node.named_child_count() {
-        if let Some(child) = node.named_child(i) {
+        if let Some(child) = node.named_child(i as u32) {
             // Literal text before this child
             if child.start_byte() > pos {
                 if let Ok(text) = std::str::from_utf8(&source[pos..child.start_byte()]) {
@@ -585,7 +585,7 @@ fn get_command_name(node: &Node, source: &[u8]) -> String {
 
 fn get_content_text(node: &Node, source: &[u8]) -> String {
     for i in 0..node.named_child_count() {
-        if let Some(child) = node.named_child(i) {
+        if let Some(child) = node.named_child(i as u32) {
             if child.is(Kind::Content) {
                 return child.utf8_text(source).unwrap_or("").to_string();
             }

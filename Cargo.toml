@@ -69,7 +69,7 @@ tower-lsp = "0.20"
 # here so the wrapper can implement `Service` and use `catch_unwind`/`BoxFuture`.
 tower = { version = "0.4", default-features = false }
 futures = "0.3"
-tree-sitter = "0.25"
+tree-sitter = "0.27"
 ts-parser-perl = "2.1.4"
 ts-parser-pod = "1"
 dashmap = "6"
@@ -125,7 +125,7 @@ parking_lot_core = { version = "0.9", features = ["nightly"] }
 # The grammar vocabulary (`cst::perl::{Field, Kind}`) is generated from the
 # linked grammar's own tables, so a name the grammar lacks fails the build.
 [build-dependencies]
-tree-sitter = "0.25"
+tree-sitter = "0.27"
 ts-parser-perl = "2.1.4"
 ts-parser-pod = "1"
 

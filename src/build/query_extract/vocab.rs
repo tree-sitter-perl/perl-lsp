@@ -1598,7 +1598,7 @@ impl Tags {
     /// Match `match_id` stands only where `m`'s nodes answer `asks`.
     pub(super) fn ask(&mut self, match_id: usize, m: &tree_sitter::QueryMatch<'_, '_>, asks: &[TagAsk]) {
         for ask in asks {
-            let of = m.captures.iter().filter(|c| c.index == ask.capture);
+            let of = m.captures().iter().filter(|c| c.index == ask.capture);
             self.asked.extend(of.map(|c| (match_id, c.node.id(), *ask)));
         }
     }

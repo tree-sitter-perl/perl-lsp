@@ -146,7 +146,7 @@ impl<'a> Builder<'a> {
 
     pub(super) fn first_var_child(&self, node: Node<'a>) -> Option<String> {
         for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
+            if let Some(child) = node.named_child(i as u32) {
                 if matches!(child.kind_of(), Kind::Scalar | Kind::Array | Kind::Hash) {
                     return self.build_var_name(child);
                 }
@@ -1734,7 +1734,7 @@ impl<'a> Builder<'a> {
     pub(super) fn get_hash_var_from_element(&self, node: Node<'a>) -> Option<String> {
         // hash_element_expression: first named child is the container variable
         for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
+            if let Some(child) = node.named_child(i as u32) {
                 if matches!(child.kind_of(), Kind::ContainerVariable | Kind::KeyvalContainerVariable | Kind::Scalar | Kind::Hash) {
                     return child.utf8_text(self.source).ok().map(|s| s.to_string());
                 }

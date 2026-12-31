@@ -431,7 +431,7 @@ fn test_route_pm_chain_decomposition() {
             }
         }
         for i in 0..n.named_child_count() {
-            if let Some(c) = n.named_child(i) {
+            if let Some(c) = n.named_child(i as u32) {
                 if let Some(r) = find_sub_body(c, src, name) {
                     return Some(r);
                 }
@@ -458,7 +458,7 @@ fn test_route_pm_chain_decomposition() {
             }
         }
         for i in 0..n.named_child_count() {
-            if let Some(c) = n.named_child(i) {
+            if let Some(c) = n.named_child(i as u32) {
                 if let Some(r) = find_var_decl_for(c, src, var) {
                     return Some(r);
                 }
@@ -523,7 +523,7 @@ fn test_route_pm_chain_decomposition() {
             return Some(n);
         }
         for i in 0..n.named_child_count() {
-            if let Some(c) = n.named_child(i) {
+            if let Some(c) = n.named_child(i as u32) {
                 if let Some(r) = find_return(c) {
                     return Some(r);
                 }
@@ -638,7 +638,7 @@ fn test_demo_chain_empirical_truth_table() {
                 }
             }
             for i in 0..n.named_child_count() {
-                if let Some(c) = n.named_child(i) {
+                if let Some(c) = n.named_child(i as u32) {
                     if let Some(r) = find_getcall(c, src) {
                         return Some(r);
                     }
