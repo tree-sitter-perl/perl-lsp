@@ -2144,6 +2144,16 @@ struct SortedWrite {
     on_own: bool,
 }
 
+/// The classes of the objects a write may land on, each once, and whether one
+/// of its objects is the writer's own (`SortedWrite::on_own`). Filed once more
+/// for its other object, the write is solved twice at every read of the slot,
+/// and again for each such write what it holds goes through.
+fn one_entry_a_class(mut objects: Vec<(&str, bool)>) -> Vec<(&str, bool)> {
+    objects.sort_unstable_by_key(|&(class, on_own)| (class, !on_own));
+    objects.dedup_by_key(|&mut (class, _)| class);
+    objects
+}
+
 /// A sorted bucket that holds while the frame it was cut at is open: what its walk
 /// recorded and the shallowest frame it was cut at, both replayed by a hit.
 #[derive(Clone)]
@@ -8337,10 +8347,8 @@ impl ReducerRegistry {
             // Which of the objects it may be is the method's own: `$c ? $self :
             // $other` writes the other's slot too, where `$self` is not the
             // object read on.
-            let mut classes: Vec<(&str, bool)> = types.iter().flat_map(|t| t.each_object()).filter_map(|o| Some((o.class_name()?, o.is_invocant()))).collect();
-            classes.sort_unstable();
-            classes.dedup();
-            for (class, on_own) in classes {
+            let classes = types.iter().flat_map(|t| t.each_object()).filter_map(|o| Some((o.class_name()?, o.is_invocant()))).collect();
+            for (class, on_own) in one_entry_a_class(classes) {
                 index.by_class.entry(class.to_string()).or_default().push(SortedWrite { write: write.clone(), on_own });
             }
             let held = types.into_iter().filter(|t| super::solver::engine::may_be_unsolved(t));
