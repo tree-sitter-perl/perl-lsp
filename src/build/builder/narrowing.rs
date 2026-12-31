@@ -2047,8 +2047,9 @@ impl<'a> Builder<'a> {
         let places = if wanted.is_empty() {
             None
         } else {
-            let (idx, sites) = self.place_disturbances(self.syntax.roots(), &wanted);
+            let (idx, sites, reads) = self.place_disturbances(self.syntax.roots(), &wanted);
             self.arrow_deref_sites.extend(sites);
+            self.part_reads = reads;
             Some(idx)
         };
         self.rebinds = self.rebind_index();
@@ -2283,9 +2284,10 @@ impl<'a> Builder<'a> {
         &self,
         roots: impl IntoIterator<Item = Node<'a>>,
         wanted: &std::collections::HashSet<String>,
-    ) -> (PlaceDisturbanceIndex, Vec<crate::model::file_analysis::ArrowDerefSite>) {
+    ) -> (PlaceDisturbanceIndex, Vec<crate::model::file_analysis::ArrowDerefSite>, Vec<(Span, Place)>) {
         let mut idx = PlaceDisturbanceIndex::default();
         let mut sites = Vec::new();
+        let mut reads = Vec::new();
         for root in roots {
             let mut binder = SurveyBinder { builder: self, wanted };
             let mut read_through = std::collections::HashSet::new();
@@ -2323,6 +2325,12 @@ impl<'a> Builder<'a> {
                 if kind == Kind::CoderefCallExpression {
                     return;
                 }
+                if matches!(kind, Kind::HashElementExpression | Kind::ArrayElementExpression) {
+                    let read = crate::cst::read_place(self.syntax, node, self.source, &mut binder);
+                    if let Some(read) = read.filter(|r| r.exact && !r.place.is_variable()) {
+                        reads.push((node_to_span(node), read.place));
+                    }
+                }
                 // Preorder reaches an access before what it reads through,
                 // so the outer access marks the inner one: a deref's operand
                 // sits below the access, not as its direct child.
@@ -2348,20 +2356,28 @@ impl<'a> Builder<'a> {
                 // A write through one member of a closed alias group may
                 // land on what any other holds: it disturbs theirs too.
                 if access == Access::Write {
+                    // An assignment lands once its right side has read what it
+                    // replaces (`$h->{q} = $h->{q}[0]`), as a variable's does.
+                    let (site, at) = match crate::cst::assignment_targeting(self.syntax, node) {
+                        Some(assign) => (assign, assign.end_position()),
+                        None => (node, node.start_position()),
+                    };
                     if let Binding::Lexical(sid) = &read.place.root {
                         if let Some(group) = self.alias_groups.get(sid) {
                             for &m in group.iter().filter(|&&m| m != *sid) {
                                 let place = crate::model::file_analysis::Place { root: Binding::Lexical(m), path: read.place.path.clone() };
-                                idx.add(node.start_position(), access, place);
+                                self.add_rebind(&mut idx, site, at, place);
                             }
                         }
                     }
+                    self.add_rebind(&mut idx, site, at, read.place);
+                    return;
                 }
                 idx.add(node.start_position(), access, read.place);
             });
         }
         idx.seal();
-        (idx, sites)
+        (idx, sites, reads)
     }
 
     /// Run the declarative `@flow` query (`queries/perl/flow.scm`) and mint a

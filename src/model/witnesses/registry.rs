@@ -8926,6 +8926,9 @@ impl ReducerRegistry {
                     (WitnessAttachment::Join { .. }, WitnessAttachment::Place(_)) => {
                         sub_q.at(Some(ReadPoint::position(w.span.start)))
                     }
+                    // A part read at `Expr(span)` holds what it holds at the read,
+                    // as the whole variable does.
+                    (WitnessAttachment::Expr(_), WitnessAttachment::Place(_)) => sub_q.at(read),
                     _ => sub_q,
                 };
                 // The ONE transparent frame in `materialize`: a lone

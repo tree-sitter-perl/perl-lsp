@@ -1680,6 +1680,7 @@ impl SkeletonAnalysis {
                     }
                 }
             }
+            bag.read_parts_as_places(places.reads_among(&valued));
         }
         // A constant read's value is the constant's own binding, the one its
         // declaration's facts land on; a read of a constant another file

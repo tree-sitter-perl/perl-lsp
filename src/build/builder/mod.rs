@@ -931,6 +931,9 @@ struct Builder<'a> {
     /// constructs whose tests prove something: read by `assemble_joins`.
     untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
+    /// Each read of a part of a variable a narrowing is about
+    /// (`WitnessBag::read_parts_as_places`).
+    part_reads: Vec<(Span, Place)>,
     /// Each arm a test narrows, by the place it narrows there.
     narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 

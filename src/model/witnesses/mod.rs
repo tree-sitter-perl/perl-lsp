@@ -979,6 +979,20 @@ impl WitnessBag {
         self.id
     }
 
+    /// Each part of a variable `reads` reads, where the file states something
+    /// of that place, holds what the place holds there, as a read of a whole
+    /// variable does: what a test proved, a use showed or a join left. Where
+    /// the place answers nothing, the container's own part stands.
+    pub fn read_parts_as_places(&mut self, reads: Vec<(Span, Place)>) {
+        for (span, place) in reads {
+            let (read, place) = (WitnessAttachment::Expr(span), WitnessAttachment::Place(Box::new(place)));
+            if self.for_attachment(&read).is_empty() || self.for_attachment(&place).is_empty() {
+                continue;
+            }
+            self.push(Witness { attachment: read, source: WitnessSource::Builder("part_read".into()), payload: WitnessPayload::Edge(place), span });
+        }
+    }
+
     pub fn push(&mut self, w: Witness) -> usize {
         debug_assert!(
             !matches!(&w.payload, WitnessPayload::InferredType(t) if t.handed_on().is_never()),

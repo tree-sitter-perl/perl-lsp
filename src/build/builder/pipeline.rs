@@ -657,6 +657,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         place_disturbances: None,
         untaken_proofs: Vec::new(),
         guard_seeds: Vec::new(),
+        part_reads: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
         value_writes: Default::default(),
@@ -795,6 +796,8 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    let part_reads = std::mem::take(&mut b.part_reads);
+    b.bag.read_parts_as_places(part_reads);
     b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
