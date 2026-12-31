@@ -13442,12 +13442,27 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 /// operand: writes between the use and the read land first, and a part
 /// write commutes with the meet. A value the solver still holds by name
 /// meets as an aux term, never as a guess.
+///
+/// A part of a variable (`$h->{k}`) holds what its container holds there, so
+/// its uses meet that, at the read (`WitnessBag::read_parts_as_places`): alone
+/// they would answer for it, with less.
 fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
-    if !q.attachment.is_temporal() || !bag.has_uses() {
+    if !bag.has_uses() {
         return v;
     }
-    let Some(point) = q.point() else { return v };
-    let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), point.at);
+    let (of, at) = match q.attachment {
+        read @ WitnessAttachment::Expr(span) => match bag.part_read(read) {
+            Some(place) => (place, span.start),
+            None => return v,
+        },
+        WitnessAttachment::Place(p) if !p.is_variable() && v == ReducedValue::None => return v,
+        place if place.is_temporal() => match q.point() {
+            Some(point) => (place, point.at),
+            None => return v,
+        },
+        _ => return v,
+    };
+    let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(of.clone())), at);
     match uses[..] {
         [] => v,
         _ => meet_all(&uses, q, v),

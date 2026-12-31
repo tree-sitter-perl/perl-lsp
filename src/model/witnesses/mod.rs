@@ -1660,6 +1660,19 @@ impl WitnessBag {
         !self.uses.is_empty()
     }
 
+    /// Whether anything uses the place `uses` (a `Uses` attachment) is of.
+    pub(crate) fn is_used(&self, uses: &WitnessAttachment) -> bool {
+        self.uses.contains_key(uses)
+    }
+
+    /// The part of a variable a read at `read` is of (`read_parts_as_places`).
+    pub(crate) fn part_read(&self, read: &WitnessAttachment) -> Option<&WitnessAttachment> {
+        self.index.get(read)?.iter().rev().find_map(|&i| match &self.witnesses[i].payload {
+            WitnessPayload::Edge(place @ WitnessAttachment::Place(p)) if !p.is_variable() => Some(place),
+            _ => None,
+        })
+    }
+
     /// The kinds of use on `uses` (a `Uses` attachment) one of whose
     /// regions holds at `at`, each once, in the order each kind first
     /// appeared. A use is a meet with a constant, so one region of a kind

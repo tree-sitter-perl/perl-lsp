@@ -86,3 +86,19 @@ my $kid = $h->{x};",
         &[("$kid", "Numeric")],
     );
 }
+
+/// What a use shows narrows what the container holds there; alone it would
+/// answer with less.
+#[test]
+fn a_use_narrows_what_the_container_holds() {
+    holds(
+        "my $r = { log => [ Foo->new ], kind => 'x' };
+if ($r->{log}) {
+my @all = @{ $r->{log} };
+my $first = $r->{log}[0];
+}
+my @seen = @{ $h->{seen} };
+my $used = $h->{seen};",
+        &[("$first", "Foo|…"), ("$used", "ArrayRef")],
+    );
+}

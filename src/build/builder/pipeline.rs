@@ -803,8 +803,9 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     let mut part_reads = std::mem::take(&mut b.part_reads);
     use crate::model::witnesses::WitnessAttachment;
     part_reads.retain(|(span, place)| {
-        let said = |of: &WitnessAttachment| !b.bag.for_attachment(of).is_empty();
-        said(&WitnessAttachment::Expr(*span)) && said(&WitnessAttachment::Place(Box::new(place.clone())))
+        let place = WitnessAttachment::Place(Box::new(place.clone()));
+        !b.bag.for_attachment(&WitnessAttachment::Expr(*span)).is_empty()
+            && (!b.bag.for_attachment(&place).is_empty() || b.bag.is_used(&WitnessAttachment::Uses(Box::new(place))))
     });
     b.bag.read_parts_as_places(part_reads);
     b.state_constructors(&reassigned_vars);

@@ -542,8 +542,11 @@ A read of a part of a variable, a Perl slot (`$h->{x}`) or a pack's member,
 holds two facts on its `Expr`: the container's part, and after it, where the
 file says anything of its place, the place as it stands at the read
 (`WitnessBag::read_parts_as_places`). The last to answer speaks, so a read no
-guard holds over is the container's part. That is what a tested slot or property
-stored or passed on gives (`if ($h->{x}->isa('Foo')) { f($h->{x}) }`,
+guard holds over is the container's part. What a use shows (`@{ $h->{x} }`)
+meets whichever spoke, at the read (`meet_uses`): the place never answers from
+its uses alone, which would put a bare list over one whose elements are known.
+That is what a tested slot or property stored or passed on gives
+(`if ($h->{x}->isa('Foo')) { f($h->{x}) }`,
 `if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
 write says nothing of the place past it (`if (!$this->dog) { $this->dog = new
 Dog; }`), as it does of a variable: the rule is a write's value over the arm it
