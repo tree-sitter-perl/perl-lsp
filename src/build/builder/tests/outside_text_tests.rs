@@ -123,7 +123,7 @@ fn a_whole_read_is_one_value() {
         ("local $/ = undef; return <$fh>", true),
         ("local ($/, @ARGV) = (undef, 'x'); return <$fh>", true),
         ("local (@ARGV, $/) = 'x'; return <$fh>", true),
-        ("$/ = undef; if ($fh) { return <$fh> } return 'x'", true),
+        ("$/ = undef; { return <$fh> }", true),
         ("undef $/; return <$fh>", true),
         ("return <$fh>", false),
         ("local $/ = ''; return <$fh>", false),
@@ -131,8 +131,8 @@ fn a_whole_read_is_one_value() {
         ("{ local $/; } return <$fh>", false),
         ("my $was = $/; return <$fh>", false),
     ] {
-        let src = format!("sub text {{ my ($fh) = @_; {body} }}\nsub f {{ Lib->new(text => text(1), size => 2) }}\n");
-        let fa = build_fa(&src);
-        assert_eq!(fa.misread_pairs(None).is_empty(), one, "{body}");
+        let fa = build_fa(&format!("sub text {{ my ($fh) = @_; {body} }}\nsub second {{ my @l = text(1); return $l[1] }}\n"));
+        let second = fa.sub_return_type_at_arity("second", None).as_ref().map_or_else(|| "-".into(), format_type_shape);
+        assert_eq!(second, if one { "Undef" } else { "Hopefully<String>" }, "{body}");
     }
 }

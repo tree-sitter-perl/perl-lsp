@@ -13,7 +13,7 @@ pub(super) struct SeparatorWrite {
 }
 
 /// The kinds a statement stands in.
-const BODIES: &[Kind] = &[Kind::Block, Kind::SourceFile];
+const BODIES: &[Kind] = &[Kind::Block, Kind::BlockStatement, Kind::SourceFile];
 
 impl<'a> Builder<'a> {
     /// Whether a read at `node` takes all that is left: the last write of the
