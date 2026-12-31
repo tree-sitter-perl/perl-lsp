@@ -439,17 +439,17 @@ sub f {{ my $k = shift; my $h = {{ a => 1, b => 'x' }}; {calls}; return $h->{{{r
     }
 }
 
-/// A guard that takes away all that was known of a value leaves it unknown:
-/// what stood before the test does not come back.
+/// A guard that takes away all that was known of a value leaves what the
+/// test proves: what stood before it does not come back.
 #[test]
-fn a_guard_that_leaves_nothing_known_says_so() {
+fn a_failed_ref_test_leaves_any_plain_value() {
     for body in [
         "if (ref $x) { die } else { my $y = $x; return $y }",
         "unless (ref $x) { my $y = $x; return $y } die",
         "die if ref $x; my $y = $x; return $y",
     ] {
         let src = format!("sub f {{ my $x = $_[0] ? {{ a => 1 }} : foo(); {body} }}");
-        assert_eq!(returns(&src, "f"), "unknown", "{body}");
+        assert_eq!(returns(&src, "f"), "Maybe<Numeric|String>", "{body}");
     }
 }
 

@@ -2190,9 +2190,10 @@ fn a_failed_conjunction_carries_no_conjunct_out_of_the_test() {
         assert_eq!(reads_of_o(&format!("if({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past it");
         assert_eq!(reads_of_o(&format!("while({test}){{ $o = P2->new; }}\n$o->r1;")), ["P1|P2|…"], "{test}: past the loop");
     }
-    // Nor is a use a conjunct makes, in a test that writes and proves nothing.
+    // Nor is a use a conjunct makes: past the test `$o` is a plain value, or
+    // the short array that failed the second half, or what the arm wrote.
     for test in ["ref $o and @$o > 3", "ref($o) && @$o > 3", "!!(ref $o && @$o > 3)"] {
-        assert_eq!(reads_of_o(&format!("if ({test}) {{ $o = P2->new; }}\n$o->r1;")), ["ArrayRef|P2|…"], "{test}");
+        assert_eq!(reads_of_o(&format!("if ({test}) {{ $o = P2->new; }}\n$o->r1;")), ["Hopefully<Maybe<ArrayRef|Numeric|String|P2>>"], "{test}");
     }
     // The path past the test, whatever spells it, when the arm that ran wrote.
     for stmt in [
