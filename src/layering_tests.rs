@@ -2481,7 +2481,7 @@ fn positional_reads_skip_grammar_extras() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/emit.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/extract.rs", 2, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_calls.rs", 26, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -2493,7 +2493,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
         ("build/cursor_sentinel.rs", 3, "the domain-comparison operands and the receiver peel over the sentinel reparse: legacy"),
         ("build/pod.rs", 21, "the POD grammar: legacy"),
-        ("cst.rs", 13, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
+        ("cst.rs", 11, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
         ("lsp/cursor_context.rs", 2, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
@@ -2698,7 +2698,7 @@ fn climbs_keep_their_answers() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
-        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+        ("cst.rs", 3, "a fixed few levels, or out through the list literals nested around a target"),
     ];
     assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
 }
