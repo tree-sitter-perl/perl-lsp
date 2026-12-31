@@ -244,7 +244,6 @@ impl InferredType {
     /// as the one kind a test that held tells of. Null fails each.
     fn kind_tested(&self, test: KindTest, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         use InferredType as T;
-        let of = |kinds: Kinds| if test.stands(kinds) { self.clone() } else { T::Never };
         let bare = || match test.passes {
             _ if !test.held => T::Unknown,
             Kinds::STRING => T::String,
@@ -261,16 +260,10 @@ impl InferredType {
             T::Optional(inner) => join(&T::Undef, &inner.kind_tested(test, order, held), order),
             T::Undef => if test.held { T::Never } else { T::Undef },
             T::Union(arms) => join_all(&arms.iter().map(|a| a.kind_tested(test, order, held)).collect::<Vec<_>>(), order).unwrap_or(T::Never),
-            T::HashRef | T::ArrayRef | T::HashWithKeys { .. } | T::Sequence(_) => of(Kinds::ARRAY),
-            T::String | T::Text(_) | T::RefTagOf { .. } => of(Kinds::STRING),
-            T::Numeric => of(Kinds::NUMBER),
-            T::Bool => of(Kinds::BOOL),
-            // A callable may be a name or a pair of them.
-            T::CodeRef { .. } => of(Kinds::OBJECT | Kinds::STRING | Kinds::ARRAY),
-            // A class type is its objects and its name alike.
-            T::ClassName(_) | T::AllOf(_) | T::Object { .. } | T::FirstParam { .. } | T::Parametric(_) | T::TypeConstraintOf(_) => of(Kinds::OBJECT | Kinds::STRING),
             T::Pending { .. } => held(self),
-            T::Never | T::Regexp | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => self.clone(),
+            T::Never => T::Never,
+            _ if test.may_stand(self.kinds()) => self.clone(),
+            _ => T::Never,
         }
     }
 

@@ -2446,6 +2446,8 @@ impl SkeletonAnalysis {
                     undeclared.insert(sid, false);
                 }
             }
+            let tested = crate::model::file_analysis::TestedRegions::of(&self.control, &self.control_bounds);
+            let mut linked: std::collections::HashSet<WA> = Default::default();
             for (ret_scope, ret_span) in &self.return_sites {
                 let Some(sid) = owning_callable(&self.scopes, *ret_scope) else { continue };
                 let first = !undeclared.contains_key(&sid);
@@ -2455,12 +2457,21 @@ impl SkeletonAnalysis {
                 if !open && !filled.contains(&sid) {
                     continue;
                 }
-                bag.push(Witness {
-                    attachment: WA::SymbolReturnArm(sid),
-                    source: WitnessSource::Builder("return_arm".into()),
-                    payload: WP::Edge(WA::Expr(*ret_span)),
-                    span: *ret_span,
-                });
+                // A way out goes with the others under the nearest test, and
+                // those are together one way out under the test around it, so
+                // it states no test but its own (`docs/adr/return-expr.md`
+                // §Tests).
+                let body = crate::model::file_analysis::callable_reach(&self.scopes, *ret_scope).last().map(|b| self.scopes[b.0 as usize].span);
+                let around: Vec<_> = body.into_iter().flat_map(|body| tested.around(*ret_span, body)).collect();
+                let set = |i: usize| match around.get(i) {
+                    Some(o) => WA::ReturnArmsUnder { sub: sid, cond: o.cond, holds: o.holds },
+                    None => WA::SymbolReturnArm(sid),
+                };
+                let mut way = |into, payload, span| bag.push(Witness { attachment: into, source: WitnessSource::Builder("return_arm".into()), payload, span });
+                way(set(0), WP::Edge(WA::Expr(*ret_span)), *ret_span);
+                for (i, o) in around.iter().enumerate().take_while(|&(i, _)| linked.insert(set(i))) {
+                    way(set(i + 1), WP::Edge(set(i)).under(o.tests.clone()), o.cond);
+                }
                 // One chain edge per callable; its arms accumulate under it.
                 if first && open {
                     bag.push(Witness {

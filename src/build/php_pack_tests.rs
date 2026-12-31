@@ -8224,6 +8224,78 @@ $it = a('x');
     assert_eq!(ws.defs("words.php", "$_GET", 1), []);
 }
 
+/// What a call hands a function rules out the branches whose test it cannot
+/// pass, in this file and in another: only what the rest give comes back.
+#[cfg(feature = "php")]
+#[test]
+fn a_call_reads_the_branches_its_arguments_can_take() {
+    const LIB: &str = "<?php
+class M { function attr() { return new Dog; } } class Dog {} class Cat {} class Eel {}
+function picked($d = null) { return $d instanceof M ? $d->attr() : $d; }
+function left_early($d = null) { if ($d === null) return new Cat; if (is_array($d)) { return new Dog; } return new Eel; }
+function written($d) { $r = new Cat; if (is_string($d)) { $r = new Dog; } return $r; }
+function chained($d) { if (is_array($d)) { return new Cat; } elseif ($d === null) { return new Dog; } else { return new Eel; } }
+function matched($d) { return match (true) { is_array($d) => new Cat, $d === null => new Dog, default => new Eel }; }
+function both($a, $b) { if ($a !== null && $b !== null) { return new Cat; } return new Dog; }
+function nested($a, $b) { if ($a !== null) { if (is_string($b)) { return new Cat; } return new Dog; } return new Eel; }
+function thrown($d) { if (!is_string($d)) { throw new Exception; } return new Cat; }
+function closes($d) { if ($d === null) { return function () { return new Cat; }; } return new Dog; }
+";
+    let calls = "$it = picked();
+$it = picked(new M);
+$it = picked($any);
+$it = left_early();
+$it = left_early([1]);
+$it = left_early('a');
+$it = left_early($any);
+$it = written('a');
+$it = written(1);
+$it = chained([1]);
+$it = chained(null);
+$it = chained('a');
+$it = matched([1]);
+$it = matched(null);
+$it = matched('a');
+$it = both(1, null);
+$it = both(1, 'a');
+$it = nested(null, 'a');
+$it = nested(1, 'a');
+$it = nested(1, 2);
+$it = thrown('a');
+$it = closes(null)();
+$it = closes(1);
+";
+    let gives = [
+        "null", // picked()
+        "Dog|M", // picked(new M)
+        "Dog|…", // picked($any)
+        "Cat", // left_early()
+        "Dog", // left_early([1])
+        "Eel", // left_early('a')
+        "Cat|Dog|Eel", // left_early($any)
+        "Dog", // written('a')
+        "Cat", // written(1)
+        "Cat", // chained([1])
+        "Dog", // chained(null)
+        "Eel", // chained('a')
+        "Cat", // matched([1])
+        "Dog", // matched(null)
+        "Eel", // matched('a')
+        "Dog", // both(1, null)
+        "Cat|Dog", // both(1, 'a')
+        "Eel", // nested(null, 'a')
+        "Cat", // nested(1, 'a')
+        "Dog", // nested(1, 2)
+        "Cat", // thrown('a')
+        "Cat", // closes(null)()
+        "Dog", // closes(1)
+    ];
+    let one = format!("{LIB}function all($any) {{\n{calls}}}\n").leak();
+    assert_eq!(Workspace::new(&[("/w/one.php", one)]).held("one.php"), gives);
+    let two = format!("<?php\nfunction all($any) {{\n{calls}}}\n").leak();
+    assert_eq!(Workspace::new(&[("/w/lib.php", LIB), ("/w/two.php", two)]).held("two.php"), gives);
+}
+
 /// A static property, a global and a function's static local are places
 /// code this call does not follow sets: a function reads each as it was or
 /// anything past its entry and each call, until it writes it itself.

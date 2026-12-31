@@ -257,7 +257,7 @@ fn reset(witnesses: &mut Vec<Witness>, name: String, scope: ScopeId, at: Point) 
     });
 }
 
-fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: WitnessPayload, span: Span) -> Witness {
+pub(super) fn skeleton_witness(attachment: WitnessAttachment, source: &str, payload: WitnessPayload, span: Span) -> Witness {
     Witness { attachment, source: WitnessSource::Builder(source.into()), payload, span }
 }
 

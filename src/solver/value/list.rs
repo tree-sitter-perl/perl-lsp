@@ -2,7 +2,7 @@
 //! it gives where a list is read, and what a list of entries measures to
 //! (`docs/adr/sequence-types.md` §Reads).
 
-use crate::solver::graph::Pairs;
+use crate::solver::graph::{KindTest, Pairs};
 use super::join::{join, join_all, one_list, Lengths, ListValues, Texts};
 use super::*;
 use crate::solver::graph::Stride;
@@ -244,6 +244,35 @@ impl<K: Kinds> Value<K> {
             Value::Optional(t) | Value::Hopefully(t) => texts.admits("") || t.may_be_text(texts),
             Value::Union(arms) => arms.iter().any(|a| a.may_be_text(texts)),
             _ => true,
+        }
+    }
+
+    /// The kinds of value this one arm may be; every one of them where
+    /// nothing says.
+    pub fn kinds(&self) -> crate::solver::graph::Kinds {
+        use crate::solver::graph::Kinds;
+        match self {
+            Value::HashRef | Value::ArrayRef | Value::HashWithKeys { .. } | Value::Sequence(_) => Kinds::ARRAY,
+            Value::String | Value::Text(_) | Value::RefTagOf { .. } => Kinds::STRING,
+            Value::Numeric => Kinds::NUMBER,
+            Value::Bool => Kinds::BOOL,
+            // A callable may be a name or a pair of them.
+            Value::CodeRef { .. } => Kinds::OBJECT | Kinds::STRING | Kinds::ARRAY,
+            // A class type is its objects and its name alike.
+            Value::ClassName(_) | Value::AllOf(_) | Value::Object { .. } | Value::FirstParam { .. } | Value::Parametric(_) | Value::TypeConstraintOf(_) => Kinds::OBJECT | Kinds::STRING,
+            _ => Kinds::all(),
+        }
+    }
+
+    /// Whether this may have come out of `test` as it says: only a value
+    /// whose kinds are all known says it did not.
+    pub fn may_come_out(&self, test: KindTest) -> bool {
+        match self {
+            Value::Never => false,
+            Value::Undef => test.stands_of_null(),
+            Value::Optional(t) | Value::Hopefully(t) => test.stands_of_null() || t.may_come_out(test),
+            Value::Union(arms) => arms.iter().any(|a| a.may_come_out(test)),
+            t => test.may_stand(t.kinds()),
         }
     }
 

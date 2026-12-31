@@ -541,8 +541,9 @@ set is closed: there is one arm type, and a demand the set lacks is no arm.
 ## Tests
 
 An arm of a choice whose condition tests a value runs only where the value
-may be what that outcome leaves. The build records two kinds of test, where
-each stands (`builder::value_tests`):
+may be what that outcome leaves. The build records these kinds of test, where
+each stands (`builder::value_tests`, and for the pack languages
+`narrowing::finish`):
 
 - a list the condition counts (`@_ == 1 ? $_[0] : {@_}`, `@$x > 2`, `!@_`,
   `1 < @x`), with the lengths that outcome leaves (`Holds::Length`);
@@ -550,7 +551,11 @@ each stands (`builder::value_tests`):
   `'x' ne $h->{k}`), with that text or with every other one
   (`Holds::Text`). The string `ref $x` gives is one such
   (`ref $x eq 'HASH'`), and by itself it asks for any text but `''`
-  (`ref $x`, `!ref $x`).
+  (`ref $x`, `!ref $x`);
+- the kind of a value, in a pack language: `$x instanceof Dog`, `$x === null`,
+  `is_array($x)`, with how the test came out (`Holds::Kind`). The query
+  document says which kinds pass (`#set! narrow.passes`), and the same marks
+  narrow the variable, so a test that narrows also rules out.
 
 Of an `&&` that holds and of an `||` that fails, both sides say so. The
 other outcome either side may have decided. Where both sides test one
@@ -631,6 +636,14 @@ question with no call behind it knows no count, and reads every arm.
 
 What this does not say:
 
+- which class passes `$x instanceof Dog`: any object may, so a call that
+  hands a `Cat` reads that branch, and one that hands a `Dog` reads the other
+  too (`TODO(class-tests-by-argument)`: the solver's guards do not read the
+  class order);
+- a kind test in Perl (`$x->isa('Dog')`, `defined $x`): it narrows, and rules
+  no branch out (`TODO(perl-kind-tests)`);
+- in a pack language, an `||` whose sides test different kinds
+  (`is_array($x) || $x === null`) or different values;
 - below a block, that a `return` inside a test in it was not taken
   (`if (@_ > 1) { return 1 if @_ == 2 }` leaves `@_ == 2` standing below);
 - that a call dies when no way out takes its text: `open_it('nope')` types

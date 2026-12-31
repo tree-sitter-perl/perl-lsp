@@ -208,13 +208,32 @@ impl TestedPaths {
         for (cond, holds, tests) in tests {
             for c in by_cond.get(&cond).into_iter().flatten() {
                 let taken: Vec<Span> = c.arms.iter().filter(|a| a.role == ArmRole::When(holds)).map(|a| a.span).collect();
+                let add = |under: &mut Vec<ValueTest>| under.extend(tests.iter().filter(|t| !under.contains(t)).cloned().collect::<Vec<_>>());
                 if taken.is_empty() {
-                    out.untaken.insert(c.span, tests.clone());
+                    add(out.untaken.entry(c.span).or_default());
                 }
-                out.arms.extend(taken.into_iter().map(|a| (a, tests.clone())));
+                taken.into_iter().for_each(|a| add(out.arms.entry(a).or_default()));
             }
         }
         out
+    }
+
+    /// What its own test leaves the values the arm at `arm` runs under.
+    fn of_arm(&self, arm: Span) -> &[ValueTest] {
+        self.arms.get(&arm).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each path that is tested by where it is, its tests moved by `test`.
+    pub fn remap(&mut self, span: impl Fn(Span) -> Span, mut test: impl FnMut(&mut crate::model::witnesses::WitnessAttachment)) {
+        for paths in [&mut self.arms, &mut self.untaken] {
+            *paths = std::mem::take(paths)
+                .into_iter()
+                .map(|(at, mut tests)| {
+                    tests.iter_mut().for_each(|(of, _)| test(of));
+                    (span(at), tests)
+                })
+                .collect();
+        }
     }
 
     /// The tests `path` runs under.
@@ -222,6 +241,112 @@ impl TestedPaths {
         let arm = path.arm.and_then(|a| self.arms.get(&a));
         let untaken = path.untaken.and_then(|u| self.untaken.get(&u.of));
         arm.into_iter().chain(untaken).flatten().cloned().collect()
+    }
+}
+
+/// The tests each arm of a chain runs under: its own and, as one, those that
+/// failed before it, each named by its outcome, so N arms state N tests.
+pub struct TestedChains<'v> {
+    view: &'v ControlView,
+    /// By an arm's span, its construct.
+    of_arm: HashMap<Span, usize>,
+    /// Per construct, what reaching it took of the tests before it.
+    before: Vec<Vec<ValueTest>>,
+    /// The outcomes `before` names, each with its tests: it has a value where
+    /// they let it come about (`WitnessAttachment::Outcome`).
+    pub outcomes: Vec<(Span, bool, Vec<ValueTest>)>,
+}
+
+impl<'v> TestedChains<'v> {
+    pub fn of(view: &'v ControlView) -> Self {
+        use crate::model::witnesses::{Holds, WitnessAttachment};
+        let at: HashMap<Span, usize> = view.constructs.iter().enumerate().rev().map(|(i, c)| (c.span, i)).collect();
+        let mut chains = TestedChains { view, of_arm: HashMap::new(), before: vec![Vec::new(); view.constructs.len()], outcomes: Vec::new() };
+        // The view lists an outer construct first.
+        for (i, c) in view.constructs.iter().enumerate().filter(|(_, c)| c.kind == ControlKind::Branch) {
+            for (a, holds) in c.arms.iter().filter_map(|a| Some((a, a.role.went()?))) {
+                chains.of_arm.insert(a.span, i);
+                let Some(&next) = at.get(&a.span).filter(|&&next| next > i) else { continue };
+                let tests = view.tested.of_arm(a.span);
+                chains.before[next] = match c.cond.filter(|_| !tests.is_empty()) {
+                    None => chains.before[i].clone(),
+                    Some(cond) => {
+                        chains.outcomes.push((cond, holds, [tests, &chains.before[i]].concat()));
+                        vec![(WitnessAttachment::Outcome { cond, holds }, Holds::Length(super::Lengths::AtLeast(0)))]
+                    }
+                };
+            }
+        }
+        chains
+    }
+
+    /// The tests the arm at `arm` runs under.
+    pub fn on(&self, arm: Span) -> Vec<ValueTest> {
+        self.of_arm.get(&arm).map_or(Vec::new(), |&i| [self.view.tested.of_arm(arm), &self.before[i]].concat())
+    }
+}
+
+/// The code a file's branches let run only where a test came out one way:
+/// each tested arm, and, past a branch that leaves on one side, the rest of
+/// the block it stands in.
+pub struct TestedRegions {
+    at: Nest,
+    /// By span: the test, how it came out, and what that needs of the values.
+    outcomes: Vec<Vec<Outcome>>,
+}
+
+/// One outcome of a branch's test.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub cond: Span,
+    pub holds: bool,
+    pub tests: Vec<ValueTest>,
+}
+
+impl TestedRegions {
+    /// Those of `view`. `bounds`: per branch, the end of the block it stands
+    /// in.
+    pub fn of(view: &ControlView, bounds: &HashMap<Span, Point>) -> Self {
+        let tested = &view.tested;
+        let arms = Nest::of(view.constructs.iter().flat_map(|c| c.arms.iter().map(|a| a.span)).collect());
+        // The point the last statement of each arm that leaves ends at.
+        let left = |l: Span| arms.holding(l).next().map(|a| (arms.spans[a], l.end));
+        let left: HashSet<(Span, Point)> = view.leaves.iter().map(|l| l.span).chain(view.returns.iter().copied()).filter_map(left).collect();
+        let mut ends: HashMap<Span, Point> = HashMap::new();
+        let mut found: Vec<(Span, Outcome)> = Vec::new();
+        for c in view.constructs.iter().filter(|c| c.kind == ControlKind::Branch) {
+            let Some(cond) = c.cond else { continue };
+            for (a, holds) in c.arms.iter().filter_map(|a| Some((a, a.role.went()?))) {
+                if let tests @ [_, ..] = tested.of_arm(a.span) {
+                    found.push((a.span, Outcome { cond, holds, tests: tests.to_vec() }));
+                }
+            }
+            let gone: Vec<bool> = c.arms.iter().filter(|a| left.contains(&(a.span, a.tail))).filter_map(|a| a.role.went()).collect();
+            let ([gone], Some(end)) = (&gone[..], ends.get(&c.span).or(bounds.get(&c.span)).copied()) else { continue };
+            let on = c.arms.iter().find(|a| a.role.went() == Some(!gone));
+            // The rest of a chain leaves past the same end.
+            on.into_iter().for_each(|a| _ = ends.insert(a.span, end));
+            let tests = match on {
+                Some(a) => tested.of_arm(a.span),
+                None => tested.untaken.get(&c.span).map_or(&[][..], Vec::as_slice),
+            };
+            if !tests.is_empty() && c.span.end < end {
+                found.push((Span { start: c.span.end, end }, Outcome { cond, holds: !gone, tests: tests.to_vec() }));
+            }
+        }
+        let at = Nest::of(found.iter().map(|(s, _)| *s).collect());
+        let mut outcomes = vec![Vec::new(); at.spans.len()];
+        for (span, outcome) in found {
+            if let Ok(i) = at.spans.binary_search_by_key(&(span.start, std::cmp::Reverse(span.end)), |s| (s.start, std::cmp::Reverse(s.end))) {
+                outcomes[i].push(outcome);
+            }
+        }
+        TestedRegions { at, outcomes }
+    }
+
+    /// The outcomes `span`, in `body`, runs under, innermost first.
+    pub fn around(&self, span: Span, body: Span) -> impl Iterator<Item = &Outcome> {
+        self.at.holding(span).take_while(move |&i| contains(body, self.at.spans[i])).flat_map(|i| self.outcomes[i].iter().rev())
     }
 }
 

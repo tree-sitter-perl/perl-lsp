@@ -18,9 +18,9 @@ diff <(git grep -hoE 'TODO\([a-z][a-z0-9-]+\)' -- src queries frameworks docs/ad
 
 ### Whole program
 
-`accessor-result-writes`, `arg-key-flows-to-slot`, `closed-stored-reads`,
+`accessor-result-writes`, `arg-key-flows-to-slot`, `class-tests-by-argument`, `closed-stored-reads`,
 `closure-call-writes`, `effect-by-argument`, `effect-wrappers`,
-`imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `readonly-closure-writes`,
+`imported-variable-binding`, `named-arg-binding`, `named-parameter-default`, `perl-kind-tests`, `readonly-closure-writes`,
 `readonly-construction-calls`
 
 ### Callables

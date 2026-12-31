@@ -447,7 +447,8 @@ spelled! {
         Value = "value",
         /// The subject is the class `@narrow.type` names where the atom
         /// holds, or with none, what its declared type holds engaged (the
-        /// pack's `narrow_guard`); its failure proves nothing.
+        /// pack's `narrow_guard`); its failure proves nothing. A test only
+        /// values of some kinds pass sets them (`#set! narrow.passes`).
         Is = "is",
         /// The subject holds a value where the atom holds, the null value
         /// where it fails.

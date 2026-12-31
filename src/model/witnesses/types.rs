@@ -1478,6 +1478,10 @@ pub enum Holds {
     Text(crate::model::file_analysis::Texts),
     /// Some of it nothing types: it may be anything beside what is known.
     Untyped,
+    /// It may have come out of a test of its kind this way
+    /// (`$x instanceof Dog`, `$x === null`). Kept at the END for bincode
+    /// variant-index stability.
+    Kind(crate::solver::graph::KindTest),
 }
 
 impl Holds {
@@ -1488,6 +1492,7 @@ impl Holds {
             Holds::Length(lengths) => Guard::Length(*lengths),
             Holds::Text(texts) => Guard::Text(texts.clone()),
             Holds::Untyped => Guard::Open,
+            Holds::Kind(test) => Guard::Kind(*test),
         }
     }
 
@@ -1498,6 +1503,7 @@ impl Holds {
             Holds::Length(lengths) => t.may_have_length(*lengths),
             Holds::Text(texts) => t.may_be_text(texts),
             Holds::Untyped => t.is_open() || !t.is_known(),
+            Holds::Kind(test) => t.may_come_out(*test),
         }
     }
 }

@@ -883,7 +883,7 @@ pub fn extract_in(
                 let class = setting(&compiled.query, pattern, SettingKey::ReturnClass).unwrap_or_default().to_string();
                 flat.push(Event::at(node, cap, class, match_id))
             }
-            Capture::Narrow(NarrowCap::Kind) => {
+            Capture::Narrow(NarrowCap::Kind | NarrowCap::Is) => {
                 use crate::solver::graph::{KindTest, Kinds};
                 let kinds = |key| setting(&compiled.query, pattern, key).map(|s| s.split_whitespace().filter_map(Kinds::named).collect::<Kinds>());
                 let passes = kinds(SettingKey::NarrowPasses).unwrap_or(Kinds::all());

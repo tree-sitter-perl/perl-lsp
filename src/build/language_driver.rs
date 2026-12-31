@@ -1535,6 +1535,7 @@ fn remap_spans(
             a.span = rspan(a.span);
         }
     }
+    control.tested.remap(&rspan, &mut remap_att);
     for l in control.leaves.iter_mut() {
         l.span = rspan(l.span);
     }

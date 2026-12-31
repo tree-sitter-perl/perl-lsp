@@ -9137,7 +9137,7 @@ impl ReducerRegistry {
                     // An unknown call counts as the one value it is written as.
                     let value_q = match holds {
                         super::Holds::Length(_) => value_q.counted_as_written().unwrap_or(value_q),
-                        super::Holds::Text(_) | super::Holds::Object(_) | super::Holds::Untyped => value_q,
+                        super::Holds::Text(_) | super::Holds::Object(_) | super::Holds::Untyped | super::Holds::Kind(_) => value_q,
                     };
                     // A value nothing types may be any a test asks for.
                     match self.query_rec(bag, &value_q, state).operand() {

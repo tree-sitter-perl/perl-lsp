@@ -913,6 +913,27 @@ impl KindTest {
         }
     }
 
+    /// Whether null may have come out this way.
+    pub fn stands_of_null(self) -> bool {
+        !self.held
+    }
+
+    /// [`Self::stands`], of a value that may be of a kind nothing names where
+    /// it may be of every one of them.
+    pub fn may_stand(self, kinds: Kinds) -> bool {
+        kinds.is_all() || self.stands(kinds)
+    }
+
+    /// The test that holds where either does, of two that do.
+    pub fn or(self, other: KindTest) -> Option<KindTest> {
+        (self.held && other.held).then_some(KindTest { passes: self.passes | other.passes, surely: self.surely | other.surely, held: true })
+    }
+
+    /// The test that holds of every value but null, coming out as `held`.
+    pub fn set(held: bool) -> KindTest {
+        KindTest { passes: Kinds::all(), surely: Kinds::all(), held }
+    }
+
     /// The type that says all a value of the one kind the test holds of is,
     /// for a value nothing types.
     pub fn bare(self) -> Option<&'static str> {
@@ -1005,6 +1026,9 @@ pub enum Guard {
     /// The value, read as a string, may be a text these let through, one rule
     /// with the engine (`Value::may_be_text`).
     Text(super::value::join::Texts),
+    /// The value may have come out of a test of its kind this way, one rule
+    /// with the engine (`Value::may_come_out`).
+    Kind(KindTest),
     /// The value is, or holds at any depth, an invocant of the class
     /// (`Value::names_invocant_of`). Read off the cells it reaches
     /// (`Core::holds_invocant`), never off its arms alone.
@@ -4184,6 +4208,7 @@ impl Core {
                         _ => true,
                     })
             }
+            Guard::Kind(test) => v.open || v.abs != Abs::Proven && test.stands_of_null() || v.arms.iter().any(|a| test.may_stand(self.may_be(a))),
             Guard::Holds(own) => v.arms.iter().any(|a| self.is_invocant_of(a, &own.as_str().into())),
             Guard::Uncased => {
                 v.open

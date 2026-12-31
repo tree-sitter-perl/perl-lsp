@@ -837,6 +837,7 @@
    left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
    operator: "instanceof"
    right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#set! narrow.passes "object")
  (#not-eq? @narrow.var "this"))
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]
@@ -934,6 +935,7 @@
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]
    arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) . (argument (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) .)) @narrow.is
+ (#set! narrow.passes "object")
  (#eq? @_fn "is_a")
  (#eq? @_class "class")
  (#not-eq? @narrow.var "this"))
@@ -941,6 +943,7 @@
    left: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)
    operator: ["===" "=="]
    right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#set! narrow.passes "object")
  (#eq? @_of "class")
  (#eq? @_class "class")
  (#not-eq? @narrow.var "this"))
@@ -948,6 +951,7 @@
    left: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)
    operator: ["===" "=="]
    right: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)) @narrow.is
+ (#set! narrow.passes "object")
  (#eq? @_of "class")
  (#eq? @_class "class")
  (#not-eq? @narrow.var "this"))
@@ -957,6 +961,7 @@
      arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))
    operator: ["===" "=="]
    right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#set! narrow.passes "object")
  (#eq? @_fn "get_class")
  (#eq? @_class "class")
  (#not-eq? @narrow.var "this"))
@@ -966,6 +971,7 @@
    right: (function_call_expression
      function: [(name) @_fn (qualified_name . (name) @_fn)]
      arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))) @narrow.is
+ (#set! narrow.passes "object")
  (#eq? @_fn "get_class")
  (#eq? @_class "class")
  (#not-eq? @narrow.var "this"))
@@ -990,6 +996,7 @@
      right: (_) @narrow.value))
    operator: "instanceof"
    right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#set! narrow.passes "object")
  (#not-eq? @narrow.var "this"))
 ((binary_expression
    left: (parenthesized_expression (assignment_expression
