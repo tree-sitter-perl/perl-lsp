@@ -19,6 +19,9 @@ pub struct Declared {
     pub package: Option<String>,
     pub name: String,
     kind: SymKind,
+    /// Only declared there (`sub NAME;`): a definition in any file answers
+    /// before it.
+    bodiless: bool,
     /// The declaration whose body a call runs (`FileAnalysis::body_of`).
     pub decl_span: Span,
     /// Its name.
@@ -33,6 +36,7 @@ impl Declared {
             package: sym.package.clone(),
             name: sym.name.clone(),
             kind: sym.kind,
+            bodiless: sym.flags.contains(SymbolFlags::BODILESS),
             decl_span: view.body_of(sym).span,
             span: sym.selection_span,
         }
@@ -40,6 +44,10 @@ impl Declared {
 
     pub fn is_callable(&self) -> bool {
         matches!(self.kind, SymKind::Sub | SymKind::Method)
+    }
+
+    pub fn is_bodiless(&self) -> bool {
+        self.bodiless
     }
 
     /// The symbol in `view`, the copy of its file a reader asked the index
@@ -59,39 +67,50 @@ impl Declared {
 }
 
 /// The callable `name` that `package` itself declares, in the first file the
-/// asker reads that says so.
+/// asker reads that defines it, else the first that only declares it
+/// (`sub NAME;`).
 pub fn declared_in_package(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {
     // A gated emission files its name before anyone knows that it applies, so
     // the file's own view has the last word.
-    index.declaring_files(package, name).iter().find_map(|file| {
-        let view = index.symbols_present(file);
-        let sym = view.symbols().qualified_callables(name, package).next()?;
-        Some(Declared::new(file, &view, sym))
-    })
+    let first = |files: Vec<std::sync::Arc<CachedModule>>| {
+        files.iter().find_map(|file| {
+            let view = index.symbols_present(file);
+            let sym = view.symbols().qualified_callables(name, package).next()?;
+            Some(Declared::new(file, &view, sym))
+        })
+    };
+    first(index.declaring_files(package, name)).or_else(|| first(index.bodiless_files(package, name)))
 }
 
 /// Whether a call `asker` makes of `package`'s own `name` is sure to run one
 /// of the declarations the index holds: a copy of the module, or files one of
 /// which runs in every program the asker does. What an unsure one says holds
-/// for a reader to look at, and proves nothing of the call.
-pub fn surely_declared(index: &dyn CrossFileLookup, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
-    let Some(asker) = asker else { return true };
+/// for a reader to look at, and proves nothing of the call. A language whose
+/// packages are closed has the whole declaration in the file that was found.
+pub fn surely_declared(index: &dyn CrossFileLookup, names: &super::NameSpellings, asker: Option<&std::path::Path>, package: &str, name: &str) -> bool {
+    let Some(asker) = asker.filter(|_| names.packages_are_open()) else { return true };
     let files = index.declaring_files(package, name);
     files.iter().any(|f| f.loads_as(package)) || index.always_runs_one_of(asker, &files)
 }
 
 /// The callable `package::name` runs, where it is declared: by `package`, by
-/// a module it re-exports, or by the one it has the name from.
+/// a module it re-exports, or by the one it has the name from. A definition
+/// any of them holds answers before a bodiless declaration.
 pub fn declaration_of(index: &dyn CrossFileLookup, package: &str, name: &str) -> Option<Declared> {
-    let mut found = None;
-    walk_reexports(index, [package.to_string()], &mut |module, _| {
-        found = declared_in_package(index, module, name);
-        match found {
-            Some(_) => ControlFlow::Break(()),
-            None => ControlFlow::Continue(()),
+    let (mut found, mut bodiless) = (None, None);
+    walk_reexports(index, [package.to_string()], &mut |module, _| match declared_in_package(index, module, name) {
+        Some(at) if !at.is_bodiless() => {
+            found = Some(at);
+            ControlFlow::Break(())
+        }
+        at => {
+            bodiless = bodiless.take().or(at);
+            ControlFlow::Continue(())
         }
     });
-    found.or_else(|| declared_in_package(index, &declaring_package(index, package, name)?, name))
+    found
+        .or_else(|| declared_in_package(index, &declaring_package(index, package, name)?, name))
+        .or(bodiless)
 }
 
 /// Breadth-first over the modules `start` names and whatever each re-exports

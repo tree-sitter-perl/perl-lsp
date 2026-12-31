@@ -1,7 +1,8 @@
 //! The checks on PHP, Python, C and C++.
 
-use super::inputs::{ArrowUses, MemberWrites, MovedReads, WidenedNames};
+use super::inputs::{ArrowUses, MemberWrites, MovedReads, UndeclaredNames};
 use super::Findings;
+use crate::model::file_analysis::{NameTable, Namesakes};
 use tower_lsp::lsp_types::DiagnosticSeverity;
 
 /// One operator for another. The quick fix reads the right one back.
@@ -25,9 +26,38 @@ pub(super) fn member_access_peel(uses: &ArrowUses, out: &mut Findings) {
 }
 
 /// On by default, because every verb acts on the guess it tells of.
-pub(super) fn resolved_by_widening(names: &WidenedNames, out: &mut Findings) {
+pub(super) fn resolved_by_widening(names: &UndeclaredNames, out: &mut Findings) {
     for w in &names.0 {
-        out.at(w.span, format!("nothing indexed declares `{}`; resolved by its leaf to `{}`", w.named, w.resolved));
+        if let Some(stand_in) = &w.stands_in {
+            out.at(w.span, format!("nothing indexed declares `{}`; resolved by its leaf to `{stand_in}`", w.named));
+        }
+    }
+}
+
+/// `new Odrer` and `instanceof Odrer` alike: a class test on a name nothing
+/// declares never holds.
+pub(super) fn unresolved_class(names: &UndeclaredNames, out: &mut Findings) {
+    unresolved(names, NameTable::Class, "class", out);
+}
+
+pub(super) fn unresolved_function(names: &UndeclaredNames, out: &mut Findings) {
+    unresolved(names, NameTable::Function, "function", out);
+}
+
+/// Less than a warning where only a comment names it, and where it may be
+/// another name made at run time for the one it shares its own with (php's
+/// `class_alias`, Laravel's `\DB`).
+fn unresolved(names: &UndeclaredNames, table: NameTable, kind: &str, out: &mut Findings) {
+    for w in names.0.iter().filter(|w| w.table == table && w.stands_in.is_none()) {
+        let made = w.global && w.namesakes != Namesakes::None;
+        let message = match &w.namesakes {
+            Namesakes::One(other) => format!("nothing declares the {kind} `{}`; there is a `{other}`", w.named),
+            Namesakes::None | Namesakes::Several => format!("nothing declares the {kind} `{}`", w.named),
+        };
+        out.with(w.span, message, |f| match w.in_comment || made {
+            true => f.at_severity(DiagnosticSeverity::INFORMATION),
+            false => f,
+        });
     }
 }
 

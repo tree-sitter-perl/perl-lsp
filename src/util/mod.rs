@@ -17,6 +17,8 @@ pub mod stack;
 pub mod query_budget;
 #[cfg(all(target_os = "wasi", target_feature = "atomics"))]
 mod shared_memory_refresh;
+pub mod tally;
 pub mod text;
 pub mod timings;
 pub mod watchdog;
+pub mod where_now;

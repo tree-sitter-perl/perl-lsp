@@ -83,6 +83,18 @@ fn test_use_parent_norequire() {
     );
 }
 
+/// The import list of `parent` and `base` gives a parent edge and a reference
+/// to each class it names, and brings in no sub of that name.
+#[test]
+fn a_parent_list_names_classes() {
+    for line in ["use parent 'Shop::Thing';", "use parent -norequire, 'Shop::Thing';", "use base 'Shop::Thing';"] {
+        let fa = build_fa(&format!("package Item;\n{line}\n"));
+        assert_eq!(fa.declared_parents("Item"), ["Shop::Thing"], "{line}");
+        let named: Vec<_> = fa.refs().iter().filter(|r| r.target_name == "Shop::Thing").map(|r| &r.kind).collect();
+        assert!(matches!(named[..], [RefKind::PackageRef]), "{line}: {named:?}");
+    }
+}
+
 #[test]
 fn a_bareword_parent_is_the_class_it_spells() {
     let fa = build_fa(
@@ -685,7 +697,7 @@ sub fetch {
 }
 
 #[test]
-fn test_parents_cached() {
+fn test_above_cached() {
     use crate::index::module_index::ModuleIndex;
     use std::path::PathBuf;
 
@@ -702,9 +714,9 @@ fn test_parents_cached() {
         )),
     );
 
-    let parents = idx.parents_cached("Child::Mod");
+    let parents = idx.above_cached("Child::Mod").parents;
     assert_eq!(parents, vec!["Parent::Mod", "Mixin::Role"]);
-    assert!(idx.parents_cached("Unknown::Mod").is_empty());
+    assert!(idx.above_cached("Unknown::Mod").parents.is_empty());
 }
 
 #[test]

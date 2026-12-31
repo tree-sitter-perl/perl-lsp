@@ -47,6 +47,31 @@ looks fine.
    not, unless a file both load calls `usage()` too, where one spelling
    already serves both.
 
+## PHP's programs
+
+PHP has no `main` to narrow: every file shares one table of functions,
+constants and classes, and two files may each declare `__()` because no
+program runs both. `require`, `require_once`, `include` and `include_once`
+land as the same `file_loads`, with no package on them, and the same graph
+says what runs together.
+
+- **The path is read by a document**, `queries/php/paths.scm`, run over the
+  one expression after `require` (`build/path_spelling.rs`). `__DIR__` is a
+  piece of its own (`Piece::Here`): the directory the load is written in, so
+  `__DIR__ . '/x.php'` is one file and not every file so named. A constant or
+  a variable (`ABSPATH . 'x.php'`) is a gap.
+- **It ranks, it never filters.** Among the files that declare a name, the
+  one that most of the asker's programs run comes first
+  (`ScopedLookup::nearest_first`). WordPress has a file of empty stand-ins
+  for `__()` and forty others, run by two scripts that also reach the real
+  library; the library runs under every page. Nothing is left out, because
+  an autoloader loads files no `require` names.
+- **Module loads are Perl's.** Only where a name spells a path
+  (`FileIdentity::Packages`) does an import load a file in the graph.
+- **A dependency's own loads land with it.** `react/promise` hands Composer
+  one file, which requires the one that declares its functions; a landed file
+  asks for what it runs from beside itself (`thread.rs::descent`).
+
 ## Several files that only open a package
 
 `package Bar;` in three scripts fills one package, and nothing says which of

@@ -52,9 +52,8 @@ undef arm — `return undef`, bare `return;`, an `undef` ternary branch —
 is marked with a `Builder("undef_arm")` Fact on the
 `SymbolReturnArm` / `BranchArm` attachment. `join_return_arms(value_arms,
 has_undef)` then lifts `{T, undef}` to `Optional<T>`; value-arm conflict
-(`Foo` vs `Bar`) still yields `None`; only-undef yields `None`.
-`Undef` enters the lattice **only** as a narrowing witness (the negative
-side of a `defined` guard), never from the arm join.
+(`Foo` vs `Bar`) still yields `None`; arms that are all undef, or leave,
+yield `Undef`: undef is what comes back.
 
 ## Production and consumption
 

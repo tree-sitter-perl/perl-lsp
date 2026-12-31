@@ -124,7 +124,7 @@ impl<K: Kinds> ValueStore<K> {
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
         let names = self.memo.names();
-        let v = self.memo.read_back(&mut self.store, &[n], &|_| None, &[]).pop().flatten();
+        let v = self.memo.read_back(&mut self.store, &[n], &super::named::Names::brought(), &[]).pop().flatten();
         if self.store.stats.print_cut > cut_before {
             let cuts = self.cut.len();
             let b = self.cut.entry(n).or_insert(budget);
@@ -262,7 +262,7 @@ impl<K: Kinds> ValueStore<K> {
     /// itself, solved to its least fixed point. A pass a value holds and
     /// the system does not close stays a name, the value's own atom.
     /// `names` name what a pass's value and a holder's are the values of,
-    /// in that order.
+    /// in that order; a recursion goes by those that build it (`named::Names`).
     pub fn close(
         &mut self,
         passes: &[(u32, Option<&Value<K>>)],
@@ -285,7 +285,11 @@ impl<K: Kinds> ValueStore<K> {
         }
         let roots = terms.len();
         terms.extend(keyer.shared_eqs().into_iter().map(Some));
-        let mut read = match self.solved(&terms, roots, names, &keyer.shape_names(), budget) {
+        let asked = || names.iter().cloned().map(super::named::GoesBy::by).collect();
+        let each = |f: &mut dyn FnMut(Option<&super::lower::KTerm<K>>)| terms.iter().for_each(|t| f(t.as_ref()));
+        let shapes = keyer.shape_names();
+        let names = super::named::Names::of_system(&each, passes.len(), &shapes, &asked);
+        let mut read = match self.solved(&terms, roots, &names, &shapes, budget) {
             Solved::Values(read) => read,
             Solved::Refused => return Closed::Refused,
             Solved::Cut => return Closed::Cut,
@@ -302,7 +306,7 @@ impl<K: Kinds> ValueStore<K> {
         let none = HashMap::default();
         let Ok(terms) = super::lower::Keyer::<K>::leaving_free(&none, 0).shapes(defs) else { return Closed::Refused };
         let terms: Vec<Option<super::lower::KTerm<K>>> = terms.into_iter().map(Some).collect();
-        match self.solved(&terms, defs.len(), names, &[], budget) {
+        match self.solved(&terms, defs.len(), &super::named::Names::shapes(names), &[], budget) {
             Solved::Values(read) => Closed::Values(read, Vec::new()),
             Solved::Refused => Closed::Refused,
             Solved::Cut => Closed::Cut,
@@ -317,7 +321,7 @@ impl<K: Kinds> ValueStore<K> {
         &mut self,
         terms: &[Option<super::lower::KTerm<K>>],
         roots_len: usize,
-        names: &[Option<super::DefName<K>>],
+        names: &super::named::Names<K>,
         shapes: &[(u32, super::DefName<K>)],
         budget: usize,
     ) -> Solved<K> {
@@ -343,7 +347,7 @@ impl<K: Kinds> ValueStore<K> {
         self.store.cfg.print_budget = budget;
         let cut_before = self.store.stats.print_cut;
         let shapes: Vec<(N, super::DefName<K>)> = shapes.iter().filter_map(|(x, n)| Some((*sol.get(x)?, n.clone()))).collect();
-        let read = self.memo.read_back(&mut self.store, &roots, &|i| names.get(i).cloned().flatten(), &shapes);
+        let read = self.memo.read_back(&mut self.store, &roots, names, &shapes);
         if self.store.stats.print_cut > cut_before {
             return Solved::Cut;
         }

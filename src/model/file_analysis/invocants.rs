@@ -455,6 +455,17 @@ impl FileAnalysis {
         (self.dispatch_classes_of(&t, module_index), source)
     }
 
+    /// Whether a value the receiver of `r` may be is an object of `class`
+    /// itself, or the class: no class below it answers for that one.
+    pub fn receiver_is_exactly(&self, r: &Ref, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        if r.member_site().is_some_and(|site| matches!(site.invocant, crate::model::conventions::Invocant::Class(_))) {
+            return true;
+        }
+        let mut source = ReceiverSource::Stated;
+        let value = self.invocant_type_sourced(r, module_index, &mut source, crate::model::witnesses::Reads::Top);
+        value.is_some_and(|t| t.receiver_arms().iter().any(|arm| arm.exact_class() == Some(class)))
+    }
+
     /// The classes a member access on `t` may dispatch to, one per value it
     /// may be (`Value::classes`). Empty when no arm is an object.
     pub fn dispatch_classes_of(&self, t: &InferredType, module_index: Option<&dyn CrossFileLookup>) -> ReceiverClasses {
@@ -590,9 +601,30 @@ impl FileAnalysis {
         if let Some(name) = site.and_then(|s| s.invocant.as_name()) {
             return name.to_string();
         }
+        if let Some(name) = self.receiver_token(r).filter(|c| c.kind == RefKind::Variable) {
+            return name.resolved_symbol().map_or(name.target_name.as_str(), |id| self.symbol(id).listed_name()).to_string();
+        }
         let is_call = |c: &&Ref| matches!(c.kind, RefKind::MethodCall { .. } | RefKind::FunctionCall { .. });
         let call = site.and_then(|s| s.invocant_span).and_then(|at| self.refs.starting_at(at.start).filter(is_call).find(|c| c.span == at));
         call.map_or_else(|| "the receiver".to_string(), |c| format!("the result of '{}'", c.target_name))
+    }
+
+    /// The one reference the receiver of `r` is made of; `None` for one that
+    /// holds none or several.
+    fn receiver_token(&self, r: &Ref) -> Option<&Ref> {
+        let mut inside = self.refs.inside(r.member_site()?.invocant_span?);
+        inside.next().filter(|_| inside.next().is_none())
+    }
+
+    /// Whether `r` is called on the object of the method around it, from a
+    /// closure in that method: who takes the closure may run it on another
+    /// object (php's `Closure::bind`, Laravel's `Macroable`).
+    pub fn receiver_is_captured(&self, r: &Ref) -> bool {
+        let method = self.receiver_token(r).and_then(|c| c.receiver_method());
+        method.is_some_and(|method| {
+            let body = super::dispatch::callable_reach(&self.scopes, r.scope).last().map(|sc| self.scope(sc));
+            body.is_some_and(|body| body.kind.is_callable() && body.owner != Some(method))
+        })
     }
 
     /// The invocant's token: the name written or the one a plugin gave, or
@@ -920,7 +952,7 @@ impl FileAnalysis {
                 // Caller should handle cross-file resolution via ModuleIndex
                 None
             }
-            None => None,
+            Some(MethodResolution::Root { .. }) | None => None,
         }
     }
 
@@ -1338,10 +1370,12 @@ impl FileAnalysis {
         // namespace's content the same way a field is its class's — the Sub-
         // scope walk below still excludes a sub-body local that merely carries
         // the enclosing namespace as sticky package.
+        // It holds a declaration by its place or by its scope: a member a
+        // docblock states is written above the class, in the class's scope.
         let Some(class_span) = self
             .symbols
             .types_named(pkg)
-            .filter(|c| contains(&c.span, &sym.span))
+            .filter(|c| contains(&c.span, &sym.span) || contains(&c.span, &sc.span))
             .map(|c| c.span)
             .next()
         else {
@@ -1454,7 +1488,7 @@ impl FileAnalysis {
         // A free constant is keyed by its identity in its own table
         // (`TargetKind::Constant`), never by its bare name.
         matches!(sym.kind, SymKind::Variable | SymKind::Enumerator)
-            && !NameTable::Constant.holds(sym)
+            && !sym.is_free_constant()
             && sym.package.is_none()
             && !sym.name.starts_with(['$', '@', '%'])
             && matches!(self.scope(sym.scope).kind, ScopeKind::File)
@@ -1482,6 +1516,16 @@ impl FileAnalysis {
         match &self.body_of(sym).detail {
             SymbolDetail::Sub { params, .. } | SymbolDetail::Handler { params, .. } => settle_params(params),
             _ => std::borrow::Cow::Borrowed(&[]),
+        }
+    }
+
+    /// The parameters signature help shows for `sym`: those its own file
+    /// reads (`params_of`), else its prototype's slots.
+    pub fn signature_params_of<'s>(&'s self, sym: &'s Symbol) -> std::borrow::Cow<'s, [ParamInfo]> {
+        let params = self.params_of(sym);
+        match sym.prototype() {
+            Some(proto) if params.is_empty() => std::borrow::Cow::Owned(crate::model::conventions::prototype_params(proto)),
+            _ => params,
         }
     }
 

@@ -27,11 +27,61 @@ pub(super) fn flatten_spelled<'t>(
     }
 }
 
+/// The name a string literal spells, which is asked for. A name in a string
+/// is whole: no `use` row and no namespace has a say in it. One that spells
+/// no name (`Dog::bark`) refers to nothing here.
+fn asked(st: &mut ExtractState, literal: &Event, table: crate::model::file_analysis::NameTable) {
+    let (pack, Some(text)) = (st.pack, (st.pack.literal_text)(&literal.text)) else { return };
+    let Some(sep) = pack.names.use_map_sep() else { return };
+    let name = text.trim_start_matches(sep);
+    if !name.split(sep).all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        return;
+    }
+    let (namespace, leaf) = crate::model::conventions::split_qualified(name, &pack.names);
+    let mut places = super::docs::Places::of(literal);
+    let end = literal.text.len() - 1;
+    let (start, token, end) = (places.point(1), places.point(end - leaf.len()), places.point(end));
+    let spelled = namespace.map(|_| Span { start, end });
+    let kind = match table {
+        crate::model::file_analysis::NameTable::Class => RefCap::Type,
+        crate::model::file_analysis::NameTable::Function => RefCap::Import,
+        crate::model::file_analysis::NameTable::Constant => RefCap::Constant,
+    };
+    let row = super::docs::refer(st, kind, &format!("{sep}{name}"), Span { start: token, end }, spelled);
+    st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+}
+
+/// The method a string literal names of the match's receiver, asked for.
+fn asked_method(st: &mut ExtractState, literal: &Event) {
+    let Some(name) = (st.pack.literal_text)(&literal.text) else { return };
+    let Some(recv) = st.adorned.in_match(literal.match_id, Capture::Member(MemberCap::Recv)) else { return };
+    let receiver = receiver_at(st, recv);
+    let mut places = super::docs::Places::of(literal);
+    let token = Span { start: places.point(1), end: places.point(literal.text.len() - 1) };
+    let row = super::docs::refer(st, RefCap::MemberCall, &name, token, None);
+    st.out.refs[row].receiver = receiver;
+    st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+}
+
+/// What the `@member.recv` token `recv` says the receiver is.
+fn receiver_at(st: &mut ExtractState, recv: &Event) -> Option<SkelReceiver> {
+    let ad = st.adorned;
+    match recv.payload.as_deref() {
+        Some(Payload::Recv(i)) => Some(ad.receiver(recv, i.clone(), expr_on(ad, &mut st.minted, &mut st.out, recv))),
+        _ => None,
+    }
+}
+
 pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
+    match e.cap {
+        Capture::Asked(table) => return asked(st, e, table),
+        Capture::AskedMethod => return asked_method(st, e),
+        _ => {}
+    }
     let Capture::Ref(ref_kind) = e.cap else { return };
     let pack = st.pack;
     if ref_kind == RefCap::Label {
-        st.out.label_refs.push(((pack.shape_name)(&e.text), st.cur_scope, e.span()));
+        st.out.unordered_refs.push(((pack.shape_name)(&e.text), st.cur_scope, e.span()));
         return;
     }
     // A "reference" on a def's own name token is the declaration, not
@@ -44,15 +94,12 @@ pub(super) fn handle(st: &mut ExtractState, ix: usize, e: &Event) {
     }
     let ad = st.adorned;
     let recv = ad.in_match(e.match_id, Capture::Member(MemberCap::Recv));
-    let receiver = recv.and_then(|r| match r.payload.as_deref() {
-        Some(Payload::Recv(i)) => Some(ad.receiver(r, i.clone(), expr_on(ad, &mut st.minted, &mut st.out, r))),
-        _ => None,
-    });
+    let receiver = recv.and_then(|r| receiver_at(st, r));
     // op-DX applies only to a written-name receiver (its deref_stack
     // resolves by name); a wrapper/chain doesn't.
     let simple = matches!(&receiver, Some(r) if matches!(r.invocant, crate::model::conventions::Invocant::Name(_)));
     let member_op = simple.then(|| super::members::op_of(ad, e.match_id)).flatten();
-    let arg_count = super::members::call_args(ad, e.match_id).map(|a| super::members::places(&a));
+    let arg_count = super::members::places_filled(ad, e.match_id);
     let qualifier = match e.payload.as_deref() {
         Some(Payload::Qualifier(q)) => Some(q.clone()),
         _ => None,
@@ -89,6 +136,12 @@ pub(super) fn drop_declarations(st: &mut ExtractState) {
         }
     }
     let ad = st.adorned;
+    // A name asked for where it is a token has its reference already.
+    for e in ad.events().iter().filter(|e| matches!(e.cap, Capture::Asked(_))) {
+        for row in ad.on_ixs(e).filter_map(|on| st.minted[on].ref_row) {
+            st.out.refs[row].access = crate::model::file_analysis::AccessKind::Test;
+        }
+    }
     let mut keep = vec![true; st.out.refs.len()];
     for (ix, e) in ad.events().iter().enumerate() {
         let Some(row) = st.minted[ix].ref_row else { continue };

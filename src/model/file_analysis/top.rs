@@ -129,13 +129,14 @@ impl Top {
 
     /// Whether every value it may be dies where it is used so. Nothing is
     /// claimed of an open value, nor of one no run reaches.
-    pub fn dies_used(&self, by: &ArgumentUse, order: &dyn TypeOrder) -> bool {
+    pub fn dies_used(&self, by: &ArgumentUse, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> bool {
         !self.0.is_never()
             && self.0.is_known()
             && !self.0.receiver_is_open()
             && match by {
                 ArgumentUse::Reference(needs) => self.0.admitted(*needs, order).is_never(),
                 ArgumentUse::Method(_) => self.0.takes_no_method(),
+                ArgumentUse::Declared(bound) => self.0.is_refused(bound.handed_on(), order, apart),
             }
     }
 

@@ -1,5 +1,6 @@
 //! Python's pack.
 
+use crate::model::roots::{RootMember, RootReach, RootSurface};
 use crate::build::query_extract::*;
 use crate::model::file_analysis::{
     ClassCall, ClassSpelling, ConstructionKey, ImportBinding, ImportPrefix, InstanceSlots, ImportReach, ImportRule, ListForm,
@@ -7,7 +8,21 @@ use crate::model::file_analysis::{
 };
 use crate::build::walk_markers::MarkedDirs;
 use crate::model::witnesses::StatedType;
+use crate::model::file_analysis::CallableForm;
 use std::path::Path;
+
+/// What `object` gives every class, as far as making one needs: the rest of
+/// it, and `object` as a class code names, come with the standard library
+/// (`TODO(python-stdlib-roots)`).
+const PYTHON_ROOT: RootSurface = RootSurface {
+    class: None,
+    members: &[RootMember {
+        name: "__init__",
+        reach: RootReach::Both,
+        params: &[],
+        doc: "No class here declares an `__init__`, so this is `object`'s, which takes nothing.",
+    }],
+};
 
 /// Python's subsumption rules: `bool <: int`.
 const PYTHON_LATTICE: crate::model::file_analysis::LatticeRules =
@@ -41,6 +56,7 @@ pub fn python_pack() -> LangPack {
             },
             class_call: ClassCall::Constructs,
             instance_slots: InstanceSlots::BeforeClass,
+            called_object: Some(std::borrow::Cow::Borrowed("__call__")),
             ..NameSpellings::NONE
         },
         free_names: FreeNameLookup::Global,
@@ -50,8 +66,11 @@ pub fn python_pack() -> LangPack {
         family_reach: crate::model::file_analysis::FamilyReach::Descendants,
         // `import pkg.models` names the file, wherever its classes live.
         file_identity: FileIdentity::FileModule,
+        root: PYTHON_ROOT,
         iteration_source: include_str!("../../../queries/python/iteration"),
         comments_source: include_str!("../../../queries/python/comments.scm"),
+        paths_source: "",
+        imports_source: "",
         // `bool` is a subclass of `int`.
         lattice: PYTHON_LATTICE,
         type_display: |tag| (tag == "Undef").then_some("None"),
@@ -62,9 +81,10 @@ pub fn python_pack() -> LangPack {
             DefCap::Anon => Some("<lambda>".to_string()),
             _ => None,
         },
-        annot_type: annotation_type,
+        literal_text: |_| None,
+        annot_type: |text| annotation_type(text).map(WrittenType::Says),
         annot_enforcement: crate::model::witnesses::Enforcement::Advisory,
-        doc_text: |_| None,
+        doc: |_, _| Doc::default(),
         module_paths: |m| {
             let base = m.replace('.', "/");
             vec![format!("{base}.py"), format!("{base}/__init__.py")]
@@ -107,6 +127,7 @@ fn annotation_type(text: &str) -> Option<StatedType> {
         // `None` is the null value's type: an arm of a union, no type alone.
         "None" => None,
         "list" => Some(StatedType::any_list()),
+        "Callable" | "typing.Callable" => Some(StatedType::callable(None)),
         "dict" => Some(StatedType::any_map()),
         // A subscript or string annotation is no class spelling.
         t if t.chars().next().is_some_and(|c| c.is_uppercase())
@@ -141,6 +162,16 @@ fn container_annotation(t: &str) -> Option<StatedType> {
             [one, "..."] => StatedType::list_of(elem(one), form),
             slots => StatedType::tuple_of(slots.iter().map(|a| elem(a)).collect(), form),
         });
+    }
+    // `Callable[[int], str]`; one of any parameters writes `...` for them.
+    if let Some(inner) = subscript(t, "Callable") {
+        let parts = split_top_level(inner, ',');
+        let [takes, returns] = parts[..] else { return Some(StatedType::callable(None)) };
+        let listed = takes.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        let each = listed.map(|t| split_top_level(t, ',')).unwrap_or_default();
+        let takes = each.into_iter().filter(|a| !a.is_empty()).map(elem).collect();
+        let returns = if returns == "None" { StatedType::null() } else { elem(returns) };
+        return Some(StatedType::callable_type(takes, CallableForm { on: None, open: listed.is_none() }, returns));
     }
     // A qualifier on a binding's type is the type (`Final[int]`,
     // `Annotated[int, ...]`); a type that names a value or a class object

@@ -184,7 +184,7 @@ impl FileAnalysis {
             match self.scopes[id.0 as usize].kind {
                 ScopeKind::Sub { .. } | ScopeKind::Method { .. } => return true,
                 ScopeKind::Class { .. } | ScopeKind::File => return false,
-                ScopeKind::Block | ScopeKind::ForLoop { .. } => {}
+                ScopeKind::Block | ScopeKind::ForLoop { .. } | ScopeKind::Pass => {}
             }
         }
         false
@@ -201,7 +201,7 @@ impl FileAnalysis {
         // true fan-out without collapsing user-written overloads.
         let mut outline_seen: HashSet<(SymKind, String, usize, usize)> = HashSet::new();
 
-        for sym in self.symbols.every() {
+        for sym in self.listed_symbols() {
             if sym.scope != parent_scope {
                 continue;
             }

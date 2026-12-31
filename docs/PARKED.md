@@ -85,7 +85,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   `CompletionCandidate`) and semantics (enum members verbatim, front-loaded
   vs. type-matching locals kept at `PRIORITY_LOCAL`). No shared gatherer to
   factor. [re-ratified 2026-07-17]
-- **`class_descends_from` walks `parents_cached`, not `parents_of`**
+- **`class_descends_from` walks `above_cached`, not `parents_of`**
   (`model/file_analysis/ancestry.rs`): deliberate, verdict recorded. The rails
   `parents_of` adds are where a class looks for a method (Mojo helpers),
   not something it `isa` — a plugin `ClassIsa` gate must not treat the
@@ -95,21 +95,6 @@ marked otherwise; the drain re-derived each rationale against current code.
   rails. Not a `parents_of` drift to fix. [re-ratified 2026-07-17;
   T2-A consolidated all three isa walks onto one `walk_ancestry` — the
   seam distinction is now a parameter, not a copy]
-- **CLI workspace-symbol dedup inlines the identity tuple**
-  (`lsp/cli/query.rs` `workspace-symbol` vs
-  `symbols::dedup_workspace_symbols`):
-  type-forced duplicate, leave-alone (mirrors the two-rankers precedent).
-  The LSP handler dedups a `Vec<SymbolInformation>` as a post-pass
-  (`retain`); the CLI gates inline while building `serde_json` rows from
-  raw `(name, kind, span)` before any typed Vec exists. Same 5-field
-  identity, different pipeline stage and value shape (u32 uri/line vs
-  usize path/row). A shared key helper would be a bare tuple literal each
-  caller still populates from different fields — no gatherer to factor.
-  [re-ratified 2026-07-17; re-checked 2026-08-17: TWO inline
-  `seen.insert` dedups remain in `lsp/cli/query.rs`, deliberately
-  different keys — the second at the single-file outline gates framework
-  twin accessors on `(kind,name,row,col)` — neither a shared-helper
-  candidate]
 - **`load_components` DBIC-namespace default lives in core**
   (`build/builder/frameworks.rs::visit_load_components`, bare names default
   to `DBIx::Class`):
@@ -216,7 +201,7 @@ marked otherwise; the drain re-derived each rationale against current code.
   for zero false positives.
 - **C/C++ narrowing-diagnostics facts** — D1/D2/D3/D4/D6 are Perl-only
   because their fact seams (`deref_receiver_sites`, `guard_sites`,
-  `arrow_deref_sites`) are minted only by `src/builder/narrowing.rs`, a
+  `arrow_deref_sites`) are minted only by `src/build/builder/narrowing.rs`, a
   child of the Perl-only tree-sitter consumer. cpp goes through
   `query_extract` and never runs `build()`. The cpp hover/goto **type**
   tier already narrows (`narrow_guard` refines inside `dynamic_cast` /

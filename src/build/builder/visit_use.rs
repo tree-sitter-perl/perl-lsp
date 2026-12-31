@@ -198,6 +198,7 @@ impl<'a> Builder<'a> {
                     lexical: false,
                     returns_own_keys: false,
                     installs: None,
+                    prototype: None,
                 },
             );
             self.record_framework_accessor_witness(
@@ -488,11 +489,12 @@ impl<'a> Builder<'a> {
             }
         }
 
-        // Extract parent classes from `use parent` / `use base`
-        if module_name == "parent" || module_name == "base" {
+        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
+        let class_slot = crate::model::conventions::PERL_CONVENTIONS.class_slot(&module_name);
+        if let Some(slot) = class_slot {
             if let Some(pkg) = self.current_package.clone() {
                 let parents: Vec<String> = imports.iter()
-                    .filter(|s| !s.starts_with('-')) // skip -norequire etc.
+                    .filter(|word| slot.names_class(word))
                     .cloned()
                     .collect();
                 if !parents.is_empty() {
@@ -528,7 +530,7 @@ impl<'a> Builder<'a> {
         // These refs pin to the module being imported from — the qw list
         // IS the authoritative source. Synthetic uses skip this — there's
         // no source span for the imported names to live on.
-        if module_name != "parent" && module_name != "base" {
+        if class_slot.is_none() {
             if !imports.is_empty() {
                 if let Some(node) = node {
                     self.add_import_name_refs(&module_name, self.argument_words(node));
@@ -540,11 +542,9 @@ impl<'a> Builder<'a> {
         // Exporter::Tiny / Exporter `-as`) overrides matching entries with the
         // renamed local→remote binding so goto-def on the local name reaches the
         // origin sub and references bridge the rename.
-        // `use parent 'Foo'` names a class, and brings in no sub `Foo`.
-        let names_classes = module_name == "parent" || module_name == "base";
         let mut imported_symbols: Vec<ImportedSymbol> = imports
             .iter()
-            .filter(|_| !names_classes)
+            .filter(|_| class_slot.is_none())
             .map(|n| ImportedSymbol::same(crate::model::conventions::exported_name(n).unwrap_or(n)))
             .collect();
         let mut empty_import = false;
@@ -561,7 +561,7 @@ impl<'a> Builder<'a> {
                 //     pin it there so it renames with its local calls (which
                 //     `call_package` also keys to this package), never
                 //     touching the exporter's symbols.
-                if module_name != "parent" && module_name != "base" {
+                if class_slot.is_none() {
                     self.add_bound_ref(
                         RefKind::FunctionCall,
                         remote_span,
@@ -591,7 +591,7 @@ impl<'a> Builder<'a> {
         self.imports.push(
             Import::new(module_name.clone(), imported_symbols, span, package)
                 .with_qw_close(qw_close_paren)
-                .binding_nothing(empty_import || names_classes),
+                .binding_nothing(empty_import || class_slot.is_some()),
         );
         // `use Moose;` binds as if it were written `use Moose qw(has extends …)`.
         if let Some((module, package, keywords)) = installed.filter(|(_, _, k)| !k.is_empty()) {
@@ -811,6 +811,7 @@ impl<'a> Builder<'a> {
                 lexical: false,
                 returns_own_keys: false,
                 installs: None,
+                prototype: None,
             },
         )
     }
@@ -892,7 +893,7 @@ impl<'a> Builder<'a> {
         let span = node_to_span(path);
         for path in self.string_patterns(path) {
             if path.names_a_file() {
-                self.file_loads.push(FileLoad { path, package: package.clone(), span });
+                self.file_loads.push(FileLoad { path, package: Some(package.clone()), span });
             }
         }
     }
@@ -1279,32 +1280,8 @@ impl<'a> Builder<'a> {
                 self.note_export_write(super::name_lists::ExportWrite::List(list, rhs));
             }
 
-            // Glob assignment inside sub import: *{"$caller::name"} = \&name
-            // Detect custom import() that exports via typeglob manipulation.
-            if left.is(Kind::Glob) {
-                if self.enclosing_sub_name().as_deref() == Some(crate::model::conventions::IMPORT_SUB) {
-                    // One installed under a condition is there for a `use`
-                    // that asks (Exporter's own `import`), not for a bare one.
-                    let import = self.enclosing_sub_scope().map(|s| self.scopes[s.0 as usize].span.start);
-                    let asked_for = [Kind::ConditionalStatement, Kind::PostfixConditionalExpression].into_iter().any(|kind| {
-                        let nearest = self.syntax.around(node, crate::cst::GrammarKind::id(kind)).next();
-                        nearest.is_some_and(|n| Some(n.start_position()) > import)
-                    });
-                    for name in self.extract_glob_export_names(left, node) {
-                        let list = if asked_for { &mut self.export_ok } else { &mut self.export };
-                        if !list.contains(&name) {
-                            list.push(name);
-                        }
-                    }
-                }
-                // Typeglob sub installation: `*name = sub {...}`, `*name = \&other`,
-                // `*{ 'literal' } = $coderef`, loop `*$m = sub {...}`. The builder
-                // would otherwise never register these as symbols, so every call site
-                // flags unresolved. Recognize by shape (rule #10): synthesize only
-                // when the RHS produces a sub/coderef AND the LHS name is statically
-                // derivable. Truly-dynamic names (`*{$runtime}`) stay out of scope.
-                self.synthesize_glob_assigned_sub(left, node);
-                self.record_computed_glob(left, node);
+            for write in crate::cst::glob_writes(node, &|n| self.entry_gives(n)) {
+                self.visit_glob_write(&write, node);
             }
 
             // Fold the write into the constant table. A plain write's fold is

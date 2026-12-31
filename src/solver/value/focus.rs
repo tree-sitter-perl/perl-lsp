@@ -652,8 +652,8 @@ impl<'o, K: Kinds> Parts<'o, K> {
             // Which arms stand turns on the kind of each alone. An untyped
             // part stands as a bare container, which meets a spelled one by
             // rules of its own.
-            Step::P(PStep::Admits(_) | PStep::Refuses(_) | PStep::Referring) | Step::W(Hop::Admits(_)) => {
-                let bare = matches!(step, Step::P(PStep::Admits(_)) | Step::W(Hop::Admits(_))) && vs.iter().any(|v| may_be_untyped(v));
+            Step::P(PStep::Admits(_) | PStep::Refuses(_) | PStep::Numbers { .. } | PStep::Referring | PStep::Kind(_)) | Step::W(Hop::Admits(_)) => {
+                let bare = matches!(step, Step::P(PStep::Admits(_) | PStep::Kind(_)) | Step::W(Hop::Admits(_))) && vs.iter().any(|v| may_be_untyped(v));
                 self.whole |= bare && !found.is_empty();
                 self.ask_kinds(&found);
                 self.along(vs, below, written)

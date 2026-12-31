@@ -142,7 +142,7 @@ impl FileAnalysis {
             .map(|s| s.span.start.row as u32)
     }
 
-    /// True if a sub/method with this name is declared in this module
+    /// True if a sub/method with this name is defined in this module
     /// *attributed to `package`* — not merely declared somewhere in the
     /// file. Cross-package typeglob installs
     /// (`*{'DateTime::'.$sub} = …` inside `package DateTime::PP`)
@@ -150,7 +150,7 @@ impl FileAnalysis {
     /// file's own module name (DateTime::PP), so a class-keyed method
     /// lookup must ask by package, not by module-name match.
     pub fn has_sub_in_package(&self, name: &str, package: &str) -> bool {
-        self.symbols.callables_in(name, Some(package)).next().is_some()
+        self.symbols.callables_in(name, Some(package)).any(|s| !s.flags.contains(SymbolFlags::BODILESS))
     }
 
     /// Every package this file attributes a sub/method to — exactly the
@@ -179,13 +179,15 @@ impl FileAnalysis {
     }
 
     /// Completion candidates for `use Module qw(|)`: what this file says
-    /// `module` exports, `@EXPORT` first (sort tier 10) then `@EXPORT_OK`
-    /// (tier 20), deduped. Detail carries the resolved return type when
-    /// known. The adapter projects these; the "still indexing" affordance for
+    /// `module` exports, another module's names it passes on among them
+    /// (`export_surface_with_index`), `@EXPORT` first (sort tier 10) then
+    /// `@EXPORT_OK` (tier 20), deduped. Detail carries the resolved return
+    /// type when known. The adapter projects these; the "still indexing" affordance for
     /// a not-yet-cached module is the adapter's (there's no entity to gather).
     pub fn import_list_candidates(&self, module: &str, index: &dyn CrossFileLookup) -> Vec<CompletionCandidate> {
         let mut seen = HashSet::new();
-        let lists = [(&self.export, "@EXPORT", 10), (&self.export_ok, "", 20)];
+        let surface = self.export_surface_with_index(module, index);
+        let lists = [(surface.default_set(), "@EXPORT", 10), (surface.optional_set(), "", 20)];
         lists
             .into_iter()
             .flat_map(|(names, list, sort_priority)| names.iter().map(move |name| (name, list, sort_priority)))
@@ -229,6 +231,17 @@ impl<'a> SubInfo<'a> {
     /// (`FileAnalysis::params_of`).
     pub fn params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
         self.analysis.params_of(self.primary)
+    }
+
+    /// The prototype it states (`Symbol::prototype`).
+    pub fn prototype(&self) -> Option<&'a str> {
+        self.primary.prototype()
+    }
+
+    /// The parameters signature help shows
+    /// (`FileAnalysis::signature_params_of`).
+    pub fn signature_params(&self) -> std::borrow::Cow<'a, [ParamInfo]> {
+        self.analysis.signature_params_of(self.primary)
     }
 
     /// Pass `module_index` so a return type produced by a cross-file method
@@ -422,14 +435,11 @@ pub enum MemberEnds {
     Declared(crate::model::witnesses::Ends),
 }
 
-/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
-/// file, with the file holding it — THE registration gather hover and
-/// dispatch goto-def share. Candidates are the files fed under the name
-/// plus the row store's: a file that declares no package (a script
-/// calling `$obj->on(...)`) is fed under no module name, and only its
-/// rows find it.
-pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
-    let name = key.name;
+/// The indexed files that may declare a symbol named `name`, of any kind:
+/// the files fed under the name plus the row store's. A file that declares no
+/// package (a script calling `$obj->on(...)`) is fed under no module name,
+/// and a pack's member under none either; only their rows find them.
+fn files_that_may_declare(idx: &dyn CrossFileLookup, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
     let mut files: Vec<std::sync::Arc<CachedModule>> = idx
         .modules_with_symbol(name)
         .iter()
@@ -438,8 +448,22 @@ pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'
     files.extend(idx.ref_candidate_paths(&[name.to_string()]).iter().filter_map(|path| idx.cached_by_path(path)));
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
+    files
+}
+
+/// Whether any class in an indexed file has a method `name` of its own.
+pub fn some_class_declares(idx: &dyn CrossFileLookup, name: &str) -> bool {
+    let is_method = |s: &super::Symbol| s.kind == super::SymKind::Method;
+    files_that_may_declare(idx, name).iter().any(|file| idx.symbols_present(file).symbols().named(name).any(is_method))
+}
+
+/// Every `Handler` symbol a dispatch naming `key` reaches in an indexed
+/// file, with the file holding it — THE registration gather hover and
+/// dispatch goto-def share.
+pub fn handler_registrations(idx: &dyn CrossFileLookup, key: super::HandlerKey<'_>) -> Vec<(std::sync::Arc<CachedModule>, super::Symbol)> {
+    let name = key.name;
     let mut out = Vec::new();
-    for cached in files {
+    for cached in files_that_may_declare(idx, name) {
         let held = idx.symbols_present(&cached);
         for sym in held.symbols().named(name) {
             if super::handler_answers_in(idx, &cached, &held, sym, key) {
@@ -519,6 +543,16 @@ impl Declarers {
     pub fn turn_on_programs(&self) -> bool {
         self.openers.iter().any(|group| !group.is_empty())
     }
+}
+
+/// The file that wrote a value (`CrossFileLookup::file_of_source`).
+pub enum Wrote<'a> {
+    /// One the question is being read through: the asker, or a file the
+    /// chase went through. An open document is only ever this, since the
+    /// index holds its saved text.
+    OnTheWay(&'a FileAnalysis),
+    /// One the index holds, its bag maybe not in memory.
+    Held(std::sync::Arc<CachedModule>),
 }
 
 /// What the index answers a cross-file read. No method has a default: an
@@ -664,12 +698,19 @@ pub trait CrossFileLookup {
         name: &str,
         acquire: Acquire,
     ) -> (Vec<std::sync::Arc<CachedModule>>, CandidateVerdict);
-    /// The files declaring a callable `name` in `package` itself, in path
+    /// The files defining a callable `name` in `package` itself, in path
     /// order: the package's own answer, whichever files fill it.
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// The files that only declare a callable `name` in `package`, with no
+    /// body (`sub NAME;`): what answers where `declaring_files` has none
+    /// (`declared_in_package`).
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>>;
     /// The files that install a sub in `package` under a name the source
     /// computes (`FileAnalysis::computed_subs`).
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>>;
+    /// Whether `module` was looked for wherever a load would find it and is
+    /// nowhere: `false` while nobody has answered.
+    fn looked_for_in_vain(&self, module: &str) -> bool;
     /// Whether a project file sits at `module`'s path. It provides the module
     /// even where it declares other packages only: `use` loads it, and it
     /// brings nothing.
@@ -848,13 +889,17 @@ pub trait CrossFileLookup {
         &self,
         _path: &crate::util::canonical_path::CanonicalPath,
     ) -> Option<std::sync::Arc<CachedModule>>;
+    /// The file whose text is `source`: whoever wrote a value that names a
+    /// part of its file (`witnesses::Local`).
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<Wrote<'_>>;
     /// Parent classes of `module_name` — the UNION over every file
     /// declaring the package (any file may push `@ISA` / `use parent`; the
     /// name-slot winner alone hides a losing file's edges). Winner-file
     /// parents come first (candidates are path-ordered), so the DFS MRO
     /// stays deterministic. The `packages` lane is never evicted, so the
     /// raw candidate analyses answer without rehydration.
-    fn parents_cached(&self, module_name: &str) -> Vec<String>;
+    /// What it forwards to comes the same way.
+    fn above_cached(&self, module_name: &str) -> Above;
     fn modules_with_symbol(&self, name: &str) -> Vec<String>;
     /// Whether `module` is in `modules_with_symbol(name)`, without
     /// materializing the bucket: a per-query membership test.
@@ -985,6 +1030,14 @@ pub trait CrossFileLookup {
     /// is a lead, not a declaration (`class_declared` says that). Order and
     /// repeats are the tables'. Default: none.
     fn for_each_class_name(&self, _f: &mut dyn FnMut(&str));
+    /// Every name the files held declare in one of their language's name
+    /// tables, with the role of the file, then every name the dependency map
+    /// places unread (`None`). Order and repeats are the tables'; `f` must
+    /// not ask the index. Default: none.
+    fn for_each_filed_name(&self, _f: &mut dyn FnMut(&str, NameTable, Option<FileRole>));
+    /// What of the names a file may reach this index can list. Default:
+    /// nothing, so a missing name proves nothing.
+    fn names_seen(&self) -> NamesSeen;
     /// Completion-GATHERING mirror of `get_cached_scoped`: every registered
     /// name starting with `prefix` that has a definition candidate inside
     /// `visible` (canonical paths — the querying file's `#include` closure).
@@ -1134,6 +1187,16 @@ macro_rules! lookup_defaults {
             files
         }
     };
+    (@one bodiless_files) => {
+        fn bodiless_files(&self, _package: &str, _name: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
+            Vec::new()
+        }
+    };
+    (@one looked_for_in_vain) => {
+        fn looked_for_in_vain(&self, _module: &str) -> bool {
+            false
+        }
+    };
     (@one files_computing_subs) => {
         fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<$crate::model::file_analysis::CachedModule>> {
             let mut files = self.def_candidates(package, $crate::model::file_analysis::Acquire::Held);
@@ -1278,18 +1341,19 @@ macro_rules! lookup_defaults {
             None
         }
     };
-    (@one parents_cached) => {
-        fn parents_cached(&self, module_name: &str) -> Vec<String> {
-            let mut out: Vec<String> = Vec::new();
+    (@one file_of_source) => {
+        fn file_of_source(&self, _source: $crate::model::witnesses::SourceMark) -> Option<$crate::model::file_analysis::Wrote<'_>> {
+            None
+        }
+    };
+    (@one above_cached) => {
+        fn above_cached(&self, module_name: &str) -> $crate::model::file_analysis::Above {
+            let mut out = $crate::model::file_analysis::Above::default();
             // A module member's parents are those of the class it names.
             let (cands, verdict) = self.visible_def_candidates_widening(module_name, $crate::model::file_analysis::Acquire::Land);
             let declared = verdict.identity(module_name);
             for c in cands {
-                for p in c.analysis.declared_parents(declared) {
-                    if !out.iter().any(|x| x == p) {
-                        out.push(p.clone());
-                    }
-                }
+                out.add(c.analysis.declared_parents(declared), c.analysis.declared_forwards(declared));
             }
             out
         }
@@ -1396,6 +1460,18 @@ macro_rules! lookup_defaults {
     (@one for_each_class_name) => {
         fn for_each_class_name(&self, _f: &mut dyn FnMut(&str)) {}
     };
+    (@one for_each_filed_name) => {
+        fn for_each_filed_name(
+            &self,
+            _f: &mut dyn FnMut(&str, $crate::model::file_analysis::NameTable, Option<$crate::model::file_analysis::FileRole>),
+        ) {
+        }
+    };
+    (@one names_seen) => {
+        fn names_seen(&self) -> $crate::model::file_analysis::NamesSeen {
+            Default::default()
+        }
+    };
     (@one visible_defs_with_prefix) => {
         fn visible_defs_with_prefix(
             &self,
@@ -1444,6 +1520,9 @@ pub(crate) fn imported_by_installed(index: &dyn CrossFileLookup, package: &str, 
 /// in another; a package with a name of its own is one package everywhere.
 pub trait Program: Send + Sync {
     fn runs(&self, path: &crate::util::canonical_path::CanonicalPath) -> bool;
+    /// How many programs run both files, a program being a file nothing
+    /// loads with all it reaches.
+    fn shared(&self, path: &crate::util::canonical_path::CanonicalPath) -> usize;
     /// Whether every program that runs this file runs one of `files`.
     fn always_runs_one_of(&self, files: &[std::sync::Arc<CachedModule>]) -> bool;
     /// The programs that run this file (`CrossFileLookup::programs_of`).
@@ -1475,6 +1554,9 @@ pub struct ScopedLookup<'a> {
     axis: VisibilityAxis,
     /// The files that share the asker's `main`; `None` when nothing says.
     program: Option<std::sync::Arc<dyn Program>>,
+    /// The package every file without a `package` line shares, in a language
+    /// that has one (`NameSpellings::root_package`).
+    root_package: Option<std::borrow::Cow<'static, str>>,
     /// The index and the analysis this scopes it to. Two scopes built for
     /// one origin answer alike, so what one of them worked out the other
     /// reads: a sweep builds a scope per walk on every worker.
@@ -1732,8 +1814,9 @@ impl<'a> ScopedLookup<'a> {
     ) -> Self {
         let axis = VisibilityAxis::for_origin(origin, self_path.map(|p| p.as_path()), inner, visibility);
         let program = match visibility {
-            PackVisibility::Host => self_path.and_then(|p| inner.program_of(origin, p)),
-            PackVisibility::IncludePaths | PackVisibility::NameKeyed => None,
+            PackVisibility::Host | PackVisibility::NameKeyed => self_path.and_then(|p| inner.program_of(origin, p)),
+            // An include closure is this axis's own reach.
+            PackVisibility::IncludePaths => None,
         };
         Self::new(inner, origin, self_path, axis, program)
     }
@@ -1751,6 +1834,7 @@ impl<'a> ScopedLookup<'a> {
             self_path: None,
             axis: VisibilityAxis::UseMap(std::sync::Arc::new(UseMapPins { names: names.clone(), ..UseMapPins::default() })),
             program: None,
+            root_package: None,
             identity: h.finish() as usize,
         }
     }
@@ -1777,7 +1861,7 @@ impl<'a> ScopedLookup<'a> {
             (inner.identity(), origin.instance.id(), &self_path).hash(&mut h);
             h.finish() as usize
         };
-        ScopedLookup { inner, visible, self_path, axis, program, identity }
+        ScopedLookup { inner, visible, self_path, axis, program, root_package: origin.names().root_package.clone(), identity }
     }
 }
 
@@ -1794,11 +1878,34 @@ impl<'a> ScopedLookup<'a> {
         module && self.program.as_ref().is_some_and(|p| !p.is_loaded())
     }
 
+    /// The files of `package` the asker reads, copies of the module first,
+    /// then those that only open it, by program.
+    fn in_reading_order(&self, package: &str, files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        let files = self.by_search_path(self.sharing(package, files));
+        if files.len() < 2 {
+            return files;
+        }
+        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
+        Declarers { copies, openers: self.by_program(openers) }.into_files()
+    }
+
     /// `files`, which fill `package`, narrowed to those whose `package` is
     /// the asker's: all of them unless it is `main`.
     fn sharing(&self, package: &str, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
-        if let (crate::model::conventions::PERL_ROOT_PACKAGE, Some(program)) = (package, &self.program) {
+        if let Some(program) = self.program.as_ref().filter(|_| self.root_package.as_deref() == Some(package)) {
             files.retain(|f| program.runs(&f.path));
+        }
+        files
+    }
+
+    /// `files`, which each declare one name, by how many of the asker's
+    /// programs run them, most first: a library runs under every page, and
+    /// the two scripts that stub its functions out run the stubs. A rank and
+    /// never a filter: what loads a file may be out of sight (an autoloader,
+    /// a path put together at run time).
+    fn nearest_first(&self, mut files: Vec<std::sync::Arc<CachedModule>>) -> Vec<std::sync::Arc<CachedModule>> {
+        if let Some(program) = self.program.as_ref().filter(|_| files.len() > 1) {
+            files.sort_by_cached_key(|f| std::cmp::Reverse(program.shared(&f.path)));
         }
         files
     }
@@ -1836,7 +1943,7 @@ impl<'a> ScopedLookup<'a> {
         if let (Some(ns), leaf) = split_qualified(name, &pins.names) {
             let exact = self.inner.def_candidates(name, acquire);
             if !exact.is_empty() {
-                return (exact, CandidateVerdict::Exact);
+                return (self.nearest_first(exact), CandidateVerdict::Exact);
             }
             let mut agree: Vec<std::sync::Arc<CachedModule>> = Vec::new();
             let mut rest: Vec<std::sync::Arc<CachedModule>> = Vec::new();
@@ -1855,7 +1962,7 @@ impl<'a> ScopedLookup<'a> {
             let verdict = if rest.is_empty() { CandidateVerdict::Exact } else { CandidateVerdict::Widened };
             return (rest, verdict);
         }
-        let cands = self.inner.def_candidates(name, acquire);
+        let cands = self.nearest_first(self.inner.def_candidates(name, acquire));
         // One candidate has nothing to disambiguate; the table read
         // below rehydrates symbols, so only a genuinely ambiguous
         // leaf pays it.
@@ -1984,7 +2091,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     crate::model::file_analysis::lookup_defaults!(
         sweep_consult_answer,
         remember_sweep_consult,
-        parents_cached,
+        above_cached,
     );
     // Facts about a file, the same whoever asks.
     fn stored_row(
@@ -2009,6 +2116,12 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn for_each_class_name(&self, f: &mut dyn FnMut(&str)) {
         self.inner.for_each_class_name(f)
+    }
+    fn for_each_filed_name(&self, f: &mut dyn FnMut(&str, NameTable, Option<FileRole>)) {
+        self.inner.for_each_filed_name(f)
+    }
+    fn names_seen(&self) -> NamesSeen {
+        self.inner.names_seen()
     }
     fn complete_module_names(&self, prefix: &str) -> Vec<(String, Option<FileRole>)> {
         self.inner.complete_module_names(prefix)
@@ -2067,12 +2180,13 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         self.inner.def_candidates_split(name, acquire)
     }
     fn declaring_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
-        let files = self.by_search_path(self.sharing(package, self.inner.declaring_files(package, name)));
-        if files.len() < 2 {
-            return files;
-        }
-        let (copies, openers) = files.into_iter().partition(|f| f.loads_as(package));
-        Declarers { copies, openers: self.by_program(openers) }.into_files()
+        self.in_reading_order(package, self.inner.declaring_files(package, name))
+    }
+    fn bodiless_files(&self, package: &str, name: &str) -> Vec<std::sync::Arc<CachedModule>> {
+        self.in_reading_order(package, self.inner.bodiless_files(package, name))
+    }
+    fn looked_for_in_vain(&self, module: &str) -> bool {
+        self.inner.looked_for_in_vain(module)
     }
     fn files_computing_subs(&self, package: &str) -> Vec<std::sync::Arc<CachedModule>> {
         let mut files = self.sharing(package, self.inner.files_computing_subs(package));
@@ -2112,6 +2226,14 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     fn module_member_target(&self, member: &str) -> Option<String> {
         self.inner.module_member_target(member)
     }
+    /// A class whose short name alone is the asked one's stands in for it and
+    /// declares nothing of it.
+    fn holds_class(&self, name: &str, acquire: Acquire) -> bool {
+        match self.visible_def_candidates_widening(name, acquire) {
+            (_, CandidateVerdict::Widened) => false,
+            (found, _) => !found.is_empty() || self.inner.holds_class(name, acquire),
+        }
+    }
     fn visible_def_candidates_widening(
         &self,
         name: &str,
@@ -2124,7 +2246,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     }
     fn visible_def_candidates(&self, name: &str, acquire: Acquire) -> Vec<std::sync::Arc<CachedModule>> {
         match &self.axis {
-            VisibilityAxis::Flat => self.inner.def_candidates(name, acquire),
+            VisibilityAxis::Flat => self.nearest_first(self.inner.def_candidates(name, acquire)),
             VisibilityAxis::UseMap(pins) => self.use_map_candidates(pins, name, acquire).0,
             VisibilityAxis::IncludeClosure => {
                 // Flat linkage: keep candidates CONNECTED to the asker —
@@ -2276,7 +2398,10 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
     ) -> Option<std::sync::Arc<CachedModule>> {
         self.inner.cached_by_path(path)
     }
-    // `parents_cached` deliberately NOT delegated: the provided default
+    fn file_of_source(&self, source: crate::model::witnesses::SourceMark) -> Option<Wrote<'_>> {
+        self.inner.file_of_source(source)
+    }
+    // `above_cached` deliberately NOT delegated: the provided default
     // unions over THIS decorator's `visible_def_candidates`, so the scope
     // (pack closure narrowing) applies to the parent relation too.
     fn modules_with_symbol(&self, name: &str) -> Vec<String> {
@@ -2443,14 +2568,58 @@ pub fn callee_declarations(
     (widened, stood_in)
 }
 
-/// A class or function reference answered by widening: the identity the
-/// file names, which nothing indexed declares, and the same-leaf one that
-/// stood in.
+/// What only a newer version of a language than the project's declares: code
+/// that names it runs on both, and asks which one it is on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LaterNames {
+    pub names: Vec<(String, NameTable)>,
+    /// Methods of the classes it has, or has later: the class, and the name.
+    pub methods: Vec<(String, String)>,
+}
+
+/// Which names an index can list, so that one it lacks is known to be
+/// missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamesSeen {
+    /// Those the language itself declares, where they are: what only a newer
+    /// version of it than the project's has.
+    pub language: Option<std::sync::Arc<LaterNames>>,
+    /// Those of every package the project asks for.
+    pub installed: bool,
+}
+
+/// The names that share a leaf.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Namesakes {
+    #[default]
+    None,
+    One(String),
+    Several,
+}
+
+/// A reference no declaration answers, and the names it may denote.
+pub(super) struct Missing<'a> {
+    pub(super) r: &'a Ref,
+    pub(super) table: NameTable,
+    pub(super) named: Vec<String>,
+}
+
+/// A reference to a name nothing indexed declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WidenedRef {
+pub struct UndeclaredRef {
     pub span: Span,
+    /// The table it is looked up in.
+    pub table: NameTable,
+    /// The identity the file names.
     pub named: String,
-    pub resolved: String,
+    /// The same-leaf one that resolution answers with instead (widening).
+    pub stands_in: Option<String>,
+    /// With none, those of the same name in other namespaces.
+    pub namesakes: Namesakes,
+    /// Only a comment names it.
+    pub in_comment: bool,
+    /// It is a name of the global namespace.
+    pub global: bool,
 }
 
 /// A same-leaf class standing in for `identity` in a file `index` holds.

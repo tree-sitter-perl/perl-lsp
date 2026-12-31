@@ -64,7 +64,87 @@ impl Fit {
 /// `BoundFit.whole_yes_mono`). The value fits when all its choices do, and is
 /// out as soon as one is.
 pub fn fit<K: Kinds>(value: &Value<K>, bound: &Value<K>, order: &dyn TypeOrder) -> Fit {
-    Fitting { order, opened: Vec::new(), leaned: false, done: Default::default() }.whole(value, bound)
+    Fitting::under(order).whole(value, bound)
+}
+
+/// What a binding declared twice holds: `says`, the comment's type, and
+/// `under`, the one the language holds it to. The comment is the more exact
+/// of the two, so it is read unless it contradicts the code: a value it
+/// allows is decidedly none of `under`'s. Undef the code allows stays where
+/// the comment leaves it out.
+pub fn refined<K: Kinds>(says: &Value<K>, under: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    let read = sharper(says, under, order).clone();
+    match under.may_be_undef() {
+        true => read.or_undef(),
+        false => read,
+    }
+}
+
+/// What a member holds where the class itself leaves it `own`, a value and
+/// more, and what the class inherits says `found`. `found` stands for the
+/// rest, so it is read alone unless `own` already holds a value it leaves out
+/// (a child's `public $rows = []` over a parent's `''`): then it may be either.
+pub fn beside<K: Kinds>(own: &Value<K>, found: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    fn known<K: Kinds>(t: &Value<K>) -> &Value<K> {
+        match t {
+            Value::Open(held) => held,
+            t => t,
+        }
+    }
+    match found {
+        Value::Unknown => own.clone(),
+        found if own.is_open() && fit(known(own), known(found), order) == Fit::No => join(own, found, order),
+        found => found.clone(),
+    }
+}
+
+/// What a comment `says` a value is, where the code reads it as `held`: the
+/// comment's, unless that says no more than the code does (what the code
+/// reads fits it) or contradicts it. `Box<Dog>` says more than `Box`.
+pub fn sharper<'v, K: Kinds>(says: &'v Value<K>, held: &'v Value<K>, order: &dyn TypeOrder) -> &'v Value<K> {
+    let mut fitting = Fitting::under(order);
+    match fitting.whole(held, says) {
+        Fit::Yes if fitting.bare => says,
+        Fit::Yes => held,
+        Fit::No | Fit::Undecided if fit(says, held, order) == Fit::No => held,
+        Fit::No | Fit::Undecided => says,
+    }
+}
+
+/// What a variable a comment `says` the type of holds, where the code reads
+/// it as `held`. An empty list or null is what it starts from, and the
+/// comment what it is for.
+pub fn claimed<K: Kinds>(says: &Value<K>, held: &Value<K>, order: &dyn TypeOrder) -> Value<K> {
+    let starts = held.is_undef() || held.holds_no_entry() && fit(held, says, order) != Fit::No;
+    match starts {
+        true if held.is_undef() => says.clone().or_undef(),
+        true => says.clone(),
+        false => sharper(says, held, order).clone(),
+    }
+}
+
+/// How a test goes for `value`, `one` saying how it goes for each value it
+/// may be. Where they differ the test may go either way: unlike a bound
+/// ([`fit`]), which is broken as soon as one is out of it.
+pub fn passes<K: Kinds>(value: &Value<K>, one: impl Fn(&Value<K>) -> Fit) -> Fit {
+    if !value.is_known() || value.is_open() {
+        return Fit::Undecided;
+    }
+    let undef = holds_undef(value).then_some(&Value::Undef);
+    let mut each = value.receiver_arms().iter().chain(undef).map(one);
+    let first = each.next().unwrap_or(Fit::Undecided);
+    if each.all(|f| f == first) { first } else { Fit::Undecided }
+}
+
+/// Whether `value`, one a value may be ([`passes`]), names a class
+/// (`Dog::class`), as a comment's `class-string` asks. A string nothing says
+/// the text of may.
+pub fn names_class<K: Kinds>(value: &Value<K>) -> Fit {
+    match value.without_hope().bare() {
+        Value::Undef | Value::Text(_) => Fit::No,
+        t if t.is_string() || t.is_pending() => Fit::Undecided,
+        t => yes_if(t.is_object()),
+    }
 }
 
 /// One [`fit`] under way.
@@ -80,9 +160,16 @@ struct Fitting<'o, K: Kinds> {
     /// Containers already weighed, by their shared lists: a value that holds
     /// one list on many paths is weighed once per list, not once per path.
     done: crate::solver::HashMap<(usize, usize), Vec<(Value<K>, Value<K>, Fit)>>,
+    /// Whether a class with its arguments unwritten was taken for the same
+    /// class in a bound that writes them.
+    bare: bool,
 }
 
-impl<K: Kinds> Fitting<'_, K> {
+impl<'o, K: Kinds> Fitting<'o, K> {
+    fn under(order: &'o dyn TypeOrder) -> Self {
+        Fitting { order, opened: Vec::new(), leaned: false, done: Default::default(), bare: false }
+    }
+
     fn whole(&mut self, value: &Value<K>, bound: &Value<K>) -> Fit {
         // Nothing is outside a bound that takes a value nothing names.
         if !bound.is_known() || bound.is_open() {
@@ -107,7 +194,7 @@ impl<K: Kinds> Fitting<'_, K> {
             return Fit::Yes;
         }
         with_stack_headroom(|| match (a, b) {
-            (Value::Pending { .. } | Value::Lazy(_), _) => Fit::Undecided,
+            (Value::Pending { .. } | Value::Lazy(_), _) | (_, Value::Pending { .. } | Value::Lazy(_)) => Fit::Undecided,
             // `HashRef` is the hash, and `ArrayRef` the list, nothing is
             // known of.
             (Value::HashRef, _) => self.one(&Value::map_of(Value::Unknown, Value::Unknown, ListForm::Ref), b),
@@ -151,20 +238,32 @@ impl<K: Kinds> Fitting<'_, K> {
                 // bound's, not one below it.
                 Fit::all(args.iter().zip(takes).map(|(a, t)| self.whole(a, t).and(|| self.whole(t, a))))
             }
-            // An instance of the class a generic bound names, its arguments
-            // unwritten, is one of the bound's.
-            (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
-                if !matches!(a, Value::Parametric(_)) && a.facts().iter().any(|f| f.class_name() == Some(base.as_str())) =>
+            // What the arguments of a class below the bound's make of the
+            // bound's is not said here.
+            (Value::Parametric(v::ParametricType::Instance { base, .. }), Value::Parametric(v::ParametricType::Instance { base: of, .. }))
+                if base != of && self.order.ancestry(base).isa(of) =>
             {
+                Fit::Undecided
+            }
+            // `Box<Dog>` is a `Box`, and whatever a `Box` is.
+            (Value::Parametric(v::ParametricType::Instance { base, .. }), b) if !matches!(b, Value::Parametric(_)) && b.is_object() => {
+                self.one(&questions::receivers::object_of(base.as_str()), b)
+            }
+            // An instance of the class a generic bound names, or of one below
+            // it, its arguments unwritten, is one of the bound's.
+            (_, Value::Parametric(v::ParametricType::Instance { base, .. }))
+                if !matches!(a, Value::Parametric(_)) && a.facts().iter().filter_map(Value::class_name).any(|c| self.order.ancestry(c).isa(base)) =>
+            {
+                self.bare |= a.facts().iter().any(|f| f.class_name() == Some(base.as_str()));
                 Fit::Yes
             }
             // Read off the lattice every fold joins by, so a bound and a
             // fold never disagree about what is above what: the bound takes
             // the value in when joining it in tells a reader nothing more.
             _ if join(a, b, self.order).for_reader(self.order) == join(b, b, self.order).for_reader(self.order) => Fit::Yes,
-            // TODO(callable-classes): no class sits under `CodeRef`, so
-            // `Closure` (or any class with `__invoke`) decidedly misfits a
-            // `callable` bound.
+            // An object may be called and a callable is an object, of what
+            // class no order says (`TODO(callable-classes)`).
+            _ if matches!(a, Value::CodeRef { .. }) && b.is_object() || a.is_object() && matches!(b, Value::CodeRef { .. }) => Fit::Undecided,
             _ if a.is_object() && b.is_object() && a.facts().iter().filter_map(Value::class_name).any(|c| !self.order.ancestry_closed(c)) => {
                 Fit::Undecided
             }

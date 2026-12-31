@@ -156,3 +156,20 @@ fn a_write_sharpens_the_choice_it_lands_on() {
     assert_eq!(written_under(&a, &any_of(&[T::HashRef, T::String]), &PHP), open(any_of(&[a, T::String])));
     assert_eq!(written_under(&T::Undef, &maybe(T::HashRef), &PHP), maybe(T::HashRef));
 }
+
+#[test]
+fn an_instance_of_a_generic_class_is_one_of_that_class() {
+    let dogs = |base: &str| generic(base, class("Dog"));
+    check(&PERL, &[
+        (dogs("Dog"), class("Dog"), Fit::Yes),
+        (dogs("Dog"), maybe(class("Animal")), Fit::Yes),
+        (dogs("Dog"), class("Cat"), Fit::No),
+        (dogs("Stray"), class("Cat"), Fit::Undecided),
+        // the arguments unwritten, of the class itself or one below it
+        (class("Dog"), dogs("Animal"), Fit::Yes),
+        (class("Cat"), dogs("Dog"), Fit::No),
+        // what a child's arguments make of its parent's is not known
+        (dogs("Dog"), dogs("Animal"), Fit::Undecided),
+        (dogs("Dog"), dogs("Cat"), Fit::No),
+    ]);
+}

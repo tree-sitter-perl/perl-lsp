@@ -88,7 +88,7 @@ impl FileAnalysis {
                 let package = sub.package.as_deref()?;
                 of(&sub.name, &|name| CallRuns::Here { package: package.into(), name })
             }
-            Called::Package { package, name } => of(name, &|name| CallRuns::Written { package: package.as_str().into(), name }),
+            Called::Package { package, name, .. } => of(name, &|name| CallRuns::Written { package: package.as_str().into(), name }),
             Called::Bare { package, name } => of(name, &|name| CallRuns::Bare { package: package.as_str().into(), name }),
             Called::Method { name, lookup, .. } => match (lookup, receiver) {
                 (Lookup::Named(class), _) => of(name, &|name| CallRuns::From { class: class.as_str().into(), name }),

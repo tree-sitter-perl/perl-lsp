@@ -197,7 +197,7 @@ features). Details and the measured scaling limit: [`docs/cpp-status.md`](docs/c
 
 | Capability | Highlights |
 |-----------|-----------|
-| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names on `use` lines, import lists in `qw()` |
+| **Completion** | Variables, methods (type-inferred), hash keys, auto-import (functions, and the `use` line of a class), module names and versions on `use` lines, import lists in `qw()`, a pragma's own words (`use feature '…'`, `no warnings '…'`), loop labels, POD commands |
 | **Go-to-definition** | Scope-aware variables, cross-file methods via inheritance, hash keys through expression chains |
 | **Go to type definition** | `$obj` jumps to the definition of its inferred class; answers nothing rather than guessing when nothing infers |
 | **Find references** | Scope-aware variables, cross-file functions/methods/packages |
@@ -308,7 +308,7 @@ Editor-agnostic settings, passed to the server via LSP `initializationOptions`
 | `diagnostics.unresolvedMethodCrossFile` | `false` | Extends `unresolved-method` (D8) past locally-defined classes to any cross-file-resolvable class with a complete ancestor chain. Cross-file classes carry codegen/XS methods the static walker can't see, so it's opt-in. |
 | `diagnostics.disableMissingDeclaration` | `false` | Turns off `missing-declaration`, the default-on warning on each use of a variable nothing declares where `strict 'vars'` is in force (`use strict`, `use v5.12`+, or a module that turns strict on, until a `no strict` block). `$a`/`$b`, special variables, qualified names and imported variables never fire. |
 | `diagnostics.disableSubDefinedAgain` | `false` | Turns off `sub-defined-again`, the default-on warning on a named sub that never runs because the same package defines it again further down the file. Perl keeps the last definition even when each sits in its own branch of an `if`. A later definition under `no warnings` or `no warnings 'redefine'` never fires, and neither do generated methods. |
-| `diagnostics.disableArgumentBreaksSub` | `false` | Turns off `argument-breaks-sub`, the default-on warning (Perl) on an argument the sub's body dies on every time (`show('ann')` where `show` does `$h->{name}`), also when the sub hands it on to another one. |
+| `diagnostics.disableArgumentBreaksSub` | `false` | Turns off `argument-breaks-sub`, the default-on warning (Perl and PHP) on an argument the sub's body dies on every time (`show('ann')` where `show` does `$h->{name}`), also when the sub hands it on to another one. In PHP, on an argument that can't be of the type the parameter declares (`names('ann')` where `names` takes an `array`). |
 
 The provably-`undef` deref lint (D1) is always on — it's a definite bug, not a
 lint that needs trust. All the toggles above default off (the `disable…` ones are opt-outs); flip them per project

@@ -219,7 +219,8 @@ fn a_call_reads_the_ways_past_a_bare_ref() {
         ("is_ref([1])", "R"),
         ("is_ref('x')", "W"),
         ("is_ref(undef)", "W"),
-        ("is_ref($ENV{X})", "R|W"),
+        ("is_ref($ENV{X})", "W"),
+        ("is_ref(other_file())", "R|W"),
         ("no_ref({ a => 1 })", "R"),
         ("no_ref('x')", "W"),
     ]);

@@ -3,6 +3,7 @@
 use crate::index::module_index::ModuleIndex;
 use crate::model::file_analysis::{format_type_shape, FileAnalysis};
 use crate::model::witnesses::ArgCount;
+use tree_sitter::Point;
 
 fn build(src: &str) -> FileAnalysis {
     let tree = crate::build::builder::create_parser().parse(src, None).unwrap();
@@ -21,8 +22,7 @@ fn returned(src: &str, name: &str) -> String {
 }
 
 /// Four methods hand `$r` on to the next one or two; the last answers with
-/// it. More calls than are asked by name, so the later ones are asked for
-/// what `$r` is.
+/// it.
 const CIRCLE: &str = "package T;\n\
     sub new { my $class = shift; return bless {}, $class }\n\
     sub a { my ($x, $r) = @_; while (more()) { $r = $x->b($r); $r = $x->c($r); } return $r }\n\
@@ -61,6 +61,17 @@ fn an_argument_wrapped_once_more_each_call_is_a_recursive_type() {
     assert_eq!(returned(src, "wrapped"), wrapped);
 }
 
+/// The call passes one argument more each time, so no count of them decides
+/// `@_ > 5` for every call: the sub ends with 0.
+#[test]
+fn a_call_that_passes_one_more_each_time_ends_with_what_the_sub_returns() {
+    let src = "package T;\n\
+        sub more { my $x = shift; return 0 if @_ > 5; return $x->more(@_, 1) }\n\
+        sub counted { return T->more }\n1;\n";
+    assert_eq!(returned(src, "more"), "Numeric");
+    assert_eq!(returned(src, "counted"), "Numeric");
+}
+
 /// Asked after others that pass their own, it is the same type.
 #[test]
 fn a_wrapped_argument_is_told_the_same_whatever_was_asked_before() {
@@ -73,6 +84,35 @@ fn a_wrapped_argument_is_told_the_same_whatever_was_asked_before() {
     returned(src, "first");
     let wrapped = "Sequence<Sequence<μT1. Sequence<T1, unknown…>|'w'|…, unknown…>|'w'>|'w'";
     assert_eq!(returned(src, "wrapped"), wrapped);
+}
+
+/// A call is asked again when what the question itself answers has grown: `$c`
+/// goes into `last` as `first` leaves it, whichever of the two is asked first.
+#[test]
+fn a_call_is_passed_what_the_question_answers() {
+    let src = "package T;\n\
+        sub each_of {\n\
+          my ($self, @all) = @_;\n\
+          for my $c (@all) {\n\
+            $c = $self->first($c);\n\
+            $c = $self->last($c);\n\
+            push @{ $self->{kept} }, ref $c ? $c : 'a';\n\
+          }\n\
+        }\n\
+        sub first { my ($self, $c) = @_; return ref($c) ? $c : 'x' . $c }\n\
+        sub last { my ($self, $c) = @_; $c = 'y' if $c =~ /z/; return $c }\n1;\n";
+    let right_side = |fa: &FileAnalysis, row: usize| {
+        let line = src.lines().nth(row).expect("a line");
+        let span = crate::model::file_analysis::Span { start: Point::new(row, line.find("$self").expect("a call")), end: Point::new(row, line.len() - 1) };
+        fa.expr_type_at_span(span, None).map(|t| crate::model::file_analysis::format_inferred_type(&t))
+    };
+    for rows in [[4, 5], [5, 4]] {
+        let _scope = crate::model::witnesses::FoldMemoScope::enter();
+        let fa = build(src);
+        for row in rows {
+            assert_eq!(right_side(&fa, row).as_deref(), Some("String|…"), "line {row}, asked in the order {rows:?}");
+        }
+    }
 }
 
 /// Cost: eight methods that each hand what they make on to two others are
