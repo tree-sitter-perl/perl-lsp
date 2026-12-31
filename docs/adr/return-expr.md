@@ -403,6 +403,9 @@ states, exactly as before.
     once their arguments are solved: they all pass the same, or one passes
     anything, which each of them meets again in the body. Dropping it always
     has every member of a ring of N methods walk the ring for itself.
+    It still does where each member passes something of its own, such as the
+    slot it writes (`$self->{s0} = $self->b1($h, $self->{s1})`): asking all
+    of the ring is quadratic in N, 0.7 s to 5.6 s at 48 methods (2026-12-31).
     An answer read from another file is kept all the same
     (`TODO(assumed-across-files)`), so between files it may still hold what
     other calls gave. Held to the same rule, each question works out the
