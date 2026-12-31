@@ -979,8 +979,8 @@ impl<'a> Builder<'a> {
         use crate::model::witnesses::{Composite, Witness, WitnessAttachment, WitnessPayload, WitnessSource};
         let Some(call) = self.syntax.parent(block).filter(|c| c.field(Field::Callback) == Some(block)) else { return };
         let Some(test) = crate::cst::grep_test(call) else { return };
-        let kept = kept_element(block);
-        self.narrow_kept(test, Span { start: test.end_position(), end: block.end_position() });
+        let kept = crate::cst::pass_end(self.syntax, block);
+        self.narrow_kept(test, Span { start: test.end_position(), end: kept.end });
         let topic = self.binding_key_in(crate::model::conventions::TOPIC_VARIABLE, kept.start, self.current_scope());
         let element = Span { start: kept.start, end: kept.start };
         for (at, payload) in [
@@ -1013,18 +1013,15 @@ impl<'a> Builder<'a> {
         let pass = match op {
             ListOp::Map => {
                 let pass = crate::cst::map_pass_value(node)?;
-                // A block's value is typed inside the block, where `$_` is
-                // bound (`bind_callback_topics`).
-                if !node.field(Field::Callback).is_some_and(|c| c.is(Kind::Block)) {
-                    self.emit_expr_witness(pass);
-                }
+                // The value is typed inside the pass, where `$_` is bound
+                // (`bind_callback_topics`, `queue_pass`).
                 Some(ListEntry { value: WitnessAttachment::Expr(node_to_span(pass)), gives: self.entry_gives(pass) })
             }
             // A `grep` is the `map` that gives its element where the block
             // holds, and nothing where it does not.
             ListOp::Grep if crate::cst::grep_test(node).is_some() => {
                 op = ListOp::Map;
-                let kept = kept_element(node.field(Field::Callback)?);
+                let kept = crate::cst::pass_end(self.syntax, node.field(Field::Callback)?);
                 Some(ListEntry { value: WitnessAttachment::Expr(kept), gives: crate::model::file_analysis::EntryGives::List })
             }
             _ => None,
@@ -2258,11 +2255,4 @@ impl<'a> Builder<'a> {
         }
         None
     }
-}
-
-/// Where what a `grep` block hands on is laid: its closing brace, which no
-/// expression spans, past everything the block runs.
-fn kept_element(block: Node<'_>) -> Span {
-    let end = block.end_position();
-    Span { start: Point { row: end.row, column: end.column.saturating_sub(1) }, end }
 }
