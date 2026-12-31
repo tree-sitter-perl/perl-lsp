@@ -57,6 +57,15 @@ impl Finding {
         self
     }
 
+    /// A hint where it is not `sure`. A finding that is a hint already never
+    /// asks.
+    pub fn hint_unless(self, sure: impl FnOnce() -> bool) -> Self {
+        match self.0.severity == Some(DiagnosticSeverity::HINT) || sure() {
+            true => self,
+            false => self.at_severity(DiagnosticSeverity::HINT),
+        }
+    }
+
     /// The text can go: editors fade it.
     pub fn unnecessary(mut self) -> Self {
         self.0.tags = Some(vec![DiagnosticTag::UNNECESSARY]);

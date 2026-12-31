@@ -2090,7 +2090,8 @@ impl<'a> Builder<'a> {
         let bodies = self.scopes.iter().filter(|s| s.kind.is_callable()).map(|s| s.span);
         Paths::new(
             branches.map(|(_, arms)| arms.into_iter().map(|(_, arm)| node_to_span(arm)).collect()),
-            loops.into_iter().map(|n| node_to_span(n.ts())).chain(bodies),
+            loops.into_iter().map(|n| node_to_span(n.ts())),
+            bodies,
         )
     }
 
@@ -2134,7 +2135,7 @@ impl<'a> Builder<'a> {
         for pn in pending {
             if let (NarrowSubject::TagOf(var), RegionFact::Guard { op: NarrowOp::TagEq { read, lit }, since, .. }) = (&pn.subject, &pn.fact) {
                 // A tag written again before the region is not the one tested.
-                if crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| self.rebinds.earliest_in(var, over)).is_empty() {
+                if crate::model::file_analysis::proved_region(true, pn.region, since, &paths, |over| self.rebinds.earliest_in(var, over)).is_empty() {
                     continue;
                 }
                 // The guard reads the tag once, where it stands: past it, the
@@ -2152,7 +2153,7 @@ impl<'a> Builder<'a> {
             let NarrowSubject::Place { place, key_vars, .. } = &pn.subject else { continue };
             let held = match &pn.fact {
                 RegionFact::Guard { held: Some(held), .. } if !self.held_stands(held, place) => Vec::new(),
-                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(pn.region, since, &paths, |over| {
+                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(place.is_variable(), pn.region, since, &paths, |over| {
                     self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over)
                 }),
                 // A use's subject must not be rebound from where the use read it.
@@ -2163,7 +2164,8 @@ impl<'a> Builder<'a> {
                         self.place_disturbed(places.as_ref(), place, &[], pn.scope, pn.region.start, over),
                         self.key_rebound(key_vars, pn.scope, pn.region.start, since_use),
                     ];
-                    Vec::from_iter(crate::model::file_analysis::cut_region(pn.region, cuts))
+                    let reached = cuts.map(|c| c.map(|at| paths.reached(place.is_variable(), at, pn.region)));
+                    Vec::from_iter(crate::model::file_analysis::cut_region(pn.region, reached))
                 }
             };
             for region in held {

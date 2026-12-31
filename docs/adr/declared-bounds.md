@@ -16,6 +16,28 @@ bounds (a variable's `Variable` / `Place`, a member's declared `Place`).
   declared type edges into the alias graph so a typedef chases, exactly as
   the value-flow edge for the same spelling would (`BoundType::declared`,
   the one spelling of "declared type → bound").
+  `Refined { says, under }` is a binding declared twice: `says` in its
+  documentation (PHP's `@param User[] $x`), `under` in the code (`array
+  $x`), which the language holds the value to. Both are stored as written
+  and read together (`refined`, `solver/value/fit.rs`), because which of
+  them holds turns on classes other files declare. The comment is the more
+  exact syntax, so it is read unless it contradicts the code (`fit` says
+  `No`); undef the code allows stays where the comment leaves it out. A
+  declared `Box` is a `Box` of nothing known, so `Box<Dog>` says more of it.
+  A stored row whose half is still another file's to answer holds the pair,
+  and its reader tells which is sharper (`refined_by_reader`). A
+  bound documentation has a part in is `Advisory`. A callable's return
+  declared twice is `ReturnExpr::Refined`, by the same rule.
+  A comment over a statement (`/** @var Dog $d */`, and `@global` for a
+  `global`) is no bound: it says what the variable holds there, until the
+  next write. So it is a write of `Composite::Claimed { says, of }`, the
+  value `of` read as the comment says: the statement's own write where it
+  stores one, else a write of what the variable held. It reads by the same
+  rule without the undef (`sharper`): a comment that says no more than the
+  code does, or contradicts it, changes nothing, and one over a `?Dog`
+  that says `Dog` is what takes the null away. Over an empty list or a null
+  the comment is read though it says less (`claimed`): `$dogs = []` is where
+  the variable starts, and `Dog[]` what it is for.
 - `evidence: Evidence` is why the bound holds. Today it has one variant,
   `Declared(Enforcement)`, and `Enforcement` is `Advisory` (Python: nothing
   at run time), `Checked` (PHP's declared types, a C++ pointer or
@@ -35,7 +57,7 @@ at the subject's first rebind. That is what makes a region a proof; the
 shape of its span says nothing.
 
 Consumers ask the bound and the proof, never the language or the source:
-`Evidence::read_written` / `read_proven` (the rule below),
+`Evidence::held_under` / `read_proven` (the rule below),
 `Enforcement::of_binding` (a binding through a pointer or reference
 converts nothing).
 
@@ -68,7 +90,7 @@ the reducer loop. The reducers fold the value as if no bound were there
      language, with no visibility table; whole-program analysis closes the
      type once every write is known;
    - a local → what the facts from its declaration on fold to (its
-     initializer and the writes after it), read by `read_written`. A fact
+     initializer and the writes after it), read by `held_under`. A fact
      made before the declaration is another binding's, and a proof and its
      region count only where a point is asked: at no point a guard holds
      nowhere, so a whole-life read never takes its refinement.
@@ -122,6 +144,14 @@ instanceof Logger) … }`), so the read is `Countable&Logger`
 (`docs/adr/both-classes.md`): `count` and `info` both resolve. Where no value
 is both, or one side names no class (`?string` and a proven `null`), it is
 their join.
+
+**A value the reader fills in.** What a file's stored row says of `function
+f(Dog $x) { return $x; }` is asked before anyone has passed `$x`, or before
+another file has answered. The rule needs the value, so the row holds the rule
+over it (`ReturnExpr::Under`, a stated contract) and the reader applies it with
+what it passes: `f(unknown())` reads `Dog` from any file, `f(new Pup)` reads
+`Pup`. A converting bound needs no value and is answered at once. A value the
+file itself is still solving stands as it is.
 
 One driver step rather than a clamp in each reducer that would need one:
 the reducers stay ignorant of declarations, and a new attachment kind is
@@ -203,6 +233,7 @@ language up instead would be the per-language branch rule #10 forbids.
 | Python | `*args: T`, `**kw: T` | a list of `T`, a map from `str` to `T`, on the parameter | Entry | Advisory |
 | Python | class-body `a: T` | on the member's place | Slot | Advisory |
 | PHP | `function f(T $p)`, promoted `T $p` (local half), `catch (E $e)` | on the local | Entry | Checked |
+| PHP | `@param T $p`, `@var T` on a property | as the code's own declaration there, under it where it has one | Entry / Slot | Advisory |
 | PHP | `T ...$xs` | a list of `T`, on the local | Entry | Checked |
 | PHP | `private T $p`, promoted property half | on the member's place | Slot | Checked |
 | C++ | `T x;`, `T x = v;`, `T x[n]` | on the local | Lifetime | Converted |
@@ -213,9 +244,10 @@ language up instead would be the per-language branch rule #10 forbids.
 | Perl | `@_` at a sub's entry | the window the sub states (the invocant, then anything), on `@_` | Entry | Assumed |
 
 A container spelling states its elements (`list[int]`, `dict[str, int]`,
-`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` and `iterable` bound
+`tuple[int, str]`, `tuple[int, ...]`); PHP's `array` bounds
 to the map, the top of its arrays once a list joins a map (`ListIntoMap`),
-so `?array` is an optional map. A local or parameter still reads its
+so `?array` is an optional map, and `iterable` to that map or a
+`Traversable`. A local or parameter still reads its
 written shape where it fits (`{a: Numeric}` fits `array`).
 
 A C++ plain reassignment (`x = rhs`) is anchored like every other pack's
@@ -303,16 +335,26 @@ its parameters with the same binding site
   `contradicts-bound` diagnostic are the next part of this design: a
   query-time verdict over the writes the producer already mints, with
   severity from the evidence.
-- **Declared returns.** A function's declared return is still its
-  `Symbol`'s value (`member_writeback`), and the return arms of a declared
-  function are not minted at all
-  (`SkeletonAnalysis::into_file_analysis`'s undeclared gate). Bounding the
-  return needs the arms always minted, which is the same next part; until
-  then the declaration wins by being the only fact, and narrowing a
-  declared return to its arms would be unsound for an overridable method
-  anyway.
-- **Docblocks** (`@var`, `@param`) have no producer. When one lands it is
-  a bound of its own enforcement (`Advisory`), not a priority.
+- **Declared returns.** A function's declared return is its `Symbol`'s
+  value and wins over its body: narrowing it to what the body returns
+  (`: Animal` whose body gives a `Dog`) would be unsound for a method a
+  child overrides. The body answers only what the declaration leaves out
+  (`ReturnExpr::Filled`, `registry/filled.rs`):
+  - a list or map named without its contents (`: array`, `-> dict`) holds
+    what the lists and maps the body returns hold;
+  - a class that takes type arguments, named without them (`: HasMany`),
+    has those the body's object is one under
+    (`return $this->hasMany(Dog::class)` is a `HasMany<Dog>`, and under
+    `: Relation` a `Relation<Dog>`).
+
+  The arms are minted only for a declaration that may leave something out,
+  and read only where the declared type does. A body one of whose values
+  nothing types, or that gives an empty list alone, adds nothing. A body
+  that yields is no evidence: what it returns is not what a call gives. An
+  answer that comes back round to the callable adds nothing to it. A stored
+  row holds the question where the class, or the body, is another file's.
+  The same rule reads `new Box($dog)`: the class is what is said, the
+  documented constructor what fills it in.
 - **Other evidence.** A plugin's type override still short-circuits
   through `PluginOverrideReducer` and the source-priority axis; its target
   form is a bound with its own evidence. A bound the whole-program engine
@@ -342,11 +384,8 @@ its parameters with the same binding site
   (`docs/adr/cfg-tier.md`) of the path through the arm and the path
   around it, each read by the rule above, exactly as an undeclared local
   joins.
-- **PHP's implicit nullable.** `string $m = null` declares `?string`, but
-  the bound is the spelled `string`, so inside `if (null === $m)` the
-  proof decidedly misfits and reads as both (`?string`), not `null`.
-  `TODO(php-implicit-nullable)` in `queries/php/skeleton.scm`.
 - **A class under `callable`.** The lattice places no class under
-  `CodeRef`, so in `function f(callable $c) { if ($c instanceof Closure) … }`
-  the guard decidedly misfits and reads as `Closure | callable`; `Closure`'s
-  members still dispatch. `TODO(callable-classes)` at `fit`.
+  `CodeRef`, so whether an object fits a `callable` is undecided: in
+  `function f(callable $c) { if ($c instanceof Closure) … }` the guard reads
+  as `Closure`, and passing an object no code can call is not reported.
+  `TODO(callable-classes)` at `fit`.

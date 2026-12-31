@@ -3,7 +3,7 @@
 //! the document's own predicate picks.
 
 use super::*;
-use crate::model::file_analysis::{ImportBinding, ImportPrefix, ImportReach};
+use crate::model::file_analysis::{FileLoad, ImportBinding, ImportPrefix, ImportReach};
 
 pub(super) fn handle(st: &mut ExtractState, e: &Event) {
     match e.cap {
@@ -12,6 +12,11 @@ pub(super) fn handle(st: &mut ExtractState, e: &Event) {
         Capture::Import(ImportCap::Path) => {
             st.out.import_sites.push((e.text.to_string(), e.span()));
             st.out.imports.push(e.text.to_string());
+        }
+        Capture::Import(ImportCap::File) => {
+            if let Some(Payload::Spelled(path)) = e.payload.as_deref().filter(|p| matches!(p, Payload::Spelled(path) if path.names_a_file())) {
+                st.out.file_loads.push(FileLoad { path: path.clone(), package: None, span: e.span() });
+            }
         }
         Capture::Import(ImportCap::Name) => name_row(st, e),
         Capture::Import(ImportCap::Module) => push_import(st, &e.text),

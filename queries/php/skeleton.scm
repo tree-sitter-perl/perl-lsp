@@ -40,56 +40,19 @@
   name: (name) @def.class.name @context.class) @def.class @scope.direct
 
 ; ---- written types ----
-; `self` names the class it is written in, and `parent` the class it
-; extends, nullable or not (`?T`, `T|null`, `null|T` alike), wherever a
-; type is written: a return, a parameter, a property, the class an
-; `instanceof` tests for. `static` is late-bound: the class the call is
-; made on, the class it is written in where no call says.
-; TODO(static-union-arms): a union with another class (`static|Foo`) is
-; no mark; its arms are read as text, where no relative class resolves.
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.enclosing)
- (#eq? @_class "self"))
-(([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.enclosing)
- (#eq? @_class "self") (#eq? @_null "null"))
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.called)
- (#eq? @_class "static"))
-(([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.called)
- (#eq? @_class "static") (#eq? @_null "null"))
-(([
-  (named_type (name) @_class)
-  (optional_type (named_type (name) @_class))
- ] @type.super)
- (#eq? @_class "parent"))
-(([
-  (union_type . (named_type (name) @_class) . (primitive_type) @_null .)
-  (union_type . (primitive_type) @_null . (named_type (name) @_class) .)
- ] @type.super)
- (#eq? @_class "parent") (#eq? @_null "null"))
-((binary_expression operator: "instanceof" right: (name) @type.enclosing)
- (#eq? @type.enclosing "self"))
-((binary_expression operator: "instanceof" right: (name) @type.called)
- (#eq? @type.called "static"))
-((binary_expression operator: "instanceof" right: (name) @type.super)
- (#eq? @type.super "parent"))
+; The type of a parameter whose default is null takes null beside what it
+; spells: PHP reads `string $m = null` as `?string`.
+(simple_parameter type: (type) @type.nullable default_value: (null))
+(simple_parameter !type name: (variable_name (name) @type.nullable) default_value: (null))
 
 ; ---- callables ----
 ; A declared return is the callable's value at every call; without one,
 ; what its body returns is. A closure's `return` is the closure's own.
-(function_definition name: (name) @def.sub.name return_type: [(named_type) (primitive_type) (optional_type) (union_type)]? @rettype) @def.sub
-(method_declaration name: (name) @def.method.name return_type: [(named_type) (primitive_type) (optional_type) (union_type)]? @rettype) @def.method
+(function_definition name: (name) @def.sub.name return_type: (type)? @rettype) @def.sub
+(method_declaration name: (name) @def.method.name return_type: (type)? @rettype) @def.method
 (return_statement (_) @expr.return.value)
+; An arrow function returns its body.
+(arrow_function body: (_) @expr.return.value)
 ; A callable that yields returns a generator, whatever its `return` says.
 ((yield_expression) @expr.return.class
  (#set! return.class "Generator"))
@@ -102,8 +65,8 @@
 (anonymous_function) @scope.sub.closed
 (arrow_function) @scope.sub
 ; A closure is a callable written as a value: the value is the callable.
-(anonymous_function) @def.anon
-(arrow_function) @def.anon
+(anonymous_function return_type: (type)? @rettype) @def.anon
+(arrow_function return_type: (type)? @rettype) @def.anon
 
 ; ---- parameters ----
 ; A parameter is a local of its callable, named like every variable by
@@ -112,17 +75,15 @@
 ; Its declared type bounds it on entry: PHP checks it when the call binds
 ; the argument, and a later write may retype the local. A variadic's
 ; declared type is its elements', so the local holds a list of them.
-; TODO(php-implicit-nullable): `string $m = null` declares `?string`; the
-; bound is `string`, so a `null === $m` guard reads as both.
 ; A parameter is also the key a call may pass it by (`f(a: 1)`): the one
 ; token declares the local and the key. A closure's keys are its own, and
 ; a call reaches them through the value that holds it (`$g(a: 1)`).
 (formal_parameters
   (simple_parameter
-    type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.entry
+    type: (type)? @type.annot.entry
     name: (variable_name (name) @def.local.name @def.input.name @flow.target) @def.local.spelled) @def.local @def.input @def.pair)
 (variadic_parameter
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.places
+  type: (type)? @type.annot.places
   name: (variable_name (name) @def.local.name @flow.target) @def.local.spelled) @def.local
 
 ; A parameter list, in order: a parameter is reached by place or by name,
@@ -135,17 +96,18 @@
   [(simple_parameter default_value: (_) @arity.default)
    (property_promotion_parameter default_value: (_) @arity.default)] @arity.optional @arity.either)
 (formal_parameters (variadic_parameter) @arity.variadic)
+(variadic_parameter "..." @arity.mark)
+(reference_modifier) @arity.mark @arity.by_ref
 
 ; ---- properties ----
 ; A property is a data member of its class, named without the `$` it is
 ; declared with: `$obj->x` reads the member `x`. The `$x` it is written as
 ; is the spelling it is listed by. A declared type is the member's value,
-; a union the join of its arms; an intersection names no single type, so
-; it is not captured. `readonly` is the attribute that makes the member
-; write-once.
+; a union the join of its arms. `readonly` is the attribute that makes the
+; member write-once.
 (property_declaration
   (readonly_modifier)? @sym.attr
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot
+  type: (type)? @type.annot
   (property_element
     name: (variable_name (name) @def.field.name @flow.target) @def.field.spelled
     default_value: (_)? @flow.source) @def.field)
@@ -160,6 +122,23 @@
 (declaration_list
   (const_declaration
     (const_element (name) @def.field.name @space.constant @flow.target . (_) @flow.source) @def.field))
+(enum_declaration_list
+  (const_declaration
+    (const_element (name) @def.field.name @space.constant @flow.target . (_) @flow.source) @def.field))
+
+; An enum case is a constant of its enum: named and reached as one, and
+; holding the one instance of the enum it declares.
+(enum_declaration_list
+  (enum_case
+    name: (name) @def.field.name @space.constant @flow.target) @def.field @flow.source @receiver.enclosing)
+
+; ---- the files it runs ----
+; `require` and `include` run a file, whose functions, constants and
+; global variables are this program's from there on.
+[(require_expression (_) @import.file)
+ (require_once_expression (_) @import.file)
+ (include_expression (_) @import.file)
+ (include_once_expression (_) @import.file)]
 
 ; ---- free constants ----
 ; A constant declared outside a class is a free name of its namespace, in
@@ -168,14 +147,15 @@
 ; is the one it is declared with.
 ((const_declaration
    (const_element (name) @def.var.name @mark.constant @flow.target . (_) @flow.source) @def.var) @_free
- (#not-has-parent? @_free declaration_list))
+ (#not-has-parent? @_free declaration_list enum_declaration_list))
 ; `define('LIMIT', 3)` declares the global `\LIMIT`, whatever namespace it
 ; is called in, and holds the value it is passed. Only a plain name is read
 ; as one; a namespaced string (`define('App\LIMIT', …)`) is not.
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]
    arguments: (arguments
-     . (argument (string (string_content) @def.var.name @mark.constant @flow.target))
+     . (argument [(string . (string_content) @def.var.name @mark.constant @flow.target .)
+                  (encapsed_string . (string_content) @def.var.name @mark.constant @flow.target .)])
      . (argument (_) @flow.source))) @def.var @def.global
  (#eq? @_fn "define")
  (#match? @def.var.name "^[A-Za-z_][A-Za-z0-9_]*$"))
@@ -189,7 +169,7 @@
 ; captures; tree-sitter drops the rest silently.)
 (property_promotion_parameter
   readonly: (readonly_modifier)? @sym.attr
-  type: [(named_type) (primitive_type) (optional_type) (union_type)]? @type.annot.entry
+  type: (type)? @type.annot.entry
   name: [
     (variable_name (name) @def.field.name @def.local.name @flow.target) @def.field.spelled @def.local.spelled
     (by_ref
@@ -209,34 +189,41 @@
 ; A docblock (`/** … */`) written directly before a declaration documents
 ; it: a class, a callable, a property, a class constant. Any other comment
 ; documents nothing.
+((comment) @doc (#match? @doc "^/\\*\\*"))
 ([(program (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (compound_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (colon_block (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (declare_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (case_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (default_statement (comment) @doc . [(class_declaration name: (name) @doc.of)
      (interface_declaration name: (name) @doc.of)
      (trait_declaration name: (name) @doc.of)
+     (enum_declaration name: (name) @doc.of)
      (function_definition name: (name) @doc.of)
      (const_declaration (const_element (name) @doc.of))])
   (declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
@@ -244,8 +231,74 @@
      (const_declaration (const_element (name) @doc.of))])
   (enum_declaration_list (comment) @doc . [(method_declaration name: (name) @doc.of)
      (property_declaration (property_element name: (variable_name (name) @doc.of)))
-     (const_declaration (const_element (name) @doc.of))])]
+     (const_declaration (const_element (name) @doc.of))
+     (enum_case name: (name) @doc.of)])]
  (#match? @doc "^/\\*\\*"))
+
+; A comment over a statement types what the statement writes (`@var T $x`).
+([(program (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])
+  (compound_statement (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])
+  (colon_block (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])
+  (declare_statement (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])
+  (case_statement (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])
+  (default_statement (comment) @doc . [(expression_statement (assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (reference_assignment_expression left: (variable_name (name) @doc.written)))
+     (expression_statement (assignment_expression left: (list_literal (variable_name (name) @doc.written))))
+     (foreach_statement . (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))])
+     (foreach_statement . (_) . (pair . (variable_name (name) @doc.written)))
+     (foreach_statement . (_) . (pair (_) . [(variable_name (name) @doc.written) (by_ref (variable_name (name) @doc.written))] .))
+     (global_declaration (variable_name (name) @doc.written))
+     (function_static_declaration (static_variable_declaration name: (variable_name (name) @doc.written)))])]
+ (#match? @doc "^/\\*\\*"))
+
+; A promoted parameter's own docblock is its property's.
+((formal_parameters
+   (comment) @doc . (property_promotion_parameter
+     name: [(variable_name (name) @doc.of) (by_ref (variable_name (name) @doc.of))]))
+ (#match? @doc "^/\\*\\*"))
+; What a docblock types: a parameter from its callable's (`@param`), a
+; property from its own (`@var`), and a promoted parameter from either.
+(formal_parameters
+  [(simple_parameter name: (variable_name (name) @doc.param))
+   (variadic_parameter name: (variable_name (name) @doc.param.places))
+   (property_promotion_parameter
+     name: [(variable_name (name) @doc.param) (by_ref (variable_name (name) @doc.param))])])
+(property_declaration (property_element name: (variable_name (name) @doc.var)))
 
 ; ---- what a declaration is, stated on its name ----
 ; Modifiers come in any order, so each fact is a pattern of its own.
@@ -368,6 +421,10 @@
   name: (name) @mark.dynamic_members
   body: (declaration_list (method_declaration name: (name) @_catch_all)))
  (#any-of? @_catch_all "__call" "__callStatic" "__get"))
+((enum_declaration
+  name: (name) @mark.dynamic_members
+  body: (enum_declaration_list (method_declaration name: (name) @_catch_all)))
+ (#any-of? @_catch_all "__call" "__callStatic"))
 ((trait_declaration
   name: (name) @mark.dynamic_members
   body: (declaration_list (method_declaration name: (name) @_catch_all)))
@@ -375,14 +432,12 @@
 
 ; ---- parents ----
 ; `extends`, `implements` and a trait `use` are all parents for member
-; lookup; a class's `extends` is the one `parent` names. The whole written
+; lookup; a class's `extends` is the one `parent` names, and a trait's
+; members stand in place of what the class inherits. The whole written
 ; spelling is the capture: it resolves through the file's use-map to the
 ; parent's identity. The same name is a class reference — goto-def,
 ; references and rename reach it — and a qualified spelling references by
 ; the whole spelling while rewriting only its leaf.
-; TODO(trait-method-alias): `use T { m as go; }` names T's `m` as the
-; class's `go`; mint the member alias so `->go(...)` resolves to `T::m`,
-; and its named arguments reach m's parameters.
 (class_declaration
   name: (name) @def.class.name
   (base_clause
@@ -398,18 +453,80 @@
   (base_clause
     [(name) @parent @ref.type
      (qualified_name (name) @ref.type) @parent @ref.spelled]))
+; Every enum is a `UnitEnum`, and one that says what its cases are stored
+; as a `BackedEnum`, whether or not a clause says so: that is where
+; `cases()`, `from()` and `->name` are declared.
+((enum_declaration
+  name: (name) @def.class.name @parent.class)
+ (#set! parent.class "UnitEnum"))
+((enum_declaration
+  name: (name) @def.class.name @parent.class
+  (primitive_type))
+ (#set! parent.class "BackedEnum"))
+; A class with a `__toString` is `Stringable` the same way.
+(([(class_declaration
+     name: (name) @def.class.name @parent.class
+     body: (declaration_list (method_declaration name: (name) @_method)))
+   (interface_declaration
+     name: (name) @def.class.name @parent.class
+     body: (declaration_list (method_declaration name: (name) @_method)))])
+ (#match? @_method "^(?i:__toString)$")
+ (#set! parent.class "Stringable"))
+; A backed enum's `->value` is of the type the enum is stored as, declared
+; where the enum says it.
+((enum_declaration
+  (primitive_type) @def.field @def.field.anchor @type.annot)
+ (#set! def.name "value"))
+(enum_declaration
+  name: (name) @def.class.name
+  (class_interface_clause
+    [(name) @parent @ref.type
+     (qualified_name (name) @ref.type) @parent @ref.spelled]))
+(enum_declaration
+  name: (name) @def.class.name
+  body: (enum_declaration_list
+    (use_declaration
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (class_declaration
   name: (name) @def.class.name
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (trait_declaration
   name: (name) @def.class.name
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
+
+; `use T { m as go; }` gives T's `m` another name in the class: `go` is a
+; method of it that runs `T::m`, and `m` still names T's. Where the clause
+; names no trait (`m as go`), it is whichever of the class's traits has it.
+; TODO(trait-insteadof): `T::m insteadof U` leaves U's `m` out of the class;
+; its names are references, and the first trait listed answers `m`.
+(use_as_clause
+  . (name) @def.method.of
+  (name) @def.method.name .) @def.method
+(use_as_clause
+  . (class_constant_access_expression
+      . [(name) (qualified_name)] @def.method.of.class
+      (name) @def.method.of)
+  (name) @def.method.name .) @def.method
+((use_as_clause (visibility_modifier) @_visibility . (name) @mark.private)
+ (#eq? @_visibility "private"))
+((use_as_clause (visibility_modifier) @_visibility . (name) @mark.protected)
+ (#eq? @_visibility "protected"))
+(use_list
+  (use_as_clause . (name) @ref.member.value @space.method)) @member.recv @receiver.mixins
+([(use_as_clause . (class_constant_access_expression
+    . [(name) (qualified_name)] @member.recv @receiver.class
+    . (name) @ref.member.value @space.method))
+  (use_instead_of_clause . (class_constant_access_expression
+    . [(name) (qualified_name)] @member.recv @receiver.class
+    . (name) @ref.member.value @space.method))])
+(use_instead_of_clause (name) @ref.type)
 
 ; ---- type positions ----
 ; Every class a type names is a class reference, wherever the type is
@@ -444,25 +561,29 @@
  (#has-parent? @expr.lit.number assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
-([(string) (encapsed_string)] @expr.lit.string
- (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
+([(string) (encapsed_string)] @expr.lit.text
+ (#has-parent? @expr.lit.text assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ((boolean) @expr.lit.bool
  (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ((null) @expr.lit.null
  (#has-parent? @expr.lit.null assignment_expression augmented_assignment_expression
    return_statement argument const_element property_element
    static_variable_declaration binary_expression unary_op_expression
-   simple_parameter property_promotion_parameter))
+   simple_parameter property_promotion_parameter conditional_expression
+   match_conditional_expression match_default_expression))
 ; An array entry's value is read by the literal's shape; its key is text.
 (array_element_initializer [(integer) (float)] @expr.lit.number .)
-(array_element_initializer [(string) (encapsed_string)] @expr.lit.string .)
+(array_element_initializer [(string) (encapsed_string)] @expr.lit.text .)
 (array_element_initializer (boolean) @expr.lit.bool .)
 (array_element_initializer (null) @expr.lit.null .)
 
@@ -554,6 +675,59 @@
   (reference_assignment_expression right: (_) @expr.wrapper.inner)] @expr.wrapper
  (#not-has-parent? @expr.wrapper expression_statement))
 
+; A copy is of its operand's class, and `@f()` gives what `f()` does.
+[(clone_expression (_) @expr.wrapper.inner) (error_suppression_expression (_) @expr.wrapper.inner)] @expr.wrapper
+; A choice gives one of its parts. The left of `?:` and `??` is the value
+; where it holds one. An arm that throws gives nothing, and so does a
+; `match` with no arm for its subject.
+(conditional_expression body: (_) @expr.choice.arm) @expr.choice
+(conditional_expression body: (_) alternative: (_) @expr.choice.arm) @expr.choice
+(conditional_expression condition: (_) @expr.choice.set !body) @expr.choice
+(conditional_expression !body alternative: (_) @expr.choice.floor) @expr.choice
+(binary_expression left: (_) @expr.choice.set operator: "??") @expr.choice
+(binary_expression operator: "??" right: (_) @expr.choice.floor) @expr.choice
+(match_expression (match_block [
+  (match_conditional_expression return_expression: (_) @expr.choice.arm)
+  (match_default_expression return_expression: (_) @expr.choice.arm)])) @expr.choice
+(throw_expression) @expr.throw
+
+; What most operators and casts give, their name says, stated as a literal's
+; kind is, only where the value flows on.
+; TODO(php-array-plus): `+` and `+=` add numbers or merge arrays, and which
+; is the operands' to say; until a value says it, `+` states nothing and `+=`
+; keeps what the variable held. `&`, `|` and `^` work on two strings too.
+([(binary_expression operator: ".") (cast_expression type: (cast_type) @_to)] @expr.lit.string
+ (#any-of? @_to "string" "binary")
+ (#has-parent? @expr.lit.string assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+([(binary_expression operator: ["-" "*" "/" "%" "**" "<<" ">>" "<=>"])
+  (unary_op_expression ["-" "+"])
+  (cast_expression type: (cast_type) @_to)] @expr.lit.number
+ (#any-of? @_to "int" "integer" "float" "double" "real")
+ (#has-parent? @expr.lit.number assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+([(binary_expression operator: ["==" "!=" "<>" "===" "!==" "<" ">" "<=" ">=" "&&" "||" "and" "or" "xor" "instanceof"])
+  (unary_op_expression "!")
+  (cast_expression type: (cast_type) @_to)
+  (function_call_expression function: (name) @_test)] @expr.lit.bool
+ (#any-of? @_to "bool" "boolean")
+ (#match? @_test "^(?i:isset|empty)$")
+ (#has-parent? @expr.lit.bool assignment_expression augmented_assignment_expression
+   return_statement argument const_element property_element static_variable_declaration
+   parenthesized_expression array_element_initializer arrow_function conditional_expression
+   match_conditional_expression match_default_expression))
+; A compound write gives what it stores, and `$x++` a number either way.
+; `??=` gives what the place held, or the right side where that was nothing.
+(augmented_assignment_expression operator: ".=") @expr.lit.string
+(augmented_assignment_expression operator: ["-=" "*=" "/=" "%=" "**=" "<<=" ">>="]) @expr.lit.number
+(update_expression) @expr.lit.number
+(augmented_assignment_expression left: (_) @expr.choice.set operator: "??=") @expr.choice
+(augmented_assignment_expression operator: "??=" right: (_) @expr.choice.floor) @expr.choice
+
 ; ---- writes ----
 ; A variable belongs to its function: the first write declares it, and
 ; every later write and every read in the body is that one variable. It
@@ -565,14 +739,36 @@
 (reference_assignment_expression
   left: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   right: (_) @flow.source) @flow.assign
-; A compound write keeps the kind of value the variable holds; a
-; destructuring and a loop write values they do not name.
+; A compound write stores what it gives.
 (augmented_assignment_expression
-  left: (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)
-(assignment_expression
-  left: (list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.assign
-(assignment_expression
-  left: (list_literal (pair (_) . (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled .))) @flow.assign
+  left: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
+  operator: [".=" "-=" "*=" "/=" "%=" "**=" "<<=" ">>=" "??="]) @flow.source @flow.assign
+(augmented_assignment_expression
+  left: (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled
+  operator: ["+=" "&=" "|=" "^="])
+(update_expression
+  argument: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled) @flow.source @flow.assign
+; A `list(...)` or `[...]` that is written takes its value apart: each
+; element takes the slot its place or its key names, one nested in it takes
+; its slot apart in turn, and all of them are written where the whole is.
+(assignment_expression left: (list_literal) @flow.unpack_keys right: (_) @flow.source) @flow.assign
+(foreach_statement . (_) @flow.element . (list_literal) @flow.unpack_keys @flow.assign)
+(foreach_statement . (_) @flow.element . (pair (_) . (list_literal) @flow.unpack_keys .) @flow.assign)
+(list_literal (list_literal) @flow.unpack_keys) @flow.slots
+((list_literal (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled) @flow.slots
+ (#not-tagged? @def.assigned "slot_key"))
+(list_literal (by_ref (variable_name (name) @def.assigned.name @flow.rebind) @def.assigned @def.assigned.spelled)) @flow.slots
+((list_literal [(member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression) (subscript_expression)] @flow.place) @flow.slots
+ (#not-tagged? @flow.place "slot_key"))
+(list_literal (by_ref [(member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression) (subscript_expression)] @flow.place)) @flow.slots
+(list_literal (_) @tag.slot_key . "=>")
+(list_literal "," @flow.slot_next) @flow.slots
+(list_literal "=>" . (_) @flow.slot)
+(list_literal
+  [(string . (string_content) @drill.key .) (encapsed_string . (string_content) @drill.key .) (integer) @drill.key]
+  . "=>" . (_) @flow.slot)
+((list_literal (_) @drill.computed . "=>" . (_) @flow.slot)
+ (#not-is-kind? @drill.computed string encapsed_string integer))
 ; Each pass replaces what the loop variable held: the value with an
 ; element of what the loop iterates, the key with its key.
 (foreach_statement . (_) @flow.element . [
@@ -598,17 +794,23 @@
 (static_variable_declaration
   name: (variable_name (name) @def.assigned.name @flow.target) @def.assigned @def.assigned.spelled
   value: (_)? @flow.source)
+; A call may set the variable it is passed (`preg_match($re, $s, $m)`). The
+; language's own variables are declared nowhere.
+((argument (variable_name (name) @def.passed.name) @def.passed @def.passed.spelled)
+ (#not-any-of? @def.passed.name "this" "GLOBALS" "_SERVER" "_GET" "_POST" "_FILES" "_COOKIE" "_SESSION" "_REQUEST" "_ENV"))
 ; An assignment writes the place its left side denotes, whatever that is
-; (`$x->p = v` writes the property); a compound one writes it too, with a
-; value it does not name.
+; (`$x->p = v` writes the property); a compound one writes it too.
 (assignment_expression left: (_) @flow.place right: (_) @flow.source) @flow.assign
 (reference_assignment_expression left: (_) @flow.place right: (_) @flow.source) @flow.assign
-(augmented_assignment_expression left: (_) @flow.place)
+(augmented_assignment_expression
+  left: (_) @flow.place
+  operator: [".=" "-=" "*=" "/=" "%=" "**=" "<<=" ">>=" "??="]) @flow.source @flow.assign
+(augmented_assignment_expression left: (_) @flow.place operator: ["+=" "&=" "|=" "^="])
 ; `??=` writes only while the place holds nothing: it initialises it.
 (augmented_assignment_expression left: (_) @flow.init operator: "??=")
 ; An increment writes the place it reads, and an unset takes an element out
 ; of its container.
-(update_expression argument: (_) @flow.place)
+(update_expression argument: (_) @flow.place) @flow.source @flow.assign
 (unset_statement (subscript_expression) @flow.place @flow.remove)
 (unset_statement [(variable_name) (dynamic_variable_name) (member_access_expression) (nullsafe_member_access_expression) (scoped_property_access_expression)] @flow.place)
 
@@ -635,6 +837,7 @@
    left: [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]
    operator: "instanceof"
    right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#set! narrow.passes "object")
  (#not-eq? @narrow.var "this"))
 ((function_call_expression
    function: [(name) @_fn (qualified_name . (name) @_fn)]
@@ -666,6 +869,112 @@
    arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.unset
  (#eq? @_fn "is_null")
  (#not-eq? @narrow.var "this"))
+; A test of the kind of value it is. A failed one says what it is not where
+; the test holds of every value of the kind: `is_int` holds of some numbers,
+; and `is_numeric` of some strings. TODO(kind-tests): `is_resource`, and the
+; class `is_countable` and `is_iterable` prove of an object.
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_string")
+ (#set! narrow.passes "string")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_array")
+ (#set! narrow.passes "array")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_bool")
+ (#set! narrow.passes "bool")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_object")
+ (#set! narrow.passes "object")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#any-of? @_fn "is_int" "is_integer" "is_long" "is_float" "is_double")
+ (#set! narrow.passes "number")
+ (#set! narrow.surely "")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_numeric")
+ (#set! narrow.passes "number string")
+ (#set! narrow.surely "number")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_scalar")
+ (#set! narrow.passes "string number bool")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#any-of? @_fn "is_iterable" "is_countable")
+ (#set! narrow.passes "array object")
+ (#set! narrow.surely "array")
+ (#not-eq? @narrow.var "this"))
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .)) @narrow.kind
+ (#eq? @_fn "is_callable")
+ (#set! narrow.passes "string array object")
+ (#set! narrow.surely "")
+ (#not-eq? @narrow.var "this"))
+; The same test of the class an object is of, by its name.
+((function_call_expression
+   function: [(name) @_fn (qualified_name . (name) @_fn)]
+   arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) . (argument (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) .)) @narrow.is
+ (#set! narrow.passes "object")
+ (#eq? @_fn "is_a")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#set! narrow.passes "object")
+ (#eq? @_of "class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var] . (name) @_of)) @narrow.is
+ (#set! narrow.passes "object")
+ (#eq? @_of "class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (function_call_expression
+     function: [(name) @_fn (qualified_name . (name) @_fn)]
+     arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))
+   operator: ["===" "=="]
+   right: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)) @narrow.is
+ (#set! narrow.passes "object")
+ (#eq? @_fn "get_class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
+((binary_expression
+   left: (class_constant_access_expression . [(name) (qualified_name)] @narrow.type . (name) @_class)
+   operator: ["===" "=="]
+   right: (function_call_expression
+     function: [(name) @_fn (qualified_name . (name) @_fn)]
+     arguments: (arguments . (argument [(variable_name (name) @narrow.var) (member_access_expression) @narrow.var]) .))) @narrow.is
+ (#set! narrow.passes "object")
+ (#eq? @_fn "get_class")
+ (#eq? @_class "class")
+ (#not-eq? @narrow.var "this"))
 ; A subject tested for its own truth holds a value where it is true: null
 ; is false. A false one may be any value (`0`, `''`, `[]`), so the test
 ; proves nothing where it fails.
@@ -687,6 +996,7 @@
      right: (_) @narrow.value))
    operator: "instanceof"
    right: [(name) (qualified_name)] @narrow.type) @narrow.is
+ (#set! narrow.passes "object")
  (#not-eq? @narrow.var "this"))
 ((binary_expression
    left: (parenthesized_expression (assignment_expression
@@ -740,9 +1050,10 @@
      right: (_) @narrow.value) @narrow.truthy)
  (#not-eq? @narrow.var "this"))
 ; A condition built of atoms decides them through its connectives.
-(unary_op_expression operator: "!") @narrow.not
+(unary_op_expression "!") @narrow.not
 (binary_expression operator: ["&&" "and"]) @narrow.and
 (binary_expression operator: ["||" "or"]) @narrow.or
+(match_condition_list . (_) . (_)) @narrow.or
 (parenthesized_expression) @narrow.group
 ; Where a condition decides what runs: an `if` or `elseif` body and a
 ; loop body run where it holds, the rest of its chain where it fails (each
@@ -758,10 +1069,34 @@
 (conditional_expression condition: (_) @ctl.cond alternative: (_) @ctl.else) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["&&" "and"] right: (_) @ctl.then) @ctl.branch
 (binary_expression left: (_) @ctl.cond operator: ["||" "or"] right: (_) @ctl.else) @ctl.branch
-; TODO(php-coalesce-branches): `??`, `??=` and `match` are no branches yet, so
-; what their right side or an arm writes reads as if it always ran. Rule:
-; `A ?? B` and `A ??= B` run `B` only where `A` is null or unset
-; (`@ctl.else.unset`, as Perl's `//`); a `match` runs one arm, or throws where
+; The right of `??` and of `??=` runs where the left is null or unset.
+(binary_expression left: (_) @ctl.cond operator: "??" right: (_) @ctl.else.unset) @ctl.branch
+(augmented_assignment_expression left: (_) @ctl.cond operator: "??=" right: (_) @ctl.else.unset) @ctl.branch
+; `assert(G)` throws where G fails.
+((expression_statement (function_call_expression
+   function: [(name) @_assert (qualified_name . (name) @_assert)]
+   arguments: (arguments . (argument (_) @ctl.cond))))
+ @ctl.branch @ctl.else.throws
+ (#eq? @_assert "assert"))
+; `match (true)` runs the first arm a condition of holds, as an `if` chain
+; does; of the conditions an arm lists, any.
+((match_expression
+   condition: (parenthesized_expression (boolean) @_true)
+   body: (match_block . (match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then)) @ctl.branch)
+ (#any-of? @_true "true" "TRUE" "True"))
+((match_expression
+   condition: (parenthesized_expression (boolean) @_true)
+   body: (match_block (_) @tag.tested_clause))
+ (#any-of? @_true "true" "TRUE" "True"))
+(match_block . (_) @tag.first_case)
+((match_conditional_expression conditional_expressions: (_) @ctl.cond return_expression: (_) @ctl.then) @ctl.branch.later
+ (#tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
+((match_default_expression return_expression: (_) @ctl.else) @ctl.branch.later
+ (#tagged? @ctl.branch.later "tested_clause")
+ (#not-tagged? @ctl.branch.later "first_case"))
+; TODO(php-match-branches): `match ($x)` is no branch yet, so what an arm writes
+; reads as if it always ran. Rule: a `match` runs one arm, or throws where
 ; none matches and there is no `default`.
 ; A loop runs its body while its test holds (a `foreach` while items
 ; remain), a `for`'s update after each pass. `break` and `continue` leave a
@@ -774,7 +1109,16 @@
 ; A `foreach` tests for a next item as it binds it.
 (foreach_statement (_) @ctl.cond . body: (_)) @ctl.loop
 (do_statement body: (_) @ctl.loop.body condition: (_) @ctl.cond) @ctl.loop.once
-(switch_statement) @ctl.block.next
+(switch_statement body: (_) @ctl.loop.body @ctl.block.next)
+; A `switch` runs from the case its value picks, on through the ones below
+; until something leaves: a case runs or is passed over, and the next starts
+; from either. Past the last one nothing ran, which a `default` rules out
+; wherever it stands, so there the last case has no way around it.
+(switch_block (default_statement)) @tag.defaulted
+(switch_block (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest . (_))
+(switch_block (default_statement "default" @ctl.cond) @ctl.branch @ctl.then.rest . (_))
+((switch_block (case_statement value: (_) @ctl.cond) @ctl.branch @ctl.then.rest .) @_cases
+ (#not-tagged? @_cases "defaulted"))
 ; A try runs its body; where the body unwinds, a catch; past both, its
 ; finally.
 (try_statement body: (_) @ctl.try.body) @ctl.try
@@ -814,7 +1158,7 @@
    right: [(function_call_expression function: [(name) @_exit (qualified_name . (name) @_exit)]) (name) @_exit] @ctl.leave.exit)
  (#any-of? @_exit "die" "exit"))
 ; A bare block's statements run where it stands.
-(compound_statement) @flow.block
+[(compound_statement) (case_statement) (default_statement)] @flow.block
 
 ; How a call to a function ends is how its body does; a call a statement
 ; runs (the statement itself, or the value an assignment stores) lets
@@ -844,24 +1188,66 @@
 ; argument list rides the callee's match. `...$xs` passes any number of
 ; values. A named argument (`f(a: 1)`) is one more argument in its written
 ; place, and its name is a key the callee takes, written `a: `.
-(function_call_expression
-  function: (name) @ref.call
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+; The words the language reserves are none, though the grammar reads them as
+; calls: `isset` and `empty` test what they are given, and no function has
+; the name of one.
+((function_call_expression
+   function: (name) @ref.call
+   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+ (#not-match? @ref.call "^(?i:isset|empty|eval|die|exit)$"))
 ; A qualified function is named by its whole spelling and rewritten at its
 ; leaf.
-(function_call_expression
-  function: (qualified_name (name) @ref.call) @ref.spelled
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+((function_call_expression
+   function: (qualified_name (name) @ref.call) @ref.spelled
+   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+ (#not-match? @ref.call "^(?i:die|exit)$"))
+; A question whether a name is declared refers to it, declared or not: a
+; string spells it whole, and `Dog::class` as the file does.
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.class)))
+ (#match? @_asks "^(?i:class_exists|interface_exists|trait_exists|enum_exists)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (class_constant_access_expression
+     . [(name) @asked.class (qualified_name (name) @asked.class)]
+       (name) @_class .))))
+ (#match? @_asks "^(?i:class_exists|interface_exists|trait_exists|enum_exists)$")
+ (#eq? @_class "class"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.function)))
+ (#match? @_asks "^(?i:function_exists|is_callable)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument [(string) (encapsed_string)] @asked.constant)))
+ (#match? @_asks "^(?i:defined)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (_) @member.recv) . (argument [(string) (encapsed_string)] @asked.method)))
+ (#match? @_asks "^(?i:method_exists)$"))
+((function_call_expression
+   function: [(name) @_asks (qualified_name . (name) @_asks)]
+   arguments: (arguments . (argument (array_creation_expression
+     . (array_element_initializer (_) @member.recv .) . (array_element_initializer [(string) (encapsed_string)] @asked.method .) .))))
+ (#match? @_asks "^(?i:is_callable)$"))
 ; A variable called (`$g(a: 1)`) is a read of the value it holds, and the
 ; call reaches the callable that value is: its named arguments are that
 ; callable's keys.
-; TODO(callable-values): a first-class callable (`f(...)`, `$o->m(...)`),
-; an object with `__invoke`, and a string or array callable (`'f'`,
-; `[$o, 'm']`) are callables held as values too, and a call through them
-; reaches none yet: each value is a code ref to the callable it names.
 (function_call_expression
-  function: (variable_name (name) @expr.read.var.name) @expr.read.var
-  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args)
+  function: (variable_name (name) @expr.read.var.name) @expr.read.var @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(function_call_expression
+  function: [(parenthesized_expression) (function_call_expression) (member_call_expression)
+             (scoped_call_expression) (nullsafe_member_call_expression) (subscript_expression)
+             (string) (encapsed_string) (array_creation_expression)] @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+; `f(...)`, `$o->m(...)` and `A::m(...)` call nothing: each is the closure
+; `fn(...$args) => f(...$args)`, and the `...` is what it is called with.
+([(function_call_expression arguments: (arguments (variadic_placeholder)))
+  (member_call_expression arguments: (arguments (variadic_placeholder)))
+  (scoped_call_expression arguments: (arguments (variadic_placeholder)))] @def.anon)
+(arguments (variadic_placeholder) @arity.spread @arity.spread_names)
 ; An unpacked array gives its entries, by name where they have one, and an
 ; argument passed by name or unpacked holds the value written in it.
 (arguments (argument (variadic_unpacking)) @arity.spread @arity.spread_names)
@@ -884,13 +1270,22 @@
    throw_expression yield_expression exit_statement
    assignment_expression augmented_assignment_expression reference_assignment_expression
    parenthesized_expression conditional_expression unary_op_expression cast_expression
-   clone_expression error_suppression_expression subscript_expression sequence_expression
+   clone_expression error_suppression_expression sequence_expression
    array_element_initializer variadic_unpacking dynamic_variable_name arrow_function
    case_statement match_condition_list match_conditional_expression match_default_expression
    for_statement foreach_statement
    include_expression include_once_expression require_expression require_once_expression
    simple_parameter property_element property_promotion_parameter static_variable_declaration)
  (#not-any-of? @_value "die" "exit"))
+; A key in a string is a constant's name between braces (`"{$a[ID]}"`) and
+; its own text without them (`"$a[ID]"`).
+((subscript_expression
+   . (_) [(name) @ref.constant
+          (qualified_name (name) @ref.constant) @ref.spelled]) @_read
+ (#not-has-parent? @_read encapsed_string heredoc_body shell_command_expression))
+[(encapsed_string "{" . (subscript_expression . (_) (name) @ref.constant))
+ (heredoc_body "{" . (subscript_expression . (_) (name) @ref.constant))
+ (shell_command_expression "{" . (subscript_expression . (_) (name) @ref.constant))]
 (argument
   !name
   [(name) @ref.constant
@@ -919,7 +1314,8 @@
 ; ---- members ----
 ; `$x->m()` calls the method `m` of the receiver's class and `$x->p` reads
 ; its property `p`, named without the `$` it is declared with; the nullsafe
-; `?->` reaches the same members. A dynamic name (`$x->$m()`) names none.
+; `?->` reaches the same members. What `$x->$m` names is a value's
+; to say.
 (member_call_expression
   object: (_) @member.recv
   "->" @member.op
@@ -978,6 +1374,7 @@
    . [(name) (qualified_name)] @member.recv @receiver.class
    "::" @member.op
    . (name) @ref.member.value @space.constant) @expr.member
+ (#not-has-parent? @expr.member use_as_clause use_instead_of_clause)
  (#not-eq? @ref.member.value "class"))
 ((class_constant_access_expression
    . (relative_scope) @member.recv @receiver.enclosing
@@ -1040,6 +1437,26 @@
   name: (name) @ref.member.call
   arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
  (#not-is-kind? @member.recv name qualified_name relative_scope))
+; `$o->$m()` and `A::$m()` call the method `$m` holds the name of.
+(member_call_expression
+  object: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(nullsafe_member_call_expression
+  object: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(scoped_call_expression
+  scope: (_) @member.recv
+  name: (variable_name) @expr.callee
+  arguments: (arguments ((_) @arity.arg ","?)*) @arity.args) @expr.call
+(scoped_call_expression scope: [(name) (qualified_name)] @receiver.class name: (variable_name))
+((scoped_call_expression scope: (relative_scope) @receiver.enclosing name: (variable_name))
+ (#eq? @receiver.enclosing "self"))
+((scoped_call_expression scope: (relative_scope) @receiver.called name: (variable_name))
+ (#eq? @receiver.called "static"))
+((scoped_call_expression scope: (relative_scope) @receiver.super name: (variable_name))
+ (#eq? @receiver.super "parent"))
 ; The class a static call names is a class reference.
 (scoped_call_expression scope: (name) @ref.type)
 (scoped_call_expression scope: (qualified_name (name) @ref.type) @ref.spelled)
@@ -1102,8 +1519,9 @@
 ; `new class(…) {…}` declares a class with no name, one per place it is
 ; written, and constructs it there: its `class` keyword anchors both. Its
 ; parents and its body are a class's, its body's names in force only for
-; code written directly in it, as a named class's are.
-(anonymous_class "class" @def.class.anchor @context.class) @def.class @scope.direct
+; code written directly in it, as a named class's are. The arguments are code
+; of what is around it: `new class($this) {…}` passes the object at hand.
+(anonymous_class "class" @def.class.anchor @context.class body: (_) @scope.direct) @def.class
 (anonymous_class
   "class" @def.class.anchor
   (base_clause
@@ -1118,8 +1536,8 @@
   "class" @def.class.anchor
   body: (declaration_list
     (use_declaration
-      [(name) @parent @ref.type
-       (qualified_name (name) @ref.type) @parent @ref.spelled])))
+      [(name) @parent.mixin @ref.type
+       (qualified_name (name) @ref.type) @parent.mixin @ref.spelled])))
 (object_creation_expression
   (anonymous_class
     "class" @member.recv @receiver.declared

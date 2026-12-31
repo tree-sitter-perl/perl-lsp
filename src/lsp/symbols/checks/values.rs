@@ -73,6 +73,10 @@ pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Finding
                 RefRep::Code => ("calls it".to_string(), "calling it".to_string()),
             },
             ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
+            ArgumentUse::Declared(_) => {
+                out.at(b.at, format!("argument {} is {}, but '{}' takes {}", b.nth, arguments.is(b), b.called, arguments.takes(b)));
+                continue;
+            }
         };
         let how = match &b.handed_on {
             Some(to) => format!("handing it on to '{to}', which {uses}"),

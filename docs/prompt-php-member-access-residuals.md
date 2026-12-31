@@ -38,12 +38,9 @@ access projects one. Three shapes write a member without being that:
   of a `foreach` is a read, and nothing marks an argument as a by-reference
   binding. The facts: the `=&` source and a `foreach (… as &$v)` subject as
   reference-taking sites on the member's ref; and, for calls, the callee's
-  by-reference positions. The model already has the binding fact,
-  `WitnessAttachment::Param { package, name, index }` with the `ParamOf`
-  projection for dispatched calls, but the PHP extraction mints none of it,
-  a call site edges only a bare-variable argument, and builtins
-  (`sort`, `array_push`, `preg_match`) need a by-reference signature table
-  PHP has no home for yet.
+  by-reference positions. What a call leaves in a variable is known
+  (`docs/adr/by-ref-binding.md`: the callee's hidden name says the position
+  is by reference), but a member passed as the argument is not asked about.
 - **Destructuring and loop targets**: `[$o->a, $o->b] = $pair;`,
   `['k' => $o->a] = $row;`, `list($o->a) = …`, `foreach ($xs as $o->x)`,
   `foreach ($xs as $k => $o->x)`. These assign the member exactly as `=`

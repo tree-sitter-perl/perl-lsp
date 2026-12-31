@@ -17,6 +17,8 @@ pub struct Laid<'p, 'v> {
     facts: Vec<Witness>,
     waiting: Vec<Waiting>,
     landings: Landings,
+    /// The view's, once a region needs them.
+    paths: std::cell::OnceCell<super::Paths>,
 }
 
 /// A join with a path that is many jumps, and where its facts go.
@@ -30,7 +32,7 @@ struct Waiting {
 
 impl<'p, 'v> Laid<'p, 'v> {
     pub fn new(plan: &'p JoinPlan<'v>, proofs: &'p Proofs<'p>) -> Self {
-        Laid { plan, proofs, facts: Vec::new(), waiting: Vec::new(), landings: Landings::default() }
+        Laid { plan, proofs, facts: Vec::new(), waiting: Vec::new(), landings: Landings::default(), paths: Default::default() }
     }
 
     /// A write's `join` of `place`. `held` is the end of the scope it holds
@@ -47,11 +49,18 @@ impl<'p, 'v> Laid<'p, 'v> {
     }
 
     /// The region a guard's `join` holds over, from where it lands to `end`,
-    /// as `cut` leaves it; `None` where nothing is left. Every path out
+    /// or to the first write `disturbed` finds in a span. Every path out
     /// carries a proof, so the region is one too: under a declared bound it
     /// reads by the guard rule, not as a write.
-    pub fn region(&mut self, place: &Place, join: BranchJoin, end: Point, cut: impl Fn(Span) -> Option<Span>) {
+    pub fn region(&mut self, place: &Place, join: BranchJoin, end: Point, disturbed: impl Fn(Span) -> Option<Point>) {
         let joined = join.attachment(place);
+        let cut = |region: Span| {
+            let paths = || self.paths.get_or_init(|| super::Paths::of(self.plan.view()));
+            super::cut_region(region, [disturbed(region).map(|at| match place.is_variable() {
+                true => at,
+                false => paths().reached(false, at, region),
+            })])
+        };
         let over: Vec<Span> = join.lands.iter().filter_map(|&at| cut(Span { start: at, end })).collect();
         if over.is_empty() && !join.role.names_ways() {
             return;

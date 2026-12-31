@@ -9,11 +9,11 @@ use crate::util::canonical_path::CanonicalPath;
 use dashmap::DashMap;
 
 pub(crate) struct FileRecord {
-    /// `(name, declares-a-Class)` pairs, recorded from the WHOLE analysis
+    /// The names it declares, each with its table, recorded from the WHOLE analysis
     /// because the resident copy's `symbols` may be evicted. For a
     /// workspace file they are the inverse `unregister_*` walks; for either
     /// role, the class-rank source and the file's own packages.
-    pub(crate) names: Vec<(String, bool)>,
+    pub(crate) names: Vec<crate::model::file_analysis::FiledName>,
     /// A dependency's places in the map: each module name the map located
     /// this file under. Minted by the landing, which has the map's order in
     /// hand; the name slot and the dependency inverse read it. Empty for a
@@ -70,9 +70,9 @@ impl FileRecords {
     pub(crate) fn register_workspace(
         &self,
         path: &CanonicalPath,
-        names: Vec<(String, bool)>,
+        names: Vec<crate::model::file_analysis::FiledName>,
         identities: Vec<String>,
-    ) -> Option<Vec<(String, bool)>> {
+    ) -> Option<Vec<crate::model::file_analysis::FiledName>> {
         self.0
             .insert(path.clone(), FileRecord { names, loads_as: Vec::new(), identities, stamp: None, role: FileRole::Workspace })
             .filter(|old| old.role == FileRole::Workspace)
@@ -85,7 +85,7 @@ impl FileRecords {
     pub(crate) fn land_dependency(
         &self,
         path: &CanonicalPath,
-        names: Vec<(String, bool)>,
+        names: Vec<crate::model::file_analysis::FiledName>,
         placement: Placement,
         stamp: Option<(i64, i64)>,
     ) -> bool {
@@ -162,7 +162,7 @@ impl FileRecords {
     /// Every dependency placement older than `map_gen`, as `(path, name)`.
     /// The names a dependency at `path` declares, as its landing recorded
     /// them; `None` for a path the tier does not hold.
-    pub(crate) fn dependency_names(&self, path: &CanonicalPath) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn dependency_names(&self, path: &CanonicalPath) -> Option<Vec<crate::model::file_analysis::FiledName>> {
         self.0.get(path).filter(|r| r.role == FileRole::Dependency).map(|r| r.names.clone())
     }
 
@@ -222,7 +222,7 @@ impl FileRecords {
     /// A front door's registration of `path` went away; its names, for the
     /// caller's inverse. A dependency record is the tier's, not the front
     /// door's, and stays.
-    pub(crate) fn forget_workspace(&self, path: &CanonicalPath) -> Option<Vec<(String, bool)>> {
+    pub(crate) fn forget_workspace(&self, path: &CanonicalPath) -> Option<Vec<crate::model::file_analysis::FiledName>> {
         self.0
             .remove_if(path, |_, r| r.role == FileRole::Workspace)
             .map(|(_, r)| r.names)
@@ -234,7 +234,7 @@ impl FileRecords {
     }
 
     /// The names `path` was recorded under, read without copying.
-    pub(crate) fn with_names<R>(&self, path: &CanonicalPath, f: impl FnOnce(&[(String, bool)]) -> R) -> Option<R> {
+    pub(crate) fn with_names<R>(&self, path: &CanonicalPath, f: impl FnOnce(&[crate::model::file_analysis::FiledName]) -> R) -> Option<R> {
         self.0.get(path).map(|r| f(&r.names))
     }
 
@@ -246,6 +246,26 @@ impl FileRecords {
             FileRole::Dependency => r.loads_as.iter().map(|p| p.name.clone()).collect(),
             _ => r.names.iter().map(|(n, _)| n.clone()).collect(),
         })
+    }
+
+    /// Every name a held file declares in a name table, with its role.
+    /// `map_gen`: during a map's move, the generation a dependency must be
+    /// placed at.
+    pub(crate) fn for_each_filed_name(
+        &self,
+        map_gen: Option<u64>,
+        f: &mut dyn FnMut(&str, crate::model::file_analysis::NameTable, FileRole),
+    ) {
+        for r in self.0.iter() {
+            if r.role == FileRole::Dependency && map_gen.is_some_and(|g| r.loads_as.iter().all(|p| p.map_gen != g)) {
+                continue;
+            }
+            for (name, table) in &r.names {
+                if let Some(table) = table {
+                    f(name, *table, r.role);
+                }
+            }
+        }
     }
 
     /// Every name a held file loads as: a workspace file's identities and a

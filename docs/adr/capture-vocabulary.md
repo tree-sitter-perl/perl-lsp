@@ -54,7 +54,9 @@ fails the compile. `member.word` is a word the pattern's member operator
 may be followed by that names no member (php's `Foo::class`), which
 completion offers beside the members. `return.class` is the class an
 `@expr.return.class` site makes its callable return, by identity (php's
-`Generator` at a `yield`).
+`Generator` at a `yield`). `parent.class` is the class a `@parent.class`
+site gives the declaration of its match for a parent, the same way (php's
+`BackedEnum`, which no code writes).
 
 ## Decision: structural predicates are a closed set too
 
@@ -116,8 +118,22 @@ A declaration's documentation is a match of its own: `@doc` on the comment
 and `@doc.of` on the name token of the declaration it documents, the way a
 `@mark.<flag>` states a fact about a name token. The document says which
 comments document which declarations (php: a `/**` comment directly before
-one); the pack's `doc_text` reads what the comment says. A comment is a
-grammar extra no other capture lands on.
+one); the pack's `doc` reads what the comment says, its description and the
+types it states, once, under the names (template parameters, aliases) the
+comments around it declare. What a tag or a comment-only type name means is
+data (`queries/php/docblock`). `@doc.param` on a parameter's name token says
+its callable's documentation may type it (`@doc.param.places` for a
+variadic, whose places it types), and `@doc.var` that a member's own may;
+`@doc.written`, in a match with the comment, is the name token the statement
+under it writes; a
+callable's return is typed by its own. A class's comment declares members of
+it (php's `@method` and `@property`): real symbols in the class's scope whose
+name tokens stand in the comment, which is why membership reads the scope and
+not the place; one the class also writes in code is the code's. Every documentation comment carries
+`@doc`, whether or not it documents a declaration, and is read where it
+stands: each class it names is a reference there, and each parameter one in
+its callable's scope, so a jump, a search and a rename take the comment with
+the code. A comment is a grammar extra no other capture lands on.
 
 A variable read splits the same way. `@expr.read.var` is the node whose
 value the read is; `@expr.read.var.name`, when the node also writes a sigil
@@ -170,16 +186,27 @@ declaration only, so its body still runs on an object
 (`TODO(cpp-out-of-line-static)`).
 
 `@rettype` is a callable's declared return, captured in the def's match.
-`@type.enclosing` sits on any written type (a return, a parameter's or
-property's `@type.annot`) the document says names the class it is written
-in rather than a class by its spelling (php's `self`); `@type.called` one
-naming the class the call is made on (php's `static`), so a callable
-declaring it returns `ReceiverOr` of the class it is written in;
-`@type.super` one naming the class that class's `@parent.super` edge names
-(php's `parent`). Each is a pattern of its own, joined to the writing
-site's capture by span. `@parent.super` is a `@parent` edge the document
+What the text says is the pack's `annot_type` to read, once for every
+written type (a return, a parameter's or property's `@type.annot`, a tested
+type): a `WrittenType`, whose arms may name a class by where it is written
+(php's `self`, `static`, `parent`) and wait for the site to answer.
+`@type.nullable` marks a type null is a value of beside what it spells, the
+type of a parameter whose default is null, which php reads as `?T`: a
+pattern of its own, joined to the writing site's capture by span.
+`@parent.super` is a `@parent` edge the document
 marks as the one its parent keyword names (php's `extends`, not an
-`implements` or a trait `use`).
+`implements` or a trait `use`). `@parent.mixin` is one whose members stand in
+place of what the class inherits (php's trait `use`): it is looked in before
+every base, wherever it is written.
+
+`@def.<kind>.of` is the member a def only gives another name to (php's `m` in
+`use T { m as go; }`), and `@def.<kind>.of.class` the class it is named on;
+with no class it is a mixin's of the class the def is in. The def is a member
+of its own, with its own name to find and rename. What a call of it runs is
+the other member: its value and how it ends are edges to that one's, and
+`FileAnalysis::method_run_by` leads a jump, a hover and the parameters there.
+`@receiver.mixins` marks a node whose value is one of the enclosing class's
+mixins, for a member named with no class.
 
 `@expr.wrapper` sits on a node whose value is its one content's
 (`@expr.wrapper.inner`, parentheses in every pack): its `Expr` is an edge
@@ -188,6 +215,31 @@ what it wraps. An assignment used as a value is one too: its content is the
 value assigned (php, python, R), or in C++ what it wrote to. As a statement
 of its own it is read by nothing and mints no edge. A value merely inside a source (an argument, an operand) is
 never the source's.
+
+`@expr.choice` sits on a node whose value is one of several others'
+(`c ? a : b`, `a ?? b`, php's `match`). Each match of it carries one part:
+`@expr.choice.arm` gives its own value, `@expr.choice.set` its own where it
+holds one (the left of `a ?? b`), `@expr.choice.floor` its own where the
+`set` part holds none. The parts are the arms Perl's ternary and `//` mint
+(`BranchArm`), folded by the same reducer. `@expr.throw` is an expression
+that throws, so an arm that is one gives nothing.
+
+## Decision: a target that takes a value apart hands out slots
+
+`@flow.unpack` sits on a target that takes the value flowing into it apart
+(`[$a, $b] = f()`, `for k, v in pairs`): its own `Expr` is that value,
+wherever it comes from (`@flow.source`, `@flow.element`, …). Each target in
+it matches with it as `@flow.slots` and holds one slot of the value: by its
+place, which is how many `@flow.slot_next` separators stand before it, so a
+skipped position counts; by that place as a key of the value, where the
+target is `@flow.unpack_keys` (php's `[$a, $b] = $x` reads `$x[0]` and
+`$x[1]`, whatever order `$x` was filled in); by its key (`@flow.slot`, the key read
+as a subscript's `@drill.*` is); or, for
+`*rest` (`@flow.slot_rest`), a list of any of the values. A target nested in
+another is `@flow.unpack` in turn and takes its slot apart. Every write in it
+lands where the outermost one does, so `[$a, $b] = [$b, $a]` swaps. The slot
+is an expression at the target's start, so a name, a property and an element
+(`@flow.place`) store it as they store any right side.
 
 ## Decision: a function-scoped variable is declared by its first write
 
@@ -236,8 +288,11 @@ token is written, not read.
 `@ctl.branch` and `@ctl.loop` are a construct whose parts do not all run
 whenever it does, and its other `@ctl.*` captures are those parts:
 `@ctl.cond` the condition, `@ctl.then` / `@ctl.else` what runs where it
-holds / fails, `@ctl.else.unset` what runs where its value is unset (`A // B`:
+holds / fails, `@ctl.then.rest` that all past the condition does (a `case`),
+`@ctl.else.unset` what runs where its value is unset (`A // B`:
 an `A` set and false skips `B` and still fails the test around),
+`@ctl.else.throws` that nothing written does, as the construct throws there
+(`assert`),
 `@ctl.loop.body` what a loop repeats, `@ctl.loop.step` what
 runs after each pass (a `continue` block, a C-style `for`'s iterator).
 `@ctl.loop.once` replaces `@ctl.loop` when the body runs before the first

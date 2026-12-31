@@ -46,7 +46,7 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    (`lsp::symbols::checks`, on for every language but Perl)
    fires on each class token whose identity nothing indexed declares and
    a same-leaf class answers for, and on each function or constant token
-   the same way (`FileAnalysis::widened_references`):
+   the same way (`FileAnalysis::undeclared_references`):
    "nothing indexed declares `A\B`; resolved by its leaf to `X\B`". It
    sits on the reference that names the class — the parent clause, the
    `use` row's leaf — because that is where the fix is written. A member
@@ -148,6 +148,31 @@ yet written), so the over-approximation is WANTED — but it has to be loud.
    an instance (C++'s functional cast `Foo(x)`); the reference half reads
    it only through a use-map, so C++, whose spellings are identities, keeps
    its calls calls.
+
+## A name nothing declares
+
+`FileAnalysis::undeclared_references` lists each class and function a file
+names that no file declares and no same-leaf name stands in for. The
+`unresolved-class` and `unresolved-function` checks say it. A missing name is
+only said to be missing where it would be known if it were there:
+
+- The language's own names are listed (`Lane::Holds`; PHP's are, Python's are
+  not). A name only a newer version has is left alone: code that runs on both
+  asks for the version first.
+- Its namespace holds some name we know. `Pusher\Pusher` in a project
+  without that package is a package that is not installed, no mistake.
+- For the global namespace, every package `composer.json` requires is
+  installed (`DependencyMap::sees_installed`).
+- The file does not ask whether it is there. `class_exists('Lib\Dog')` is a
+  reference to `Lib\Dog` with `AccessKind::Test`, so it is found and renamed
+  with the others, and it speaks for the whole file: a test in a constructor
+  is about the methods too.
+- No name differs from it in case alone. PHP runs `new domxpath`.
+
+It is a warning in code. It is information in a comment
+(`AccessKind::Mention`), and for a global name that another namespace has too,
+which may be an alias made at run time (`class_alias`, Laravel's `\DB`).
+Constants are not covered: many are declared under a computed name.
 
 **A free name is its identity too, in its own table.** A bare function
 or constant spelling resolves by `UseMap::free_name_ladder(table, …)`:

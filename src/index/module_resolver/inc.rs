@@ -85,8 +85,9 @@ pub(crate) fn land_module(
 /// declares — a function it defines is called by name with nothing asking
 /// for its file. The file loads as the map's names and as what its
 /// language's `FileIdentity` makes of its own (a class a PHP `files` entry
-/// declares); the rest are its members. A file that offers no name lands
-/// nothing.
+/// declares); the rest are its members. The language's own files rank first
+/// under a name, one that only happens to declare it after a file the map
+/// places there. A file that offers no name lands nothing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn land_file(
     core: &IndexCore,
@@ -123,8 +124,9 @@ pub(crate) fn land_file(
     };
     let (persisted, surfaces) = persist_providers(rows, &whole);
     let stored = core.land_providers(first, Some(whole.clone()), persisted, surfaces, strip, map_gen, *first_as, parse.door());
+    let precedence = usize::from(!map.holds(path));
     for (name, placed_as) in rest {
-        core.place_name(path, name, *placed_as, 0, map_gen);
+        core.place_name(path, name, *placed_as, precedence, map_gen);
     }
     Landing { whole: Some(whole), stored }
 }
@@ -223,23 +225,26 @@ fn parse_providers(
     (!providers.is_empty()).then_some(providers)
 }
 
-/// The module names an ask for `name` lands, as the map places it: itself,
-/// or the modules it is a member of (`pkg.models.Base` loads `pkg.models`).
-/// A name a project file answers is answered as written.
-pub(crate) fn landing_names(core: &IndexCore, map: &DependencyMap, name: &str) -> Vec<String> {
-    if core.project_answers(name) {
-        return vec![name.to_string()];
+/// What an ask lands, as the map places it: a file by path, the module of
+/// the name asked, or the modules it is a member of (`pkg.models.Base` loads
+/// `pkg.models`). A name a project file answers is answered as written.
+pub(crate) fn landings_of(core: &IndexCore, map: &DependencyMap, ask: &Ask) -> Vec<Ask> {
+    match ask {
+        Ask::Name(name) if core.project_answers(name) => return vec![ask.clone()],
+        Ask::File(_) => return vec![ask.clone()],
+        Ask::Name(_) | Ask::Free(_) => {}
     }
-    let mut names: Vec<String> = Vec::new();
-    for l in map.locate(&Ask::Name(name.to_string())) {
-        if let Some(m) = l.loads_as.filter(|m| !names.contains(m)) {
-            names.push(m);
+    let mut out: Vec<Ask> = Vec::new();
+    for l in map.locate(ask) {
+        let landing = l.loads_as.map_or(Ask::File(l.path), Ask::Name);
+        if !out.contains(&landing) {
+            out.push(landing);
         }
     }
-    if names.is_empty() {
-        names.push(name.to_string());
+    if out.is_empty() && matches!(ask, Ask::Name(_)) {
+        out.push(ask.clone());
     }
-    names
+    out
 }
 
 /// Read + parse ONE provider file into a `CachedModule`, or take it from its

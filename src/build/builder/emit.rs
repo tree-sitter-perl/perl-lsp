@@ -1803,7 +1803,7 @@ impl<'a> Builder<'a> {
             None => Vec::new(),
         };
         Some(WitnessPayload::Invoke {
-            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false },
+            callee: Callee::Method { name: method, lookup: Lookup::Named(class), constructs: false, beside: false },
             receiver: None,
             args: Some(self.call_operands(&args)),
             demand: self.call_demand(node),
@@ -1835,7 +1835,7 @@ impl<'a> Builder<'a> {
     ) -> crate::model::witnesses::WitnessPayload {
         use crate::model::witnesses::Callee;
         let callee = match local {
-            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None },
+            Some(_) => Callee::Function { name, local, member_of: None, constructs: None, fallback: None, beside: false },
             None => Callee::Bare { package: self.import_scope_at(node.start_position()).package().to_string(), name },
         };
         crate::model::witnesses::WitnessPayload::Invoke {

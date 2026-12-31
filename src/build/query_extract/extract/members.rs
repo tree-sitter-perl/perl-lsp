@@ -9,7 +9,7 @@ use crate::model::file_analysis::{MemberOp, ParamArity};
 /// `@arity.args` list), each with what it unpacks into (the `@arity.spread`s on
 /// the argument's node) and the name it is passed by (an `@arity.label`
 /// inside it); `None` when the match wrote no argument list.
-pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::build::query_extract::WrittenArg>> {
+pub(super) fn call_args(ad: &Adorned, minted: &mut [Minted], out: &mut SkeletonAnalysis, match_id: usize) -> Option<Vec<crate::build::query_extract::WrittenArg>> {
     let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
     let spreads = |a: &Event| {
         use crate::model::witnesses::Unpacked;
@@ -21,15 +21,40 @@ pub(super) fn call_args(ad: &Adorned, match_id: usize) -> Option<Vec<crate::buil
             (false, false) => None,
         }
     };
-    let label = |a: &Event| {
-        ad.within(a).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Label)).map(|t| t.text.to_string())
-    };
-    Some(
-        ad.list_items(list)
-            .filter(|a| a.cap == Capture::Arity(ArityCap::Arg))
-            .map(|a| crate::build::query_extract::WrittenArg { span: a.span(), spread: spreads(a), label: label(a) })
-            .collect(),
-    )
+    let mut args: Vec<crate::build::query_extract::WrittenArg> = Vec::new();
+    for t in ad.list_items(list) {
+        match t.cap {
+            Capture::Arity(ArityCap::Arg) => {
+                let inner = ad.on(t).filter(|w| w.cap == Capture::Expr(ExprCap::Wrapper));
+                let value = inner.filter_map(|w| ad.in_match(w.match_id, Capture::Expr(ExprCap::WrapperInner))).next().unwrap_or(t);
+                args.push(crate::build::query_extract::WrittenArg {
+                    span: t.span(),
+                    value: expr_on(ad, minted, out, value),
+                    callback: ad.on(value).any(|d| matches!(d.cap, Capture::Def { kind: DefCap::Anon, .. })),
+                    spread: spreads(t),
+                    label: None,
+                    comes_back: None,
+                });
+            },
+            // An argument's own name comes right after it: one inside its
+            // value is an item of another call's list.
+            Capture::Arity(ArityCap::Label) => {
+                if let Some(arg) = args.last_mut() {
+                    arg.label = Some(t.text.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(args)
+}
+
+/// How many places the call of a match fills; `None` when it wrote no
+/// argument list.
+pub(super) fn places_filled(ad: &Adorned, match_id: usize) -> Option<usize> {
+    let list = ad.in_match(match_id, Capture::Arity(ArityCap::Args))?;
+    let count = |cap| ad.list_items(list).filter(|t| t.cap == Capture::Arity(cap)).count();
+    Some(count(ArityCap::Arg) - count(ArityCap::Label))
 }
 
 /// How many places a call's arguments fill: a named one fills none.
@@ -151,15 +176,17 @@ fn params_of(ad: &Adorned, sig: &Event, shape_name: fn(&str) -> String) -> Optio
             .map(|i| &ad.events()[i])
             .find(|t| matches!(t.cap, Capture::Def { part: DefPart::Spelled, .. }));
         let written = ad.within(item).map(|i| &ad.events()[i]).find(|t| t.cap == Capture::Arity(ArityCap::Default));
+        let marks = ad.within(item).map(|i| &ad.events()[i]).filter(|t| t.cap == Capture::Arity(ArityCap::Mark));
         let info = ParamInfo {
-            name: spelled.unwrap_or(name).text.to_string(),
+            name: marks.chain([spelled.unwrap_or(name)]).map(|t| t.text.as_ref()).collect(),
             default: (!required && !pass.is_rest()).then(|| written.map_or_else(|| "…".to_string(), |d| d.text.to_string())),
             key: (pass.takes_name() && !pass.is_rest() && !receiver).then(|| name.text.to_string()),
             pass,
             invocant: if receiver { crate::model::file_analysis::Invocant::Stated } else { crate::model::file_analysis::Invocant::No },
             binding_site: Some(name.start),
         };
-        params.push(SkelParam { info, binds: shape_name(&name.text), default: written.map(Event::span) });
+        let by_reference = ad.within(item).any(|i| ad.events()[i].cap == Capture::Arity(ArityCap::ByRef));
+        params.push(SkelParam { info, binds: shape_name(&name.text), default: written.map(Event::span), by_reference, leaves: None });
     }
     Some(params)
 }
@@ -202,5 +229,16 @@ pub(super) fn finish(st: &mut ExtractState) {
             }
             _ => {}
         }
+    }
+}
+
+/// The callables written as values, each by its node: read once the rows
+/// stay where they are.
+pub(super) fn closures(st: &mut ExtractState) {
+    let ad = st.adorned;
+    for (ix, e) in ad.events().iter().enumerate() {
+        let Some(row) = st.minted[ix].def_row.filter(|&row| st.out.symbols[row].kind == DefCap::Anon) else { continue };
+        let node = expr_on(ad, &mut st.minted, &mut st.out, e);
+        st.out.closures.push((node, row));
     }
 }

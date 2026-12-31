@@ -797,7 +797,7 @@ impl<T> ReceiverGated<T> {
     /// or an unresolved name yields `ReceiverUntyped`. Otherwise the inner
     /// value is handed back iff the receiver `isa` the gate, walking the
     /// single `class_isa` seam (local `PackageFacts::parents` ∪ cross-file
-    /// `parents_cached`).
+    /// `above_cached`).
     pub fn resolve_for(
         &self,
         receiver_class: Option<&str>,
@@ -1353,6 +1353,18 @@ impl HashKeyOwner {
 }
 
 impl SymbolDetail {
+    /// The sub of this file whose body the name runs, where a typeglob hands
+    /// it one.
+    pub fn installed_here(&self) -> Option<SymbolId> {
+        match self {
+            SymbolDetail::Sub { installs: Some(installs), .. } => match **installs {
+                Installs::Here(sub) => Some(sub),
+                Installs::Member(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The handler owner this symbol carries: a handler's own, or that of
     /// a handler input key it defines.
     pub fn owning_handler(&self) -> Option<&HandlerOwner> {

@@ -9,6 +9,10 @@ use super::*;
 impl ModuleIndex {
     /// Register `fa` as a project file through its language's front door
     /// (whole copy, every name feed).
+    pub(crate) fn publish_map_for_test(&self, map: crate::build::dependency_map::DependencyMap) {
+        self.core.publish_dependency_map(Arc::new(map));
+    }
+
     pub(crate) fn insert_workspace_for_test(&self, path: PathBuf, fa: FileAnalysis) -> Arc<FileAnalysis> {
         let arc = Arc::new(fa);
         self.insert_workspace_arc_for_test(path, Arc::clone(&arc));
@@ -949,7 +953,7 @@ fn enriched_present_default_is_the_raw_bag() {
             refs_present,
             ref_candidate_paths,
             ref_indexed_paths,
-            cached_by_path,
+            cached_by_path, file_of_source,
             module_has_symbol,
             search_roots,
             file_role,
@@ -958,7 +962,7 @@ fn enriched_present_default_is_the_raw_bag() {
             is_scoped,
             include_scope,
             flat_scope,
-            for_each_cached_file, for_each_class_name,
+            for_each_cached_file, for_each_class_name, for_each_filed_name, names_seen,
             for_each_workspace_file,
             for_each_entity_bridged_to_named,
             for_each_handler_bridged_to,
@@ -970,8 +974,8 @@ fn enriched_present_default_is_the_raw_bag() {
         fn get_cached(&self, _m: &str, _acquire: Acquire) -> Option<Arc<CachedModule>> {
             Some(Arc::clone(&self.0))
         }
-        fn parents_cached(&self, _m: &str) -> Vec<String> {
-            Vec::new()
+        fn above_cached(&self, _m: &str) -> crate::model::file_analysis::Above {
+            Default::default()
         }
         fn modules_with_symbol(&self, _n: &str) -> Vec<String> {
             Vec::new()
@@ -5025,20 +5029,22 @@ fn class_across_files(body: &str, call: &str) -> [Option<String>; 2] {
 
 /// A sub another file returns is not the reader's sub of the same number.
 #[test]
-fn a_returned_sub_is_not_one_of_the_readers() {
+fn a_returned_sub_runs_where_it_was_written() {
+    let folk = || Some("Folk".to_string());
     for (body, call) in [
         ("return sub { return Folk->new }", "f()->()"),
         ("return { mk => sub { return Folk->new } }", "f()->{mk}->()"),
     ] {
-        assert_eq!(class_across_files(body, call), [None, None], "{call}");
+        assert_eq!(class_across_files(body, call), [folk(), folk()], "{call}");
     }
 }
 
-/// Nor is a sub handed to another file one of that file's.
+/// So does a sub handed to another file.
 #[test]
-fn a_passed_sub_is_not_one_of_the_callees() {
+fn a_passed_sub_runs_where_it_was_written() {
+    let folk = || Some("Folk".to_string());
     for body in ["my ($cb) = @_; return $cb->()", "return &{$_[0]}()"] {
-        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [None, None], "{body}");
+        assert_eq!(class_across_files(body, "f(sub { return Folk->new })"), [folk(), folk()], "{body}");
     }
 }
 

@@ -320,6 +320,7 @@ impl<K: Kinds> HoldsMark for Value<K> {
             }
             T::Sequence(seq) => seq.slots().name_passes(out),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().for_each(|t| t.name_passes(out)),
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.parts.iter().for_each(|t| t.name_passes(out)),
             T::Union(arms) => arms.iter().for_each(|t| t.name_passes(out)),
             T::AllOf(facts) => facts.iter().for_each(|t| t.name_passes(out)),
             T::Pending { pass } => {
@@ -1006,6 +1007,7 @@ impl<K: Kinds> Value<K> {
             Value::ClassName(of) => Some(of.class.as_str()),
             Value::FirstParam { package } => Some(package.as_str()),
             Value::Parametric(p) => p.class_name(),
+            Value::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.form.on.as_deref(),
             Value::Branded { base, .. } => base.class_name(),
             Value::Object { on, .. } => on.class_name(),
             Value::Hopefully(inner) => inner.class_name(),
@@ -1219,6 +1221,15 @@ impl<K: Kinds> Value<K> {
         join_all(&answers, order)
     }
 
+    /// An object of the class this names (`Dog::class`), or one below it, and
+    /// an object as it is; no answer for what is neither.
+    pub fn named_object(&self, order: &dyn TypeOrder) -> Option<Value<K>> {
+        self.join_over_arms(order, |arm| match arm.bare() {
+            Value::ClassName(of) => Some(Value::ClassName(ObjectOf::or_below(of.class.clone()))),
+            other => other.is_object().then(|| arm.clone()),
+        })
+    }
+
     /// [`Self::join_over_arms`] for a call: open beside what the known arms
     /// answer where one of the values may run anything
     /// ([`Self::dispatches_open`]).
@@ -1263,6 +1274,14 @@ impl<K: Kinds> Value<K> {
 
     /// The wrapped type of an `Optional<T>`, else `None`. The `defined` /
     /// `blessed` guards strip an optional to its inner via this.
+    pub fn or_undef(self) -> Value<K> {
+        match self {
+            t @ Value::Optional(_) => t,
+            Value::Hopefully(inner) => Value::Optional(inner),
+            t => Value::Optional(Box::new(t)),
+        }
+    }
+
     pub fn optional_inner(&self) -> Option<&Value<K>> {
         match self {
             Value::Optional(inner) => Some(inner),
@@ -1526,6 +1545,23 @@ impl<K: Kinds> Value<K> {
         })
     }
 
+    /// This object, `args` in place of its class's type arguments. What of it
+    /// is no object of one class stays as it is.
+    pub fn with_type_args(&self, args: &[Value<K>], order: &dyn TypeOrder) -> Option<Value<K>> {
+        let arms: Vec<Value<K>> = self
+            .receiver_arms()
+            .iter()
+            .map(|arm| match arm.without_hope().bare() {
+                Value::AllOf(_) => (*arm).clone(),
+                one => one.object_of().map_or_else(|| (*arm).clone(), |of| Value::Parametric(v::ParametricType::Instance { base: of.class, args: args.to_vec() })),
+            })
+            .collect();
+        join_all(&arms, order).map(|t| match self.receiver_is_open() {
+            true => join(&t, &Value::Unknown, order),
+            false => t,
+        })
+    }
+
     pub fn new_object(self) -> Option<Value<K>> {
         Some(self.into_invocant()).filter(|t| !t.is_string()).and_then(Value::constructed)
     }
@@ -1642,10 +1678,10 @@ impl<K: Kinds> Value<K> {
         let rewritten = self.rewrite(
             &Unordered,
             &mut |t| match t {
-                Value::CodeRef { return_edge: Some(a) } => {
+                Value::CodeRef { return_edge: Some(v::Returns::At(a)) } => {
                     let mut a = a.clone();
                     f(&mut a);
-                    Some(Value::CodeRef { return_edge: Some(a) })
+                    Some(Value::CodeRef { return_edge: Some(v::Returns::At(a)) })
                 }
                 _ => None,
             },
@@ -1851,7 +1887,20 @@ impl<K: Kinds> Value<K> {
     /// the callable arrives as a literal or a rebound scalar.
     pub fn callable_return_edge(&self) -> Option<&K::Attachment> {
         match self {
-            Value::CodeRef { return_edge } => return_edge.as_ref(),
+            Value::CodeRef { return_edge: Some(v::Returns::At(at)) } => Some(at),
+            _ => None,
+        }
+    }
+
+    /// The callable that takes all but the last of `parts` and returns that.
+    pub fn callable_type(parts: Vec<Value<K>>, form: v::CallableForm) -> Value<K> {
+        Value::CodeRef { return_edge: Some(v::Returns::Stated(v::Signature { parts, form })) }
+    }
+
+    /// What the type of this callable says it takes and returns.
+    pub fn signature(&self) -> Option<&v::Signature<K>> {
+        match self {
+            Value::CodeRef { return_edge: Some(v::Returns::Stated(signature)) } => Some(signature),
             _ => None,
         }
     }
@@ -1879,6 +1928,14 @@ impl<K: Kinds> Value<K> {
     /// variant, so "no information" is spelled once.
     pub fn is_known(&self) -> bool {
         !matches!(self.without_hope(), Value::Unknown)
+    }
+
+    /// The type arguments the object is given (`Box<Dog>`).
+    pub fn type_arguments(&self) -> &[Self] {
+        match self {
+            Value::Parametric(v::ParametricType::Instance { args, .. }) => args,
+            _ => &[],
+        }
     }
 
     /// Whether this is a hash that holds no key but the ones it names.
@@ -2244,6 +2301,9 @@ impl<K: Kinds> Value<K> {
             T::Parametric(v::ParametricType::Instance { base, args }) => {
                 rewrite_all(args, rw).map(|args| T::Parametric(v::ParametricType::Instance { base: base.clone(), args }))
             }
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => {
+                rewrite_all(&sig.parts, rw).map(|parts| T::callable_type(parts, sig.form.clone()))
+            }
             // Two arms the rewrite made alike are one arm.
             T::Union(arms) => rewrite_all(arms, rw).map(|arms| match arms.iter().any(refers_back) {
                 true => gathered_arms(arms),
@@ -2290,7 +2350,7 @@ impl<K: Kinds> Value<K> {
             | T::FirstParam { .. }
             | T::HashRef
             | T::ArrayRef
-            | T::CodeRef { .. }
+            | T::CodeRef { return_edge: None | Some(v::Returns::At(_)) }
             | T::Regexp
             | T::Numeric
             | T::String
@@ -2357,6 +2417,7 @@ impl<K: Kinds> Value<K> {
             }
             T::Sequence(seq) => seq.slots().holds_mark(m),
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.holds_mark(m)),
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.parts.iter().any(|t| t.holds_mark(m)),
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::AllOf(facts) => facts.iter().any(|t| t.holds_mark(m)),
             T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
@@ -2414,6 +2475,7 @@ impl<K: Kinds> Value<K> {
                 (!elems.nests() || seen.insert(elems.addr())) && elems.iter().any(|s| s.any_node_in(f, seen))
             }
             T::Parametric(v::ParametricType::Instance { args, .. }) => args.iter().any(|t| t.any_node_in(f, seen)),
+            T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.parts.iter().any(|t| t.any_node_in(f, seen)),
             T::Union(arms) => arms.iter().any(|t| t.any_node_in(f, seen)),
             T::AllOf(facts) => facts.iter().any(|t| t.any_node_in(f, seen)),
             T::Optional(t)

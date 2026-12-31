@@ -317,11 +317,13 @@ pub fn in_scope_completion(analysis: &FileAnalysis, point: Point) -> Vec<Complet
         if !top_level && !bound.contains(&sym.id) {
             continue;
         }
-        if sym.name.is_empty() || !seen.insert(sym.name.as_str()) {
+        // A closure's name is only what it is shown as.
+        let unnamed = sym.name.is_empty() || sym.flags.contains(crate::model::file_analysis::SymbolFlags::ANONYMOUS);
+        if unnamed || !seen.insert(sym.name.as_str()) {
             continue;
         }
         items.push(CompletionItem {
-            label: sym.name.clone(),
+            label: analysis.written_at(point, sym).unwrap_or_else(|| sym.name.clone()),
             kind: Some(fa_completion_kind(&sym.kind)),
             ..Default::default()
         });
@@ -456,7 +458,7 @@ fn completion_items_native(
 
     // The slot verdict (`docs/adr/cursor-slots.md`) — Perl's detector
     // wraps `cursor_context`'s tree-then-text chain unchanged.
-    let crate::lsp::cursor_slot::DetectedSlot { slot, arm: slot_arm } = crate::lsp::cursor_slot::detect_slot(
+    let crate::lsp::cursor_slot::DetectedSlot { slot, arm: slot_arm, names: _ } = crate::lsp::cursor_slot::detect_slot(
         analysis, tree, source, point, "perl", None, Some(module_index), None);
 
     // Mid-string completion for plugin-emitted MethodCallRefs. When the
