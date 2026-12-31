@@ -72,11 +72,6 @@ the row and written up in the last section here.
 - **Cursor:** `Type/Tiny.pm:400:6`, `my $uniq = $self->{uniq}`. **Expect:** Numeric.
 - **Actual:** no type. The constructor writes `$params{uniq} = $uniq++` and then `bless \%params, $class`, and that write is not a write to the object's slot.
 
-### `hover-catalyst-has-private-path-isa`: a Moose attribute without `is`
-- **Cursor:** `Catalyst/Action.pm:34:4`, `has private_path => (reader => 'private_path', isa => 'Str', ...)`.
-- **Actual:** no hover, no definition, no references, and no constructor key.
-- **Root cause:** `build/builder/frameworks.rs` returns early when `is` is absent. Moose takes `reader`, `writer` and the constructor key without it; Moo dies ("Must have an is"), so the early return is right there.
-
 ### `ch-incoming-abstract-base-template-method`: a call only a child can answer
 - The base's `run` calls `$self->fetch_raw`, which only `My::Concrete` defines. Incoming calls on that `fetch_raw` are empty: nothing records that the base asks for the method.
 

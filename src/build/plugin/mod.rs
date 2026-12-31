@@ -1295,11 +1295,25 @@ pub struct FillOptions {
     /// they make of it (`coerce`).
     #[serde(default)]
     pub unkept: Vec<String>,
-    /// Options that give a method changing the slot of an object already
-    /// made: it stores its argument (`writer`) or empties the slot
-    /// (`clearer`).
+    /// Options past `accessors` that give a method changing the slot of an
+    /// object already made (`clearer`).
     #[serde(default)]
     pub set_by: Vec<String>,
+    /// Options that name a method on the slot (`reader`, `writer`). The
+    /// methods are core's to make: a plugin that lists one emits none.
+    #[serde(default)]
+    pub accessors: Vec<AccessorOption>,
+}
+
+/// A `has` option whose value names a method that reads the attribute's slot,
+/// stores its argument there, or does either by how it is called.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessorOption {
+    pub option: String,
+    #[serde(default)]
+    pub reads: bool,
+    #[serde(default)]
+    pub writes: bool,
 }
 
 /// In a package a framework makes, the input of callable `from` at `slot`
