@@ -4077,7 +4077,7 @@ impl Core {
                 let fixed = match &st {
                     Step::P(PStep::Defined) => v.abs == Abs::Proven,
                     Step::P(PStep::Stored | PStep::Present) => v.abs == Abs::Proven,
-                    Step::P(PStep::Values) => v.abs == Abs::Proven && v.open.is_none() && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, .. })),
+                    Step::P(PStep::Values) => v.abs == Abs::Proven && v.open.is_none() && !v.arms.is_empty() && v.arms.iter().all(|a| matches!(a, Arm::Seq { form: 1, made: true, .. })),
                     _ => false,
                 };
                 if fixed {

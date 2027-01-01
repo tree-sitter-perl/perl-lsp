@@ -18,9 +18,11 @@ pub enum Ty {
     Unit(String),
     Class(crate::solver::object::ObjectOf),
     /// keys in key order; `None` = a proven key nothing types.
-    Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)> },
+    /// `made`: the code made it (`docs/adr/made-containers.md`); left unsaid,
+    /// it did where there is no rest.
+    Hash { form: u8, keys: Vec<(String, Option<Ty>)>, rest: Option<(Box<Ty>, Box<Ty>)>, made: bool },
     /// slots = prefix ++ a group of `rest` slots, 0 = exact.
-    Seq { form: u8, slots: Vec<Ty>, rest: u32 },
+    Seq { form: u8, slots: Vec<Ty>, rest: u32, made: bool },
     Optional(Box<Ty>),
     Hopefully(Box<Ty>),
     /// Written with what stands beside it only where that is an overload.
@@ -81,13 +83,14 @@ impl Ty {
                             Value::Null => None,
                             r => Some((Box::new(Ty::from_json(&r["key"])?), Box::new(Ty::from_json(&r["value"])?))),
                         };
-                        Ok(Ty::Hash { form, keys, rest })
+                        let made = x["made"].as_bool().unwrap_or(rest.is_none());
+                        Ok(Ty::Hash { form, keys, rest, made })
                     }
                     "Sequence" => {
                         let form = x["form"].as_u64().unwrap_or(0) as u8;
                         let slots = list(&x["slots"])?.iter().map(Ty::from_json).collect::<Result<Vec<_>, _>>()?;
                         let rest = rest_of(x, slots.len())?;
-                        Ok(Ty::Seq { form, slots, rest })
+                        Ok(Ty::Seq { form, slots, rest, made: x["made"].as_bool().unwrap_or(rest == 0) })
                     }
                     "Optional" => Ok(Ty::Optional(Box::new(Ty::from_json(x)?))),
                     "Hopefully" => Ok(Ty::Hopefully(Box::new(Ty::from_json(x)?))),
@@ -118,20 +121,30 @@ impl Ty {
         match self {
             Ty::Unit(s) => Value::String(s.clone()),
             Ty::Class(c) => json!({ "ClassName": c }),
-            Ty::Hash { form, keys, rest } => {
+            Ty::Hash { form, keys, rest, made } => {
                 let ks: Vec<Value> = keys
                     .iter()
                     .map(|(k, v)| json!([k, v.as_ref().map(|t| t.to_json()).unwrap_or(Value::Null)]))
                     .collect();
+                let unsaid = rest.is_none() == *made;
                 let rest = match rest {
                     None => Value::Null,
                     Some((k, v)) => json!({ "key": k.to_json(), "value": v.to_json() }),
                 };
-                json!({ "HashWithKeys": { "form": form, "keys": { "Def": ks }, "rest": rest } })
+                let mut body = json!({ "form": form, "keys": { "Def": ks }, "rest": rest });
+                if !unsaid {
+                    body["made"] = json!(made);
+                }
+                json!({ "HashWithKeys": body })
             }
-            Ty::Seq { form, slots, rest } => {
+            Ty::Seq { form, slots, rest, made } => {
+                let unsaid = (*rest == 0) == *made;
                 let rest = (*rest > 0).then_some(rest);
-                json!({ "Sequence": { "form": form, "rest": rest, "slots": { "Def": slots.iter().map(|t| t.to_json()).collect::<Vec<_>>() } } })
+                let mut body = json!({ "form": form, "rest": rest, "slots": { "Def": slots.iter().map(|t| t.to_json()).collect::<Vec<_>>() } });
+                if !unsaid {
+                    body["made"] = json!(made);
+                }
+                json!({ "Sequence": body })
             }
             Ty::Optional(t) => json!({ "Optional": t.to_json() }),
             Ty::Hopefully(t) => json!({ "Hopefully": t.to_json() }),
@@ -153,7 +166,10 @@ impl std::fmt::Display for Ty {
         match self {
             Ty::Unit(s) => write!(f, "{s}"),
             Ty::Class(c) => write!(f, "{}{}{}", if c.supposed { "~" } else { "" }, if c.exact { "=" } else { "" }, c.class),
-            Ty::Hash { form, keys, rest } => {
+            Ty::Hash { form, keys, rest, made } => {
+                if rest.is_none() != *made {
+                    write!(f, "{}", if *made { "made " } else { "held " })?;
+                }
                 write!(f, "{}{{", if *form == 1 { "%" } else { "" })?;
                 for (i, (k, v)) in keys.iter().enumerate() {
                     if i > 0 {
@@ -169,7 +185,10 @@ impl std::fmt::Display for Ty {
                 }
                 write!(f, "}}")
             }
-            Ty::Seq { form, slots, rest } => {
+            Ty::Seq { form, slots, rest, made } => {
+                if (*rest == 0) != *made {
+                    write!(f, "{}", if *made { "made " } else { "held " })?;
+                }
                 write!(f, "{}[", if *form == 1 { "@" } else { "" })?;
                 let n = slots.len();
                 let r = *rest as usize;
@@ -252,12 +271,13 @@ impl Ty {
                 Some(p) => Ty::Class(p.into()),
                 None => Ty::Other(s),
             },
-            Ty::Hash { form, keys, rest } => Ty::Hash {
+            Ty::Hash { form, keys, rest, made } => Ty::Hash {
                 form,
+                made,
                 keys: keys.into_iter().map(|(k, t)| (k, t.map(|t| t.settled(rules)))).collect(),
                 rest: rest.map(|(k, v)| (b(k), b(v))),
             },
-            Ty::Seq { form, slots, rest } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), rest },
+            Ty::Seq { form, slots, rest, made } => Ty::Seq { form, slots: slots.into_iter().map(|t| t.settled(rules)).collect(), rest, made },
             Ty::Object { on, inside } => Ty::Object { on: b(on), inside: b(inside) },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),

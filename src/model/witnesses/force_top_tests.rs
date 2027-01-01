@@ -81,12 +81,12 @@ fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
                 })
                 .collect();
             let rest = (rng.below(3) == 0).then(|| KeyRest { key: Held::new(T::String), value: held(rng) });
-            T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: true }
+            T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: rng.below(2) == 0 }
         }
         3..=4 => {
             let prefix = (0..rng.below(3)).map(|_| held(rng)).collect();
             let rest = (0..rng.below(2)).map(|_| held(rng)).collect();
-            T::Sequence(Seq::new(prefix, rest, form(rng), false))
+            T::Sequence(Seq::new(prefix, rest, form(rng), rng.below(2) == 0))
         }
         5..=6 => {
             let arms: Vec<T> = (0..2 + rng.below(4)).map(|_| value(rng, depth - 1, lazies)).collect();

@@ -115,7 +115,8 @@ impl<K: Kinds> Value<K> {
     /// a rest of pairs).
     pub(crate) fn spread(&self, order: &dyn TypeOrder) -> Option<v::Seq<K>> {
         match self {
-            Value::Sequence(s) if s.form == ListForm::Values => Some(s.clone()),
+            // the values are a list of their own, whoever held what they are of
+            Value::Sequence(s) if s.form == ListForm::Values => Some(v::Seq { made: true, ..s.clone() }),
             Value::HashWithKeys { keys, rest, form: ListForm::Values, .. } => {
                 let values: Vec<Value<K>> = keys
                     .iter()
@@ -429,7 +430,7 @@ impl<K: Kinds> Value<K> {
         match self.without_hope() {
             Value::Sequence(seq) => {
                 let mut seq = seq.clone();
-                seq.form = ListForm::Values;
+                (seq.form, seq.made) = (ListForm::Values, true);
                 Value::Sequence(seq)
             }
             Value::HashWithKeys { .. } => values(self.any_element(order).into_iter().collect()),

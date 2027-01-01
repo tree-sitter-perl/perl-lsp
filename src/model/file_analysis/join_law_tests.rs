@@ -101,12 +101,12 @@ fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrd
                 key: Held::new(if rng.below(2) == 0 { T::String } else { T::Numeric }),
                 value: held(rng, depth - 1, recs, order),
             });
-            built(T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: true }, order)
+            built(T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: rng.below(2) == 0 }, order)
         }
         3..=5 => {
             let mut part = |n: usize| (0..rng.below(n)).map(|_| held(rng, depth - 1, recs, order)).collect::<Vec<_>>();
             let (prefix, rest) = (part(3), part(3));
-            built(T::Sequence(Seq::new(prefix, rest, form(rng), false)), order)
+            built(T::Sequence(Seq::new(prefix, rest, form(rng), rng.below(2) == 0)), order)
         }
         // Past the cap as often as under it.
         6..=7 => {
