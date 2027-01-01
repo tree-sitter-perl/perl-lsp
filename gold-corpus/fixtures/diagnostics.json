@@ -396,7 +396,7 @@
           "\"file\":\"Cmd.pm\",\"line\":\"44\""
         ]
       },
-      "status": "xfail",
+      "status": "gold",
       "note": "The base has `sub _plugin_plugins { return }`; App::Cmd::Setup installs the real one into the subclass with Sub::Install, so the loop does run. An override written as a `sub` is already read."
     },
     {
@@ -428,8 +428,8 @@
           "\"file\":\"Admin.pm\",\"line\":\"35\""
         ]
       },
-      "status": "xfail",
-      "note": "`$prefix->get('/' => \\&_dashboard)`: the handler's first argument is a controller, and `my $c = shift` is read as the plugin."
+      "status": "gold",
+      "note": "`$prefix->get('/' => \\&_dashboard)`: the router calls the handler with a controller, so `my $c = shift` is one."
     }
   ]
 }

@@ -12,7 +12,10 @@ GitHub's runners differ by about 2x, so every time is divided by its job's
 speed: the median, over the job's tests, of its time against that test's usual
 time. A test is listed when its corrected median grew by half and by at least
 half a second, with the first commit that ran it slow, or when it sits past half
-of its limit, which is what catches a slow drift.
+of its limit, which is what catches a slow drift. Each job's whole run is
+reported too, as its number of tests and their corrected sum (what the job
+waits for, divided by the runner's parallelism), so a suite that grows by many
+tests of ordinary cost, none of them slow, still shows.
 
 A slower test is a question about the engine first. Never shrink the test to
 answer it; the lasting guard is a test that asserts a work count.
@@ -82,20 +85,35 @@ def started(job):
     return datetime.datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
 
 
-def corrected(samples):
-    """Each job's times over its speed, as {name: [(job, seconds)]}, oldest first."""
+def speeds(samples):
+    """Each job's speed: the median of its times against each test's usual time."""
     seen = collections.defaultdict(list)
     for _, took in samples:
         for name, t in took.items():
             seen[name].append(t)
     usual = {name: statistics.median(ts) for name, ts in seen.items()}
-    out = collections.defaultdict(list)
-    for job, took in samples:
+    out = []
+    for _, took in samples:
         ratios = [t / usual[name] for name, t in took.items() if usual[name] > 0.05]
-        speed = statistics.median(ratios) if ratios else 1
+        out.append(statistics.median(ratios) if ratios else 1)
+    return out
+
+
+def corrected(samples):
+    """Each job's times over its speed, as {name: [(job, seconds)]}, oldest first."""
+    out = collections.defaultdict(list)
+    for (job, took), speed in zip(samples, speeds(samples)):
         for name, t in took.items():
             out[name].append((job, t / speed))
     return out
+
+
+def whole(samples, split):
+    """The median test count and corrected sum of the jobs before `split` and after."""
+    sides = ([], [])
+    for (job, took), speed in zip(samples, speeds(samples)):
+        sides[started(job) >= split].append((len(took), sum(took.values()) / speed))
+    return [(statistics.median(n for n, _ in side), statistics.median(t for _, t in side)) if len(side) >= SAMPLES else None for side in sides]
 
 
 def main():
@@ -137,6 +155,15 @@ def main():
             if is_now > limit / 2:
                 near.append((is_now, name))
         print(f"## {prefix}: {len(samples)} jobs")
+        was, now = whole(samples, split)
+        if now:
+            line = f"\nWhole run: {now[0]:.0f} tests, {now[1]:.0f} s summed"
+            if was:
+                grew = now[1] / was[1] - 1
+                line += f" (was {was[0]:.0f} tests, {was[1]:.0f} s: {grew:+.0%})"
+                if grew >= 0.05:
+                    line += "  GREW"
+            print(line)
         print(f"\nAt least 1.5 times as slow as before: {len(slower) or 'none'}")
         for _, name, was, is_now, first in sorted(slower, key=lambda s: -s[0]):
             print(f"  {was:6.2f} s -> {is_now:6.2f} s  {name}  (first at {first['head_sha'][:9]}, {first['head_branch']})")

@@ -11045,12 +11045,15 @@ impl ReducerRegistry {
         {
             return self.dispatch_on_each_class(bag, q, state, site, callee, whole, arg_types, arity, demand);
         }
-        let versions = match (callee, q.context, or_below(&recv)) {
-            (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => versions_below(bag, ctx, class, name),
-            _ => Versions::One,
+        let (versions, open) = match (callee, q.context, or_below(&recv)) {
+            (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => {
+                (versions_below(bag, ctx, class, name), may_run_unseen_version(bag, ctx, class, name))
+            }
+            _ => (Versions::One, false),
         };
-        match versions {
-            Versions::One => self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand),
+        let open = open || matches!(versions, Versions::TooMany);
+        let answer = match versions {
+            Versions::One | Versions::TooMany => self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand),
             Versions::Each(asked) => {
                 crate::util::ghost_stats::count("dispatch.versions");
                 // The object is the same one whichever class it turns out to be
@@ -11069,11 +11072,14 @@ impl ReducerRegistry {
                     .collect();
                 crate::model::file_analysis::join_all(&answers, class_order(q))
             }
-            Versions::TooMany => Some(match self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand) {
-                Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
-                None => InferredType::Unknown,
-            }),
+        };
+        if !open {
+            return answer;
         }
+        Some(match answer {
+            Some(t) => crate::model::file_analysis::join(&t, &InferredType::Unknown, class_order(q)),
+            None => InferredType::Unknown,
+        })
     }
 
     /// A call on `whole`, an object of several classes at once: each class
@@ -11954,6 +11960,7 @@ impl ReducerRegistry {
             let class = arm.dispatch_class(ctx)?;
             let family = match arm.object_of().is_some_and(|of| of.exact) {
                 true => vec![class.to_string()],
+                false if may_run_unseen_version(bag, ctx, &class, name) => return None,
                 false => class_family(ctx, &class)?,
             };
             for d in &family {
@@ -12357,6 +12364,16 @@ fn children_of(ctx: &BagContext, class: &str) -> Vec<String> {
         children.extend(idx.direct_children_of(class));
     }
     children
+}
+
+/// `model/file_analysis/openness.rs::may_run_unseen_version`, as the asker
+/// sees the classes.
+fn may_run_unseen_version(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
+    ctx.index.lookup().is_some_and(|idx| {
+        crate::model::file_analysis::may_run_unseen_version(class, name, ctx.package_parents, idx, |c| {
+            defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+        })
+    })
 }
 
 /// `class` and every class the file or the index knows below it, `class`

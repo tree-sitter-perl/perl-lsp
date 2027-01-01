@@ -1456,9 +1456,9 @@ impl<'a> Builder<'a> {
                 .field(Field::Attributes)
                 .map_or(false, |a| a.named_child_count() > 0);
 
-        // Collect (variable, gate-class, value) before
-        // mutating self — can't hold the manifest borrow while pushing.
-        let mut to_gate: Vec<(String, String, plugin::Code)> = Vec::new();
+        // Collected before mutating self: the manifest borrow can't be held
+        // while pushing.
+        let mut to_gate: Vec<PluginParam> = Vec::new();
 
         // Named rules: only those keyed to exactly this method name.
         if let Some(rules) = self.param_type_manifest.get(method) {
@@ -1478,11 +1478,11 @@ impl<'a> Builder<'a> {
         for slot in self.config_slots.get(method).cloned().unwrap_or_default() {
             // The object comes first among the parameters.
             let Some(param) = params.get(slot.place as usize + 1).filter(|p| p.name.starts_with('$')) else { continue };
-            let stated = to_gate.iter().position(|(v, role, _)| *v == param.name && *role == slot.class);
-            let fallback = stated.map(|i| to_gate.remove(i).2).map(|ty| self.plugin_code.value(&ty, None));
+            let stated = to_gate.iter().position(|p| p.variable == param.name && p.in_role == slot.class);
+            let fallback = stated.map(|i| to_gate.remove(i).ty).map(|ty| self.plugin_code.value(&ty, None));
             self.loader_config_params.push(crate::model::file_analysis::LoaderConfigParam { variable: param.name.clone(), scope, slot, fallback });
         }
-        for (variable, in_role, ty) in to_gate {
+        for PluginParam { plugin, variable, in_role, ty } in to_gate {
             let value = self.plugin_code.value(&ty, None);
             // Anchored at the parameter's binding token, like every other
             // parameter assertion: the declaration's own write marker
@@ -1496,7 +1496,7 @@ impl<'a> Builder<'a> {
             let Some(package) = self.current_package.clone() else { continue };
             self.push_witness(crate::model::witnesses::Witness {
                 attachment: crate::model::witnesses::WitnessAttachment::Variable { name: variable, scope },
-                source: crate::model::witnesses::WitnessSource::Builder("param_types".into()),
+                source: crate::model::witnesses::WitnessSource::Plugin(plugin),
                 payload: crate::model::witnesses::WitnessPayload::Where {
                     question: Box::new(crate::model::file_analysis::Question::Descends {
                         class: package,
@@ -1511,18 +1511,18 @@ impl<'a> Builder<'a> {
     }
 
     /// Inner fold for `apply_param_type_manifest`: collect matching
-    /// (variable_name, in_role, value) triples into `out`. Pure — no self
+    /// facts into `out`. Pure — no self
     /// borrow, so it can be called while `param_type_wildcards` is temporarily
-    /// moved out. The `in_role` gate rides each triple; ancestry is checked at
+    /// moved out. The `in_role` gate rides each; ancestry is checked at
     /// query time, not here.
-    pub(super) fn collect_param_type_matches(
-        rules: &[plugin::ParamType],
+    fn collect_param_type_matches(
+        rules: &[(String, plugin::ParamType)],
         params: &[ParamInfo],
         has_action_attr: bool,
         sub_name: &str,
-        out: &mut Vec<(String, String, plugin::Code)>,
+        out: &mut Vec<PluginParam>,
     ) {
-        for r in rules {
+        for (plugin, r) in rules {
             // Attribute-gated rule: fires on attributed actions plus the
             // rule's own name-dispatched exemptions (`implicit_action_names`
             // — plugin-declared, so core carries no framework vocabulary).
@@ -1537,11 +1537,7 @@ impl<'a> Builder<'a> {
             let crate::model::file_analysis::SlotPlace::FromStart(at) = r.param else { continue };
             if let Some(p) = params.get(at as usize) {
                 if p.name.starts_with('$') {
-                    out.push((
-                        p.name.clone(),
-                        r.in_role.clone(),
-                        r.ty.clone(),
-                    ));
+                    out.push(PluginParam { plugin: plugin.clone(), variable: p.name.clone(), in_role: r.in_role.clone(), ty: r.ty.clone() });
                 }
             }
         }
@@ -2413,4 +2409,13 @@ pub(super) fn slurpy_pass(param: Node<'_>) -> ParamPass {
         _ if param.is(Kind::SlurpyParameter) => ParamPass::RestPositional,
         _ => ParamPass::Positional,
     }
+}
+
+/// What a plugin's `param_types()` says one parameter holds, where the
+/// enclosing package is an `in_role`.
+struct PluginParam {
+    plugin: String,
+    variable: String,
+    in_role: String,
+    ty: plugin::Code,
 }
