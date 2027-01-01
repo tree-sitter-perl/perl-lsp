@@ -264,11 +264,16 @@ Members today:
   (`ReducerRegistry::received`): the argument's value holds this callable
   (`sub {...}`, `\&name`, a variable, through any number of copies), and a
   member call's receiver is an instance of the target's class, both asked
-  with the reader's index; a receiver with no type binds nothing. A free
+  with the reader's index; a receiver with no type binds nothing. Only a
+  callable the file takes as a value (`sub {...}`, `\&name`, `__SUB__`) states its
+  positions, and an argument that names one is filed under it: each other
+  argument is read once for each callable that may be handed on, so a file of
+  many of both costs their product. A free
   call is the target's where the build binds its name to the target's
   package: a qualifier, this file's sub, or the `use` that names it. `slot.place` is `from_start` / `from_end` as an
   `ArgPlace` counts, or `any` for a callee that takes its callback wherever
-  it is written (Lite route verbs). `when` narrows a contract to calls that
+  it is written (route verbs). An argument whose shape holds no callable (a
+  string, a hash) files no site. `when` narrows a contract to calls that
   write a literal at a place (one contract per hook name). `input_keys()`
   addresses its hash by the same `slot`, plus `names_after` for a keyword a
   module's `import` installs with no sub to declare it (Moo's `has`): its

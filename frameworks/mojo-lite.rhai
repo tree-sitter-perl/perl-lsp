@@ -186,22 +186,7 @@ fn on_use(ctx) {
     out
 }
 
-// A route verb calls its action with the controller. The action sits
-// anywhere among the arguments (`get '/x' => sub {…} => 'name'`,
-// `get '/x' => [format => 0] => sub {…}`), so every argument holding a
-// callable is one. The target is the Route method `on_use` binds each
-// verb to: `del` is `delete` there.
-fn callback_contracts() {
-    let out = [];
-    for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
-        out += #{
-            slot: #{ target: #{ Sub: #{ "package": "Mojolicious::Routes::Route", name: verb } }, place: #{ any: true } },
-            passes: [ "Mojolicious::Controller->new" ],
-            when: (),
-        };
-    }
-    out
-}
+// What a route calls its action with is `mojo-routes`' `callback_contracts()`.
 
 fn patterns() {
     [

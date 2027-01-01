@@ -2367,8 +2367,8 @@ impl PluginRegistry {
     }
 
     /// Yield every role-contract parameter-type rule across the registry.
-    pub fn param_types<'a>(&'a self) -> impl Iterator<Item = &'a ParamType> + 'a {
-        self.plugins.iter().flat_map(|p| p.param_types().iter())
+    pub fn param_types<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a ParamType)> + 'a {
+        self.plugins.iter().flat_map(|p| p.param_types().iter().map(move |t| (p.id(), t)))
     }
 
     /// Union of constraint-constructor names across the registry — the

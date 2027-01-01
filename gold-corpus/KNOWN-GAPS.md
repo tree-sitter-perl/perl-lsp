@@ -77,13 +77,6 @@ the row and written up in the last section here.
 
 ---
 
-## 3. False warnings
-
-### `diag-minion-admin-c`: a route handler's first argument
-- **Site:** `Mojolicious/Plugin/Minion/Admin.pm:36`. In `$prefix->get('/' => \&_dashboard)`, `$c` in `_dashboard` is a controller; it is typed as the plugin, and every method call on it is hinted.
-
----
-
 ## C++ (multi-language tier)
 
 Cross-file macro resolution landed (include-closure gather + expansion +

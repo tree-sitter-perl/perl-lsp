@@ -703,15 +703,16 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
             }
         })
         .collect();
-    for pt in b.plugins.param_types() {
+    for (plugin_id, pt) in b.plugins.param_types() {
+        let stated = (plugin_id.to_string(), pt.clone());
         match &pt.method {
             Some(name) => {
                 b.param_type_manifest
                     .entry(name.clone())
                     .or_default()
-                    .push(pt.clone());
+                    .push(stated);
             }
-            None => b.param_type_wildcards.push(pt.clone()),
+            None => b.param_type_wildcards.push(stated),
         }
     }
     for slot in b.plugins.load_verbs().filter_map(|v| v.config_to.as_ref()?.config().ok()) {
@@ -728,10 +729,10 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         .param_type_manifest
         .values()
         .flatten()
-        .any(|r| r.requires_action_attr)
+        .any(|(_, r)| r.requires_action_attr)
         || b.param_type_wildcards
             .iter()
-            .any(|r| r.requires_action_attr);
+            .any(|(_, r)| r.requires_action_attr);
 
     // Create file-level scope and walk
     let file_scope = b.push_scope(ScopeKind::File, tree.root_node(), None);
