@@ -273,6 +273,25 @@ impl FileAnalysis {
         self.catch_all(class, |method| self.resolve_method_in_ancestors(class, method, index).is_some())
             .or_else(|| self.can_may_find(class, name, index))
             .or_else(|| self.later_method(class, name, index?))
+            .or_else(|| self.use_may_bring(class, name, index?))
+    }
+
+    /// Why a `use` line of `class`, or of one it inherits from, may bring the
+    /// method: a sub put into a package is a method of it, whoever puts it.
+    fn use_may_bring(&self, class: &str, name: &str, index: &dyn CrossFileLookup) -> Option<OpenCause> {
+        let mut found = None;
+        self.for_each_ancestor_class(class, Some(index), |c| {
+            let scope = ImportScope::in_package(c);
+            // A plugin says what its framework brings, installed or not.
+            let missing = |file: &FileAnalysis| {
+                let import = file.missing_imports(scope, index).find(|i| !file.imports.plugin_speaks_for(scope, i.module_name()))?;
+                Some(OpenCause::MissingImport { module: import.module_name().to_string() })
+            };
+            let of = |file: &FileAnalysis| file.import_may_bring(scope, name, index).or_else(|| missing(file));
+            found = of(self).or_else(|| index.visible_def_candidates(c, Acquire::Land).iter().find_map(|m| of(&m.analysis)));
+            if found.is_some() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) }
+        });
+        found
     }
 
     /// Whether only a newer version of the language than the project's gives
@@ -379,6 +398,14 @@ impl FileAnalysis {
             .in_scope(scope)
             .filter(|import| !import.empty_import && import.needs_surface())
             .filter(|import| index.exports_of(import.module_name()).is_none() && !index.project_file_at(import.module_name()))
+            .filter(|import| !self.brings_words_only(import.module_name()))
+    }
+
+    /// Whether `module` is the language's own and takes words, none of them a
+    /// sub (`use strict`): it brings nothing, found on disk or not.
+    fn brings_words_only(&self, module: &str) -> bool {
+        use crate::model::conventions::{conventions_of, RuntimeVocabulary};
+        !conventions_of(&self.language).runtime_words(&RuntimeVocabulary::PragmaWords(module.to_string())).is_empty()
     }
 
     fn computed_as(&self, package: &str, name: &str, index: Option<&dyn CrossFileLookup>) -> Option<OpenCause> {
