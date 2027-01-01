@@ -298,6 +298,7 @@ mod lookup;
 mod queries;
 mod registration;
 use registration::EnrichedEntry;
+pub(crate) use queries::ReadTerms;
 pub use registration::{SweepAnswerGuard, SweepMemoGuard, SweepProbeGuard, SweepProviderGuard};
 
 /// Every file that provides one module name, in provider order. `[0]` is
