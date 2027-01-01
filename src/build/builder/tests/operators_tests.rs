@@ -98,6 +98,20 @@ fn a_sub_in_a_builtins_place_may_give_an_object() {
     assert_eq!(given, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)));
 }
 
+/// A test that passes every reference leaves a plain scalar of what an
+/// overload may give, as it does of a value nothing names, so a loop that
+/// brings an unknown in later widens what an earlier round read.
+#[test]
+fn a_failed_reference_test_closes_what_an_overload_may_give() {
+    each_returns(None, &[
+        ("my $r = $x + $y; if (!ref $r) { return $r } return 1", "Numeric|String"),
+        (
+            "my $r = $x + $y; my $k = 1; my $p = 1; while (shift @_) { if (!ref $r) { $k = $r } $r = $p; $p = $_[0]; $p = $k if @_ > 3 } return $k",
+            "Hopefully<Maybe<Numeric|String>>",
+        ),
+    ]);
+}
+
 /// A value nothing names is still shown as one beside what an operator gives.
 #[test]
 fn an_unknown_beside_an_operator_is_shown() {

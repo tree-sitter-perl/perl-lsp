@@ -5238,10 +5238,10 @@ impl Core {
             // Past a test every reference passes, what nothing types is a
             // plain scalar: by itself, so an arm still to come adds what it
             // alone would.
-            if v.open == Some(Beside::Anything) && test.every {
+            if v.open.is_some() && test.every {
                 let plain = ["Numeric", "String"].map(|t| Arm::Atom(t.into()));
                 rest.arms = self.joined(rest.arms.into_iter().chain(plain));
-                rest.abs = Abs::from_flags(v.abs.absent(), true);
+                rest.abs = Abs::from_flags(v.abs.absent(), v.abs.undef() || v.open == Some(Beside::Anything));
                 rest.open = None;
             }
             return (self.norm(rest), vec![]);
@@ -5264,7 +5264,7 @@ impl Core {
             if v.top {
                 return (v.clone(), vec![]);
             }
-            let bare = test.bare().filter(|_| v.open == Some(Beside::Anything)).map(|t| Arm::Atom(t.into()));
+            let bare = test.bare().filter(|_| v.open.is_some()).map(|t| Arm::Atom(t.into()));
             let kept = v.arms.kept(|a| test.stands(self.may_be(a)));
             let arms = match &bare {
                 Some(_) => self.joined(kept.into_iter().chain(bare.clone())),

@@ -353,7 +353,15 @@ impl InferredType {
         let drop_if = |passes: bool| if passes { T::Never } else { self.clone() };
         match self {
             T::Unknown if test.every => T::Optional(Box::new(join(&T::Numeric, &T::String, order))),
-            T::Open(known, by) => T::with_beside(known.refused_by(test, order, held), *by, by.told(T::Unknown.refused_by(test, order, held)), order),
+            T::Open(known, by) => {
+                let rest = T::Unknown.refused_by(test, order, held);
+                // An overload's undef is said beside it, among the known.
+                let rest = match by {
+                    Beside::Overload => rest.without_undef().unwrap_or(T::Never),
+                    Beside::Anything => rest,
+                };
+                T::with_beside(known.refused_by(test, order, held), *by, rest, order)
+            }
             T::Hopefully(inner) => T::hoped(inner.refused_by(test, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.refused_by(test, order, held), order),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.refused_by(test, order, held), order)),
@@ -389,7 +397,7 @@ impl InferredType {
         };
         match self {
             T::Unknown => bare(),
-            T::Open(known, by) => T::with_beside(known.kind_tested(test, order, held), *by, by.told(bare()), order),
+            T::Open(known, by) => T::with_beside(known.kind_tested(test, order, held), *by, bare(), order),
             T::Hopefully(inner) | T::Optional(inner) if test.held => inner.kind_tested(test, order, held),
             T::Hopefully(inner) => T::hoped(inner.kind_tested(test, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.kind_tested(test, order, held), order),
