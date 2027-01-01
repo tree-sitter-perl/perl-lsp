@@ -1116,7 +1116,7 @@
 ; runs (the statement itself, or the value an assignment or a declaration
 ; stores) lets control past it only if it comes back
 ; (`docs/adr/cfg-tier.md` §Effects).
-(function_definition body: (compound_statement) @ctl.body)
+(function_definition body: (compound_statement) @ctl.body.hoisted)
 (lambda_expression body: (compound_statement) @ctl.body)
 (expression_statement (call_expression) @ctl.gate)
 (assignment_expression right: (call_expression) @ctl.gate)

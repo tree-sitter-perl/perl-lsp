@@ -205,7 +205,7 @@ pub(super) fn claim(st: &mut ExtractState, name: String, said: &Claim, at: Span,
         target_at: lands,
         target_token: Some(token),
         source: at,
-        extraction: crate::model::file_analysis::Extraction::Whole,
+        extraction: crate::model::file_analysis::Extraction::HeldOr,
         reassigns: true,
     });
 }
@@ -1006,7 +1006,7 @@ pub(super) fn finish(st: &mut ExtractState) {
                 target_at: at.end,
                 target_token: None,
                 source: at,
-                extraction: crate::model::file_analysis::Extraction::Whole,
+                extraction: crate::model::file_analysis::Extraction::HeldOr,
                 reassigns: true,
             };
             edges.push((edge, None));
@@ -1321,7 +1321,7 @@ pub(super) fn finish(st: &mut ExtractState) {
         let of = WitnessAttachment::Expr(of);
         let says = says.value(out, st.pack, at.start);
         let payload = match crate::model::witnesses::BoundType::declared(says) {
-            Some(says) => WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Claimed { says, of })),
+            Some(says) => WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Claimed { says, of: Some(of) })),
             None => WitnessPayload::Edge(of),
         };
         out.witnesses.push(skeleton_witness(WitnessAttachment::Expr(at), "claimed", payload, at));
