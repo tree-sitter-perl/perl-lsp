@@ -124,7 +124,7 @@ fn readings<'f>(file: &'f FileAnalysis, w: &'f Witness, payload: &'f WitnessPayl
                     HashPart::Open => {}
                 }),
                 Composite::Array(entries) => entries.iter().for_each(|e| tell(Ok(&e.value), Makes::Around(Vec::new()))),
-                Composite::Concat(_) | Composite::Bitwise { .. } => {}
+                Composite::Concat(_) | Composite::Bitwise { .. } | Composite::Operator { .. } => {}
                 Composite::Lookup { of, .. } => tell(Ok(of), Makes::Any),
                 // A key is a string.
                 Composite::Transform { op: ListOp::Keys, .. } => {}

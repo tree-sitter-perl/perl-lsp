@@ -1,5 +1,6 @@
 //! What a question hands the solver, and how its answer is told back.
 
+use crate::solver::graph::Beside;
 use super::*;
 use crate::model::file_analysis::InferredType;
 
@@ -121,7 +122,7 @@ fn a_key_is_asked_for_only_where_it_picks_the_part() {
     for (held, asked) in [
         (hash(&[], T::Unknown, T::Unknown), 0),
         (hash(&[], T::Unknown, T::Numeric), 0),
-        (T::Open(Box::new(hash(&[], T::Unknown, T::Unknown))), 0),
+        (T::Open(Box::new(hash(&[], T::Unknown, T::Unknown)), Beside::Anything), 0),
         (hash(&["a"], T::Unknown, T::Unknown), 1),
         (hash(&[], T::Numeric, T::Unknown), 1),
     ] {

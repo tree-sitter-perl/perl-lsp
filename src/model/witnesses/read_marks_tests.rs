@@ -2,6 +2,7 @@
 //! (`ChaseEffect::reads`): the memo takes that record on trust, so each place a read is recorded off the straight path is pinned
 //! here, and the read audit runs over shapes that reach all of them.
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::ObjectOf;
 use super::registry::QueryState;
 use super::*;
@@ -283,7 +284,7 @@ fn a_memo_answer_is_the_fresh_answer_in_any_ask_order() {
         let att = WitnessAttachment::returns_of("D".to_string(), "cursor".to_string());
         let q = ReducerQuery::new(&att, Some(&ctx)).with_arity(arity);
         let (value, effect) = ReducerRegistry::with_defaults().query_traced(&fa.witnesses, &q);
-        assert_eq!(value, ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("C"))))), "arity {arity:?}");
+        assert_eq!(value, ReducedValue::Type(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("C"))), Beside::Anything)), "arity {arity:?}");
         assert!(effect.through_invocant && !effect.truncated && !effect.cut, "arity {arity:?}: {effect:?}");
     }
 }

@@ -431,7 +431,7 @@ my $n = 1;
 #[test]
 fn an_open_rest_slot_is_grouped() {
     use crate::model::file_analysis::{Held, ListForm, Seq};
-    let open = InferredType::Open(Box::new(InferredType::Numeric));
+    let open = InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything);
     let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], ListForm::Values);
     assert_eq!(format_type_shape(&InferredType::Sequence(seq)), "Sequence<String, (Numeric|…)…>");
 }

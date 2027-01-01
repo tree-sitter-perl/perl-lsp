@@ -1,6 +1,7 @@
 //! The type a source site states: a declared spelling, a literal, a class
 //! named by where it is written.
 
+use crate::solver::graph::Beside;
 use super::super::{join::join_all, CallableForm, Kinds, ListForm, ObjectOf, ParametricType, RefTagFn, Returns, Value};
 use crate::solver::order::{Subsumption, TypeOrder};
 
@@ -147,6 +148,11 @@ impl<K: Kinds> Stated<K> {
     pub fn shape_of(keys: Vec<(String, Self)>, rest: Option<(Self, Self)>, form: ListForm) -> Self {
         let keys = keys.into_iter().map(|(k, v)| (k, v.0)).collect();
         Stated(Value::shape_of(keys, rest.map(|(k, v)| (k.0, v.0)), form))
+    }
+
+    /// This, or what a class that overloads the operator makes it give.
+    pub fn or_overloaded(self) -> Self {
+        Stated(Value::with_beside(self.0, Beside::Overload, Value::Unknown, &crate::solver::order::Unordered))
     }
 
     /// This, or the null value.

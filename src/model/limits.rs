@@ -181,7 +181,7 @@ limits! {
     OpenIntoBinder = "open-into-binder", Taken(Solver), ShippedUnread;
     OpenStoredRest = "open-stored-rest", Taken(Solver), ShippedUnread;
     OperatorCallers = "operator-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-operator"), loses: "hover on `$other` in the sub `use overload '+'` names shows nothing `$sum + $bug` passes", veesh: NotAsked };
-    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-argument"), loses: "`told($date + 1)` warns where `told` calls a method on it, though `$date` overloads `+` to give a date", veesh: NotAsked };
+    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-operator"), loses: "`$date + 1` shows `Numeric` where `$date` overloads `+` to give a date, so nothing knows its methods", veesh: NotAsked };
     OwnQuestionGuards = "own-question-guards", Taken(FalseWarnings), ShippedUnread;
     PackCollectedKeys = "pack-collected-keys", Taken(PackLanguages), ShippedUnread;
     PackInitializerKind = "pack-initializer-kind", Taken(PackLanguages), ShippedUnread;

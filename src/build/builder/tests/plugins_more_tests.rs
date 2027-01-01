@@ -1233,7 +1233,7 @@ fn mojo_base_has_undef_default_makes_no_getter_claim() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("name", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::text("x")))),
+        Some(InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything)),
         "a real default still types the getter",
     );
 }

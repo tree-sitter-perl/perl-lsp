@@ -59,7 +59,7 @@ fn under(t: &InferredType, key: &str) -> InferredType {
 /// What a key holds, past the hope and the openness an escape gives it.
 fn held(t: &InferredType) -> &InferredType {
     match t.without_hope() {
-        InferredType::Open(inner) => inner,
+        InferredType::Open(inner, _) => inner,
         t => t,
     }
 }

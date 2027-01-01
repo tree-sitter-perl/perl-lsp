@@ -1,5 +1,6 @@
 //! The query skeleton's extraction, pattern by pattern.
 
+use crate::solver::graph::Beside;
 use crate::model::checks::Check;
 use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::{Acquire, InferredType};
@@ -333,8 +334,8 @@ fn operator_evidence_types_through_usage() {
         .into_file_analysis();
     let end = tree_sitter::Point { row: 4, column: 0 };
     use crate::model::file_analysis::InferredType;
-    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Open(Box::new(InferredType::Numeric))));
-    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa.inferred_type_via_bag("$x", end), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
+    assert_eq!(fa.inferred_type_via_bag("$s", end), Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 /// A use inside a conditionally-run arm observes its operand within the
@@ -349,7 +350,7 @@ fn operator_evidence_holds_within_its_arm() {
         .into_file_analysis();
     use crate::model::file_analysis::InferredType;
     let at = |row, column| fa.inferred_type_via_bag("$x", tree_sitter::Point { row, column });
-    assert_eq!(at(2, 19), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
+    assert_eq!(at(2, 19), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "inside the arm");
     assert_eq!(at(4, 0), None, "past the arm");
 }
 
@@ -3974,7 +3975,7 @@ struct H {
     let fa = LanguageRegistry::compiled().for_path(&p).unwrap().analyze_with_path(src, Some(&p));
     let at = Point::new(13, 8);
     let ty = |v: &str| fa.inferred_type_via_bag(v, at);
-    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())))), "an undeclared member takes its write, or another file's");
+    assert_eq!(ty("a"), Some(InferredType::Open(Box::new(InferredType::ClassName("Bar".into())), Beside::Anything)), "an undeclared member takes its write, or another file's");
     assert_eq!(ty("b"), Some(InferredType::ClassName("Foo".into())), "a declared member keeps its type");
 }
 
@@ -4368,7 +4369,7 @@ fn php_a_global_declaration_is_the_files_variable() {
     let writes = "<?php\n$g = 1;\nfunction b() { global $g; $g = 'x'; }\nb();\necho $g;\n";
     assert!(matches!(at(writes, "g", 4, 6), Some(T::Union(_))), "{:?}", at(writes, "g", 4, 6));
     let reads = "<?php\n$g = 1;\nfunction b() { global $g; return $g; }\n";
-    assert_eq!(at(reads, "g", 2, 34), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
+    assert_eq!(at(reads, "g", 2, 34), Some(T::Open(Box::new(T::Numeric), Beside::Anything)), "past the function's entry");
 }
 
 /// python's `nonlocal` and `global` make a function's name the variable of
@@ -4384,7 +4385,7 @@ fn python_nonlocal_and_global_write_the_outer_variable() {
     let global = "g = 1\ndef b():\n    global g\n    g = 's'\nb()\nprint(g)\n";
     assert!(matches!(at(global, "g", 5, 6), Some(T::Union(_))), "{:?}", at(global, "g", 5, 6));
     let skips = "g = 1\ndef a():\n    g = 's'\n    def b():\n        global g\n        return g\n";
-    assert_eq!(at(skips, "g", 5, 15), Some(T::Open(Box::new(T::Numeric))), "past the function's entry");
+    assert_eq!(at(skips, "g", 5, 15), Some(T::Open(Box::new(T::Numeric), Beside::Anything)), "past the function's entry");
 }
 
 /// A comprehension's loop variable is its own: the element reads it, not

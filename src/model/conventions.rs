@@ -1285,6 +1285,11 @@ pub fn turns_on_features(module: &str) -> bool {
     matches!(module, "feature" | "experimental")
 }
 
+/// Whether a class may overload the builtin `name` (`perldoc overload`).
+pub fn is_overloaded_builtin(name: &str) -> bool {
+    matches!(core_function(name), "abs" | "atan2" | "cos" | "exp" | "int" | "log" | "sin" | "sqrt")
+}
+
 /// The builtin `name` calls when it reaches one through `CORE::`
 /// (`CORE::push` is `push`), else `name` as it is. `CORE::GLOBAL::push` is
 /// the sub a module put in the builtin's place, not the builtin.

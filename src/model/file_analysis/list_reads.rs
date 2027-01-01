@@ -2,6 +2,7 @@
 //! a value, and a list written out with entries the solver holds (the rest
 //! of reading a list is `solver::value::list`).
 
+use crate::solver::graph::Beside;
 use super::{join, join_all, EntryGives, Held, InferredType, ListForm, Returns, Seq, SharedKeys, TypeOrder, Unordered, UseVerdict};
 use crate::solver::graph::{KindTest, Kinds};
 use crate::model::witnesses::{RefRep, RefTest, ScalarUse, UndefAtUse, Use, UseNeeds};
@@ -67,7 +68,7 @@ impl InferredType {
                 T::Union(arms) => arms.iter().all(one),
                 T::Sequence(seq) => seq.form == ListForm::Ref,
                 T::HashWithKeys { form, .. } => *form == ListForm::Ref,
-                T::Unknown | T::Open(_) | T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => false,
+                T::Unknown | T::Open(_, _) | T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => false,
                 _ => true,
             }
         }
@@ -106,7 +107,7 @@ impl InferredType {
     /// `held` whole: the solver settles whether it is open.
     fn used_in_scalar(&self, s: ScalarUse, order: &dyn TypeOrder, held: &mut dyn FnMut(&InferredType) -> InferredType) -> InferredType {
         use InferredType as T;
-        let made = || T::Open(Box::new(s.made()));
+        let made = || T::Open(Box::new(s.made()), Beside::Anything);
         let names_a_pass = |t: &T| match t {
             T::Pending { .. } => true,
             T::Union(arms) => arms.iter().any(|a| matches!(a, T::Pending { .. })),
@@ -116,8 +117,8 @@ impl InferredType {
             T::Hopefully(inner) | T::Optional(inner) if names_a_pass(inner) => held(self),
             t if names_a_pass(t) => held(self),
             T::Unknown => made(),
-            T::Open(known) if **known == T::Unknown => made(),
-            T::Open(known) => join(known, &made(), order),
+            T::Open(known, _) if **known == T::Unknown => made(),
+            T::Open(known, by) => T::with_beside((**known).clone(), *by, by.told(made()), order),
             // Whether the value may be absent or undef is beside its arms:
             // the use names the untyped part under it.
             T::Hopefully(inner) => T::hoped(inner.used_in_scalar(s, order, held)),
@@ -216,7 +217,7 @@ impl InferredType {
             },
             T::Hopefully(inner) | T::Optional(inner) => inner.takes(used).beside(T::Undef.takes(used)),
             T::Union(arms) => arms.iter().map(|a| a.takes(used)).reduce(Takes::beside).unwrap_or(Takes::CannotTell(Unsaid::Untyped)),
-            T::Unknown | T::Open(_) => Takes::CannotTell(Unsaid::Untyped),
+            T::Unknown | T::Open(_, _) => Takes::CannotTell(Unsaid::Untyped),
             T::Never | T::Pending { .. } | T::Rec(_) | T::RecVar(_) | T::Lazy(_) | T::Branded { .. } => Takes::CannotTell(Unsaid::Unsolved),
         }
     }
@@ -319,7 +320,7 @@ impl InferredType {
         match self {
             T::Unknown if needs.strings => T::Unknown,
             T::Unknown => bare(),
-            T::Open(known) => join2(known.admitted_by(needs, order, held), T::Unknown.admitted(needs, order)),
+            T::Open(known, by) => T::with_beside(known.admitted_by(needs, order, held), *by, T::Unknown.admitted(needs, order), order),
             T::Hopefully(inner) if needs.undef == UndefAtUse::Stays => T::hoped(inner.admitted_by(needs, order, held)),
             T::Hopefully(inner) | T::Optional(inner) => join2(inner.admitted_by(needs, order, held), unset()),
             T::Undef => unset(),
@@ -361,7 +362,15 @@ impl InferredType {
         let drop_if = |passes: bool| if passes { T::Never } else { self.clone() };
         match self {
             T::Unknown if test.every => T::Optional(Box::new(join(&T::Numeric, &T::String, order))),
-            T::Open(known) => join(&known.refused_by(test, order, held), &T::Unknown.refused_by(test, order, held), order),
+            T::Open(known, by) => {
+                let rest = T::Unknown.refused_by(test, order, held);
+                // An overload's undef is said beside it, among the known.
+                let rest = match by {
+                    Beside::Overload => rest.without_undef().unwrap_or(T::Never),
+                    Beside::Anything => rest,
+                };
+                T::with_beside(known.refused_by(test, order, held), *by, rest, order)
+            }
             T::Hopefully(inner) => T::hoped(inner.refused_by(test, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.refused_by(test, order, held), order),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.refused_by(test, order, held), order)),
@@ -397,7 +406,7 @@ impl InferredType {
         };
         match self {
             T::Unknown => bare(),
-            T::Open(known) => join(&known.kind_tested(test, order, held), &bare(), order),
+            T::Open(known, by) => T::with_beside(known.kind_tested(test, order, held), *by, bare(), order),
             T::Hopefully(inner) | T::Optional(inner) if test.held => inner.kind_tested(test, order, held),
             T::Hopefully(inner) => T::hoped(inner.kind_tested(test, order, held)),
             T::Optional(inner) => join(&T::Undef, &inner.kind_tested(test, order, held), order),
@@ -418,8 +427,9 @@ impl InferredType {
         let object = || if plain { T::Never } else { self.clone() };
         match self {
             T::Unknown if plain => T::Numeric,
-            T::Unknown => T::Open(Box::new(T::Numeric)),
-            T::Open(known) => join(&known.numbers_by(plain, order, held), &T::Unknown.numbers_by(plain, order, held), order),
+            T::Unknown => T::Open(Box::new(T::Numeric), Beside::Anything),
+            T::Open(known, Beside::Overload) if plain => known.numbers_by(plain, order, held),
+            T::Open(known, by) => T::with_beside(known.numbers_by(plain, order, held), *by, by.told(T::Unknown.numbers_by(plain, order, held)), order),
             T::Hopefully(inner) | T::Optional(inner) => inner.numbers_by(plain, order, held),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.numbers_by(plain, order, held), order)),
             T::Numeric | T::Bool => self.clone(),
@@ -441,7 +451,7 @@ impl InferredType {
         use InferredType as T;
         match self {
             T::Undef | T::String | T::Numeric | T::Bool | T::RefTagOf { .. } | T::Text(_) => T::Never,
-            T::Open(known) => join(&known.referring_by(order, held), &T::Unknown, order),
+            T::Open(known, by) => T::with_beside(known.referring_by(order, held), *by, T::Unknown, order),
             T::Hopefully(inner) | T::Optional(inner) => inner.referring_by(order, held),
             T::Union(arms) => arms.iter().fold(T::Never, |acc, a| join(&acc, &a.referring_by(order, held), order)),
             T::Pending { .. } | T::Lazy(_) => held(self),

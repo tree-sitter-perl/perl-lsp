@@ -143,7 +143,7 @@ impl<K: Kinds> Value<K> {
                 Some(one_list(vec![s, without], order))
             }
             // A list beside `…` is that list or another of any length.
-            Value::Open(known) => {
+            Value::Open(known, _) => {
                 let s = known.spread(order)?;
                 let any = v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], ListForm::Values);
                 Some(one_list(vec![s, any], order))
@@ -186,7 +186,7 @@ impl<K: Kinds> Value<K> {
         let held = |a: &Value<K>| matches!(a, Value::Pending { pass } if K::solver_holds(*pass));
         match self {
             Value::Union(arms) => arms.iter().any(held),
-            Value::Optional(inner) | Value::Open(inner) | Value::Hopefully(inner) => inner.holds_solver_name(),
+            Value::Optional(inner) | Value::Open(inner, _) | Value::Hopefully(inner) => inner.holds_solver_name(),
             t => held(t),
         }
     }
@@ -308,7 +308,7 @@ impl<K: Kinds> Value<K> {
         }
         match self {
             Value::Unknown => any(),
-            Value::Open(known) => one_list(vec![known.values(order), any()], order),
+            Value::Open(known, _) => one_list(vec![known.values(order), any()], order),
             one => v::Seq::tuple(v::SharedSeq::new(vec![v::Held::new(one.clone().stored())]), ListForm::Values),
         }
     }
@@ -336,7 +336,7 @@ impl<K: Kinds> Value<K> {
             }
             Value::Hopefully(inner) => inner.any_element(order),
             // A collection beside `…` may hold anything more.
-            Value::Open(known) if known.is_collection() => {
+            Value::Open(known, _) if known.is_collection() => {
                 Some(known.any_element(order).map_or(Value::Unknown, |e| join(&e, &Value::Unknown, order)))
             }
             _ => None,
@@ -393,7 +393,7 @@ impl<K: Kinds> Value<K> {
         match self.without_hope() {
             Value::HashWithKeys { keys, rest, .. } => Some((keys.to_vec(), rest.clone())),
             // Beside `…` every known key may be missing and any other there.
-            Value::Open(known) => {
+            Value::Open(known, _) => {
                 let (keys, _) = known.spread_keys(order)?;
                 let hoped = keys.into_iter().map(|(k, v)| (k, Some(v::Held::new(Value::hoped(v.as_ref().map_or(Value::Unknown, present)))))).collect();
                 Some((hoped, Some(v::KeyRest { key: v::Held::new(Value::Unknown), value: v::Held::new(Value::Unknown) })))
@@ -460,7 +460,7 @@ impl<K: Kinds> Value<K> {
             }
             // Whatever else the container may hold, the reference is one to a
             // container of its kind (the solver's `referenced`).
-            Value::Open(inner) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
+            Value::Open(inner, _) | Value::Optional(inner) | Value::Hopefully(inner) => inner.referenced(hash, order).map(|t| super::join::join(&t, &Self::bare_reference(hash), order)),
             Value::Union(_) => self.join_over_arms(order, |a| Some(a.referenced(hash, order).unwrap_or_else(|| Self::bare_reference(hash)))),
             // A container never made has no reference taken to it.
             Value::Never => Some(Value::Never),
@@ -501,7 +501,7 @@ impl<K: Kinds> Value<K> {
                 rest: Some(v::KeyRest { key: v::Held::new(Value::Unknown), value: v::Held::new(Value::Unknown) }),
                 form: ListForm::Values,
             }),
-            Value::Open(inner) => inner.dereferenced(hash).map(|t| Value::Open(Box::new(t))),
+            Value::Open(inner, by) => inner.dereferenced(hash).map(|t| Value::Open(Box::new(t), *by)),
             Value::Hopefully(inner) => inner.dereferenced(hash).map(Value::hoped),
             _ => None,
         }

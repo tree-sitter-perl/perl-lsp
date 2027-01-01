@@ -32,7 +32,7 @@ fn whole(t: InferredType) -> Option<Opaque> {
         | I::Sequence(_)
         | I::Optional(_)
         | I::Hopefully(_)
-        | I::Open(_)
+        | I::Open(_, _)
         | I::Union(_)
         | I::Rec(_)
         | I::RecVar(_)
@@ -60,7 +60,7 @@ fn made(t: InferredType, out: &mut Vec<Made>, open: &mut bool) -> Option<()> {
                 made(a.clone(), out, open)?;
             }
         }
-        I::Open(inner) => {
+        I::Open(inner, _) => {
             *open = true;
             made(*inner, out, open)?;
         }

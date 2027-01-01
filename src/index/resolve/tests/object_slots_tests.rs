@@ -1,6 +1,7 @@
 //! What an object holds where its constructor is written in another file
 //! (`docs/adr/object-insides.md`).
 
+use crate::solver::graph::Beside;
 use super::bare_call_tests::x_in;
 use crate::model::file_analysis::{InferredType, ObjectOf};
 
@@ -32,7 +33,7 @@ fn a_slot_the_childs_file_replaces_is_the_childs() {
     let kid = ("/p/lib/Kid.pm", "package Kid;\nuse parent 'Holder';\nsub new { my ($c, $row) = @_; my $self = $c->SUPER::new($row); $self->{row} = 'none'; return $self }\n1;\n");
     assert_eq!(
         x_in(&[("/p/a.pl", "my $x = Kid->new(Row->new)->row;\n1;\n"), HOLDER, ROWS, kid]),
-        Some(InferredType::Open(Box::new(InferredType::text("none")))),
+        Some(InferredType::Open(Box::new(InferredType::text("none")), Beside::Anything)),
     );
 }
 

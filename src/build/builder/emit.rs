@@ -476,8 +476,7 @@ impl<'a> Builder<'a> {
             | Kind::TransliterationExpression
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
-                .infer_expression_result_type(node)
-                .map(WitnessPayload::from),
+                .infer_expression_result_type(node),
 
             // Variable — Edge to its Variable attachment. Registry
             // materialization routes through `query_variable_type`
@@ -611,10 +610,10 @@ impl<'a> Builder<'a> {
                     Some(self.slot_value(rhs))
                 }
                 crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
-                    Some(StatedType::string().into())
+                    Some(self.operator_value(node, StatedType::string()))
                 }
                 crate::cst::AssignOp::Numeric => {
-                    Some(StatedType::number().into())
+                    Some(self.operator_value(node, StatedType::number()))
                 }
                 crate::cst::AssignOp::Bitwise => {
                     let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
@@ -1911,7 +1910,7 @@ impl<'a> Builder<'a> {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
             _ if self.runs_builtin(&written, node) => {
-                return self.builtin_value(&written, node).map(Into::into);
+                return self.builtin_value(&written, node);
             }
             Some(package) => Some((super::visit_use::qualifier_package(package).to_string(), leaf.to_string())),
             // A word before an arrow is a sub its package has or a class,
@@ -2093,7 +2092,7 @@ impl<'a> Builder<'a> {
         if !node.is(Kind::Func0opCallExpression) {
             return None;
         }
-        self.infer_expression_result_type(node)?.bare_class().map(str::to_string)
+        self.token_value(node)?.bare_class().map(str::to_string)
     }
 
     /// Whether a class operand names the package the walk is in: a token
@@ -2107,12 +2106,12 @@ impl<'a> Builder<'a> {
     }
 
     /// What the builtin `name` gives, called at `node`.
-    fn builtin_value(&self, name: &str, node: Node<'a>) -> Option<StatedType> {
+    fn builtin_value(&mut self, name: &str, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         use crate::cst::Groups;
         let held = crate::model::builtins::builtin_returns(name)?;
         if crate::model::builtins::READS_RECORDS.contains(&name) && self.reads_whole(node) {
             // Nothing left to read gives no value.
-            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values));
+            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values).into());
         }
         let undef_among_parts = crate::model::builtins::cuts_by_a_pattern(name)
             && crate::cst::call_arg(node, 0).is_some_and(|by| match by.kind_of() {
@@ -2121,22 +2120,24 @@ impl<'a> Builder<'a> {
                 _ => true,
             });
         Some(match undef_among_parts {
-            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
-            false => held.into(),
+            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values).into(),
+            false if crate::model::conventions::is_overloaded_builtin(name) => self.operator_value(node, held.into()),
+            false => StatedType::from(held).into(),
         })
     }
 
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
-    /// TODO(overloaded-operators): the operands' class may say otherwise.
-    pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
+    /// TODO(overloaded-operators): the operands' class says what its overload
+    /// gives; here that is a guess (`Composite::Operator`).
+    pub(super) fn infer_expression_result_type(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
         match node.kind_of() {
             Kind::BinaryExpression => {
                 let op = self.get_operator_text(node);
                 match op.as_deref() {
-                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(StatedType::number()),
-                    Some("." | "x") => Some(StatedType::string()),
-                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value),
+                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(self.operator_value(node, StatedType::number())),
+                    Some("." | "x") => Some(self.operator_value(node, StatedType::string())),
+                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value).map(Into::into),
                 }
             }
             // A comparison yields a boolean, EXCEPT the ordering operators
@@ -2145,46 +2146,48 @@ impl<'a> Builder<'a> {
             // `lt`/`gt`/… under relational.
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 match self.get_operator_text(node).as_deref() {
-                    Some("<=>" | "cmp") => Some(StatedType::number()),
-                    Some(_) => Some(StatedType::boolean()),
+                    Some("<=>" | "cmp") => Some(self.operator_value(node, StatedType::number())),
+                    Some(_) => Some(self.operator_value(node, StatedType::boolean())),
                     None => None,
                 }
             }
             // `!$x` / `!!$x` is the boolify idiom; `not $x` its low-prec
             // spelling. `-$x` / `+$x` / `\$x` are also `unary_expression`,
             // so gate on the operator.
-            Kind::LogicalNotExpression => Some(StatedType::boolean()),
+            Kind::LogicalNotExpression => Some(self.operator_value(node, StatedType::boolean())),
             Kind::UnaryExpression => match self.get_operator_text(node).as_deref() {
-                Some("!") => Some(StatedType::boolean()),
+                Some("!") => Some(self.operator_value(node, StatedType::boolean())),
                 _ => None,
             },
-            Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
+            Kind::PostincExpression | Kind::PreincExpression => Some(self.operator_value(node, StatedType::number())),
             Kind::ReadlineExpression | Kind::CommandString | Kind::CommandHeredocToken | Kind::FileglobExpression => {
                 self.builtin_value(crate::cst::builtin_written_as_operator(node)?, node)
             }
             Kind::MatchRegexp | Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
-                Some(pattern_value(crate::cst::pattern_op(node, self.source)?))
+                Some(pattern_value(crate::cst::pattern_op(node, self.source)?).into())
             }
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
-                use crate::model::conventions::CompileTimeToken;
-                match CompileTimeToken::parse(name) {
-                    // `package_at_pos`, not the scope walk: top-level code
-                    // under `package Foo;` sits in the file scope, whose
-                    // package is `main`.
-                    Some(CompileTimeToken::Package) => {
-                        return self.package_at_pos(node.start_position()).map(|c| self.class_named(c));
-                    }
-                    Some(CompileTimeToken::Sub) => {
-                        return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));
-                    }
-                    Some(CompileTimeToken::File) => return Some(StatedType::string()),
-                    Some(CompileTimeToken::Line) => return Some(StatedType::number()),
-                    None => {}
+                if crate::model::conventions::CompileTimeToken::parse(name).is_some() {
+                    return self.token_value(node).map(Into::into);
                 }
                 self.builtin_value(name, node)
             }
             _ => None,
+        }
+    }
+
+    /// What a compile-time token (`__PACKAGE__`, `__LINE__`) is.
+    fn token_value(&self, node: Node<'a>) -> Option<StatedType> {
+        use crate::model::conventions::CompileTimeToken;
+        match CompileTimeToken::parse(node.child(0)?.utf8_text(self.source).ok()?)? {
+            // `package_at_pos`, not the scope walk: top-level code
+            // under `package Foo;` sits in the file scope, whose
+            // package is `main`.
+            CompileTimeToken::Package => self.package_at_pos(node.start_position()).map(|c| self.class_named(c)),
+            CompileTimeToken::Sub => Some(self.holding(Some(self.coderef_return_edge_for(node)?))),
+            CompileTimeToken::File => Some(StatedType::string()),
+            CompileTimeToken::Line => Some(StatedType::number()),
         }
     }
 

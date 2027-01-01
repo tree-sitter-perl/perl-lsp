@@ -57,6 +57,7 @@ mod runs_now_tests;
 mod shared_end_tests;
 mod signature_defaults_tests;
 mod list_reads_tests;
+mod operators_tests;
 mod outside_text_tests;
 mod pass_scope_tests;
 mod list_operations_tests;

@@ -103,6 +103,7 @@ use walk::WalkTask;
 mod visit_decl;
 mod visit_use;
 mod emit;
+mod operators;
 mod visit_calls;
 mod frameworks;
 mod visit_method;
@@ -681,6 +682,9 @@ struct Builder<'a> {
     one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
+    /// Whether no object can come out of an operator, by its text
+    /// (`operators.rs`).
+    plain_operators: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, bool>>,
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where

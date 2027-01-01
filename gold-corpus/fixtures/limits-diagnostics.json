@@ -139,7 +139,7 @@
       "note": "TODO(scalar-references)"
     },
     {
-      "id": "limit-perl-overloaded-argument",
+      "id": "perl-overloaded-argument",
       "difficulty": "hard",
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/perl",
@@ -150,8 +150,8 @@
           "'told' dies on it"
         ]
       },
-      "status": "xfail",
-      "note": "TODO(overloaded-operators)"
+      "status": "gold",
+      "note": "`+` may be overloaded, so what it gives is a guess and proves nothing"
     },
     {
       "id": "limit-perl-needs-through-values",

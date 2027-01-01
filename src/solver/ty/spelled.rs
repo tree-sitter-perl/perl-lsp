@@ -8,6 +8,7 @@
 //! its JSON and carrying the value itself.
 
 use super::{expand_shared, Opaque};
+use crate::solver::graph::Beside;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -22,7 +23,8 @@ pub enum Ty {
     Seq { form: u8, slots: Vec<Ty>, rest: u32 },
     Optional(Box<Ty>),
     Hopefully(Box<Ty>),
-    Open(Box<Ty>),
+    /// Written with what stands beside it only where that is an overload.
+    Open(Box<Ty>, Beside),
     Union(Vec<Ty>),
     Rec { defs: Vec<Ty>, root: u32 },
     Back(u32),
@@ -30,6 +32,15 @@ pub enum Ty {
     Other(Opaque),
     /// An object with what it holds: `on`, its class alone.
     Object { on: Box<Ty>, inside: Box<Ty> },
+}
+
+/// An open type's known part, and what stands beside it: the pair an engine
+/// value writes, or the known part alone, beside which is anything.
+pub fn beside(open: &Value) -> (&Value, Beside) {
+    match open.as_array().map(Vec::as_slice) {
+        Some([known, by]) => (known, if by == "Overload" { Beside::Overload } else { Beside::Anything }),
+        _ => (open, Beside::Anything),
+    }
 }
 
 #[derive(Debug)]
@@ -80,7 +91,10 @@ impl Ty {
                     }
                     "Optional" => Ok(Ty::Optional(Box::new(Ty::from_json(x)?))),
                     "Hopefully" => Ok(Ty::Hopefully(Box::new(Ty::from_json(x)?))),
-                    "Open" => Ok(Ty::Open(Box::new(Ty::from_json(x)?))),
+                    "Open" => {
+                        let (known, by) = beside(x);
+                        Ok(Ty::Open(Box::new(Ty::from_json(known)?), by))
+                    }
                     "Union" => Ok(Ty::Union(list(x)?.iter().map(Ty::from_json).collect::<Result<_, _>>()?)),
                     "Rec" => {
                         let defs = list(&x["defs"])?.iter().map(Ty::from_json).collect::<Result<_, _>>()?;
@@ -121,7 +135,8 @@ impl Ty {
             }
             Ty::Optional(t) => json!({ "Optional": t.to_json() }),
             Ty::Hopefully(t) => json!({ "Hopefully": t.to_json() }),
-            Ty::Open(t) => json!({ "Open": t.to_json() }),
+            Ty::Open(t, Beside::Anything) => json!({ "Open": t.to_json() }),
+            Ty::Open(t, Beside::Overload) => json!({ "Open": [t.to_json(), Beside::Overload] }),
             Ty::Union(a) => json!({ "Union": a.iter().map(|t| t.to_json()).collect::<Vec<_>>() }),
             Ty::Rec { defs, root } => {
                 json!({ "Rec": { "defs": { "Def": defs.iter().map(|t| t.to_json()).collect::<Vec<_>>() }, "names": null, "root": root } })
@@ -174,7 +189,8 @@ impl std::fmt::Display for Ty {
             }
             Ty::Optional(t) => write!(f, "{t}?"),
             Ty::Hopefully(t) => write!(f, "~{t}"),
-            Ty::Open(t) => write!(f, "{t}|…"),
+            Ty::Open(t, Beside::Anything) => write!(f, "{t}|…"),
+            Ty::Open(t, Beside::Overload) => write!(f, "{t}|overload"),
             Ty::Union(a) => {
                 for (i, t) in a.iter().enumerate() {
                     if i > 0 {
@@ -245,7 +261,7 @@ impl Ty {
             Ty::Object { on, inside } => Ty::Object { on: b(on), inside: b(inside) },
             Ty::Optional(t) => Ty::Optional(b(t)),
             Ty::Hopefully(t) => Ty::Hopefully(b(t)),
-            Ty::Open(t) => Ty::Open(b(t)),
+            Ty::Open(t, by) => Ty::Open(b(t), by),
             Ty::Union(arms) => {
                 let mut arms: Vec<Ty> = arms.into_iter().map(|t| t.settled(rules)).collect();
                 arms.sort();
