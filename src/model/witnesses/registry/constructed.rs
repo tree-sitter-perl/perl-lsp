@@ -86,7 +86,7 @@ impl ReducerRegistry {
         let mut keys: std::collections::BTreeMap<String, Option<Held>> = Default::default();
         let object = |keys: &std::collections::BTreeMap<String, Option<Held>>| {
             let keys = SharedKeys::new(keys.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
-            InferredType::object_with(on.clone(), Held::new(InferredType::HashWithKeys { keys, rest: Some(KeyRest::unknown()), form: ListForm::Ref }))
+            InferredType::object_with(on.clone(), Held::new(InferredType::HashWithKeys { keys, rest: Some(KeyRest::unknown()), form: ListForm::Ref, made: false }))
         };
         let space = super::super::reducers::member_spaces(q).values;
         for part in parts.iter().rev() {

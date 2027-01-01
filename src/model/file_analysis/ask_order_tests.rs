@@ -101,7 +101,7 @@ fn a_type_goes_by_the_variable_filled_first() {
 }
 1;
 ";
-    returned_from_either_end(src, "f", "Maybe<Sequence<Sequence<Sequence<μT1. Sequence<$node, T1, unknown…>|…, unknown…>|…, T1, unknown…>>>");
+    returned_from_either_end(src, "f", "Maybe<Sequence<Sequence<Sequence<Sequence<$node, μT1. Sequence<$node, T1, unknown…>|…, unknown…>|…, unknown…>|…, T1, unknown…>>>");
 }
 
 /// A right side nothing has typed yet counts toward no width. What it turns
@@ -450,7 +450,7 @@ sub bpow {
     // The second arm is a gap: `bless {}, $self` loses the class when `$self`
     // holds it as a string, here the one `unshift` put there.
     let unnamed = serde_json::json!({ "HashWithKeys": {
-        "form": 0,
+        "form": 0, "made": false,
         "keys": { "Def": [["sign", { "Hopefully": { "Open": ["String", "Anything"] } }]] },
         "rest": { "key": "Unknown", "value": "Unknown" },
     } });
@@ -902,7 +902,7 @@ fn a_splice_in_a_loop_adds_what_it_adds_outside_one() {
     }
 }
 "#;
-    reads_from_either_end(src, "[@Stack]", Some(InferredType::ArrayRef));
+    reads_from_either_end(src, "[@Stack]", Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], ListForm::Ref, true))));
 }
 
 #[test]
@@ -1047,7 +1047,7 @@ sub atan {
 "#;
     let answer = serde_json::json!({ "Open": [{ "Union": [
         { "ClassName": "main" },
-        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": ["String", "Anything"] }, "value": "Unknown" } } },
+        { "HashWithKeys": { "form": 0, "made": false, "keys": { "Def": [] }, "rest": { "key": { "Open": ["String", "Anything"] }, "value": "Unknown" } } },
     ] }, "Anything"] });
     reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
 }
@@ -1110,7 +1110,7 @@ sub copy {
 "#;
     let answer = serde_json::json!({ "Union": [
         { "ClassName": "Rat" },
-        { "HashWithKeys": { "form": 0, "keys": { "Def": [["_d", null], ["_n", { "Hopefully": "Unknown" }]] }, "rest": { "key": "Unknown", "value": "Unknown" } } },
+        { "HashWithKeys": { "form": 0, "made": false, "keys": { "Def": [["_d", null], ["_n", { "Hopefully": "Unknown" }]] }, "rest": { "key": "Unknown", "value": "Unknown" } } },
     ] });
     reads_from_either_end(src, "$x", Some(serde_json::from_value(answer).expect("a type")));
 }

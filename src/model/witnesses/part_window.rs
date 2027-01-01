@@ -74,7 +74,7 @@ fn moves(hops: &[WriteKey]) -> bool {
         [WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::Hash(_), WriteKey::Remove] => true,
         [WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Reorder | WriteKey::Merge, ..] => true,
         // What takes the list whole may move them too, and opens each.
-        [] | [WriteKey::Unknown, ..] => false,
+        [] | [WriteKey::Unknown | WriteKey::Opened, ..] => false,
         [WriteKey::Hash(_) | WriteKey::AnyKey | WriteKey::Index(_) | WriteKey::AnyIndex | WriteKey::AnyEntry | WriteKey::Default(_), ..] => false,
         [WriteKey::Append | WriteKey::Extend | WriteKey::Pop | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove, ..] => false,
     }

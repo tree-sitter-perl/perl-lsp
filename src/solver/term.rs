@@ -14,8 +14,8 @@ pub enum Term {
     /// An unknown of the system.
     X(u32),
     Join(Vec<T>),
-    Hash { form: u8, keys: Vec<(String, T)>, rest: Option<(T, T)> },
-    Seq { form: u8, slots: Vec<T>, rest: u32 },
+    Hash { form: u8, keys: Vec<(String, T)>, rest: Option<(T, T)>, made: bool },
+    Seq { form: u8, slots: Vec<T>, rest: u32, made: bool },
     /// An object of the class `On` says, holding the term.
     Object(On, T),
     Read(T, Vec<Step>),
@@ -149,12 +149,13 @@ pub fn subst(t: &T, map: &HashMap<u32, T>, fv: &mut Fv, count: &mut u64) -> T {
             Term::Val(_) => t.clone(),
             Term::X(i) => map[i].clone(),
             Term::Join(ts) => join(ts.iter().map(|c| g(c, fv, memo)).collect()),
-            Term::Hash { form, keys, rest } => Rc::new(Term::Hash {
+            Term::Hash { form, keys, rest, made } => Rc::new(Term::Hash {
                 form: *form,
                 keys: keys.iter().map(|(k, c)| (k.clone(), g(c, fv, memo))).collect(),
                 rest: rest.as_ref().map(|(a, b)| (g(a, fv, memo), g(b, fv, memo))),
+                made: *made,
             }),
-            Term::Seq { form, slots, rest } => Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|c| g(c, fv, memo)).collect(), rest: *rest }),
+            Term::Seq { form, slots, rest, made } => Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|c| g(c, fv, memo)).collect(), rest: *rest, made: *made }),
             Term::Read(b, p) => Rc::new(Term::Read(g(b, fv, memo), p.clone())),
             Term::Object(on, b) => Rc::new(Term::Object(on.clone(), g(b, fv, memo))),
             Term::Extend(b, p, v) => Rc::new(Term::Extend(g(b, fv, memo), p.clone(), g(v, fv, memo))),
@@ -192,14 +193,14 @@ pub fn build_in(t: &T, bound: &HashMap<u32, N>, store: &mut Store, fv: &mut Fv) 
                 let ns: Vec<N> = ts.iter().map(|c| go(c, env, store, fv, memo)).collect();
                 store.join(&ns)
             }
-            Term::Hash { form, keys, rest } => {
+            Term::Hash { form, keys, rest, made } => {
                 let ks = keys.iter().map(|(k, c)| (k.clone(), slot(go(c, env, store, fv, memo)))).collect();
                 let r = rest.as_ref().map(|(a, b)| (slot(go(a, env, store, fv, memo)), slot(go(b, env, store, fv, memo))));
-                store.lit_hash(*form, ks, r)
+                store.lit_hash(*form, ks, r, *made)
             }
-            Term::Seq { form, slots, rest } => {
+            Term::Seq { form, slots, rest, made } => {
                 let ss = slots.iter().map(|c| slot(go(c, env, store, fv, memo))).collect();
-                store.lit_seq(*form, ss, *rest)
+                store.lit_seq(*form, ss, *rest, *made)
             }
             Term::Read(b, p) => {
                 let b = go(b, env, store, fv, memo);

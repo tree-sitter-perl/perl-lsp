@@ -21,11 +21,11 @@ fn absent_at<K: Kinds>(slots: &[v::Held<K>]) -> Option<usize> {
 
 impl<K: Kinds> v::Seq<K> {
     /// Whether this is a reference to a list of any length of values
-    /// nothing names: what `ArrayRef` spells. A slot only hoped for is not
+    /// nothing names, which may be blessed: what `ArrayRef` spells. A slot only hoped for is not
     /// one: the mark is something known of it, and `ArrayRef` has no place
     /// to keep it.
     fn is_any_array(&self) -> bool {
-        self.form == ListForm::Ref && self.rest == 1 && self.slots.len() == 1 && untyped(&self.slots[0])
+        self.form == ListForm::Ref && !self.made && self.rest == 1 && self.slots.len() == 1 && untyped(&self.slots[0])
     }
 
     /// This list as a value, in its one spelling: a reference to a list of
@@ -37,11 +37,11 @@ impl<K: Kinds> v::Seq<K> {
         }
     }
 
-    /// An exact tuple of `slots`.
+    /// An exact tuple of `slots` the code made.
     pub fn tuple(slots: v::SharedSeq<K>, form: ListForm) -> v::Seq<K> {
         match absent_at(&slots) {
-            Some(i) => v::Seq { slots: v::SharedSeq::new(slots[..i].to_vec()), rest: 0, form },
-            None => v::Seq { slots, rest: 0, form },
+            Some(i) => v::Seq { slots: v::SharedSeq::new(slots[..i].to_vec()), rest: 0, form, made: true },
+            None => v::Seq { slots, rest: 0, form, made: true },
         }
     }
 
@@ -52,38 +52,38 @@ impl<K: Kinds> v::Seq<K> {
     /// slot after it go; in the rest group, no lap is whole, so the list is
     /// the prefix and at most the group's slots before it (each maybe
     /// missing).
-    pub fn new(mut prefix: Vec<v::Held<K>>, rest: Vec<v::Held<K>>, form: ListForm) -> v::Seq<K> {
+    pub fn new(mut prefix: Vec<v::Held<K>>, rest: Vec<v::Held<K>>, form: ListForm, made: bool) -> v::Seq<K> {
         if let Some(i) = absent_at(&prefix) {
             prefix.truncate(i);
-            return v::Seq { slots: v::SharedSeq::new(prefix), rest: 0, form };
+            return v::Seq { slots: v::SharedSeq::new(prefix), rest: 0, form, made };
         }
         if let Some(j) = absent_at(&rest) {
             let lap = rest.into_iter().take(j).map(|h| h.hoped(true));
             // hoped for, a slot of the lap that holds nothing is missing too
-            return v::Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), form);
+            return v::Seq::new(prefix.into_iter().chain(lap).collect(), Vec::new(), form, made);
         }
         let r = rest.len() as u32;
         prefix.extend(rest);
-        v::Seq { slots: v::SharedSeq::new(prefix), rest: r, form }
+        v::Seq { slots: v::SharedSeq::new(prefix), rest: r, form, made }
     }
 
     /// `slots` laid out as a prefix and a group of `rest` slots: for a walker
     /// that made the slots of a layout it knows (an escape's opening, kept
     /// once per allocation).
-    pub fn laid_out(slots: v::SharedSeq<K>, rest: u32, form: ListForm) -> v::Seq<K> {
+    pub fn laid_out(slots: v::SharedSeq<K>, rest: u32, form: ListForm, made: bool) -> v::Seq<K> {
         debug_assert!(rest as usize <= slots.len());
         if absent_at(&slots).is_some() {
             let (prefix, group) = slots.split_at(slots.len() - rest as usize);
-            return v::Seq::new(prefix.to_vec(), group.to_vec(), form);
+            return v::Seq::new(prefix.to_vec(), group.to_vec(), form, made);
         }
-        v::Seq { slots, rest, form }
+        v::Seq { slots, rest, form, made }
     }
 
     /// The value this sequence's rest group over other slots is, in the same
     /// order. The group is counted from the end, so what more or less there is
     /// stands in the prefix.
     pub fn with_slots(&self, slots: v::SharedSeq<K>) -> Value<K> {
-        v::Seq::laid_out(slots, self.rest, self.form).into_value()
+        v::Seq::laid_out(slots, self.rest, self.form, self.made).into_value()
     }
 
     /// Every slot: prefix, then rest group.
@@ -1314,10 +1314,26 @@ impl<K: Kinds> Value<K> {
     pub fn is_any_hash(&self) -> bool {
         match self {
             Value::HashRef => true,
-            Value::HashWithKeys { keys, rest: Some(r), .. } => {
+            Value::HashWithKeys { keys, rest: Some(r), made: false, .. } => {
                 keys.is_empty() && !r.key.is_hoped() && !r.value.is_hoped() && *r.key.term() == Value::Unknown && *r.value.term() == Value::Unknown
             }
             _ => false,
+        }
+    }
+
+    /// The bare spelling (`HashRef`, `ArrayRef`) of a reference to a
+    /// container nothing is known of but that the code made it, which a
+    /// label writes nothing of.
+    pub fn made_of_anything(&self) -> Option<Value<K>> {
+        let mut bare = self.clone();
+        match &mut bare {
+            Value::HashWithKeys { made, form: ListForm::Ref, .. } => *made = false,
+            Value::Sequence(s) if s.form == ListForm::Ref => s.made = false,
+            _ => return None,
+        }
+        match bare {
+            Value::Sequence(s) => Some(s.into_value()).filter(|t| *t == Value::ArrayRef),
+            hash => hash.is_any_hash().then_some(Value::HashRef),
         }
     }
 
@@ -1500,13 +1516,12 @@ impl<K: Kinds> Value<K> {
 
     /// What this is a reference to, where it is known to be blessed into
     /// nothing: `Some(None)` is a value that is no reference. A hash or a
-    /// list is known to be so while it holds only what was written into it:
-    /// code handed one may bless it, and may write to it, so there its rest
-    /// is open. A use (`$x->{k}`) says what the referent is, never whose.
+    /// list the code made is known to be so (`Value::HashWithKeys`'s `made`).
+    /// A use (`$x->{k}`) says what the referent is, never whose.
     pub fn unblessed_kind(&self) -> Option<Option<&'static str>> {
         match self.without_hope() {
-            Value::HashWithKeys { rest: None, form: ListForm::Ref, .. } => Some(Some("HASH")),
-            Value::Sequence(s) if s.form == ListForm::Ref && s.rest().is_empty() => Some(Some("ARRAY")),
+            Value::HashWithKeys { form: ListForm::Ref, made: true, .. } => Some(Some("HASH")),
+            Value::Sequence(s) if s.form == ListForm::Ref && s.made => Some(Some("ARRAY")),
             Value::Undef | Value::String | Value::Numeric | Value::Bool | Value::Text(_) | Value::RefTagOf { .. } => Some(None),
             _ => None,
         }
@@ -2138,7 +2153,7 @@ pub(super) fn one_list<K: Kinds>(lists: Vec<v::Seq<K>>, order: &dyn TypeOrder) -
     super::store::charge(&asked, one.as_ref());
     match one {
         Some(Value::Sequence(one)) => one,
-        _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], ListForm::Values),
+        _ => v::Seq::new(Vec::new(), vec![v::Held::new(Value::Unknown)], ListForm::Values, true),
     }
 }
 
@@ -2303,7 +2318,7 @@ impl<K: Kinds> Value<K> {
             return done.1.clone();
         }
         let parts: Option<Value<K>> = match self {
-            T::HashWithKeys { keys, rest, form } => {
+            T::HashWithKeys { keys, rest, form, made } => {
                 let only = rw.only;
                 // A slot rewritten to a value nothing names is a key nothing
                 // types, spelled the one way (`SharedKeys::in_order`).
@@ -2319,6 +2334,7 @@ impl<K: Kinds> Value<K> {
                         value: v.unwrap_or_else(|| r.value.clone()),
                     }),
                     form: *form,
+                    made: *made,
                 })
             }
             T::Sequence(seq) => {

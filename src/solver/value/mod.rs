@@ -120,6 +120,8 @@ pub struct Seq<K: Kinds> {
     slots: SharedSeq<K>,
     rest: u32,
     pub form: ListForm,
+    /// As [`Value::HashWithKeys`]'s.
+    pub made: bool,
 }
 
 /// [`Seq`] on the wire: an exact tuple, the common one, spends one byte on
@@ -129,28 +131,29 @@ struct SeqWire<K: Kinds> {
     slots: SharedSeq<K>,
     rest: Option<u32>,
     form: ListForm,
+    made: bool,
 }
 
 impl<K: Kinds> From<Seq<K>> for SeqWire<K> {
     fn from(s: Seq<K>) -> Self {
-        SeqWire { slots: s.slots, rest: (s.rest != 0).then_some(s.rest), form: s.form }
+        SeqWire { slots: s.slots, rest: (s.rest != 0).then_some(s.rest), form: s.form, made: s.made }
     }
 }
 
 impl<K: Kinds> From<SeqWire<K>> for Seq<K> {
     fn from(w: SeqWire<K>) -> Self {
-        Seq::from_wire_parts(w.slots, w.rest.unwrap_or(0), w.form)
+        Seq::from_wire_parts(w.slots, w.rest.unwrap_or(0), w.form, w.made)
     }
 }
 
 impl<K: Kinds> Seq<K> {
     /// A sequence as its wire form spells it (`SeqWire`): built as it
     /// stands, no slot read.
-    fn from_wire_parts(slots: SharedSeq<K>, rest: u32, form: ListForm) -> Self {
+    fn from_wire_parts(slots: SharedSeq<K>, rest: u32, form: ListForm, made: bool) -> Self {
         // A rest group past its slots is no layout this code wrote: read it exact
         // rather than slice out of bounds.
         let rest = if rest as usize <= slots.len() { rest } else { 0 };
-        Seq { slots, rest, form }
+        Seq { slots, rest, form, made }
     }
 }
 
@@ -403,6 +406,13 @@ pub enum Value<K: Kinds> {
         keys: SharedKeys<K>,
         rest: Option<KeyRest<K>>,
         form: ListForm,
+        /// Whether the code made this container and nobody who held the whole
+        /// of it may have blessed it, so it is an object of no class. Said of
+        /// what the value refers to, or of the container a list of values was
+        /// read out of. It goes with the value through every call, join and
+        /// stored answer; a container known by its uses alone, which an
+        /// object may be, has it unset (`docs/adr/made-containers.md`).
+        made: bool,
     },
     /// `Optional(Box<T>)` — value-or-undef (Type::Tiny `Maybe[T]` /
     /// `Optional[T]`). Produced when an arm/branch fold sees `{T, undef}`:

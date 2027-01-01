@@ -56,7 +56,7 @@ fn a_write_on_a_hash_of_many_array_refs_is_laid_by_the_solver() {
     use super::solver::engine::{write_closed, Closed};
     use crate::model::file_analysis::{format_inferred_type, Held, ListForm, SharedKeys, WriteKey};
     let keys = (0..200).map(|i| (format!("a{i:03}"), Some(Held::new(InferredType::ArrayRef)))).collect();
-    let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref };
+    let base = InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: None, form: ListForm::Ref, made: true };
     let Closed::Laid(InferredType::HashWithKeys { keys, .. }) = write_closed(&base, &[WriteKey::Hash("b".into())], Some(&InferredType::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered) else {
         panic!("the write was refused");
     };
@@ -75,7 +75,7 @@ fn a_computed_key_write_lands_on_each_of_many_keys() {
     let shape = |keys: Vec<(String, InferredType)>| InferredType::HashWithKeys {
         keys: SharedKeys::new(keys.into_iter().map(|(k, t)| (k, Some(Held::new(t)))).collect()),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     let base = shape((0..200).map(|i| (format!("a{i:03}"), InferredType::Numeric)).collect());
     let value = shape(vec![("name".into(), InferredType::String)]);

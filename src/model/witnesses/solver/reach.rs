@@ -80,14 +80,14 @@ impl Reach {
             match hop {
                 // The value's own parts land where the container's are.
                 WriteKey::Extend | WriteKey::Merge => return Some(self.after(i).moved()),
-                WriteKey::Unknown | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::AnyIndex | WriteKey::Index(_) | WriteKey::Append | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Hash(_) | WriteKey::Default(_) => {}
+                WriteKey::Unknown | WriteKey::Opened | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::AnyIndex | WriteKey::Index(_) | WriteKey::Append | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Hash(_) | WriteKey::Default(_) => {}
                 WriteKey::Shift | WriteKey::Pop | WriteKey::Clear | WriteKey::Reorder | WriteKey::Admits(_) | WriteKey::Remove => return Some(Reach::parts()),
             }
             match (self.path.get(i), hop) {
                 // A write below what is taken is one of its parts.
                 (None, _) => return self.whole.then(Reach::parts),
                 (Some(PartAt::Key(at)), WriteKey::Hash(k) | WriteKey::Default(k)) if at != k => return None,
-                (Some(_), WriteKey::Unknown) => return Some(Reach::parts()),
+                (Some(_), WriteKey::Unknown | WriteKey::Opened) => return Some(Reach::parts()),
                 _ => {}
             }
         }
@@ -97,7 +97,7 @@ impl Reach {
     /// What of the base is taken with this of it once `hops` is written.
     pub(super) fn of_base(&self, hops: &[WriteKey]) -> Self {
         let moves = |h: &WriteKey| match h {
-            WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Reorder | WriteKey::Remove | WriteKey::Unknown => true,
+            WriteKey::Shift | WriteKey::Prepend | WriteKey::Insert(_) | WriteKey::Reorder | WriteKey::Remove | WriteKey::Unknown | WriteKey::Opened => true,
             WriteKey::Extend | WriteKey::Merge | WriteKey::AnyEntry | WriteKey::AnyKey | WriteKey::AnyIndex | WriteKey::Index(_) | WriteKey::Append | WriteKey::Hash(_) | WriteKey::Default(_) | WriteKey::Pop | WriteKey::Clear | WriteKey::Admits(_) => false,
         };
         match hops.iter().any(moves) {

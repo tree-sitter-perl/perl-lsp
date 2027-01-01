@@ -34,8 +34,8 @@ pub enum KTerm<K: Kinds> {
     X(u32),
     Read(Box<KTerm<K>>, Vec<Step>),
     Join(Vec<KTerm<K>>),
-    Hash { form: u8, keys: Vec<(String, KTerm<K>)>, rest: Option<Box<(KTerm<K>, KTerm<K>)>> },
-    Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32 },
+    Hash { form: u8, keys: Vec<(String, KTerm<K>)>, rest: Option<Box<(KTerm<K>, KTerm<K>)>>, made: bool },
+    Seq { form: u8, slots: Vec<KTerm<K>>, rest: u32, made: bool },
     /// An object of the class the value says, and what it holds.
     Object(Box<Value<K>>, Box<KTerm<K>>),
     Extend(Box<KTerm<K>>, Vec<Step>, Box<KTerm<K>>),
@@ -332,8 +332,8 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                 *c == 1
             };
             match t {
-                I::HashWithKeys { keys, rest, form } => {
-                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2, 0, self.around(keys.holds_mark(NodeMark::Back)))) {
+                I::HashWithKeys { keys, rest, form, made } => {
+                    if rest.is_some() || met(self, (keys.addr(), u8::from(*form) * 2 + 4 * u8::from(*made), 0, self.around(keys.holds_mark(NodeMark::Back)))) {
                         for (_, h) in keys.iter() {
                             if let Some(h) = h {
                                 self.count(held_parts(h).1);
@@ -346,7 +346,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     }
                 }
                 I::Sequence(q) => {
-                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1, q.rest().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
+                    if met(self, (q.slots().addr(), u8::from(q.form) * 2 + 1 + 4 * u8::from(q.made), q.rest().len() as u32, self.around(q.slots().holds_mark(NodeMark::Back)))) {
                         for h in q.slots().iter() {
                             self.count(held_parts(h).1);
                         }
@@ -484,7 +484,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             })
         };
         Ok(match t {
-            I::HashWithKeys { keys, rest, form } => {
+            I::HashWithKeys { keys, rest, form, made } => {
                 let hash = |p: &mut Self| -> Result<KTerm<K>, Unlowered> {
                     let mut ks = Vec::with_capacity(keys.len());
                     for (k, h) in keys.iter() {
@@ -498,18 +498,18 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                         None => None,
                         Some(r) => Some(Box::new((slot(p, &r.key)?, slot(p, &r.value)?))),
                     };
-                    Ok(KTerm::Hash { form: u8::from(*form), keys: ks, rest })
+                    Ok(KTerm::Hash { form: u8::from(*form), keys: ks, rest, made: *made })
                 };
                 match rest {
-                    None => self.list((keys.addr(), u8::from(*form) * 2, 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
+                    None => self.list((keys.addr(), u8::from(*form) * 2 + 4 * u8::from(*made), 0, self.around(keys.holds_mark(NodeMark::Back))), hash)?,
                     Some(_) => hash(self)?,
                 }
             }
             I::Sequence(s) => {
                 let rest = s.rest().len() as u32;
-                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1, rest, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
+                self.list((s.slots().addr(), u8::from(s.form) * 2 + 1 + 4 * u8::from(s.made), rest, self.around(s.slots().holds_mark(NodeMark::Back))), |p| {
                     let slots = s.slots().iter().map(|h| slot(p, h)).collect::<Result<Vec<_>, _>>()?;
-                    Ok(KTerm::Seq { form: u8::from(s.form), slots, rest })
+                    Ok(KTerm::Seq { form: u8::from(s.form), slots, rest, made: s.made })
                 })?
             }
             I::Object { on, inside } => KTerm::Object(on.clone(), Box::new(slot(self, inside)?)),
@@ -771,13 +771,13 @@ impl<'s, K: Kinds> Lower<'s, K> {
             KTerm::X(i) => term::x(*i),
             KTerm::Read(b, st) => Rc::new(Term::Read(self.term(b), st.clone())),
             KTerm::Join(ts) => term::join(ts.iter().map(|t| self.term(t)).collect()),
-            KTerm::Hash { form, keys, rest } => {
+            KTerm::Hash { form, keys, rest, made } => {
                 let keys = keys.iter().map(|(k, t)| (k.clone(), self.term(t))).collect();
                 let rest = rest.as_ref().map(|r| (self.term(&r.0), self.term(&r.1)));
-                Rc::new(Term::Hash { form: *form, keys, rest })
+                Rc::new(Term::Hash { form: *form, keys, rest, made: *made })
             }
-            KTerm::Seq { form, slots, rest } => {
-                Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest })
+            KTerm::Seq { form, slots, rest, made } => {
+                Rc::new(Term::Seq { form: *form, slots: slots.iter().map(|t| self.term(t)).collect(), rest: *rest, made: *made })
             }
             KTerm::Object(on, inside) => {
                 let inside = self.term(inside);
@@ -828,15 +828,15 @@ impl<'s, K: Kinds> Lower<'s, K> {
         use Value as I;
         match t {
             I::ClassName(c) => self.store.object(c),
-            I::HashWithKeys { keys, rest, form } => {
+            I::HashWithKeys { keys, rest, form, made } => {
                 let ks = self.key_slots(keys, env);
                 let rest = rest.as_ref().map(|r| (self.slot(&r.key, env), self.slot(&r.value, env)));
-                self.store.closed_hash(u8::from(*form), ks, rest)
+                self.store.closed_hash(u8::from(*form), ks, rest, *made)
             }
             I::Sequence(s) => {
                 let slots = self.seq_slots(s.slots(), env);
                 self.store.note_len(slots.len());
-                self.store.closed_seq(u8::from(s.form), slots, s.rest().len() as u32)
+                self.store.closed_seq(u8::from(s.form), slots, s.rest().len() as u32, s.made)
             }
             I::Object { on, inside } => {
                 let inside = self.slot(inside, env);

@@ -1904,8 +1904,8 @@ fn check_function_of_an_unknown_library_proves_nothing() {
         "package P;\nuse Elsewhere qw(is_Thing);\nsub f {\n    my $x = [];\n    if (is_Thing($x)) {\n        my $v = $x;\n    }\n}",
     );
     assert_eq!(
-        fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(5, 16)), Some(&idx)),
-        Some(InferredType::ArrayRef),
+        fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point::new(5, 16)), Some(&idx)).map(|t| fa.render_type(&t)).as_deref(),
+        Some("ArrayRef"),
     );
 }
 

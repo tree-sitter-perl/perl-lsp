@@ -792,10 +792,9 @@ sub a {
     let padded = InferredType::Sequence(crate::model::file_analysis::Seq::new(
         vec![Held::new(InferredType::Numeric)],
         vec![Held::new(InferredType::Optional(Box::new(InferredType::Numeric)))],
-        crate::model::file_analysis::ListForm::Ref,
-    ));
+        crate::model::file_analysis::ListForm::Ref, true));
     // Made by the write, a list of what it holds.
-    assert_eq!(key("sparse"), Some(&InferredType::list_of(InferredType::Numeric, crate::model::file_analysis::ListForm::Ref)));
+    assert_eq!(key("sparse"), Some(&super::made_list_of(InferredType::Numeric)));
     assert_eq!(key("tail"), Some(&padded));
     let v = at("$v").expect("$v typed");
     let InferredType::Sequence(seq) = &v else { panic!("$v: {:?}", v) };

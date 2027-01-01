@@ -326,7 +326,7 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
             },
             Arm::Class(c) => Value::ClassName(c.named(|c| c.to_string())),
             Arm::Object { on, inside } => Value::object_with(self.arm_parts(&on.bare(), ctx)?, self.held(*inside, ctx)?),
-            Arm::Hash { form, keys, rest } => {
+            Arm::Hash { form, keys, rest, made } => {
                 let keys = self.keys(keys, ctx)?;
                 let rest = match rest {
                     Some((k, v)) => {
@@ -335,16 +335,16 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
                     }
                     None => None,
                 };
-                let hash = Value::HashWithKeys { keys, rest, form: ListForm::try_from(*form).ok()? };
+                let hash = Value::HashWithKeys { keys, rest, form: ListForm::try_from(*form).ok()?, made: *made };
                 // the engine's canonical spelling of an untyped hash ref
                 match matches!(hash, Value::HashWithKeys { form: ListForm::Ref, .. }) && hash.is_any_hash() {
                     true => Value::HashRef,
                     false => hash,
                 }
             }
-            Arm::Seq { form, slots, rest, .. } => {
+            Arm::Seq { form, slots, rest, made, .. } => {
                 let held = slots.iter().map(|s| self.held(*s, ctx)).collect::<Option<Vec<_>>>()?;
-                let seq = Seq::from_wire_parts(Shared::new(held), *rest, ListForm::try_from(*form).ok()?);
+                let seq = Seq::from_wire_parts(Shared::new(held), *rest, ListForm::try_from(*form).ok()?, *made);
                 seq.into_value()
             }
             // `minimised` opens every location to its cell's arms
@@ -427,14 +427,20 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             b => 5.cmp(&rank(b)),
         }
     }
+    // A container of anything goes where its bare spelling does, which is
+    // what a person reads.
+    let (bare_a, bare_b) = (a.made_of_anything(), b.made_of_anything());
+    if bare_a.is_some() || bare_b.is_some() {
+        return arm_order(bare_a.as_ref().unwrap_or(a), bare_b.as_ref().unwrap_or(b)).then_with(|| bare_a.is_some().cmp(&bare_b.is_some()));
+    }
     let (ra, rb) = (rank(a), rank(b));
     if ra != rb {
         return ra.cmp(&rb);
     }
     match (a, b) {
         (Value::ClassName(x), Value::ClassName(y)) => x.cmp(y),
-        (Value::HashWithKeys { keys: ka, rest: ra, form: fa }, Value::HashWithKeys { keys: kb, rest: rb, form: fb }) => u8::from(*fa)
-            .cmp(&u8::from(*fb))
+        (Value::HashWithKeys { keys: ka, rest: ra, form: fa, made: ma }, Value::HashWithKeys { keys: kb, rest: rb, form: fb, made: mb }) => (u8::from(*fa), !ma)
+            .cmp(&(u8::from(*fb), !mb))
             .then_with(|| {
                 for (x, y) in ka.iter().zip(kb.iter()) {
                     let o = x.0.cmp(&y.0).then_with(|| match (&x.1, &y.1) {

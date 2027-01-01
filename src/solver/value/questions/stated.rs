@@ -173,7 +173,7 @@ impl<K: Kinds> Stated<K> {
                 s.form = ListForm::Values;
                 Value::Sequence(s)
             }
-            Value::HashWithKeys { keys, rest, .. } => Value::HashWithKeys { keys, rest, form: ListForm::Values },
+            Value::HashWithKeys { keys, rest, made, .. } => Value::HashWithKeys { keys, rest, form: ListForm::Values, made },
             Value::ArrayRef => Value::list_of(Value::Unknown, ListForm::Values),
             Value::HashRef => Value::map_of(Value::String, Value::Unknown, ListForm::Values),
             _ => return None,

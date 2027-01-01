@@ -80,11 +80,6 @@ pub(crate) enum Part {
     /// write's object is), which a write to one of its parts never changes:
     /// a place reads without laying its part writes over it.
     Identity,
-    /// `Identity`, for a reader that asks whether a reference is known to be
-    /// no object: a container the code makes (`[@x]`, `\%h`) is told as an
-    /// exact one that holds nothing, whatever it holds, which one known only
-    /// by its uses never is. What it holds is never read off this answer.
-    Unblessed,
     /// What was written there: what a test of its text says it is
     /// (`ProjectionStep::Compared`) is left off. Which `ref` made a string
     /// is asked so, since the text a test found equal to it names no value.
@@ -119,7 +114,7 @@ impl Part {
     pub(super) fn below(&self, first: crate::model::file_analysis::WriteKey) -> Part {
         let rest: &[crate::model::file_analysis::WriteKey] = match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity | Part::Unblessed | Part::Written => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         };
         Part::Under(std::iter::once(first).chain(rest.iter().cloned()).take(Part::DEEPEST).collect())
     }
@@ -132,7 +127,7 @@ impl Part {
         match (self, from, to) {
             (Part::Under(_), Place(_), Join { .. }) | (Part::Under(_), Join { .. } | Expr(_), Place(_)) | (Part::Under(_), Join { .. }, Join { .. }) => self.clone(),
             (Part::Under(_), ..) => Part::Whole,
-            (Part::Whole | Part::Identity | Part::Unblessed | Part::Written, ..) => self.clone(),
+            (Part::Whole | Part::Identity | Part::Written, ..) => self.clone(),
         }
     }
 
@@ -140,7 +135,7 @@ impl Part {
     pub(super) fn keys(&self) -> &[crate::model::file_analysis::WriteKey] {
         match self {
             Part::Under(keys) => keys,
-            Part::Whole | Part::Identity | Part::Unblessed | Part::Written => &[],
+            Part::Whole | Part::Identity | Part::Written => &[],
         }
     }
 
@@ -407,7 +402,7 @@ impl<'a> ReducerQuery<'a> {
 
     /// Whether only what the value is as a whole is asked.
     pub(super) fn identity(&self) -> bool {
-        matches!(self.part, Part::Identity | Part::Unblessed)
+        matches!(self.part, Part::Identity)
     }
 
     pub(super) fn part(&self) -> &Part {
@@ -1089,12 +1084,12 @@ impl CallArgs {
                 }
                 let slots = places.iter().skip(*from as usize).cloned().map(Held::new).collect();
                 let rest = if self.whole() { Vec::new() } else { vec![Held::new(InferredType::Unknown)] };
-                Given::Value(Seq::new(slots, rest, ListForm::Ref).into_value())
+                Given::Value(Seq::new(slots, rest, ListForm::Ref, true).into_value())
             }
             Takes::Names { but } => {
                 let keys = self.by_name().filter(|(k, _)| !but.iter().any(|b| b == k)).map(|(k, t)| (k.to_string(), Some(Held::new(t.clone())))).collect();
                 let open = || KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) };
-                Given::Value(InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: (!self.whole()).then(open), form: ListForm::Ref })
+                Given::Value(InferredType::HashWithKeys { keys: SharedKeys::new(keys), rest: (!self.whole()).then(open), form: ListForm::Ref, made: true })
             }
         }
     }

@@ -1,6 +1,8 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
+use crate::model::file_analysis::WriteKey;
+use crate::solver::graph::Maker;
 use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolFlags, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
@@ -682,10 +684,6 @@ pub enum Reads<'a> {
     /// which `Top` takes. Such a write leaves what is there as it is, but
     /// makes a container of an undef, so an undef told here may be one.
     Kind,
-    /// `Kind`, for whether a method call dies on the value
-    /// (`Part::Unblessed`): it says no more of a container the code makes
-    /// than that.
-    Unblessed,
     /// The value as far as these keys go, outermost first: whether it is
     /// closed, whether it holds them, and what is there. It may lack any
     /// other key, and holds the top at those it has. `WriteKey::Remove` last
@@ -701,7 +699,6 @@ impl Reads<'_> {
             Reads::Whole | Reads::Keys => Part::Whole,
             Reads::Top => Part::Under([crate::model::file_analysis::WriteKey::AnyKey].into()),
             Reads::Kind => Part::Identity,
-            Reads::Unblessed => Part::Unblessed,
             Reads::Under(keys) => Part::Under(keys.into()),
         }
     }
@@ -763,10 +760,10 @@ fn containers_told(t: InferredType, ctx: Option<&BagContext>) -> InferredType {
         return t.classes_alone(order);
     }
     let contents = |object: &InferredType| {
-        let InferredType::HashWithKeys { keys, rest: _, form } = object.inside()?.term() else { return None };
+        let InferredType::HashWithKeys { keys, rest: _, form, made } = object.inside()?.term() else { return None };
         let of = container_of(containers, object, order)?;
         let held = keys.held(&of.holds)?.clone()?;
-        Some(Held::new(InferredType::HashWithKeys { keys: SharedKeys::new(vec![(of.holds.clone(), Some(held))]), rest: None, form: *form }))
+        Some(Held::new(InferredType::HashWithKeys { keys: SharedKeys::new(vec![(of.holds.clone(), Some(held))]), rest: None, form: *form, made: *made }))
     };
     let told = t.rewrite(order, &mut |_| None, &mut |n| {
         matches!(n, InferredType::Object { .. }).then(|| match contents(n) {
@@ -6235,7 +6232,7 @@ impl ReducerRegistry {
     fn query_effect(&self, bag: &WitnessBag, q: &ReducerQuery, reads: Reads) -> (ReducedValue, ChaseTrace) {
         self.query_effect_by(bag, q, reads, |state| match bag.part_named(q.attachment, &reads.part()) {
             part @ Part::Under(_) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
-            part @ (Part::Identity | Part::Unblessed) => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
+            part @ Part::Identity => self.query_rec(bag, &q.whole().for_part(part), state).filed(),
             Part::Whole | Part::Written => self.query_rec(bag, q, state).filed(),
         })
     }
@@ -8109,13 +8106,9 @@ impl ReducerRegistry {
     fn opened_by_escapes(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, materialized: &[Witness], v: ReducedValue) -> ReducedValue {
         let ReducedValue::Type(t) = v else { return v };
         let WitnessAttachment::Place(place) = q.attachment else { return ReducedValue::Type(t) };
-        let unblessed = *q.part() == Part::Unblessed;
-        // An array or hash is what the code made it, whatever it holds.
-        let t = match t.emptied_list().filter(|_| unblessed) {
-            Some(empty) => empty,
-            None if q.identity() && !unblessed => return ReducedValue::Type(t),
-            None => t,
-        };
+        if q.identity() {
+            return ReducedValue::Type(t);
+        }
         let writes_at = WitnessAttachment::PlaceWrites(place.clone());
         if bag.witness_count(&writes_at) == 0 {
             return ReducedValue::Type(t);
@@ -8136,12 +8129,9 @@ impl ReducerRegistry {
             .escapes_of(q.attachment, &writes_at, q.part(), from.map(|(at, _)| at), q.point())
             .into_iter()
             .filter(|w| from.is_none_or(|(at, past)| w.span.start > at || !past))
-            // Handed on by the very use that asks, nobody had it before.
-            .filter(|w| !unblessed || q.point().is_none_or(|p| p.at != w.span.start))
             .filter_map(|w| match &w.payload {
-                // Whoever holds the container itself may bless it; whoever
-                // holds a part of it can't.
-                WitnessPayload::Extend(x) if unblessed && !matches!(x.hops[..], [crate::model::file_analysis::WriteKey::Unknown]) => None,
+                // Handed on by the very use that asks, nobody had it before.
+                WitnessPayload::Extend(x) if x.hops == [WriteKey::Unknown] && q.point().is_some_and(|p| p.at == w.span.start) => Some((vec![WriteKey::Opened], x.how.replaces)),
                 WitnessPayload::Extend(x) => Some((x.hops.clone(), x.how.replaces)),
                 _ => None,
             })
@@ -9030,7 +9020,7 @@ impl ReducerRegistry {
         });
         let said = said.filter(|(_, s)| *s != eng::SaidOfSlot::Stands { also: None, settable: false }).collect();
         keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let inside = InferredType::HashWithKeys { keys: SharedKeys::new(keys.clone()), rest: Some(KeyRest::unknown()), form: ListForm::Ref };
+        let inside = InferredType::HashWithKeys { keys: SharedKeys::new(keys.clone()), rest: Some(KeyRest::unknown()), form: ListForm::Ref, made: false };
         let mut made = eng::Made { home, space, inside, taken: None };
         let later = |made| eng::AuxOp::Blessed(Box::new(eng::BlessedAs { made, cases: Vec::new() }));
         match given {
@@ -9072,7 +9062,7 @@ impl ReducerRegistry {
     fn object_made(&self, q: &ReducerQuery, class: InferredType, made: super::solver::engine::Made) -> InferredType {
         use crate::model::file_analysis::{Held, InferredType as T};
         let super::solver::engine::Made { home, space, inside, taken } = made;
-        let (Some(ctx), T::HashWithKeys { keys, rest, form }) = (q.context, inside) else { return class };
+        let (Some(ctx), T::HashWithKeys { keys, rest, form, made }) = (q.context, inside) else { return class };
         let mut kept: Vec<_> = keys.iter().cloned().chain(taken.map_or(Vec::new(), |t| brought_by(*t, class_order(q)))).collect();
         kept.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let keys = crate::model::file_analysis::SharedKeys::new(kept.clone());
@@ -9101,7 +9091,7 @@ impl ReducerRegistry {
             return class;
         }
         crate::util::ghost_stats::count("object.kept");
-        T::object_with(class, Held::new(T::HashWithKeys { keys: crate::model::file_analysis::SharedKeys::new(kept), rest, form }))
+        T::object_with(class, Held::new(T::HashWithKeys { keys: crate::model::file_analysis::SharedKeys::new(kept), rest, form, made }))
     }
 
     /// The right sides of a slot typed, as one join: where a half of them
@@ -9201,12 +9191,12 @@ impl ReducerRegistry {
     pub(super) fn force_leaving(&self, bag: &WitnessBag, ctx: Option<&BagContext>, state: &mut QueryState, t: InferredType, reads: Reads) -> InferredType {
         let told = |t: InferredType| match reads {
             Reads::Whole | Reads::Under(_) => containers_told(t, ctx),
-            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => t.classes_alone(order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => t.classes_alone(order_in(ctx)),
         };
         let t = told(t);
         let t = match reads {
             Reads::Whole => self.force_all(bag, ctx, state, t),
-            Reads::Keys | Reads::Top | Reads::Kind | Reads::Unblessed => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
+            Reads::Keys | Reads::Top | Reads::Kind => drop_slot_lazies(self.force_top(bag, ctx, state, t), order_in(ctx)),
             Reads::Under(keys) => force_under(t, keys, order_in(ctx), &mut |l| self.force_lazy(bag, ctx, state, l)),
         };
         told(t)
@@ -10250,13 +10240,8 @@ impl ReducerRegistry {
                     let holds = !q.identity();
                     // An operand that never completes leaves the value unbuilt.
                     let unbuilt = std::cell::Cell::new(false);
-                    let unblessed = *q.part() == Part::Unblessed;
-                    let refers = matches!(&**c, super::Composite::Reference { .. });
                     let mut part_past = |att: &WitnessAttachment, past: u32| {
-                        let mut sub_q = q.derive(att).uncounted();
-                        if unblessed && refers {
-                            sub_q = sub_q.for_part(Part::Unblessed);
-                        }
+                        let sub_q = q.derive(att).uncounted();
                         let t = self.query_rec(bag, &sub_q, state).operand()?;
                         unbuilt.set(unbuilt.get() || matches!(&t, Operand::Known(t) if t.is_never()));
                         match past {
@@ -10267,9 +10252,6 @@ impl ReducerRegistry {
                     let mut part = |att: &WitnessAttachment| part_past(att, 0);
                     let given = |t: Option<Operand>| t.map(Operand::handed_on);
                     let value = match &**c {
-                        made if unblessed && made.makes_reference().is_some() => {
-                            made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
-                        }
                         super::Composite::Claimed { says, of } => {
                             let held = of.as_ref().and_then(|of| given(part(of))).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
@@ -10281,7 +10263,7 @@ impl ReducerRegistry {
                         super::Composite::Hash { parts, form } => {
                             use crate::model::file_analysis::{Held, SharedKeys, WriteKey};
                             let order = class_order(q);
-                            let literal = |keys: Vec<(String, Option<Held>)>| InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: *form };
+                            let literal = |keys: Vec<(String, Option<Held>)>| InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: *form, made: true };
                             // Named keys in a row are one literal; what a
                             // spread merges, and the names after it, are laid
                             // over it by the one merge.
@@ -10387,14 +10369,15 @@ impl ReducerRegistry {
                             // referenced by a term it applies once solved;
                             // read now, the frame had no equation for it.
                             use super::solver::engine as eng;
+                            let by = self.maker_of(bag, q, of);
                             Some(match part(of) {
                                 // One name among its arms leaves the whole
                                 // container unread: what the open arm or a
                                 // sibling holds is joined with it there.
-                                Some(Operand::Waits(t)) if t.is_solved_here() => eng::mint_aux(t.term().clone(), eng::AuxOp::Reference { hash: *hash }),
-                                Some(Operand::Waits(t)) => reference_to(t.term(), *hash, class_order(q)),
-                                Some(Operand::Known(t)) => reference_to(&t, *hash, class_order(q)),
-                                None => InferredType::bare_reference(*hash),
+                                Some(Operand::Waits(t)) if t.is_solved_here() => eng::mint_aux(t.term().clone(), eng::AuxOp::Reference { hash: *hash, by }),
+                                Some(Operand::Waits(t)) => reference_to(t.term(), *hash, by, class_order(q)),
+                                Some(Operand::Known(t)) => reference_to(&t, *hash, by, class_order(q)),
+                                None => InferredType::bare_reference(*hash, by),
                             })
                         }
                         super::Composite::Each { key, value, form } => {
@@ -10405,8 +10388,9 @@ impl ReducerRegistry {
                                     keys: SharedKeys::new(Vec::new()),
                                     rest: Some(KeyRest { key: Held::new(given(part(key)).unwrap_or(InferredType::Unknown)), value }),
                                     form: *form,
+                                    made: true,
                                 },
-                                None => Seq::new(Vec::new(), vec![value], *form).into_value(),
+                                None => Seq::new(Vec::new(), vec![value], *form, true).into_value(),
                             })
                         }
                         super::Composite::Lookup { of, key, by } => {
@@ -13725,8 +13709,45 @@ fn operator_gives(makes: InferredType, plain: bool, order: &dyn crate::model::fi
 }
 
 /// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
-fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    t.referenced(hash, order).unwrap_or_else(|| InferredType::bare_reference(hash))
+impl ReducerRegistry {
+    /// Who made the container a reference is taken to, `of` naming it. A
+    /// variable of the callable the reference is taken in is made there, each
+    /// time it runs: whoever blesses it holds it whole first, which an escape
+    /// of the whole says. Any other variable another callable may have blessed
+    /// before this one ran. What is no variable is a container some reference
+    /// held, whose value says it.
+    fn maker_of(&self, bag: &WitnessBag, q: &ReducerQuery, of: &WitnessAttachment) -> Maker {
+        use crate::model::file_analysis::{callable_reach, Binding};
+        let WitnessAttachment::Expr(span) = of else { return Maker::Held };
+        let named = bag.for_attachment(of).into_iter().find_map(|w| match &w.payload {
+            WitnessPayload::Edge(WitnessAttachment::Place(place)) if place.path.is_empty() => Some(place.clone()),
+            _ => None,
+        });
+        let Some(place) = named else { return Maker::Held };
+        let Some(ctx) = q.context else { return Maker::Shared };
+        let here = ctx.scopes.at(span.start).map(|s| s.id);
+        let reaches = |home| here.is_some_and(|here| callable_reach(ctx.scopes, here).any(|s| s == home));
+        let own = match &place.root {
+            Binding::Lexical(sym) => ctx.symbols.get(sym.0 as usize).is_some_and(|s| reaches(s.scope)),
+            Binding::Arguments(body) => reaches(*body),
+            Binding::Package(..) | Binding::Receiver(_) => false,
+        };
+        let writes_at = WitnessAttachment::PlaceWrites(place.clone());
+        let handed = || {
+            let point = Some(super::ReadPoint::position(span.start));
+            bag.escapes_of(&WitnessAttachment::Place(place.clone()), &writes_at, &Part::Identity, None, point)
+                .into_iter()
+                .any(|w| w.span.start != span.start && matches!(&w.payload, WitnessPayload::Extend(x) if x.hops == [WriteKey::Unknown]))
+        };
+        match own && !handed() {
+            true => Maker::Own,
+            false => Maker::Shared,
+        }
+    }
+}
+
+fn reference_to(t: &InferredType, hash: bool, by: Maker, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
+    t.referenced(hash, by, order).unwrap_or_else(|| InferredType::bare_reference(hash, by))
 }
 
 /// An answer over many unknowns, held by a name of its own: whoever joins it
@@ -14266,7 +14287,7 @@ impl ReducerRegistry {
                                 Err(_) => continue,
                             }
                         }
-                        eng::AuxOp::Reference { hash } => reference_to(&a.base, *hash, class_order(q)),
+                        eng::AuxOp::Reference { hash, by } => reference_to(&a.base, *hash, *by, class_order(q)),
                         // Something it is given is still held. Every
                         // operation is listed: one left out here never
                         // closes, and nor does anything that reads it, so

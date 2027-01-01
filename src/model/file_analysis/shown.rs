@@ -107,7 +107,7 @@ impl Shown {
 
     /// The container the type is, where a label writes nothing it holds.
     pub fn container_alone(&self) -> Option<BareContainer> {
-        match &self.0 {
+        match self.0.made_of_anything().as_ref().unwrap_or(&self.0) {
             InferredType::HashRef => Some(BareContainer::Hash),
             InferredType::HashWithKeys { keys, .. } if keys.is_empty() => Some(BareContainer::Hash),
             InferredType::ArrayRef => Some(BareContainer::Array),
@@ -675,6 +675,8 @@ impl<'v> TypeRender<'v> {
     }
 
     fn fmt_node(&mut self, ty: &InferredType) -> TypeLabel {
+        let bare = ty.made_of_anything();
+        let ty = bare.as_ref().unwrap_or(ty);
         match ty {
             InferredType::ClassName(name) => TypeLabel::class(&name.class),
             InferredType::FirstParam { package } => TypeLabel::class(package),

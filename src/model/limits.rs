@@ -221,7 +221,6 @@ limits! {
     ReplacedElsewhere = "replaced-elsewhere", Fits(WholeProgram), ShippedUnread;
     ReplacedMethods = "replaced-methods", Fits(WholeProgram), ShippedUnread;
     ReturnedArgument = "returned-argument", Taken(Solver), ShippedUnread;
-    ReturnedContainers = "returned-containers", Fits(Solver), Loses { example: Gold("limit-perl-returned-container"), loses: "`titled(found())` says nothing where `found` returns an array and `titled` calls a method on it", veesh: NotAsked };
     ScalarEntryOneValue = "scalar-entry-one-value", Taken(Solver), ShippedUnread;
     ScalarReferences = "scalar-references", Fits(TypeGaps), Loses { example: Gold("limit-perl-scalar-reference"), loses: "`\\1` has no type, so `authored(\\1)` says nothing where `authored` calls a method on it", veesh: NotAsked };
     ScriptFolder = "script-folder", Fits(FalseWarnings), Loses { example: Gold("limit-perl-script-folder"), loses: "`require \"$FindBin::Bin/hooks.pl\"; need('ten')` gives a hint where the file is surely loaded and a warning is due", veesh: NotAsked };

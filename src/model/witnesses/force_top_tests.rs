@@ -81,12 +81,12 @@ fn any_value(rng: &mut Rng, depth: usize, lazies: usize) -> InferredType {
                 })
                 .collect();
             let rest = (rng.below(3) == 0).then(|| KeyRest { key: Held::new(T::String), value: held(rng) });
-            T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng) }
+            T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: rng.below(2) == 0 }
         }
         3..=4 => {
             let prefix = (0..rng.below(3)).map(|_| held(rng)).collect();
             let rest = (0..rng.below(2)).map(|_| held(rng)).collect();
-            T::Sequence(Seq::new(prefix, rest, form(rng)))
+            T::Sequence(Seq::new(prefix, rest, form(rng), rng.below(2) == 0))
         }
         5..=6 => {
             let arms: Vec<T> = (0..2 + rng.below(4)).map(|_| value(rng, depth - 1, lazies)).collect();
@@ -155,9 +155,9 @@ fn a_method_may_be_called_on_a_shape_whatever_its_slots_hold() {
     use InferredType as T;
     // `[lazy…]|{ a => lazy, … => Numeric }`: either container may have been
     // blessed since, typed slots or not, so which class a call runs in is open.
-    let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], ListForm::Ref));
+    let list = T::Sequence(Seq::new(Vec::new(), vec![Held::new(lazy(0))], ListForm::Ref, false));
     let rest = KeyRest { key: Held::new(T::String), value: Held::new(T::Numeric) };
-    let hash = T::HashWithKeys { keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(lazy(0))))]), rest: Some(rest), form: ListForm::Ref };
+    let hash = T::HashWithKeys { keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(lazy(0))))]), rest: Some(rest), form: ListForm::Ref, made: false };
     spelling_opens();
     let x = join(&list, &hash, &Unordered);
     spelling_closes();

@@ -54,7 +54,7 @@ fn a_chain_of_stepped_values_is_read_when_it_is_asked_for() {
 fn a_value_reads_every_unknown_stepped_after_it() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
     const NAMES: u32 = 30;
-    let list = |of: &dyn Fn(u32) -> InferredType| Seq::new((1..=NAMES).map(|n| Held::new(of(n))).collect(), Vec::new(), ListForm::Ref).into_value();
+    let list = |of: &dyn Fn(u32) -> InferredType| Seq::new((1..=NAMES).map(|n| Held::new(of(n))).collect(), Vec::new(), ListForm::Ref, true).into_value();
     let mut stepped = Stepped::default();
     assert!(stepped.insert(0, list(&InferredType::pending), &Unordered));
     for n in 1..=NAMES {

@@ -332,7 +332,10 @@ impl Says<'_> {
             }),
             StoredOp::Opened { by } => self.plain(by),
             StoredOp::Project(step) => self.plain(step),
-            StoredOp::Reference { hash } => self.plain(hash),
+            StoredOp::Reference { hash, by } => {
+                self.plain(hash);
+                self.plain(by);
+            }
             StoredOp::Ask { question, args, arity, demand, on_receiver, otherwise } => {
                 // Which calls it waits on is told by what those calls are.
                 let placed = |on: &Calls| Calls::from_iter([names.place(Name::Calls(on.clone()))]);

@@ -153,7 +153,7 @@ impl<K: Kinds> Value<K> {
             new.iter().any(Option::is_some).then(|| ts.iter().zip(new).map(|(t, n)| n.unwrap_or_else(|| t.clone())).collect())
         }
         match self {
-            T::HashWithKeys { keys, rest, form } => {
+            T::HashWithKeys { keys, rest, form, made } => {
                 let new: Vec<Option<v::Held<K>>> = keys.iter().map(|(_, v)| v.as_ref().and_then(|s| f(s))).collect();
                 let new_rest = rest.as_ref().map(|r| (f(&r.key), f(&r.value)));
                 let rest_changed = new_rest.as_ref().is_some_and(|(k, v)| k.is_some() || v.is_some());
@@ -164,6 +164,7 @@ impl<K: Kinds> Value<K> {
                         value: v.unwrap_or_else(|| r.value.clone()),
                     }),
                     form: *form,
+                    made: *made,
                 })
             }
             T::Sequence(seq) => {

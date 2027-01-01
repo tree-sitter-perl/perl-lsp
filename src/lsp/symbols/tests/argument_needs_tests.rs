@@ -479,6 +479,82 @@ sub Kid::title { 1 }
     assert_eq!(lines, ["6", "7", "8", "9", "10", "11", "12", "13", "14"]);
 }
 
+/// The lines `show` is called on that perl dies at.
+fn lines_flagged(found: &[String]) -> Vec<u32> {
+    found.iter().map(|b| b.split(':').next().unwrap().parse().unwrap()).collect()
+}
+
+/// That the code made a container goes with it out of the sub that made it,
+/// whatever it holds and however it is handed back.
+#[test]
+fn a_method_on_a_container_a_sub_returns_is_flagged() {
+    let src = r#"use strict;
+sub show { my ($o) = @_; return $o->title }
+sub new { return bless {}, shift }
+sub found { my @f = glob('*.bug'); return \@f }
+sub copied { my @l = @_; return [@l] }
+sub keyed { my %h = @_; return \%h }
+sub merged { my %h = @_; return { %h } }
+sub counted { my %n; $n{$_}++ for @_; return \%n }
+sub again { my ($n) = @_; return $n ? again($n - 1) : [@_] }
+sub handed { return found() }
+sub listed { my ($self) = @_; my @f = glob('*.bug'); return \@f }
+sub unpacked { my ($o) = @_; return [@$o] }
+show(found());
+show(copied(1));
+show(keyed(1, 2));
+show(merged(1, 2));
+show(counted(1));
+show(again(3));
+show(handed());
+show(main->new->listed);
+show(unpacked(main->new));
+my $kept = found(); show($kept);
+"#;
+    assert_eq!(lines_flagged(&broken(src)), [12, 13, 14, 15, 16, 17, 18, 19, 20, 21]);
+}
+
+/// perl comes back from every one of these: what the sub hands back was, or
+/// may have been, blessed by somebody who held it whole.
+#[test]
+fn a_returned_container_somebody_may_have_blessed_is_not_flagged() {
+    let src = r#"use strict;
+sub show { my ($o) = @_; return $o->title }
+sub Kid::title { 1 }
+sub adopt { bless $_[0], 'Kid' }
+sub adopt_up { bless $_[0]{up}, 'Kid' }
+sub adopt_in { bless $_[0][0], 'Kid' }
+my @list = (1);
+sub mark { bless \@list, 'Kid' }
+sub given { return \@list }
+sub wiped { my ($s) = @_; %$s = (); return $s }
+sub same { my ($s) = @_; return \%$s }
+sub stored { my ($s) = @_; my @l = (1); $s->{l} = \@l; adopt($s->{l}); return \@l }
+sub through { my $h = {}; $h->{kid} = { up => $h }; adopt_up($h->{kid}); return $h }
+sub inside { my $h = {}; adopt_in([$h]); return $h }
+sub closed { my @l = (1); my $c = sub { bless \@l, 'Kid' }; $c->(); return \@l }
+sub either { my @l = (1); return @_ ? \@l : bless({}, 'Kid') }
+mark();
+show(given());
+show(wiped(bless {}, 'Kid'));
+show(same(bless {}, 'Kid'));
+show(stored({}));
+show(through());
+show(inside());
+show(closed());
+show(either());
+"#;
+    assert_eq!(broken(src), Vec::<String>::new());
+}
+
+/// A sub of another file answers the same, its stored value included.
+#[test]
+fn a_method_on_a_container_another_files_sub_returns_is_flagged() {
+    let far = "package Far;\nuse Exporter 'import';\nour @EXPORT_OK = qw(found handed kid);\nsub found { my @f = glob('*.bug'); return \\@f }\nsub handed { return found() }\nsub kid { my %h = @_; return bless \\%h, 'Far' }\nsub title { 1 }\n1;\n";
+    let src = "use strict;\nuse Far qw(found handed kid);\nsub show { my ($o) = @_; return $o->title }\nshow(found());\nshow(handed());\nshow(kid(1, 2));\n";
+    assert_eq!(lines_flagged(&broken_in(src, &index_of(&[("Far", far)]))), [3, 4]);
+}
+
 /// `autobox` runs a method on a plain value, to the end of its scope.
 #[test]
 fn a_method_under_autobox_is_no_need() {

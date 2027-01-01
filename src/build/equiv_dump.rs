@@ -119,16 +119,16 @@ mod tests {
         let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
             keys: keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect(),
             rest: None,
-            form: Default::default(),
+            form: Default::default(), made: true,
         };
         let inner = || hash(vec![("n", T::Numeric)]);
         let one = inner();
         let shared = hash(vec![("outer", hash(vec![("a", one.clone()), ("b", one)]))]);
         let apart = hash(vec![("outer", hash(vec![("a", inner()), ("b", inner())]))]);
         let dump = |t: &T| by_value(|| serde_json::to_value(t)).unwrap();
-        let written = serde_json::json!({ "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["outer", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [
-            ["a", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Def": [["n", "Numeric"]] } } }],
-            ["b", { "HashWithKeys": { "form": 0, "rest": null, "keys": { "Ref": 0 } } }],
+        let written = serde_json::json!({ "HashWithKeys": { "form": 0, "made": true, "rest": null, "keys": { "Def": [["outer", { "HashWithKeys": { "form": 0, "made": true, "rest": null, "keys": { "Def": [
+            ["a", { "HashWithKeys": { "form": 0, "made": true, "rest": null, "keys": { "Def": [["n", "Numeric"]] } } }],
+            ["b", { "HashWithKeys": { "form": 0, "made": true, "rest": null, "keys": { "Ref": 0 } } }],
         ] } } }]] } } });
         assert_eq!(dump(&shared), written);
         assert_eq!(dump(&apart), written);

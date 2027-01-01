@@ -190,8 +190,8 @@ impl InferredType {
         match self {
             T::HashRef => held_as(RefRep::Hash, false),
             T::ArrayRef => held_as(RefRep::Array, false),
-            T::HashWithKeys { form: ListForm::Ref, rest, .. } => held_as(RefRep::Hash, rest.is_none()),
-            T::Sequence(seq) if seq.form == ListForm::Ref => held_as(RefRep::Array, seq.is_exact()),
+            T::HashWithKeys { form: ListForm::Ref, made, .. } => held_as(RefRep::Hash, *made),
+            T::Sequence(seq) if seq.form == ListForm::Ref => held_as(RefRep::Array, seq.made),
             T::CodeRef { return_edge: Some(Returns::At(_)) } => held_as(RefRep::Code, true),
             T::CodeRef { return_edge: Some(_) | None } => held_as(RefRep::Code, false),
             T::HashWithKeys { form: ListForm::Values, .. } | T::Sequence(_) => Takes::CannotTell(Unsaid::AList),
@@ -313,8 +313,8 @@ impl InferredType {
             RefRep::Code => T::CodeRef { return_edge: None },
         };
         let unset = || match (needs.undef, needs.rep) {
-            (UndefAtUse::Vivifies, RefRep::Hash) => T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref },
-            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], ListForm::Ref)),
+            (UndefAtUse::Vivifies, RefRep::Hash) => T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref, made: true },
+            (UndefAtUse::Vivifies, RefRep::Array) => T::Sequence(Seq::new(vec![], vec![], ListForm::Ref, true)),
             (UndefAtUse::Vivifies, RefRep::Code) | (UndefAtUse::Fails, _) => T::Never,
             (UndefAtUse::Stays, _) => T::Undef,
         };

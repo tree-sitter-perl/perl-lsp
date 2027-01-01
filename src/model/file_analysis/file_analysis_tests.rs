@@ -395,7 +395,7 @@ fn sequences_absorb_or_stay_arms_below_the_cap() {
     // Neither admits the other: two arms, both lengths intact.
     assert!(matches!(join(&ab, &abc, &Unordered), InferredType::Union(arms) if arms.len() == 2));
     // A list admits a tuple: one of the slots' join is the answer as it is.
-    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref));
+    let list_of = |slot: &InferredType| InferredType::Sequence(Seq::new(vec![], vec![Held::new(slot.clone())], ListForm::Ref, false));
     let list = list_of(&join(&N, &S, &Unordered));
     assert_eq!(join(&list, &ab, &Unordered), list);
     // By its layout, whatever its slots hold: the tuple's join in.
@@ -431,8 +431,7 @@ fn past_the_cap_sequences_merge_to_a_prefix_and_a_rest() {
         InferredType::Sequence(Seq::new(
             vec![Held::new(N)],
             vec![Held::new(N)],
-            ListForm::Values
-        ))
+            ListForm::Values, true))
     );
     assert!(matches!(&steps[..], [Widening::Merged { members, .. }] if members.len() == 5));
     let mut rev = arms.clone();
@@ -482,7 +481,7 @@ fn a_key_one_join_arm_lacks_is_hoped_for() {
             .map(|(k, v)| (k.to_string(), Some(Held::new(v.clone()))))
             .collect(),
         rest,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     let a = hash(&[("id", InferredType::Numeric)], None);
     let ab = hash(
@@ -526,7 +525,7 @@ fn join_of_keyed_hashes_is_commutative_and_sorted() {
     let hash = |ks: &[(&str, Option<InferredType>)]| InferredType::HashWithKeys {
         keys: SharedKeys::in_order(ks.iter().map(|(k, v)| (k.to_string(), v.clone().map(Held::new))).collect()),
         rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
+        form: crate::model::file_analysis::ListForm::Ref, made: true,
     };
     let a = hash(&[("port", Some(InferredType::Numeric)), ("host", Some(InferredType::String))]);
     let b = hash(&[("user", None), ("port", Some(InferredType::String))]);
@@ -562,7 +561,7 @@ fn a_bare_container_joined_with_a_shape_stays_open() {
     let shape = InferredType::HashWithKeys {
         keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(InferredType::Numeric)))]),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     let pair = tuple(ListForm::Ref, &[InferredType::Numeric]);
     let hash = join(&InferredType::HashRef, &shape, &Unordered);
@@ -4391,7 +4390,7 @@ fn where_a_list_is_a_map_a_list_joins_a_keyed_shape() {
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![("k".to_string(), Some(Held::new(InferredType::String)))]),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     // `[1]` is `[0 => 1]`: one array holding both keys, each hoped for.
     let joined = join(&list, &map, &Php);

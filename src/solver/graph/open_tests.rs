@@ -29,7 +29,7 @@ fn key(of: T, k: &str) -> T {
 }
 
 fn hash(k: &str, v: T) -> T {
-    Rc::new(Term::Hash { form: 0, keys: vec![(k.into(), v)], rest: None })
+    Rc::new(Term::Hash { form: 0, keys: vec![(k.into(), v)], rest: None, made: true })
 }
 
 fn answer(s: &mut OpenSystem, of: u32) -> String {

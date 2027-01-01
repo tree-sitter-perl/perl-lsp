@@ -11,17 +11,23 @@ fn build_fa(source: &str) -> FileAnalysis {
 
 /// `{}` — a closed shape with no keys yet.
 fn empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref, made: true }
 }
 
 /// `[]`: the empty list.
 fn empty_list_shape() -> InferredType {
-    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref))
+    InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), crate::model::file_analysis::ListForm::Ref, true))
 }
 
-/// `{}` after it escaped: any key may have been written.
+/// A reference to a list of any length the code made, each value `of`.
+pub(super) fn made_list_of(of: InferredType) -> InferredType {
+    use crate::model::file_analysis::{Held, ListForm, Seq};
+    InferredType::Sequence(Seq::new(Vec::new(), vec![Held::new(of)], ListForm::Ref, true))
+}
+
+/// A hash the code made, after it was handed on: any key may have been written.
 fn escaped_empty_hash_shape() -> InferredType {
-    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref }
+    InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: Some(crate::model::file_analysis::KeyRest::unknown()), form: crate::model::file_analysis::ListForm::Ref, made: true }
 }
 
 mod key_names_tests;

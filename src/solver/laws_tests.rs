@@ -682,11 +682,11 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
     let (hash, foo) = (r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","String"]]},"rest":null}}"#, r#"{"ClassName":"Foo"}"#);
     // the hash of anything beside `{a: String}` leaves `a` a hope
     let any = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":{"Open":"String"}}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
-    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"rest":1,"slots":{{"Def":[{t}]}}}}}}"#);
+    let one_or_more = |t: &str| format!(r#"{{"Sequence":{{"form":1,"made":true,"rest":1,"slots":{{"Def":[{t}]}}}}}}"#);
     let two = format!(r#"{{"Sequence":{{"form":1,"rest":null,"slots":{{"Def":[{hash},{foo}]}}}}}}"#);
     assert_eq!(shown(&mut s, pair), one_or_more(&format!(r#"{{"Union":[{foo},{any}]}}"#)));
     assert_eq!(shown(&mut s, part), format!(r#"{{"Hopefully":{{"Union":[{foo},{any},{two}]}}}}"#));
-    let list = |rest: &str, form: u8, slots: &str| format!(r#"{{"Sequence":{{"form":{form},"rest":{rest},"slots":{{"Def":[{slots}]}}}}}}"#);
+    let list = |rest: &str, form: u8, slots: &str| format!(r#"{{"Sequence":{{"form":{form},"made":true,"rest":{rest},"slots":{{"Def":[{slots}]}}}}}}"#);
     let hope = |t: &str| format!(r#"{{"Hopefully":{t}}}"#);
     let holder = hope(r#"{"RecVar":0}"#);
     let of_itself = list("1", 0, &format!("{holder},{holder}"));
@@ -704,7 +704,7 @@ fn a_join_nothing_reads_may_lag_when_its_system_settles() {
 fn a_loop_takes_every_key_it_writes_round_at_once() {
     let settled = |writes: usize| {
         let mut s = Store::new(&super::graph::NoRules);
-        let (foo, empty) = (s.class("Foo"), s.lit_hash(0, vec![], None));
+        let (foo, empty) = (s.class("Foo"), s.lit_hash(0, vec![], None, true));
         let start = s.next_node();
         let head = s.hole();
         let last = (0..writes).fold(head, |h, i| s.extend(h, vec![Step::W(Hop::Hash(format!("k{i:02}")))], foo));
@@ -737,9 +737,9 @@ fn a_read_of_one_key_beside_a_reference_hears_of_the_others() {
     let (any_hash, string, undef) = (s.atom("HashRef"), s.atom("String"), s.atom("Undef"));
     let start = s.next_node();
     let (map, list, at) = (s.hole(), s.hole(), s.hole());
-    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0);
-    let reference = s.read(list, &[Step::P(PStep::Reference(false))]);
-    let empty = s.lit_hash(0, vec![], None);
+    let literal = s.lit_seq(0, vec![Slot { n: any_hash }, Slot { n: string }, Slot { n: at }], 0, true);
+    let reference = s.read(list, &[Step::P(PStep::Reference { hash: false, made: crate::solver::graph::Maker::Own })]);
+    let empty = s.lit_hash(0, vec![], None, true);
     let written = s.extend(list, vec![Step::W(Hop::AnyKey)], list);
     let all = s.join(&[literal, reference, empty, written]);
     s.fill_hole(map, all);
@@ -780,11 +780,11 @@ fn a_reference_to_a_container_is_in_a_joins_form() {
     let (hash_values, hash_ref) = (key(&mut s, 1, "a", num), key(&mut s, 0, "b", string));
     for (of, hash, refers_to) in [
         ([values, by_ref], false, r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[{"Union":["Numeric","String"]}]}}}"#),
-        ([values, string], false, r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
+        ([values, string], false, r#"{"Sequence":{"form":0,"made":true,"rest":1,"slots":{"Def":[{"Open":"Numeric"}]}}}"#),
         ([hash_values, hash_ref], true, r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}],["b",{"Hopefully":"String"}]]},"rest":null}}"#),
     ] {
         let of = s.join(&of);
-        let made = s.read(of, &[Step::P(PStep::Reference(hash)), Step::P(PStep::Defined)]);
+        let made = s.read(of, &[Step::P(PStep::Reference { hash: hash, made: crate::solver::graph::Maker::Own }), Step::P(PStep::Defined)]);
         assert_eq!(s.force(made).arms.len(), 1, "one container, not one per arm of what it refers to");
         assert_eq!(shown(&mut s, made), refers_to);
     }
@@ -801,35 +801,35 @@ fn g5(s: &mut Store, r: &mut Rng, laws: &mut Laws, a: N, b: N, ws: &[Write], rs:
     let ctx = |s: &mut Store, op: &str| format!("{op}\n      a = {}\n      b = {}", shown(s, a), shown(s, b));
     let hoped = coin(r, 30);
     // literal strict: a non-maybe slot with no value makes the literal bottom
-    let l = s.lit_hash(0, vec![("a".into(), Slot { n: a }), ("b".into(), Slot { n: bot })], None);
+    let l = s.lit_hash(0, vec![("a".into(), Slot { n: a }), ("b".into(), Slot { n: bot })], None, true);
     laws.check(s, "lit strict", "hash", l, bot, false, &|s| ctx(s, "{a: a, b: bottom}"));
-    let l = s.lit_seq(0, vec![Slot { n: bot }, Slot { n: a }], 0);
+    let l = s.lit_seq(0, vec![Slot { n: bot }, Slot { n: a }], 0, true);
     laws.check(s, "lit strict", "seq", l, bot, false, &|s| ctx(s, "[bottom, a]"));
     // a maybe key, a hash rest or a repeated part with no value is absent
     let hs3 = slot(s, bot, true);
-    let l1 = s.lit_hash(0, vec![("a".into(), Slot { n: a }), ("b".into(), hs3)], None);
-    let l2 = s.lit_hash(0, vec![("a".into(), Slot { n: a })], None);
+    let l1 = s.lit_hash(0, vec![("a".into(), Slot { n: a }), ("b".into(), hs3)], None, true);
+    let l2 = s.lit_hash(0, vec![("a".into(), Slot { n: a })], None, true);
     laws.check(s, "lit absent part", "maybe key", l1, l2, false, &|s| ctx(s, "{a: a, b?: bottom} vs {a: a}"));
     let st = s.atom("String");
-    let l1 = s.lit_hash(0, vec![("a".into(), Slot { n: a })], Some((Slot { n: st }, Slot { n: bot })));
+    let l1 = s.lit_hash(0, vec![("a".into(), Slot { n: a })], Some((Slot { n: st }, Slot { n: bot })), true);
     laws.check(s, "lit absent part", "hash rest", l1, l2, false, &|s| ctx(s, "{a: a, String => bottom} vs {a: a}"));
-    let l1 = s.lit_seq(0, vec![Slot { n: a }, Slot { n: bot }], 1);
-    let l2 = s.lit_seq(0, vec![Slot { n: a }], 0);
+    let l1 = s.lit_seq(0, vec![Slot { n: a }, Slot { n: bot }], 1, true);
+    let l2 = s.lit_seq(0, vec![Slot { n: a }], 0, true);
     laws.check(s, "lit absent part", "seq rest", l1, l2, false, &|s| ctx(s, "[a, bottom*] vs [a]"));
     // literal monotone in every slot, bottom included as the low operand
     for low in [a, bot] {
         let hs4 = slot(s, low, hoped);
-        let la = s.lit_hash(0, vec![("a".into(), hs4), ("b".into(), Slot { n: b })], None);
+        let la = s.lit_hash(0, vec![("a".into(), hs4), ("b".into(), Slot { n: b })], None, true);
         let hs5 = slot(s, ab, hoped);
-        let lab = s.lit_hash(0, vec![("a".into(), hs5), ("b".into(), Slot { n: b })], None);
+        let lab = s.lit_hash(0, vec![("a".into(), hs5), ("b".into(), Slot { n: b })], None, true);
         laws.check(s, "lit monotone", "hash", la, lab, true, &|s| ctx(s, "{a: x, b: b} x <= a|b"));
-        let la = s.lit_seq(0, vec![Slot { n: b }, Slot { n: low }], 1);
-        let lab = s.lit_seq(0, vec![Slot { n: b }, Slot { n: ab }], 1);
+        let la = s.lit_seq(0, vec![Slot { n: b }, Slot { n: low }], 1, false);
+        let lab = s.lit_seq(0, vec![Slot { n: b }, Slot { n: ab }], 1, false);
         let lw = if low == bot { "seq bottom" } else { "seq a" }; laws.check(s, "lit monotone", lw, la, lab, true, &|s| ctx(s, "[b, x*] x <= a|b"));
     }
     // a literal round trips through its printed TYPE
     let hs6 = slot(s, a, hoped);
-    let l = s.lit_hash(0, vec![("a".into(), hs6), ("b".into(), Slot { n: b })], None);
+    let l = s.lit_hash(0, vec![("a".into(), hs6), ("b".into(), Slot { n: b })], None, true);
     if let Some(t) = s.finalize(&[l]).pop().flatten() {
         let back = s.from_ty(&t);
         laws.check(s, "round trip", "lit", back, l, false, &|s| ctx(s, "lit {a, b}"));
@@ -1158,7 +1158,7 @@ fn a_write_below_an_unknown_key_distributes() {
     let wr = w(&[Hop::AnyKey, Hop::Hash("b".into())], true);
     let (wa, wb, wab) = (apply(&mut s, a, &wr, st), apply(&mut s, b, &wr, st), apply(&mut s, ab, &wr, st));
     let j = s.join(&[wa, wb]);
-    let written = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Unknown"}]]},"rest":{"key":"Unknown","value":"Unknown"}}}"#;
+    let written = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Unknown"}]]},"made":true,"rest":{"key":"Unknown","value":"Unknown"}}}"#;
     assert_eq!(shown(&mut s, wab), written);
     assert_eq!(shown(&mut s, j), written);
 }

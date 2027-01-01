@@ -130,9 +130,9 @@ calls reach and types none of its arguments.
 - a method called on a value that may be an object: a string, which may name a
   class, or a reference known only by its uses (`$x->{k}`, `$x->()`). One the
   code makes (`{ a => 1 }`, `[@l]`, `\@found`, `sub { … }`) is unblessed,
-  whatever it holds, until it is handed on, since whoever has it may bless it.
-  `Reads::Unblessed` is that question, and `FileAnalysis::method_verdict` the
-  one rule: `deref-shape-mismatch` (`$r->title`) and `override-breaks-parent`
+  whatever it holds and wherever it comes from, until it is handed on, since
+  whoever has it may bless it (`docs/adr/made-containers.md`).
+  `FileAnalysis::method_verdict` is the one rule: `deref-shape-mismatch` (`$r->title`) and `override-breaks-parent`
   read it too;
 - a method every class has (`can`, a `sub UNIVERSAL::dump`) called on a number,
   which perl looks up as a class name;
@@ -188,8 +188,6 @@ for the other.
   it, so its result is a guess (`Composite::Operator`) and breaks no sub, a
   true number that would included: `TODO(overloaded-operators)`. Over operands
   known to be text or numbers it is no guess.
-- A method called on a container a sub hands back with open contents
-  (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
 - A call through a value (`TODO(needs-through-values)`), so callbacks too, and

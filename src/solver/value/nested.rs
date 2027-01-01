@@ -167,7 +167,7 @@ fn layer<K: Kinds>(t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(By,
 fn layer_by<K: Kinds>(by: By, t: &Value<K>, order: &dyn TypeOrder, held: &mut dyn FnMut(By, Step, Value<K>) -> Value<K>) -> Value<K> {
     let slot = |h: &Held<K>, step: Step, held: &mut dyn FnMut(By, Step, Value<K>) -> Value<K>| Held::new(held(by, step, h.open().into_owned())).hoped(h.is_hoped());
     match t {
-        Value::HashWithKeys { keys, rest, form } => Value::HashWithKeys {
+        Value::HashWithKeys { keys, rest, form, made } => Value::HashWithKeys {
             keys: keys.mapped_in(&|_| true, &mut |(k, h)| {
                 let step = Step::Key(k.clone());
                 // A key whose value nothing is known of is a place too.
@@ -186,6 +186,7 @@ fn layer_by<K: Kinds>(by: By, t: &Value<K>, order: &dyn TypeOrder, held: &mut dy
                 value: slot(&r.value, Step::Rest, held),
             }),
             form: *form,
+            made: *made,
         },
         Value::Sequence(seq) => seq.with_slots(seq.slots().iter().enumerate().map(|(i, h)| slot(h, Step::Index(i), held)).collect()),
         Value::Optional(x) => Value::Optional(Box::new(layer_by(by, x, order, held))),
