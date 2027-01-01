@@ -607,9 +607,9 @@ struct Builder<'a> {
 
     /// Plugin `rails()` manifest union, flattened once.
     rails: Vec<crate::model::file_analysis::Rail>,
-    /// Plugin `param_types()` manifest, grouped by method name. At a matching
+    /// Plugin `param_types()` manifest, by method name, each with its plugin. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
-    param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    param_type_manifest: std::collections::HashMap<String, Vec<(String, plugin::ParamType)>>,
     /// The parameters loaders hand a config to, by method name.
     config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
@@ -629,7 +629,7 @@ struct Builder<'a> {
     /// Rules from `param_types()` with `method: None` — applied to every sub
     /// declaration in a matching class, regardless of method name. The
     /// "every action in a controller" case (Catalyst `$c`).
-    param_type_wildcards: Vec<plugin::ParamType>,
+    param_type_wildcards: Vec<(String, plugin::ParamType)>,
     /// True when any rule in `param_type_manifest` or `param_type_wildcards`
     /// has `requires_action_attr: true`. Precomputed after manifest load so
     /// `apply_param_type_manifest` can skip `collect_attributes` (a CST walk
