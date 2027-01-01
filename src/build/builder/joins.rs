@@ -199,7 +199,11 @@ impl<'a> Builder<'a> {
         let untaken = std::mem::take(&mut self.untaken_proofs);
         let mut proofs = Proofs::default();
         for p in &untaken {
-            let disturbed = |over: Span| self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
+            let of_undef = p.payload.holds_of_undef();
+            let disturbed = |over: Span| {
+                let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), &p.place, &p.key_vars, p.scope, p.of.end, over);
+                disturbed.into_iter().chain(self.part_filled(&p.place, of_undef, over)).min()
+            };
             if !crate::model::file_analysis::still_proved(&p.since, disturbed) || p.held.as_ref().is_some_and(|h| !self.held_stands(h, &p.place)) {
                 continue;
             }
@@ -456,8 +460,9 @@ impl<'a> Builder<'a> {
     /// read) is first written or disturbed.
     fn guard_region(&self, place: &Place, key_vars: &[String], scope: ScopeId, join: BranchJoin, laid: &mut Laid<'_, '_>) {
         let end = self.scopes[scope.0 as usize].span.end;
-        laid.region(place, join, end, |region| {
-            self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region)
+        laid.region(place, join, end, |region, of_undef| {
+            let disturbed = self.place_disturbed(self.place_disturbances.as_ref(), place, key_vars, scope, region.start, region);
+            disturbed.into_iter().chain(self.part_filled(place, of_undef, region)).min()
         });
     }
 

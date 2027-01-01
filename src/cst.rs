@@ -638,6 +638,32 @@ pub(crate) fn chosen_operands(node: Node) -> Option<[Node; 2]> {
     Some([node.field(sides[0])?, node.field(sides[1])?])
 }
 
+/// Whether the value of `node` may be the reference its part `of` gives, or
+/// hold it. An operator makes a value of its own (`!$n`, `"$n"`, `$n == $m`),
+/// a condition only picks what is given, and what `&&` stops at is false, so
+/// no reference. What a call gives is the call's to say.
+pub(crate) fn may_give_part(node: Node, of: Node) -> bool {
+    if [node.field(Field::Condition), node.field_raw(Field::Condition)].contains(&Some(of)) {
+        return false;
+    }
+    match node.kind_of() {
+        Kind::BinaryExpression | Kind::LowprecLogicalExpression => match operator_token(node) {
+            Some("||" | "//" | "or") => true,
+            Some("&&" | "and") => ![node.field(Field::Left), node.field_raw(Field::Left)].contains(&Some(of)),
+            Some("x") => makes_a_list(node),
+            _ => false,
+        },
+        Kind::UnaryExpression => plus_operand(node).is_some(),
+        Kind::EqualityExpression
+        | Kind::RelationalExpression
+        | Kind::LogicalNotExpression
+        | Kind::PreincExpression
+        | Kind::PostincExpression
+        | Kind::InterpolatedStringLiteral => false,
+        _ => true,
+    }
+}
+
 /// The path of a `do FILE`, which the grammar gives the kind of an `eval`.
 pub(crate) fn do_file_path(node: Node) -> Option<Node> {
     let file = node.is(Kind::EvalExpression).then(|| node.named().find(|c| c.is(Kind::Filename)))??;
@@ -2078,11 +2104,13 @@ fn is_variable_kind(kind: Kind) -> bool {
 
 /// The base of an element or slice access and whether a deref sits
 /// between it and the subscript: a named container (`$h{a}`, `@h{..}`)
-/// is subscripted directly, anything else through the reference it holds.
+/// is subscripted directly, anything else through the reference it holds,
+/// written before the subscript (`$x->{a}`) or as a sigil (`$$x{a}`,
+/// `${$x}{a}`, `@$x{..}`).
 fn access_base(node: Node) -> Option<(Node, bool)> {
     for field in [Field::Hash, Field::Array] {
         if let Some(c) = node.field(field) {
-            return Some((c, false));
+            return Some(deref_operand_expr(c).map_or((c, false), |operand| (operand, true)));
         }
     }
     for field in [Field::Hashref, Field::Arrayref] {
@@ -2097,15 +2125,12 @@ fn access_base(node: Node) -> Option<(Node, bool)> {
 /// between them is spelled: `$x->{a}{b}`, `${$x->{a}}{b}`, `@{$x->{a}}{..}`
 /// and `$x->{a}->@{..}` all subscript `$x->{a}`.
 pub(crate) fn subscript_of<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<Node<'t>> {
-    let base_of = |base: Node<'t>| {
-        let access = syn.parent(base)?;
-        let subscripts = matches!(
-            access.kind_of(),
-            Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression | Kind::KeyvalExpression
-        );
-        (subscripts && access_base(access).is_some_and(|(b, _)| b == base)).then_some(access)
-    };
-    base_of(node).or_else(|| base_of(deref_of(syn, node)?))
+    let access = syn.parent(deref_of(syn, node).unwrap_or(node))?;
+    let subscripts = matches!(
+        access.kind_of(),
+        Kind::HashElementExpression | Kind::ArrayElementExpression | Kind::SliceExpression | Kind::KeyvalExpression
+    );
+    (subscripts && access_base(access).is_some_and(|(base, _)| base == node)).then_some(access)
 }
 
 /// The operand an element access subscripts through the reference it
@@ -2117,17 +2142,18 @@ pub(crate) fn element_deref_base(node: Node) -> Option<Node> {
 
 /// What `node` dereferences, and what as: by a sigil (`@$x`, `@{$x}{…}`,
 /// `$$x[0]`, `&$x`) or by an arrow (`$x->{k}`, `$x->@{…}`, `$x->%*`, `$x->$#*`,
-/// `$x->()`, `$x->&*`). A sigil written over an access is met at the
-/// container under it.
+/// `$x->()`, `$x->&*`). A subscript is met at the access, whose container
+/// derefs nothing more.
 pub(crate) fn dereferenced<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> Option<(Node<'t>, Sigil)> {
     let first = |sigil| Some((node.elements().next()?, sigil));
     match node.kind_of() {
         Kind::HashElementExpression => Some((element_deref_base(node)?, Sigil::Hash)),
         Kind::ArrayElementExpression => Some((element_deref_base(node)?, Sigil::Array)),
         Kind::SliceExpression | Kind::KeyvalExpression => {
-            let as_a = |field, sigil| Some((node.field(field)?, sigil));
-            as_a(Field::Hashref, Sigil::Hash).or_else(|| as_a(Field::Arrayref, Sigil::Array))
+            let hash = node.field(Field::Hashref).or_else(|| node.field(Field::Hash)).is_some();
+            Some((element_deref_base(node)?, if hash { Sigil::Hash } else { Sigil::Array }))
         }
+        Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable => None,
         Kind::HashDerefExpression => first(Sigil::Hash),
         Kind::ArrayDerefExpression | Kind::ArraylenDerefExpression => first(Sigil::Array),
         Kind::CoderefCallExpression | Kind::AmperDerefExpression => first(Sigil::Code),
@@ -2179,10 +2205,12 @@ pub(crate) fn vivify_context<'t>(syn: &SyntaxForest<'t>, node: Node<'t>, src: &[
     use crate::model::file_analysis::{VivifyAccess, VivifyContext};
     let mut n = node;
     let parent = loop {
+        if let Some(access) = subscript_of(syn, n).filter(|a| matches!(a.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)) {
+            n = access;
+            continue;
+        }
         let Some(p) = syn.parent(n) else { return VivifyContext::Is(VivifyAccess::Fetch) };
-        let through = matches!(p.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression)
-            && access_base(p).is_some_and(|(base, _)| base == n);
-        if through || matches!(p.kind_of(), Kind::ParenthesizedExpression | Kind::LocalizationExpression) {
+        if matches!(p.kind_of(), Kind::ParenthesizedExpression | Kind::LocalizationExpression) {
             n = p;
             continue;
         }
@@ -2803,55 +2831,14 @@ pub(crate) fn modifier_runs_head_first<'a>(modifier: Node<'a>) -> Option<(Node<'
     (!body_first).then_some((stmt, head))
 }
 
-/// `$v->{k}` (arrow deref of the scalar's referent) vs `$foo{k}`
-/// (element of `%foo` spelled with a `$` sigil): same node kind,
-/// different variable — only the arrow form goes through the scalar.
-/// The arrow is an anonymous token, so detect it in the source gap
-/// between the container and the subscript.
-pub(crate) fn element_arrow_deref(element: Node, src: &[u8]) -> bool {
-    let Some(container) = element.named_child(0) else { return false };
-    let Some(sub) = element
-        .field(Field::Key)
-        .or_else(|| element.field(Field::Index))
-    else {
-        return false;
-    };
-    src.get(container.end_byte()..sub.start_byte())
-        .is_some_and(|gap| gap.windows(2).any(|w| w == b"->"))
-}
-
-/// True when this node is the *container* of an element access —
-/// `$c` in `$c->{k}` / `$c->[0]` / `$foo{k}` / `$foo[0]`. The element
-/// expressions put the key/index in a named field; the container is the
-/// other (first) named child. Element-access bases keep the reference
-/// in hand; every other read position (call argument, RHS alias, list,
-/// invocant, sigil deref) lets it escape to code that may mutate it.
+/// Whether an element or slice access reads through `node`: `$c` in
+/// `$c->{k}`, `$$c{k}` and `@$c{…}`, or the container named there (`$foo` in
+/// `$foo{k}`, `$$c` in `$$c{k}`). A base keeps the reference in hand, and a
+/// slice read copies values out; every other read position (call argument,
+/// RHS alias, list, invocant, deref of the whole) lets it escape to code
+/// that may mutate it.
 pub(crate) fn is_element_access_base<'t>(syn: &SyntaxForest<'t>, node: Node<'t>) -> bool {
-    let mut up = syn.ancestors(node);
-    let Some(parent) = up.next() else { return false };
-    match parent.kind_of() {
-        Kind::HashElementExpression | Kind::ArrayElementExpression => {
-            parent.named_child(0).is_some_and(|c| c == node)
-        }
-        // Postfix deref slice (`$h->@{…}` / `$h->%{…}` / `$a->@[…]`):
-        // the scalar fills the hashref/arrayref field. A slice READ
-        // copies values out — it can't mutate the referent.
-        Kind::SliceExpression | Kind::KeyvalExpression => {
-            parent.field(Field::Hashref).is_some_and(|c| c == node)
-                || parent.field(Field::Arrayref).is_some_and(|c| c == node)
-        }
-        // Sigil-deref slice (`@$h{…}`): the scalar sits under the
-        // container's varname. Plain sigil derefs (`%$h`, `$$h`) keep
-        // their escape classification — only slice containers are
-        // value-copying reads.
-        Kind::Varname => up.next().is_some_and(|gp| {
-            matches!(
-                gp.kind_of(),
-                Kind::SliceContainerVariable | Kind::KeyvalContainerVariable
-            )
-        }),
-        _ => false,
-    }
+    matches!(node.kind_of(), Kind::ContainerVariable | Kind::SliceContainerVariable | Kind::KeyvalContainerVariable) || subscript_of(syn, node).is_some()
 }
 
 /// `Class->m(...)` — a method call whose invocant names a class (`Foo::Bar`

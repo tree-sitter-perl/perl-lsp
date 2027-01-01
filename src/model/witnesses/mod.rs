@@ -196,6 +196,10 @@ pub struct WitnessBag {
     /// speaks for nothing, or name one that does (`silencing_gates`).
     #[serde(skip)]
     silencing: std::sync::OnceLock<HashSet<WitnessAttachment>>,
+    /// The reads of each part of a variable, by the part's place
+    /// (`read_of_part`).
+    #[serde(skip)]
+    reads_of_parts: std::sync::OnceLock<BagMap<WitnessAttachment, Vec<crate::model::file_analysis::Span>>>,
     /// The callables whose bodies write a member's stored value, by the
     /// member's name, made when a question asked from a call first meets one
     /// (`writes_member`).
@@ -357,6 +361,14 @@ const SPAN_ORDER_MIN: usize = 16;
 /// One kind of use on a place: its regions by start, and the furthest any
 /// of the first k reaches, so whether one holds at a point is a binary
 /// search. A use spanning nothing holds nowhere and is not kept.
+/// The part of a variable `w` says its expression reads.
+fn part_read_by(w: &Witness) -> Option<&WitnessAttachment> {
+    match &w.payload {
+        WitnessPayload::Edge(place @ WitnessAttachment::Place(p)) if !p.is_variable() => Some(place),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct UseKind {
     needs: Use,
@@ -776,6 +788,7 @@ impl<'de> Deserialize<'de> for WitnessBag {
             spans: Default::default(),
             write_arms: Default::default(),
             silencing: Default::default(),
+            reads_of_parts: Default::default(),
             member_writers: Default::default(),
             come_back: Default::default(),
             slot_origins: Default::default(),
@@ -894,6 +907,9 @@ impl WitnessBag {
             idx_bytes += std::mem::size_of::<(WitnessAttachment, part_window::WriteArms)>() + arms.heap_bytes();
         }
         idx_bytes += self.silencing.get().map_or(0, |s| s.capacity() * (std::mem::size_of::<WitnessAttachment>() + 1));
+        for reads in self.reads_of_parts.get().into_iter().flat_map(|m| m.values()) {
+            idx_bytes += std::mem::size_of::<(WitnessAttachment, Vec<crate::model::file_analysis::Span>)>() + std::mem::size_of_val(&reads[..]);
+        }
         idx_bytes += self.come_back.heap_bytes();
         for (name, bodies) in self.member_writers.get().into_iter().flatten() {
             idx_bytes += std::mem::size_of_val(&(name, bodies)) + name.capacity() + bodies.capacity() * (std::mem::size_of::<crate::model::file_analysis::SymbolId>() + 1);
@@ -1002,6 +1018,17 @@ impl WitnessBag {
         self.id
     }
 
+    /// Each part of a variable `reads` reads holds what its place holds there,
+    /// as a read of a whole variable does: what a test proved, a use showed or
+    /// a join left. Said after the container's own part, so that part stands
+    /// where the place answers nothing.
+    pub fn read_parts_as_places(&mut self, reads: Vec<(Span, crate::model::file_analysis::Place)>) {
+        for (span, place) in reads {
+            let payload = WitnessPayload::Edge(WitnessAttachment::Place(Box::new(place)));
+            self.push(Witness { attachment: WitnessAttachment::Expr(span), source: WitnessSource::Builder("part_read".into()), payload, span });
+        }
+    }
+
     pub fn push(&mut self, w: Witness) -> usize {
         debug_assert!(
             !matches!(&w.payload, WitnessPayload::InferredType(t) if t.handed_on().is_never()),
@@ -1010,6 +1037,7 @@ impl WitnessBag {
         self.id = BagId::written();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.reads_of_parts = Default::default();
         self.member_writers = Default::default();
         self.come_back = Default::default();
         self.slot_origins = Default::default();
@@ -1463,6 +1491,7 @@ impl WitnessBag {
         self.spans.clear();
         self.write_arms = Default::default();
         self.silencing = Default::default();
+        self.reads_of_parts = Default::default();
         self.member_writers = Default::default();
         self.come_back = Default::default();
         self.slot_origins = Default::default();
@@ -1649,6 +1678,30 @@ impl WitnessBag {
     /// Whether any attachment in the bag holds a use.
     pub(crate) fn has_uses(&self) -> bool {
         !self.uses.is_empty()
+    }
+
+    /// Whether anything uses the place `uses` (a `Uses` attachment) is of.
+    pub(crate) fn is_used(&self, uses: &WitnessAttachment) -> bool {
+        self.uses.contains_key(uses)
+    }
+
+    /// The part of a variable a read at `read` is of (`read_parts_as_places`).
+    pub(crate) fn part_read(&self, read: &WitnessAttachment) -> Option<&WitnessAttachment> {
+        self.index.get(read)?.iter().rev().find_map(|&i| part_read_by(&self.witnesses[i]))
+    }
+
+    /// The read of the part of a variable at `place` that starts at `at`.
+    pub(crate) fn read_of_part(&self, place: &WitnessAttachment, at: Point) -> Option<WitnessAttachment> {
+        let reads = self.reads_of_parts.get_or_init(|| {
+            let mut reads: BagMap<WitnessAttachment, Vec<crate::model::file_analysis::Span>> = Default::default();
+            for w in &self.witnesses {
+                if let (WitnessAttachment::Expr(read), Some(place)) = (&w.attachment, part_read_by(w)) {
+                    reads.entry(place.clone()).or_default().push(*read);
+                }
+            }
+            reads
+        });
+        reads.get(place)?.iter().find(|read| read.start == at).map(|read| WitnessAttachment::Expr(*read))
     }
 
     /// The kinds of use on `uses` (a `Uses` attachment) one of whose

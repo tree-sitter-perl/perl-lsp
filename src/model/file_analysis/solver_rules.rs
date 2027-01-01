@@ -173,7 +173,7 @@ impl EngineRules for SolverRules {
         let Some(InferredType::Lazy(l)) = value_of(v) else { return None };
         whole(InferredType::Lazy(match by {
             LazyUse::Escape => l.opened(),
-            LazyUse::Admits(needs) => l.admitted(needs),
+            LazyUse::Admits(needs) => l.past(crate::model::witnesses::Use::Ref(super::use_needs(needs))),
         }))
     }
 

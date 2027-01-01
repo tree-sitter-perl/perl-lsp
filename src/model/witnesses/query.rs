@@ -197,13 +197,20 @@ pub fn query_place_value(
         return query_variable_place_value(bag, ctx, place, point, entered, reads);
     }
     let att = WitnessAttachment::Place(Box::new(place.clone()));
-    let q = ReducerQuery::new(&att, Some(ctx))
-        .at(Some(point))
-        .entered_by(bag, entered);
-    match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
-        ReducedValue::Type(t) => Some(t),
-        ReducedValue::Effects(_) | ReducedValue::None => None,
-    }
+    let ask = |of: &WitnessAttachment, at: Option<ReadPoint>| {
+        let q = ReducerQuery::new(of, Some(ctx)).at(at).entered_by(bag, entered);
+        match ReducerRegistry::with_defaults().query_value(bag, &q, reads) {
+            ReducedValue::Type(t) => Some(t),
+            ReducedValue::Effects(_) | ReducedValue::None => None,
+        }
+    };
+    ask(&att, Some(point)).or_else(|| {
+        // Its uses say what its container's word is met with, which the read
+        // of it there knows.
+        let used = !bag.uses_holding(&WitnessAttachment::Uses(Box::new(att.clone())), point.at).is_empty();
+        let read = used.then(|| bag.read_of_part(&att, point.at)).flatten()?;
+        ask(&read, None)
+    })
 }
 
 fn query_variable_place_value(

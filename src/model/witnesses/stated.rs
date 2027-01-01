@@ -41,6 +41,11 @@ impl BagType {
         BagType(t)
     }
 
+    /// The value stated may be the null value.
+    pub fn may_be_undef(&self) -> bool {
+        self.0.may_be_undef()
+    }
+
     /// The value, to look at.
     pub(in crate::model) fn read(&self) -> Said<'_> {
         match super::solver::engine::may_be_unsolved(&self.0) {

@@ -659,6 +659,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         place_disturbances: None,
         untaken_proofs: Vec::new(),
         guard_seeds: Vec::new(),
+        part_reads: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
         value_writes: Default::default(),
@@ -799,6 +800,16 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    // A place the file says nothing of has nothing to add to its reads, and an
+    // access nobody read as a value (a write's target) has no read to add to.
+    let mut part_reads = std::mem::take(&mut b.part_reads);
+    use crate::model::witnesses::WitnessAttachment;
+    part_reads.retain(|(span, place)| {
+        let place = WitnessAttachment::Place(Box::new(place.clone()));
+        !b.bag.for_attachment(&WitnessAttachment::Expr(*span)).is_empty()
+            && (!b.bag.for_attachment(&place).is_empty() || b.bag.is_used(&WitnessAttachment::Uses(Box::new(place))))
+    });
+    b.bag.read_parts_as_places(part_reads);
     b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
@@ -891,20 +902,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // (2026-10-30). A method receiver's place is read for the same value
     // (a class to dispatch on), so one nothing narrows goes back to its name.
     {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b
-            .bag
-            .all()
-            .iter()
-            .filter(|w| {
-                w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
-            })
-            .filter_map(|w| match &w.attachment {
-                WitnessAttachment::Place(p) => Some(&**p),
-                _ => None,
-            })
-            .collect();
+        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b.bag.all().iter().filter_map(|w| w.place_told()).collect();
         // A variable's value reaches it through edges as well, so only a
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));

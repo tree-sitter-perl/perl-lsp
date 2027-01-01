@@ -720,7 +720,7 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 23, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 16, "the form the bag holds a type in (`BagType`), its seal (`Said`), and what opens a stated one: layer 6"),
-        ("model/witnesses/types.rs", 31, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum; +1 `map_seen`: what an object is seen as; +1 `Holds`: a value asked whether it may be what it must; +1 `prove_too`: two types one test proves, held together) (+1 `Under`: a value and its bound, held for that reader)"),
+        ("model/witnesses/types.rs", 32, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum; +1 `map_seen`: what an object is seen as; +1 `Holds`: a value asked whether it may be what it must; +1 `prove_too`: two types one test proves, held together; +1 `holds_of_undef`: a stated type an undef passes) (+1 `Under`: a value and its bound, held for that reader)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -2487,7 +2487,7 @@ fn positional_reads_skip_grammar_extras() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/emit.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/extract.rs", 2, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_calls.rs", 26, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -2499,7 +2499,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
         ("build/cursor_sentinel.rs", 3, "the domain-comparison operands and the receiver peel over the sentinel reparse: legacy"),
         ("build/pod.rs", 21, "the POD grammar: legacy"),
-        ("cst.rs", 13, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
+        ("cst.rs", 11, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
         ("lsp/cursor_context.rs", 2, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
@@ -2704,7 +2704,7 @@ fn climbs_keep_their_answers() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
-        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+        ("cst.rs", 3, "a fixed few levels, or out through the list literals nested around a target"),
     ];
     assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
 }
