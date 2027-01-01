@@ -739,7 +739,8 @@ fn a_right_side_that_never_finishes_leaves_the_container_it_writes() {
 
 /// More writes to one slot than a union holds kinds, one of them reading the
 /// container it writes: the container has the keys written, and none that is
-/// only read (`c`).
+/// only read (`c`). It is a hash and nothing else, as the `exists` before the
+/// read used it as one.
 #[test]
 fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let src = "sub new {
@@ -764,7 +765,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let start = at(src, "$self->{c}{b}) {");
     let end = Point::new(start.row, start.column + "$self->{c}".len());
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
-    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }|…"));
+    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }"));
 }
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
@@ -915,9 +916,8 @@ my $all = 0;
 }
 
 /// `$self->{$k} = {}` may land on `line`, so what `line` holds is open and
-/// the `{}` is one value of it. The dereference past it needs that `{}`
-/// typed, whichever question comes first: the second one reads what the
-/// first proved, a list. From ExtUtils::ParseXS.
+/// the `{}` is one value of it. The dereference past it leaves a list and
+/// nothing else, whichever question comes first. From ExtUtils::ParseXS.
 #[test]
 fn a_dereference_types_the_right_sides_an_open_slot_holds() {
     let src = r#"while ($self->f) {
@@ -928,7 +928,7 @@ fn a_dereference_types_the_right_sides_an_open_slot_holds() {
   }
 }
 "#;
-    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)));
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::ArrayRef));
 }
 
 /// A recursion that passes its own calls a different number of arguments
@@ -1303,4 +1303,18 @@ sub find {
 }
 "#;
     reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
+}
+
+/// A slot's right side nobody has typed yet takes what a use says of the slot
+/// too: `shift @{ $self->{line} }` leaves a list there, whatever the write
+/// around the loop turns out to have put in it.
+#[test]
+fn a_use_of_a_slot_holds_of_a_right_side_not_typed_yet() {
+    let src = "while ($self->fetch) {
+    while (more() && g(shift @{ $self->{line} }, $self->{line})) {
+        $self = $self->{$member} = {};
+    }
+}
+";
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::ArrayRef));
 }

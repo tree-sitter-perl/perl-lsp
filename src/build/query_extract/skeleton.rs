@@ -1971,7 +1971,7 @@ impl SkeletonAnalysis {
         let disturbances = (!wanted.is_empty()).then(|| places.disturbances(&wanted, &place_writes));
         if let Some(disturbances) = &disturbances {
             use crate::model::file_analysis::Binding;
-            use crate::model::witnesses::{Witness, WitnessAttachment as WA, WitnessSource};
+            use crate::model::witnesses::{Witness, WitnessSource};
             let paths = crate::model::file_analysis::Paths::of(&self.control);
             for (place, n) in narrowed {
                 if matches!(place.root, Binding::Package(..) | Binding::Arguments(_)) {
@@ -1980,31 +1980,16 @@ impl SkeletonAnalysis {
                 // A plain assignment to the root is one of `place_writes`; a
                 // declaration of the name binds a new variable.
                 let disturbed = |over| disturbances.earliest_in(&place, over);
-                let attachment = WA::Place(Box::new(place.clone()));
                 for held in crate::model::file_analysis::proved_region(place.is_variable(), n.region, &[n.since], &paths, disturbed) {
                     for payload in [n.refined.clone(), n.refined.proof()] {
-                        bag.push(Witness {
-                            attachment: attachment.clone(),
-                            source: WitnessSource::Builder("skeleton-narrow".into()),
-                            payload,
-                            span: held,
-                        });
+                        bag.push(Witness::tested(&place, payload, held, WitnessSource::Builder("skeleton-narrow".into())));
                     }
                 }
             }
         }
-        // A member read is the member of its receiver's class, and where a
-        // test of its place holds, what the test left: said after, so it
+        // Said after the member of the receiver's class, so what a test left
         // speaks first and the member answers where the place says nothing.
-        for read in member_reads.iter().filter(|r| !r.written) {
-            let Some(place) = places.at(read.expr).filter(|p| valued.contains(p)) else { continue };
-            bag.push(crate::model::witnesses::Witness {
-                attachment: crate::model::witnesses::WitnessAttachment::Expr(read.span),
-                source: crate::model::witnesses::WitnessSource::Builder("skeleton-member".into()),
-                payload: crate::model::witnesses::WitnessPayload::Edge(crate::model::witnesses::WitnessAttachment::Place(Box::new(place))),
-                span: read.span,
-            });
-        }
+        bag.read_parts_as_places(places.reads_among(&valued));
         // A constant read's value is the constant's own binding, the one its
         // declaration's facts land on; a read of a constant another file
         // declares carries the names it may be, for the registry to ask

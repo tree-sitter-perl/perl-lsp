@@ -716,11 +716,11 @@ fn only_the_solver_and_presentation_destructure_types() {
         ("model/witnesses/registry/by_value.rs", 13, "engine value rules: layer 3 (one join, write, part read) (what a held call passes, read as the solve has it, and what it answers; +2 `folded`: what each argument is told as)"),
         ("model/witnesses/registry/filled.rs", 5, "what a declared return leaves out, read off the body (`Value::filled_in`): the types it is handed and hands on, none opened"),
         ("model/witnesses/registry/named_callable.rs", 7, "the function or the method a value names (`Value::names_callable`): the values it is handed and hands on, none opened"),
-        ("model/witnesses/solver/engine.rs", 200, "the equations set aside for a solve, whose terms are values (+1 `reaches_unknown`: whether a value names an unknown at all; +8 `Gain`: the arms a frame has more, brought to a solve that stays open; +3 `reaches`: whether what a value waits for holds an invocant; +3 `SettledOn`: the object a call's answer is about, and the class whose invocant it stands for; +6 `Taken`: a value an object is made of that is still waited for; +1 `wanted`: a base read as what has closed; +2 `hand_whole`: the object a call is made on, given whole to its case; +3 `Made`: what an object of a class not known yet holds; +2 `untold`: the objects whose class is asked for a part they do not hold; +2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet; +4 `Asking`, `AskCall::measured`: whether a value reaches a question, and the lists it is asked with; +1 `reading_row`: the names a row's answer leaves to the row around it; +1 `Solved`: what a kept system answered; +1 `TurnsOnAnother`: whether a value turns on what a caller passes; +9 `wanted`, `Dispatched`: what a write is laid over, whether that keeps it, and the classes read off each equation; +25 `read_off_front`: whether a value may be a list, the first values of a list still being solved, what is left past them, and whether its length passes a test; +3 `solve_reached`: the values a call held back passes, and what they reach; +9 `OpenSolve`: the values a call held back passes, and the equations its system was brought; +1 `Met::of`: a name a place is still to be read off) (+2 `is_left_to_reader`: whether a reader of a stored answer has a part of it to fill in); +2 `free_reached` and `uncalled_terms`: the arguments a value waits for"),
+        ("model/witnesses/solver/engine.rs", 202, "the equations set aside for a solve, whose terms are values (+2 `filled`: the stated type an answer is filled in from; +1 `reaches_unknown`: whether a value names an unknown at all; +8 `Gain`: the arms a frame has more, brought to a solve that stays open; +3 `reaches`: whether what a value waits for holds an invocant; +3 `SettledOn`: the object a call's answer is about, and the class whose invocant it stands for; +6 `Taken`: a value an object is made of that is still waited for; +1 `wanted`: a base read as what has closed; +2 `hand_whole`: the object a call is made on, given whole to its case; +3 `Made`: what an object of a class not known yet holds; +2 `untold`: the objects whose class is asked for a part they do not hold; +2 `or_else`: what a call answers when the reader finds nothing; +6 what an answer names: whether it names an open system, which names still settle, the one name many stand as; +2 `Closed::Lazy`: which right sides a write looks into; +1 `opened_closed`: the store read as a type; +5 `TypedLazies`: a right side a solve met, and what it reads as; +1 `makes`: a write with no type to give yet; +4 `Asking`, `AskCall::measured`: whether a value reaches a question, and the lists it is asked with; +1 `reading_row`: the names a row's answer leaves to the row around it; +1 `Solved`: what a kept system answered; +1 `TurnsOnAnother`: whether a value turns on what a caller passes; +9 `wanted`, `Dispatched`: what a write is laid over, whether that keeps it, and the classes read off each equation; +25 `read_off_front`: whether a value may be a list, the first values of a list still being solved, what is left past them, and whether its length passes a test; +3 `solve_reached`: the values a call held back passes, and what they reach; +9 `OpenSolve`: the values a call held back passes, and the equations its system was brought; +1 `Met::of`: a name a place is still to be read off) (+2 `is_left_to_reader`: whether a reader of a stored answer has a part of it to fill in); +2 `free_reached` and `uncalled_terms`: the arguments a value waits for"),
         ("model/witnesses/solver/equations.rs", 5, "the stored form: layer 6 (what a digest hashes of each equation)"),
         ("model/witnesses/solver/stored.rs", 23, "the stored form: layer 6"),
         ("model/witnesses/stated.rs", 16, "the form the bag holds a type in (`BagType`), its seal (`Said`), and what opens a stated one: layer 6"),
-        ("model/witnesses/types.rs", 31, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum; +1 `map_seen`: what an object is seen as; +1 `Holds`: a value asked whether it may be what it must; +1 `prove_too`: two types one test proves, held together) (+1 `Under`: a value and its bound, held for that reader)"),
+        ("model/witnesses/types.rs", 32, "minted payloads and literal types: layer 4 (the bag speaks it) (the payload enum; +1 `map_seen`: what an object is seen as; +1 `Holds`: a value asked whether it may be what it must; +1 `prove_too`: two types one test proves, held together; +1 `holds_of_undef`: a stated type an undef passes) (+1 `Under`: a value and its bound, held for that reader)"),
     ];
 
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -2367,7 +2367,7 @@ fn the_chase_reads_the_index_through_its_handle() {
         .collect();
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/witnesses/index_reads.rs", 7, "the handle itself"),
+        ("model/witnesses/index_reads.rs", 8, "the handle itself, which stays on its thread"),
         ("model/witnesses/registry.rs", 17, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
           a request's scope and the key-owner answers a solve files in it (the asking lookup's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
@@ -2376,7 +2376,7 @@ fn the_chase_reads_the_index_through_its_handle() {
           the candidate walk beneath the wrapper that holds its reads aside, what of the asking file \
           that walk's answer is keyed by (`heard_by`), and what a child's file \
           replaces on an object (`children_writing`)"),
-        ("model/witnesses/session.rs", 21, "resolution sessions keyed by the index's identity, the epoch an answer began \
+        ("model/witnesses/session.rs", 22, "resolution sessions keyed by the index's identity, a split walk's among them, the epoch an answer began \
           under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`; a question of its own, asked apart"),
@@ -2487,7 +2487,7 @@ fn positional_reads_skip_grammar_extras() {
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/arity.rs", 7, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/emit.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
-        ("build/builder/extract.rs", 6, "legacy: inside nodes that hold no extra, or kind-gated"),
+        ("build/builder/extract.rs", 2, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/frameworks.rs", 3, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/narrowing.rs", 1, "legacy: inside nodes that hold no extra, or kind-gated"),
         ("build/builder/visit_calls.rs", 26, "legacy: inside nodes that hold no extra, or kind-gated"),
@@ -2499,7 +2499,7 @@ fn positional_reads_skip_grammar_extras() {
         ("build/cpp_reparse/validate.rs", 2, "C++ reparse spike: legacy"),
         ("build/cursor_sentinel.rs", 3, "the domain-comparison operands and the receiver peel over the sentinel reparse: legacy"),
         ("build/pod.rs", 21, "the POD grammar: legacy"),
-        ("cst.rs", 13, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
+        ("cst.rs", 11, "the typed view: `elements()` itself, reads inside nodes that hold no extra, and `braced_varname`'s scan of every child for the brace token (not positional)"),
         ("lsp/cursor_context.rs", 2, "the Perl cursor detector (rule #6): legacy"),
     ];
     let drift = allowlist_drift("positional reads (NodeExt::elements)", &seen, allow);
@@ -2704,7 +2704,7 @@ fn climbs_keep_their_answers() {
     });
     let allow: &[(&str, usize, &str)] = &[
         ("build/builder/joins.rs", 1, "stops at the first node a climb before it passed"),
-        ("cst.rs", 4, "a fixed few levels, or out through the list literals nested around a target"),
+        ("cst.rs", 3, "a fixed few levels, or out through the list literals nested around a target"),
     ];
     assert_eq!(seen, allow.iter().map(|(f, n, _)| (f.to_string(), *n)).collect());
 }

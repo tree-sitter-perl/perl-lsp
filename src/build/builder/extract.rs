@@ -1385,7 +1385,7 @@ impl<'a> Builder<'a> {
         // The hops above the innermost, innermost-first.
         let mut outer_hops: Vec<Node<'a>> = Vec::new();
         loop {
-            let Some(c) = innermost.named_child(0) else { return ElementPlace::Unknown };
+            let Some(c) = crate::cst::element_base(innermost) else { return ElementPlace::Unknown };
             match c.kind_of() {
                 Kind::HashElementExpression | Kind::ArrayElementExpression => {
                     outer_hops.push(innermost);
@@ -1398,29 +1398,14 @@ impl<'a> Builder<'a> {
             }
         }
         outer_hops.reverse();
-        let Some(container) = innermost.named_child(0) else { return ElementPlace::Unknown };
+        let Some(container) = crate::cst::element_base(innermost) else { return ElementPlace::Unknown };
         // Container form `$h{k}` / `$a[N]` writes `%h` / `@a` (canonical
-        // name); deref form `$v->{k}` / `$v->[N]` writes through scalar `$v`,
-        // arrow required (`$foo{k}` without one would be `%foo` mis-keyed to
-        // `$foo`).
-        let var_text: String = match (innermost.kind_of(), container.kind_of()) {
-            (Kind::HashElementExpression | Kind::ArrayElementExpression, Kind::ContainerVariable) => {
-                match crate::cst::canonical_container_name(self.syntax, container, self.source) {
-                    Some(n) => n,
-                    None => return ElementPlace::Unknown,
-                }
-            }
-            _ => {
-                if !crate::cst::element_arrow_deref(innermost, self.source) {
-                    return ElementPlace::Unknown;
-                }
-                let Ok(t) = container.utf8_text(self.source) else { return ElementPlace::Unknown };
-                if !t.starts_with('$') {
-                    return ElementPlace::Unknown;
-                }
-                t.to_string()
-            }
+        // name); a deref (`$v->{k}`, `$$v[N]`) writes through scalar `$v`.
+        let named = match container.is(Kind::ContainerVariable) {
+            true => crate::cst::canonical_container_name(self.syntax, container, self.source),
+            false => crate::cst::canonical_var_name(container, self.source).or_else(|| container.text(self.source).map(str::to_string)),
         };
+        let Some(var_text) = named else { return ElementPlace::Unknown };
         let (key, _) = self.write_key_of(innermost);
         let mut path = Vec::new();
         for hop in &outer_hops {
@@ -1471,7 +1456,7 @@ impl<'a> Builder<'a> {
         let mut base = expr;
         while matches!(base.kind_of(), Kind::HashElementExpression | Kind::ArrayElementExpression) {
             elems.push(base);
-            base = base.elements().next()?;
+            base = crate::cst::element_base(base)?;
         }
         elems.reverse();
         let mut hops: Vec<WriteKey> = Vec::new();
@@ -1483,9 +1468,6 @@ impl<'a> Builder<'a> {
             hops.push(k);
         }
         if base.is(Kind::MethodCallExpression) {
-            if elems.first().is_some_and(|e| !crate::cst::element_arrow_deref(*e, self.source)) {
-                return None;
-            }
             let no_args = base.field(Field::Arguments).map_or(true, |a| a.elements().next().is_none());
             let method = base.field(Field::Method).filter(|m| m.is(Kind::Method) && m.elements().next().is_none())?;
             let invocant = base.field(Field::Invocant)?;
@@ -1496,9 +1478,9 @@ impl<'a> Builder<'a> {
             let receiver = self.object_edge(invocant);
             return Some(super::StoredRoot { receiver, slot, hops });
         }
-        // A slot read: the first hop is the slot, through an arrow.
+        // A slot read: the first hop is the slot, through the object.
         let first = *elems.first()?;
-        if !first.is(Kind::HashElementExpression) || !crate::cst::element_arrow_deref(first, self.source) {
+        if !first.is(Kind::HashElementExpression) || crate::cst::element_deref_base(first).is_none() {
             return None;
         }
         let WriteKey::Hash(slot) = hops.remove(0) else { return None };
@@ -1729,18 +1711,6 @@ impl<'a> Builder<'a> {
             [one] if crate::cst::is_flattening(*one) => None,
             _ => Some(elems),
         }
-    }
-
-    pub(super) fn get_hash_var_from_element(&self, node: Node<'a>) -> Option<String> {
-        // hash_element_expression: first named child is the container variable
-        for i in 0..node.named_child_count() {
-            if let Some(child) = node.named_child(i) {
-                if matches!(child.kind_of(), Kind::ContainerVariable | Kind::KeyvalContainerVariable | Kind::Scalar | Kind::Hash) {
-                    return child.utf8_text(self.source).ok().map(|s| s.to_string());
-                }
-            }
-        }
-        None
     }
 
     pub(super) fn extract_key_text(&self, key_node: Node<'a>) -> Option<(String, bool)> {

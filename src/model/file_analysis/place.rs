@@ -97,6 +97,10 @@ pub enum Access {
     /// an argument, a whole-container operation. A read that steps further
     /// in (`$x->{a}` reading `$x`) is not an access of `$x` at all.
     Opaque,
+    /// Makes a container of the undef it holds (`push @{$x->{a}}, 1`): the
+    /// slot no longer holds what a test of it read. What holds the slot was
+    /// there already, and what lies under it was not.
+    Filled,
 }
 
 impl<T: PartialEq> Slot<T> {
@@ -201,7 +205,8 @@ impl Place {
     /// Does `access` on `other` disturb what this place holds? A write
     /// disturbs the place and everything under it; an opaque access
     /// disturbs only what lies strictly under it (a method call on the
-    /// slot's value leaves the slot holding that value).
+    /// slot's value leaves the slot holding that value); filling an undef
+    /// disturbs that one slot.
     pub fn disturbed_by(&self, access: Access, other: &Place) -> bool {
         if self.root != other.root {
             return false;
@@ -209,6 +214,7 @@ impl Place {
         let under = match access {
             Access::Write => other.path.len() <= self.path.len(),
             Access::Opaque => other.path.len() < self.path.len(),
+            Access::Filled => other.path.len() == self.path.len(),
         };
         under && self.path.iter().zip(&other.path).all(|(a, b)| a.overlaps(b))
     }
@@ -276,7 +282,8 @@ pub struct PlaceDisturbanceIndex {
 /// The sites whose path runs through one node of a root's path tree.
 #[derive(Default)]
 struct PathNode {
-    /// Sites whose path ends here: every access, and the writes alone.
+    /// Sites whose path ends here: those that disturb what lies under it,
+    /// and those that disturb the place itself.
     ends: Vec<Point>,
     end_writes: Vec<Point>,
     /// Sites whose next step names no single slot (a key variable, a
@@ -303,8 +310,10 @@ impl PlaceDisturbanceIndex {
             node = node.next.entry(step.clone()).or_default();
         }
         if exact {
-            node.ends.push(at);
-            if access == Access::Write {
+            if access != Access::Filled {
+                node.ends.push(at);
+            }
+            if access != Access::Opaque {
                 node.end_writes.push(at);
             }
         } else {

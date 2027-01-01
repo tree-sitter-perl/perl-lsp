@@ -714,6 +714,20 @@ pub enum Proves {
 }
 
 impl WitnessPayload {
+    /// What a site that leaves a variable what it held, or something more,
+    /// adds alone (`Extraction::HeldOr`): what the call it is handed to
+    /// leaves in it, or the type a comment says.
+    pub(crate) fn added(&self) -> Option<WitnessPayload> {
+        match self {
+            WitnessPayload::Invoke { .. } => Some(self.clone()),
+            WitnessPayload::Composite(c) => match &**c {
+                Composite::Claimed { says, .. } => Some(WitnessPayload::Composite(Box::new(Composite::Claimed { says: says.clone(), of: None }))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The proof beside a guard's region that holds this payload.
     pub fn proof(&self) -> WitnessPayload {
         WitnessPayload::Proof(match self {
@@ -821,9 +835,57 @@ impl WitnessPayload {
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
+
+    /// Whether an undef passes the test that proves this. A use that makes a
+    /// container of an undef leaves a value the test never read.
+    pub fn holds_of_undef(&self) -> bool {
+        match self {
+            WitnessPayload::InferredType(ty) => ty.may_be_undef(),
+            WitnessPayload::Projected { step: ProjectionStep::Admits(Use::Failed(_)), .. } => true,
+            WitnessPayload::Projected { step: ProjectionStep::Compared(texts), .. } => texts.admits(""),
+            _ => false,
+        }
+    }
+
+    /// Whether this, what a test proves of `place`, only rules values out of
+    /// a part of a variable. That is a use of it: what the part holds is its
+    /// container's to say, and the container goes on learning of it past the
+    /// test (`$h->{x}{k}`), which the value the test read does not show.
+    pub fn is_use_of(&self, place: &crate::model::file_analysis::Place) -> bool {
+        let narrows = matches!(self, WitnessPayload::Projected { base: WitnessAttachment::Expr(_), step: ProjectionStep::Admits(_) });
+        narrows && !place.is_variable()
+    }
 }
 
 impl Witness {
+    /// What a test leaves of `place` over `region`, as the fact that says it.
+    pub fn tested(place: &crate::model::file_analysis::Place, payload: WitnessPayload, region: crate::model::file_analysis::Span, source: WitnessSource) -> Witness {
+        let of = WitnessAttachment::Place(Box::new(place.clone()));
+        let is_use = payload.is_use_of(place);
+        match payload {
+            WitnessPayload::Projected { step: ProjectionStep::Admits(needs), .. } if is_use => {
+                let operand = crate::model::file_analysis::Span { start: region.start, end: region.start };
+                Witness { attachment: WitnessAttachment::Uses(Box::new(of)), source, payload: WitnessPayload::Used { needs, operand }, span: region }
+            }
+            payload => Witness { attachment: of, source, payload, span: region },
+        }
+    }
+
+    /// The place a fact says something of: the one it stands on, or the one a
+    /// test proves a use of (`tested`). What a use of its own leaves (a deref
+    /// says it derefs) is no word on what the place holds.
+    pub fn place_told(&self) -> Option<&crate::model::file_analysis::Place> {
+        let on = match (&self.attachment, &self.payload) {
+            (WitnessAttachment::Uses(of), WitnessPayload::Used { operand, .. }) if operand.start == operand.end => of,
+            (on, payload) if payload.is_stated() || matches!(payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. })) => on,
+            _ => return None,
+        };
+        match on {
+            WitnessAttachment::Place(place) => Some(place),
+            _ => None,
+        }
+    }
+
     /// Where the guard this is the fact of read its subject, when that guard
     /// narrows what it read (`Proves::Narrows`) and this answers
     /// all that read knew: a fact holding there from before this one says
@@ -1722,8 +1784,9 @@ pub enum Composite {
     /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
     /// read as the sharper of the two, an empty start as what it is for
     /// ([`claimed`](crate::model::file_analysis::claimed)). Kept at the END
-    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Claimed { says: BoundType, of: WitnessAttachment },
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`). With no
+    /// `of`, what the comment says alone.
+    Claimed { says: BoundType, of: Option<WitnessAttachment> },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1798,7 +1861,7 @@ impl Composite {
             Composite::Bitwise { left, right } => vec![left, right],
             Composite::Operator { of, .. } => of.iter().collect(),
             Composite::Lookup { of, key, .. } => vec![of, key],
-            Composite::Claimed { of, .. } => vec![of],
+            Composite::Claimed { of, .. } => of.iter().collect(),
         }
     }
 
@@ -1835,7 +1898,7 @@ impl Composite {
             }
             Composite::Claimed { says, of } => {
                 says.for_each_attachment_mut(f);
-                f(of);
+                of.iter_mut().for_each(f);
             }
         }
     }
@@ -2654,7 +2717,7 @@ pub struct Passed {
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
@@ -2731,7 +2794,7 @@ pub enum RefRep {
 /// one after another join (`Self::or`), since the value is none of them. A
 /// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,

@@ -880,7 +880,7 @@ fn conditional_deref_types_its_arm_only() {
 #[test]
 fn every_use_observes_on_one_rule() {
     let fa = build_fa(
-        "sub f {\nmy ($n, $s, $e, $self) = @_;\nmy $y = $e ? $n + 1 : 0;\nprint 1 if $e && $s eq 'x';\nmy @l = @{$self->{items}};\nmy $v = Foo->new; $v . '';\nreturn;\n}\n",
+        "sub f {\nmy ($n, $s, $e, $self) = @_;\nmy $y = $e ? $n + 1 : 0;\nprint 1 if $e && $s eq 'x';\nmy @l = @{$self->{items}};\nmy $v = Foo->new; $v . '';\nreturn $self->{items};\n}\n",
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
     assert_eq!(at("$n", 2, 18), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "inside the arm");
@@ -892,7 +892,7 @@ fn every_use_observes_on_one_rule() {
         root: Binding::Lexical(self_sym.id),
         path: vec![PathStep::Deref, PathStep::Hash(Slots::One(Slot::Const("items".into())))],
     };
-    assert_eq!(fa.place_type_at(&items, crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), None), Some(InferredType::ArrayRef));
+    assert_eq!(fa.place_type_at(&items, crate::model::witnesses::ReadPoint::position(Point::new(6, 7)), None), Some(InferredType::ArrayRef), "where it is read");
     assert_eq!(at("$v", 6, 0).as_ref().and_then(|t| t.class_name()), Some("Foo"));
 }
 

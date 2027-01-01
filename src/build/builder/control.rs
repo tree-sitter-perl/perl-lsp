@@ -84,7 +84,9 @@ pub(crate) fn control_view<'s>(matches: impl IntoIterator<Item = Vec<(CtlCap, us
                             view.landings.push(LabelledStatement { span, label });
                         }
                     }
-                    CtlCap::Body => view.bodies.push(CallableBody { span, opens: span.start, readable: true, hoisted: false, made_before: None }),
+                    CtlCap::Body | CtlCap::BodyHoisted => {
+                        view.bodies.push(CallableBody { span, opens: span.start, readable: true, hoisted: cap == CtlCap::BodyHoisted, made_before: None })
+                    }
                     CtlCap::Gate => view.gates.push(span),
                     CtlCap::Raise => view.raises.push(span),
                     _ => {

@@ -2,7 +2,7 @@
 //! `implementations_of`, and specialization families.
 use crate::model::file_analysis::{Acquire, CachedModule, ClassSet, FileRole};
 use crate::util::canonical_path::CanonicalPath;
-use super::sites::{Asked, AsksOfFile, HeldFile, Hit, Lane, NameSites, SiteFile};
+use super::sites::{Asked, AsksOfFile, FileSites, HeldFile, Hit, Lane, NameSites, SiteFile};
 use super::*;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
@@ -735,17 +735,19 @@ struct Walked<'a> {
     view: &'a FileAnalysis,
 }
 
-/// Every file of `mask` that may hold a site under `keys` and that `admits`
-/// lets in, each once and from its best copy.
-fn for_each_candidate_file(
+/// What `read` says of every file of `mask` that may hold a site under `keys`
+/// and that `admits` lets in, each once and from its best copy, in the
+/// order the files are found.
+fn read_candidate_files<T: Send>(
     files: &OpenDocs,
     module_index: Option<&dyn CrossFileLookup>,
     keys: &[String],
     mask: RoleMask,
     admits: &dyn Fn(&FileAnalysis, &CanonicalPath) -> bool,
-    needs_bag: &dyn Fn(&FileAnalysis) -> bool,
-    visit: &mut dyn FnMut(Walked<'_>),
-) {
+    needs_bag: &(dyn Fn(&FileAnalysis) -> bool + Sync),
+    read: &(dyn Fn(Walked<'_>, Option<&dyn CrossFileLookup>) -> T + Sync),
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     // Open docs (canonical — their index entries are skipped). Even when
     // open isn't in the mask their paths are covered, so a WORKSPACE walk
     // doesn't read an open file's pre-close state. An open doc reached
@@ -757,32 +759,25 @@ fn for_each_candidate_file(
             covered.insert(doc.canonical_path.clone());
         }
         if mask.contains(RoleMask::OPEN) && admits(&doc.analysis, &doc.canonical_path) {
-            visit(Walked {
+            let walked = Walked {
                 key: FileKey::Url(url.clone(), doc.canonical_path.clone()),
                 path: &doc.canonical_path,
                 held: HeldFile::Open(Arc::clone(&doc.analysis)),
                 view: &doc.analysis,
-            });
+            };
+            out.push(read(walked, module_index));
         }
     });
-    let Some(idx) = module_index.filter(|_| mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY)) else { return };
+    let Some(idx) = module_index.filter(|_| mask.intersects(RoleMask::WORKSPACE | RoleMask::DEPENDENCY)) else { return out };
 
     // Each file is admitted by its OWN tier (`index_role`): a front-door
     // registration rides WORKSPACE, the rest (@INC) DEPENDENCY, or an
     // EDITABLE rename would walk read-only deps (and vice versa).
-    let mut read = |cached: &Arc<CachedModule>| {
-        if !mask.contains(index_role(idx, &cached.path)) || !covered.insert(cached.path.clone()) || !admits(&cached.analysis, &cached.path) {
-            return;
+    let mut held: Vec<Arc<CachedModule>> = Vec::new();
+    let mut keep = |cached: &Arc<CachedModule>| {
+        if mask.contains(index_role(idx, &cached.path)) && covered.insert(cached.path.clone()) && admits(&cached.analysis, &cached.path) {
+            held.push(Arc::clone(cached));
         }
-        let view = crate::util::ghost_stats::timed("refs.cand.view", || read_view(idx, cached, needs_bag));
-        crate::util::ghost_stats::timed("refs.cand.collect", || {
-            visit(Walked {
-                key: FileKey::Path(cached.path.clone()),
-                path: &cached.path,
-                held: HeldFile::Indexed(Arc::clone(cached)),
-                view: &view,
-            })
-        });
     };
 
     // Relational retrieval (`docs/adr/relational-ref-index.md`): the files
@@ -796,7 +791,7 @@ fn for_each_candidate_file(
     }
     for path in candidates.iter() {
         if let Some(cached) = idx.cached_by_path(path) {
-            read(&cached);
+            keep(&cached);
         }
     }
 
@@ -813,7 +808,7 @@ fn for_each_candidate_file(
     // nothing. A CANDIDATE is never skipped: `cached_by_path` can fail to
     // resolve one (path-spelling gaps under warm-stub registration —
     // observed on curl: server-warm references 4 sites vs the sweep's 155).
-    let _t = crate::util::ghost_stats::ScopedNs::start("refs.sweep.deps");
+    let sweeping = crate::util::ghost_stats::ScopedNs::start("refs.sweep.deps");
     let indexed = crate::util::ghost_stats::timed("refs.retrieval.indexed_paths", || retrieve_indexed(idx));
     let candidates: HashSet<&CanonicalPath> = candidates.iter().collect();
     // Narrowed, a sweep visits exactly the unshredded files plus the
@@ -822,15 +817,63 @@ fn for_each_candidate_file(
     let partition = if indexed.is_empty() { None } else { retrieve_dep_files(idx, &indexed) };
     match partition {
         Some(df) => {
-            df.unindexed.iter().for_each(&mut read);
-            candidates.iter().filter_map(|p| df.by_path.get(*p)).for_each(&mut read);
+            df.unindexed.iter().for_each(&mut keep);
+            candidates.iter().filter_map(|p| df.by_path.get(*p)).for_each(&mut keep);
         }
         None => idx.for_each_cached_file(&mut |cached| {
             if !indexed.contains(&cached.path) || candidates.contains(&cached.path) {
-                read(cached);
+                keep(cached);
             }
         }),
     }
+    drop(sweeping);
+    let read_held = |idx: &dyn CrossFileLookup, cached: &Arc<CachedModule>| {
+        let _file = crate::util::timings::current_file_scope(crate::util::slow_files::Work::Searching, Some(&cached.path));
+        let view = crate::util::ghost_stats::timed("refs.cand.view", || read_view(idx, cached, needs_bag));
+        crate::util::ghost_stats::timed("refs.cand.collect", || {
+            let walked = Walked { key: FileKey::Path(cached.path.clone()), path: &cached.path, held: HeldFile::Indexed(Arc::clone(cached)), view: &view };
+            read(walked, Some(idx))
+        })
+    };
+    out.extend(on_every_core(idx, &held, &read_held));
+    out
+}
+
+/// Files a walk reads one after another on one thread, sharing what they work
+/// out. Which files those are never depends on the threads.
+const FILES_PER_RUN: usize = 4;
+
+/// `read` of every file, in the files' order, however many threads read them:
+/// each run of files has a session and an answer memo of its own, so no answer
+/// depends on what a thread read before it.
+///
+/// A walk already on a worker of the pool reads its files itself. A sweep's
+/// workers wait for each other's walks (`Shared`), and one that took up
+/// another's file while its own walk was half done could wait for itself.
+fn on_every_core<T: Send>(
+    idx: &dyn CrossFileLookup,
+    files: &[Arc<CachedModule>],
+    read: &(dyn Fn(&dyn CrossFileLookup, &Arc<CachedModule>) -> T + Sync),
+) -> Vec<T> {
+    use rayon::prelude::*;
+    let split = files.len() > FILES_PER_RUN && rayon::current_thread_index().is_none();
+    let Some(shared) = idx.from_any_thread().filter(|_| split) else {
+        return files.iter().map(|f| read(idx, f)).collect();
+    };
+    let terms = crate::index::module_index::ReadTerms::of_this_thread();
+    let walk = crate::model::witnesses::SharedWalk::of_the_open_session();
+    let run = |files: &[Arc<CachedModule>]| -> Vec<T> {
+        terms.on_this_thread(|| {
+            walk.part(shared, || {
+                let _memo = crate::model::witnesses::FoldMemoScope::for_request(shared);
+                files.iter().map(|file| read(shared, file)).collect()
+            })
+        })
+    };
+    let out: Vec<Vec<T>> = files.par_chunks(FILES_PER_RUN).with_max_len(1).map(run).collect();
+    walk.close();
+    terms.close();
+    out.into_iter().flatten().collect()
 }
 
 /// Every site of `asked` in the files of `mask` that `admits` lets in.
@@ -843,11 +886,12 @@ fn read_sites(
 ) -> NameSites {
     let keys: Vec<String> = asked.iter().map(|a| a.key.clone()).collect();
     let needs_bag = |view: &FileAnalysis| asked.iter().any(|a| a.needs_bag(view));
-    let mut sites = NameSites::default();
-    for_each_candidate_file(files, module_index, &keys, mask, admits, &needs_bag, &mut |w| {
+    let read = |w: Walked<'_>, idx: Option<&dyn CrossFileLookup>| {
         let file = SiteFile { key: w.key, path: w.path.clone(), held: Some(w.held) };
-        sites.read(file, w.view, module_index, asked);
-    });
+        FileSites::read(file, w.view, idx, asked)
+    };
+    let mut sites = NameSites::default();
+    read_candidate_files(files, module_index, &keys, mask, admits, &needs_bag, &read).into_iter().for_each(|f| sites.add(f));
     sites
 }
 
@@ -878,7 +922,7 @@ fn walk_refs(
             let mut sites = NameSites::default();
             let (FileKey::Path(path) | FileKey::Url(_, path)) = key;
             let file = SiteFile { key: key.clone(), path: path.clone(), held: None };
-            sites.read(file, analysis, module_index, &Asked::by(target, lane));
+            sites.add(FileSites::read(file, analysis, module_index, &Asked::by(target, lane)));
             sites.reached_by(target, &Asker::new(None, target, module_index, Some(analysis)), &mut hits);
         }
         (WalkScope::Origin { key, analysis }, None) => {
@@ -894,17 +938,15 @@ fn walk_refs(
         (WalkScope::Workspace, None) => {
             let gate = Gate::of(target, module_index);
             let keys = target.retrieval_keys(&target.names);
-            let mut out = Vec::new();
-            for_each_candidate_file(
-                files,
-                module_index,
-                &keys,
-                mask,
-                &|fa, path| gate.admits(fa, path),
-                &|view| direct_needs_bag(target, view),
-                &mut |w| collect_direct(&w.key, w.view, target, module_index, &mut out),
-            );
-            hits.extend(out.into_iter().map(|l| (0, l)));
+            let read = |w: Walked<'_>, idx: Option<&dyn CrossFileLookup>| {
+                let mut out = Vec::new();
+                collect_direct(&w.key, w.view, target, idx, &mut out);
+                out
+            };
+            let admits = |fa: &FileAnalysis, path: &CanonicalPath| gate.admits(fa, path);
+            let needs_bag = |view: &FileAnalysis| direct_needs_bag(target, view);
+            let found = read_candidate_files(files, module_index, &keys, mask, &admits, &needs_bag, &read);
+            hits.extend(found.into_iter().flatten().map(|l| (0, l)));
         }
     }
     target.image(hits)

@@ -195,7 +195,6 @@ limits! {
     PerlScannedScope = "perl-scanned-scope", Fits(QueryPaths), ShippedUnread;
     PerlWatcherCap = "perl-watcher-cap", Fits(QueryPaths), ShippedUnread;
     PhpArrayPlus = "php-array-plus", Taken(Php), Loses { example: Gold("limit-php-array-plus"), loses: "`['a' => 1] + ['b' => 'x']` has no type", veesh: NotAsked };
-    PhpMatchBranches = "php-match-branches", Taken(Php), Loses { example: Gold("limit-php-match"), loses: "after a `match` whose arms write a variable, only the last arm's value shows", veesh: NotAsked };
     PythonContainerEscape = "python-container-escape", Fits(PackLanguages), ShippedUnread;
     PythonStdlibRoots = "python-stdlib-roots", Fits(PackLanguages), ShippedUnread;
     ReadonlyClosureWrites = "readonly-closure-writes", Taken(WholeProgram), ShippedUnread;
@@ -214,7 +213,6 @@ limits! {
     SharedPrint = "shared-print", Taken(Solver), ShippedUnread;
     SingleRegistrationTarget = "single-registration-target", Waits("`docs/prompt-unify-language-paths.md`, parked"), ShippedUnread;
     SlicedReferenceArgument = "sliced-reference-argument", Taken(FalseWarnings), ShippedUnread;
-    SlotGuardValue = "slot-guard-value", Taken(Solver), ShippedUnread;
     SlotOwnerDeferred = "slot-owner-deferred", Fits(WholeProgram), ShippedUnread;
     SlurpyParameter = "slurpy-parameter", Taken(Solver), Loses { example: Gold("limit-perl-slurpy"), loses: "`$rest[0]` has no type inside `sub f ($first, @rest)`", veesh: ShippedFirst };
     SolverCycleNone = "solver-cycle-none", Fits(Solver), ShippedUnread;

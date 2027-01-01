@@ -89,6 +89,12 @@ impl<'a> PackPlaces<'a> {
         self.at(read.expr).filter(|place| valued.contains(place))
     }
 
+    /// Each member read of one of `valued`, and which it reads.
+    pub(crate) fn reads_among(&self, valued: &HashSet<Place>) -> Vec<(Span, Place)> {
+        let reads = self.members.iter().flatten().filter(|read| !read.written);
+        reads.filter_map(|read| Some((read.span, self.at(read.expr).filter(|p| valued.contains(p))?))).collect()
+    }
+
     /// Every access that could disturb a place rooted in `wanted`: a place
     /// write is a write where it lands, so what the write itself reads sees
     /// the place as it held coming in; a variable or member read that no
