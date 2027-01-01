@@ -1093,6 +1093,33 @@ fn a_name_imported_round_in_a_circle_gives_an_unknown_value() {
     }
 }
 
+/// `new` is a method like any other: nothing gives a class one. A class that
+/// inherits it, or whose `use` line may bring it, is left alone.
+#[test]
+fn a_class_with_no_new_is_told_so() {
+    let maker = "package Maker;\nsub import {\n  my $into = caller;\n  *{\"${into}::new\"} = sub { bless {}, shift };\n}\n1;\n";
+    for (class, says) in [
+        ("package Bare; sub hi { 1 }", vec![1]),
+        ("package Bare; sub new { bless {}, shift } sub hi { 1 }", vec![]),
+        ("package Base; sub new { bless {}, shift } package Bare; our @ISA = 'Base'; sub hi { 1 }", vec![]),
+        ("package Bare; use Moo; sub hi { 1 }", vec![]),
+        ("package Bare; use parent 'Not::There'; sub hi { 1 }", vec![]),
+        ("package Bare; use Maker; sub hi { 1 }", vec![]),
+        ("package Base; use Maker; package Bare; our @ISA = 'Base'; sub hi { 1 }", vec![]),
+        ("package Bare; use Maker (); sub hi { 1 }", vec![1]),
+        ("package Bare; use Not::There; sub hi { 1 }", vec![]),
+        ("use feature 'class'; class Bare { method hi { 1 } }", vec![]),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        let mut analysis = parse_analysis(maker);
+        analysis.set_origin(Some(std::path::Path::new("/p/Maker.pm")));
+        idx.insert_workspace_for_test("/p/Maker.pm".into(), analysis);
+        let found = collect_diagnostics(&parse_analysis(&format!("{class}\npackage main; Bare->new;\n")), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{class}");
+    }
+}
+
 /// A sub put into a class the code computes may be the version an object of a
 /// class below runs, whatever the class it is known by has. A class named
 /// where the sub is put is no other class, and a file that names neither that

@@ -13,6 +13,7 @@ use std::borrow::Cow;
 /// call of `__construct` by name does not.
 const PHP_ROOT: RootSurface = RootSurface {
     class: None,
+    keyword_members: &[],
     members: &[RootMember {
         name: "__construct",
         reach: RootReach::Construction,
