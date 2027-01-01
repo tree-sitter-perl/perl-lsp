@@ -9640,6 +9640,45 @@ $it = $o->yields();
     assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array|Traversable"]].concat());
 }
 
+/// A body is worked out for what its declared return leaves out, so where the
+/// class takes no type arguments nothing it calls is asked.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_return_that_leaves_nothing_out_asks_nothing_of_the_body() {
+    const TYPES: &str = "<?php
+class Dog {}
+/** @template T */
+class Box { /** @param T $x */ public function __construct($x) {} }
+class Kennel {
+  public function find() { return new Dog; }
+  public function boxed() { return new Box(new Dog); }
+}
+";
+    const OWNER: &str = "<?php
+class Owner {
+  public function dog(Kennel $k): Dog { return $k->find(); }
+  public function box(Kennel $k): Box { return $k->boxed(); }
+}
+";
+    const DOG: &str = "<?php
+$it = (new Owner)->dog(new Kennel);
+";
+    const BOX: &str = "<?php
+$it = (new Owner)->box(new Kennel);
+";
+    let asked = |file| {
+        crate::util::ghost_stats::counted("consult.stored_answer", || {
+            let ws = Workspace::new(&[("/w/types.php", TYPES), ("/w/Owner.php", OWNER), ("/w/dog.php", DOG), ("/w/box.php", BOX)]);
+            let _once_each = crate::model::witnesses::ResolutionSession::enter(Some(&ws.idx));
+            ws.held(file)
+        })
+    };
+    // `new Owner`, `new Kennel`, the class `Dog` that is named, and `dog`; never `find`
+    assert_eq!(asked("/w/dog.php"), (vec!["Dog".to_string()], 4));
+    // the same four for `box`, and what it runs: `boxed`, on a `Kennel`, and the `new Box` in it
+    assert_eq!(asked("/w/box.php"), (vec!["Box<Dog>".to_string()], 7));
+}
+
 /// What a callable written in a function captured is what a call of it
 /// returns there.
 #[cfg(feature = "php")]

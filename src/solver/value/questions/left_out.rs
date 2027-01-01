@@ -6,12 +6,15 @@ use super::super::join::{join, join_all};
 use super::super::*;
 use crate::solver::order::TypeOrder;
 
-/// Who can say what a stated type leaves out, and read an object's part of it.
-pub trait FillsIn<K: Kinds> {
+/// Who can say what a stated type leaves out.
+pub trait TakesArguments {
     /// Whether the class takes type arguments; `None` where only another
     /// file could say.
     fn takes_arguments(&self, class: &str) -> Option<bool>;
+}
 
+/// Who can also read an object's part of it.
+pub trait FillsIn<K: Kinds>: TakesArguments {
     /// The object as one of `class`, under the type arguments it is one with.
     fn seen_as(&mut self, object: Value<K>, class: &str) -> Option<Value<K>>;
 
@@ -39,7 +42,7 @@ enum LeftOut<'v> {
     Untold,
 }
 
-fn left_out<'v, K: Kinds>(d: &'v Value<K>, by: &dyn FillsIn<K>) -> LeftOut<'v> {
+fn left_out<'v, K: Kinds>(d: &'v Value<K>, by: &dyn TakesArguments) -> LeftOut<'v> {
     match d.without_hope() {
         Value::HashRef | Value::ArrayRef => LeftOut::Contents,
         Value::Pending { .. } => LeftOut::Untold,
@@ -56,7 +59,7 @@ fn left_out<'v, K: Kinds>(d: &'v Value<K>, by: &dyn FillsIn<K>) -> LeftOut<'v> {
 
 impl<K: Kinds> Value<K> {
     /// Whether a value could say more than this type does.
-    pub fn leaves_out(&self, by: &dyn FillsIn<K>) -> bool {
+    pub fn leaves_out(&self, by: &dyn TakesArguments) -> bool {
         self.receiver_arms().iter().any(|d| !matches!(left_out(d, by), LeftOut::Nothing))
     }
 

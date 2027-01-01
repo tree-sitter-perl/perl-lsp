@@ -348,7 +348,10 @@ its parameters with the same binding site
     `: Relation` a `Relation<Dog>`).
 
   The arms are minted only for a declaration that may leave something out,
-  and read only where the declared type does. A body one of whose values
+  and read only where the declared type does. Where only another file can
+  say whether its class takes type arguments, the question is held with the
+  body beside it, and the body is worked out once the class is known to
+  (`AskCall::filled`). A body one of whose values
   nothing types, or that gives an empty list alone, adds nothing. A body
   that yields is no evidence: what it returns is not what a call gives. An
   answer that comes back round to the callable adds nothing to it. A stored
