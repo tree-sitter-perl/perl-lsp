@@ -140,17 +140,26 @@ impl Top {
         self.0.where_it_dies(used)
     }
 
-    /// Whether every value it may be dies where it is used so. Nothing is
-    /// claimed of an open value, nor of one no run reaches. A method call is
-    /// `FileAnalysis::method_dies_on`'s, which reads more than the top.
-    pub fn dies_used(&self, by: ValueUse, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> bool {
-        !self.0.is_never()
+    /// What becomes of it where it is used so: it dies where every value it
+    /// may be does, undef among them. Nothing is claimed of a value nothing
+    /// types, nor of one no run reaches. A method call is
+    /// `FileAnalysis::method_called_on`'s, which reads more than the top.
+    pub fn used_as(&self, by: ValueUse, order: &dyn TypeOrder, apart: &dyn Fn(&str, &str) -> bool) -> UseVerdict {
+        let dies = !self.0.is_never()
             && self.0.is_known()
             && !self.0.receiver_is_open()
             && match by {
                 ValueUse::Reference(needs) => self.0.takes(UsedAs::Reference(needs)) == Takes::Dies,
                 ValueUse::Declared(bound) => self.0.is_refused(bound.handed_on(), order, apart),
-            }
+            };
+        match by {
+            _ if dies => UseVerdict::Dies(Vec::new()),
+            ValueUse::Reference(needs) => match self.0.where_it_dies(UsedAs::Reference(needs)) {
+                UseVerdict::Dies(arms) => UseVerdict::MayDie(arms),
+                other => other,
+            },
+            ValueUse::Declared(_) => UseVerdict::Takes,
+        }
     }
 
     /// No run gives this value: the types rule the code out.

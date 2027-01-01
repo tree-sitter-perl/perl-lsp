@@ -11,9 +11,13 @@ fn broken_in(src: &str, idx: &ModuleIndex) -> Vec<String> {
 }
 
 fn shown(fa: &FileAnalysis, src: &str, idx: &ModuleIndex) -> Vec<String> {
-    collect_diagnostics(fa, idx, DiagnosticOptions::default())
+    said_by("argument-breaks-sub", DiagnosticOptions::default(), fa, src, idx)
+}
+
+fn said_by(check: &str, options: DiagnosticOptions, fa: &FileAnalysis, src: &str, idx: &ModuleIndex) -> Vec<String> {
+    collect_diagnostics(fa, idx, options)
         .into_iter()
-        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "argument-breaks-sub"))
+        .filter(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == check))
         .map(|d| {
             let line = src.lines().nth(d.range.start.line as usize).unwrap();
             let at = &line[d.range.start.character as usize..d.range.end.character as usize];
@@ -32,6 +36,40 @@ fn index_of(files: &[(&str, &str)]) -> ModuleIndex {
 
 fn broken(src: &str) -> Vec<String> {
     broken_in(src, &ModuleIndex::new_for_test())
+}
+
+/// The hint says which values die, and nothing where every one does (the
+/// warning's), where only undef does, of a value nothing types, or where a
+/// test before the call ruled the dying one out.
+#[test]
+fn an_argument_some_of_whose_values_the_body_dies_on_is_a_hint() {
+    let src = r#"use strict;
+sub show { my ($h) = @_; return $h->{name} }
+sub ask { my $who = shift; return $who->name }
+my ($who, $n) = @_;
+show('by ' . $who);
+ask($n + 1);
+show($n ? { name => 1 } : [1]);
+show('by ' . 'ann');
+show($n ? { name => 1 } : undef);
+show($who);
+sub find { my ($n) = @_; return 0 if $n; return { name => 1 } }
+my $found = find($n);
+show($found);
+exit if !ref $found;
+show($found);
+"#;
+    let hints = |options| said_by("argument-may-break-sub", options, &parse_analysis(src), src, &ModuleIndex::new_for_test());
+    assert_eq!(
+        hints(DiagnosticOptions { argument_may_break_sub: true, ..Default::default() }),
+        [
+            "4: 'by ' . $who: argument 1 may be String, and 'show' dies on that, using it as a hash reference",
+            "5: $n + 1: argument 1 may be Numeric, and 'ask' dies on that, calling 'name' on it",
+            "6: $n ? { name => 1 } : [1]: argument 1 may be Sequence<Numeric>, and 'show' dies on that, using it as a hash reference",
+            "12: $found: argument 1 may be Numeric, and 'show' dies on that, using it as a hash reference",
+        ]
+    );
+    assert_eq!(hints(DiagnosticOptions::default()), [""; 0]);
 }
 
 #[test]

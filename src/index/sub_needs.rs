@@ -154,8 +154,10 @@ pub struct BrokenNeed {
     pub nth: usize,
     /// The sub as the call names it.
     pub called: String,
-    /// What the argument is.
+    /// What the argument is, or where it only `may` be, those of its values.
     pub is: Option<Shown>,
+    /// Other values of it go on, so it breaks the sub on some runs only.
+    pub may: bool,
     /// The type it is declared to take, where that is what it breaks.
     pub takes: Option<Shown>,
     pub by: ArgumentUse,
@@ -581,18 +583,56 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
             let Some(at) = written(fa, idx, args, call.receiver, slot) else { break };
             count("needs.arguments_typed");
             let top = std::cell::LazyCell::new(|| fa.expr_kind(at, Some(idx)).or_else(|| fa.expr_top(at, Some(idx))));
-            let dies = |by: &ArgumentUse| match by {
-                ArgumentUse::Method(name) => fa.method_dies_on(at, name, Some(idx)),
-                ArgumentUse::Reference(needs) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Reference(*needs), &order, &apart)),
-                ArgumentUse::Declared(bound) => top.as_ref().is_some_and(|t| t.dies_used(ValueUse::Declared(bound), &order, &apart)),
+            let used = |by: &ArgumentUse| match by {
+                ArgumentUse::Method(name) => fa.method_called_on(at, name, Some(idx)),
+                ArgumentUse::Reference(needs) => top.as_ref().map_or(UseVerdict::Takes, |t| t.used_as(ValueUse::Reference(*needs), &order, &apart)),
+                ArgumentUse::Declared(bound) => top.as_ref().map_or(UseVerdict::Takes, |t| t.used_as(ValueUse::Declared(bound), &order, &apart)),
             };
-            // The use each body dies on, one that holds in every run first.
+            let whole = std::cell::LazyCell::new(|| fa.expr_type_whole(at, Some(idx)));
+            // The use each body dies on, one that holds in every run first;
+            // and the first it may die on.
+            let may = std::cell::OnceCell::new();
             let first = |needs: &'_ Vec<Need>| {
-                let among = |sure: bool| needs.iter().position(|n| n.slot == slot && n.only_in.is_none() == sure && dies(&n.by));
+                let among = |sure: bool| {
+                    needs.iter().position(|n| {
+                        n.slot == slot
+                            && n.only_in.is_none() == sure
+                            && match used(&n.by) {
+                                UseVerdict::Dies(_) => true,
+                                UseVerdict::MayDie(arms) => {
+                                    let _ = may.set((n.by.clone(), n.handed_on.clone(), arms));
+                                    false
+                                }
+                                UseVerdict::Takes | UseVerdict::NeverRuns => false,
+                            }
+                    })
+                };
                 among(true).or_else(|| among(false))
             };
             let died: Vec<(&OnlyIn, &Need)> = bodies.iter().filter_map(|(file, needs)| Some((file, &needs[first(needs)?]))).collect();
-            let Some((_, need)) = died.first() else { continue };
+            let Some((_, need)) = died.first() else {
+                let Some((by, handed_on, mut arms)) = may.into_inner() else { continue };
+                // A kind says less than the value: what a list holds, which
+                // the hint shows.
+                if let (ArgumentUse::Reference(needs), Some(value)) = (&by, whole.as_ref()) {
+                    match value.where_it_dies(UsedAs::Reference(*needs)) {
+                        UseVerdict::Dies(now) | UseVerdict::MayDie(now) => arms = now,
+                        UseVerdict::Takes | UseVerdict::NeverRuns => continue,
+                    }
+                }
+                out.push(BrokenNeed {
+                    at,
+                    nth: nth + 1,
+                    called: call.name.clone(),
+                    is: join_all(&arms, &order).and_then(|t| fa.shown(t, Some(idx))),
+                    may: true,
+                    takes: None,
+                    by,
+                    handed_on,
+                    only_in: Vec::new(),
+                });
+                continue;
+            };
             let proved = *sure && died.len() == bodies.len() && died.iter().all(|(_, n)| n.only_in.is_none());
             let mut only_in: Vec<Arc<Path>> = Vec::new();
             for file in died.iter().filter(|_| !proved).filter_map(|(file, n)| n.only_in.as_ref().or(file.as_ref())) {
@@ -604,7 +644,8 @@ pub fn broken_needs(fa: &FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<'
                 at,
                 nth: nth + 1,
                 called: call.name.clone(),
-                is: fa.expr_type_whole(at, Some(idx)).and_then(|t| fa.shown(t, Some(idx))),
+                is: whole.clone().and_then(|t| fa.shown(t, Some(idx))),
+                may: false,
                 takes: fa.shown_need(&need.by, Some(idx)),
                 by: need.by.clone(),
                 handed_on: need.handed_on.clone(),
