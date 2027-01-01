@@ -61,7 +61,7 @@ pub const NEGATION: &str = "neg";
 /// a builtin no class can overload.
 pub fn overloaded_builtin(name: &str) -> Option<&'static str> {
     const KEYS: &[&str] = &["abs", "atan2", "cos", "exp", "int", "log", "sin", "sqrt"];
-    KEYS.iter().copied().find(|k| *k == name)
+    KEYS.iter().copied().find(|k| *k == core_function(name))
 }
 
 /// What an operator gives where a class has one of its overloads.

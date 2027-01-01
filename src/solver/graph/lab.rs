@@ -223,9 +223,9 @@ impl Core {
                 let h = self.hope;
                 self.join(&[n, h])
             }
-            Ty::Open(x) => {
+            Ty::Open(x, by) => {
                 let n = self.from_ty_in(x, env);
-                let u = self.unknown;
+                let u = self.beside(*by);
                 self.join(&[n, u])
             }
             Ty::Union(xs) => {
@@ -316,12 +316,17 @@ impl Core {
                 let rest = crate::solver::ty::rest_of(x, slots.len()).expect("a list on the wire");
                 self.seq(form, slots, rest)
             }
-            "Optional" | "Hopefully" | "Open" => {
+            "Open" => {
+                let (known, by) = crate::solver::ty::beside(x);
+                let n = self.wire_ty(known, env, w, depth);
+                let u = self.beside(by);
+                self.join(&[n, u])
+            }
+            "Optional" | "Hopefully" => {
                 let n = self.wire_ty(x, env, w, depth);
                 let o = match k.as_str() {
                     "Optional" => self.undef,
-                    "Hopefully" => self.hope,
-                    _ => self.unknown,
+                    _ => self.hope,
                 };
                 self.join(&[n, o])
             }
@@ -510,12 +515,12 @@ impl Store {
         if va.top {
             return false;
         }
-        let b_any = vb.open || vb.arms.iter().any(|x| matches!(x, Arm::Atom(s) if s == "Unknown"));
-        if va.open && !b_any {
+        let b_any = vb.open.is_some() || vb.arms.iter().any(|x| matches!(x, Arm::Atom(s) if s == "Unknown"));
+        if va.open.is_some() && !b_any {
             return false;
         }
         // an open value holds undef (never absence)
-        let need = if vb.open { va.abs.without_undef() } else { va.abs };
+        let need = if vb.open.is_some() { va.abs.without_undef() } else { va.abs };
         let need = if absent_ok { need.without_absent() } else { need };
         if !need.le(vb.abs) {
             return false;
@@ -786,13 +791,14 @@ impl Writer<'_> {
         };
         // undef first, absence around it: every flag is written
         let t = match (v.open, v.abs.undef(), inner) {
-            (true, _, None) if v.top => Ty::Unit("Top".into()),
-            (true, _, None) => Ty::Unit("Unknown".into()),
-            (true, _, Some(t)) => Ty::Open(Box::new(t)),
-            (false, true, None) => Ty::Unit("Undef".into()),
-            (false, true, Some(t)) => Ty::Optional(Box::new(t)),
-            (false, false, None) => Ty::Unit("Never".into()),
-            (false, false, Some(t)) => t,
+            (Some(_), _, None) if v.top => Ty::Unit("Top".into()),
+            (Some(_), _, None) => Ty::Unit("Unknown".into()),
+            (Some(by), true, Some(t)) => Ty::Open(Box::new(Ty::Optional(Box::new(t))), by),
+            (Some(by), false, Some(t)) => Ty::Open(Box::new(t), by),
+            (None, true, None) => Ty::Unit("Undef".into()),
+            (None, true, Some(t)) => Ty::Optional(Box::new(t)),
+            (None, false, None) => Ty::Unit("Never".into()),
+            (None, false, Some(t)) => t,
         };
         if v.abs.absent() { Ty::Hopefully(Box::new(t)) } else { t }
     }
@@ -834,7 +840,7 @@ fn erase_backs(t: Ty) -> Ty {
         Ty::Object { on, inside } => Ty::Object { on, inside: b(inside) },
         Ty::Optional(x) => Ty::Optional(b(x)),
         Ty::Hopefully(x) => Ty::Hopefully(b(x)),
-        Ty::Open(x) => Ty::Open(b(x)),
+        Ty::Open(x, by) => Ty::Open(b(x), by),
         Ty::Union(arms) => Ty::Union(arms.into_iter().map(erase_backs).collect()),
         t => t,
     }

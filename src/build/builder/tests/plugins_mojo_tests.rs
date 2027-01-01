@@ -2413,8 +2413,8 @@ post '/other' => $other;
 fn mojo_base_default_builder_by_reference_or_variable() {
     let src = "package Foo;\nuse Mojo::Base -base;\nsub build_n { 42 }\nmy $mk = sub { 'text' };\nhas n => \\&build_n;\nhas s => $mk;\n1;\n";
     let fa = build_fa(src);
-    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric))));
-    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::text("text")))));
+    assert_eq!(fa.sub_return_type_at_arity("n", Some(0)), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
+    assert_eq!(fa.sub_return_type_at_arity("s", Some(0)), Some(InferredType::Open(Box::new(InferredType::text("text")), Beside::Anything)));
 }
 
 // ---- callback contracts: a callable that reaches a slot, however it got there ----

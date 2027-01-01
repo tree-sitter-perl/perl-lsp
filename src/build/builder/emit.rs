@@ -628,50 +628,6 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// What `node` gives: `plain`, or what an operand's class answers where
-    /// it overloads the operator `node` applies.
-    // TODO(overloads-left-out): `"$a $b"` runs `.`, `<$it>` runs `<>`, `-e $p`
-    // runs `-X`, and `@$x` runs `@{}`: each is typed as the operator's own.
-    // Rule: the first three are this payload with the named key; a deref asks
-    // the class for the container it hands back.
-    // TODO(postfix-old-value): `$n++` is typed as what it leaves in `$n`,
-    // where Perl gives what `$n` held. Rule: the write holds the operator's
-    // value and the expression the old one.
-    fn operator_payload(&mut self, node: Node<'a>, plain: StatedType) -> crate::model::witnesses::WitnessPayload {
-        use crate::model::conventions;
-        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
-        // `=~` and `!~` run their pattern; no class overloads them.
-        if crate::cst::pattern_op(node, self.source).is_some() {
-            return plain.into();
-        }
-        let op = self.get_operator_text(node);
-        let (op, sides) = match node.kind_of() {
-            Kind::PostincExpression | Kind::PreincExpression => (op, [node.field(Field::Operand), None]),
-            Kind::UnaryExpression => (op.map(|op| if op == "-" { conventions::NEGATION.into() } else { op }), [node.field(Field::Operand), None]),
-            Kind::LogicalNotExpression => (Some("!".into()), [node.field(Field::Operand), None]),
-            Kind::BinaryExpression | Kind::EqualityExpression | Kind::RelationalExpression | Kind::AssignmentExpression => {
-                (op, [node.field(Field::Left), node.field(Field::Right)])
-            }
-            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
-                let mut args = self.extract_call_args(node).into_iter();
-                let name = crate::cst::callee_word(node, self.source).and_then(conventions::overloaded_builtin);
-                (name.map(str::to_string), [args.next(), args.next()])
-            }
-            _ => return plain.into(),
-        };
-        let Some(op) = op else { return plain.into() };
-        let literal = |side: &Option<Node<'a>>| side.is_none_or(|n| matches!(n.kind_of(), Kind::Number | Kind::StringLiteral | Kind::InterpolatedStringLiteral));
-        if sides.iter().all(literal) {
-            return plain.into();
-        }
-        let [left, right] = sides.map(|side| {
-            let side = side?;
-            self.emit_expr_witness(side);
-            Some(WitnessAttachment::Expr(node_to_span(side)))
-        });
-        WitnessPayload::Composite(Box::new(Composite::operator(&op, left, right, plain)))
-    }
-
     /// A bitwise operator's value: a string over two strings, else a number,
     /// or what an operand's class overloads it with.
     fn bitwise_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
@@ -1193,6 +1149,21 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// Whether what `of` gives is part of what `up` does. A sub reads what it
+    /// is handed while it runs, before a store around its call; a builtin
+    /// hands it on (`bless $n, 'C'`) unless the table types what it gives
+    /// (`ref $n`).
+    fn gives_its_part(&self, up: Node<'a>, of: Node<'a>) -> bool {
+        use crate::model::builtins::{builtin_returns, is_builtin};
+        match up.kind_of() {
+            Kind::MethodCallExpression | Kind::CoderefCallExpression => false,
+            kind if crate::cst::ARGUMENT_TAKERS.contains(&kind) => {
+                self.builtin_call_name(up).is_some_and(|name| is_builtin(&name) && builtin_returns(&name).is_none())
+            }
+            _ => crate::cst::may_give_part(up, of),
+        }
+    }
+
     /// The part writes and edits `node` is evaluated for, the outermost
     /// through each name.
     fn part_writes_around(&self, node: Node<'a>) -> Option<std::rc::Rc<PartWrite>> {
@@ -1202,13 +1173,8 @@ impl<'a> Builder<'a> {
         let stops = |up: crate::cst::SyntaxNode<'_, 'a>| crate::cst::is_callable_boundary(up.kind_of());
         self.written_around.from(self.syntax.lift(node)?, stops, |below, outer| {
             let Some(up) = below.up().filter(|up| !stops(*up)).map(|up| up.ts()) else { return None };
-            // A sub reads what it is handed while it runs, and it runs before
-            // a store around its call. A builtin hands it on (`bless $n, 'C'`).
-            let runs_a_sub = crate::cst::ARGUMENT_TAKERS.iter().any(|k| up.is(*k))
-                && (matches!(up.kind_of(), Kind::MethodCallExpression | Kind::CoderefCallExpression)
-                    || !self.builtin_call_name(up).is_some_and(|name| crate::model::builtins::is_builtin(&name)));
-            let outer = outer.flatten().filter(|_| !runs_a_sub);
             let below = below.ts();
+            let outer = outer.flatten().filter(|_| self.gives_its_part(up, below));
             let written: Vec<Node<'a>> = match up.is(Kind::AssignmentExpression) {
                 true if up.field(Field::Right) == Some(below) => {
                     let left = up.field(Field::Left);
@@ -1270,9 +1236,6 @@ impl<'a> Builder<'a> {
         let base = crate::cst::element_base(access)?;
         if crate::cst::element_deref_base(access).is_some() {
             return Some(self.element_container(base));
-        }
-        if let Some(reference) = crate::cst::deref_operand_expr(base) {
-            return Some(self.element_container(reference));
         }
         Some(crate::model::witnesses::WitnessAttachment::Variable {
             name: crate::cst::canonical_container_name(self.syntax, base, self.source)?,
@@ -2134,7 +2097,7 @@ impl<'a> Builder<'a> {
         if !node.is(Kind::Func0opCallExpression) {
             return None;
         }
-        self.infer_expression_result_type(node)?.bare_class().map(str::to_string)
+        self.token_value(node)?.bare_class().map(str::to_string)
     }
 
     /// Whether a class operand names the package the walk is in: a token
@@ -2163,7 +2126,7 @@ impl<'a> Builder<'a> {
             });
         Some(match undef_among_parts {
             true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
-            false => held.into(),
+            false => StatedType::from(held),
         })
     }
 
@@ -2210,24 +2173,26 @@ impl<'a> Builder<'a> {
             }
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
-                use crate::model::conventions::CompileTimeToken;
-                match CompileTimeToken::parse(name) {
-                    // `package_at_pos`, not the scope walk: top-level code
-                    // under `package Foo;` sits in the file scope, whose
-                    // package is `main`.
-                    Some(CompileTimeToken::Package) => {
-                        return self.package_at_pos(node.start_position()).map(|c| self.class_named(c));
-                    }
-                    Some(CompileTimeToken::Sub) => {
-                        return Some(self.holding(Some(self.coderef_return_edge_for(node)?)));
-                    }
-                    Some(CompileTimeToken::File) => return Some(StatedType::string()),
-                    Some(CompileTimeToken::Line) => return Some(StatedType::number()),
-                    None => {}
+                if crate::model::conventions::CompileTimeToken::parse(name).is_some() {
+                    return self.token_value(node);
                 }
                 self.builtin_value(name, node)
             }
             _ => None,
+        }
+    }
+
+    /// What a compile-time token (`__PACKAGE__`, `__LINE__`) is.
+    fn token_value(&self, node: Node<'a>) -> Option<StatedType> {
+        use crate::model::conventions::CompileTimeToken;
+        match CompileTimeToken::parse(node.child(0)?.utf8_text(self.source).ok()?)? {
+            // `package_at_pos`, not the scope walk: top-level code
+            // under `package Foo;` sits in the file scope, whose
+            // package is `main`.
+            CompileTimeToken::Package => self.package_at_pos(node.start_position()).map(|c| self.class_named(c)),
+            CompileTimeToken::Sub => Some(self.holding(Some(self.coderef_return_edge_for(node)?))),
+            CompileTimeToken::File => Some(StatedType::string()),
+            CompileTimeToken::Line => Some(StatedType::number()),
         }
     }
 

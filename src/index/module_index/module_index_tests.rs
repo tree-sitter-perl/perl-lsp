@@ -1,3 +1,4 @@
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::ObjectOf;
 use crate::model::file_analysis::Acquire;
 use crate::model::file_analysis::format_type_shape;
@@ -918,6 +919,7 @@ fn enriched_present_default_is_the_raw_bag() {
         fn with_callers(&self, _: &str, _: &mut crate::model::file_analysis::ReadCallers) {
         }
         crate::model::file_analysis::lookup_defaults!(
+        from_any_thread,
         declaring_files,
         bodiless_files,
         files_computing_subs,
@@ -3668,6 +3670,52 @@ fn a_gather_names_what_it_read_before_it_landed() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A read split over threads gathers for the thread that asked: what another
+/// thread went without is named there, and only while something gathers.
+#[test]
+fn a_read_on_another_thread_names_what_it_missed_to_the_asker() {
+    use crate::index::module_index::ReadTerms;
+    let base = std::env::temp_dir().join(format!("pl-split-gather-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    std::fs::write(base.join("lib").join("Late.pm"), "package Late;\n1;\n").unwrap();
+    let base = crate::util::canonical_path::CanonicalPath::resolve(base).into_path_buf();
+    // The resolver lands nothing until it is told the workspace root.
+    let idx = ModuleIndex::new_for_test();
+    idx.set_search_roots_for_test(&[base.join("lib")]);
+    let split = || {
+        let terms = ReadTerms::of_this_thread();
+        let read = || terms.on_this_thread(|| idx.get_cached("Late", Acquire::Land).is_some());
+        let found = std::thread::scope(|s| s.spawn(read).join().unwrap());
+        terms.close();
+        found
+    };
+    assert_eq!(idx.collect_pending(split), (false, vec!["Late".to_string()]));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The parts of a walk split over threads ask on the walk's own budget, and
+/// one refused for want of it leaves the walk's answer marked as short.
+#[test]
+fn a_part_of_a_walk_out_of_budget_marks_the_walk() {
+    use crate::model::witnesses::{ResolutionSession, SharedWalk};
+    let provider = parse_source_to_cached("package Prov;\nsub make { return bless {}, 'Res' }\n1;\n", "Prov");
+    let idx = ModuleIndex::new_for_test();
+    idx.register_workspace_module(provider.path.to_path_buf(), Arc::clone(&provider.analysis));
+    let caller = parse_source_to_cached("package Caller;\nuse Prov;\n1;\n", "Caller");
+    let lookup: &dyn crate::model::file_analysis::CrossFileLookup = &idx;
+    let split = |fuel| {
+        let _s = ResolutionSession::enter_with_budget(Some(lookup), fuel);
+        let walk = SharedWalk::of_the_open_session();
+        let read = || walk.part(&idx, || caller.analysis.find_method_return_type("Prov", "make", Some(&idx), None));
+        let answer = std::thread::scope(|s| s.spawn(read).join().unwrap());
+        walk.close();
+        (answer.and_then(|t| t.class_name().map(str::to_string)), ResolutionSession::degraded())
+    };
+    assert_eq!(split(0), (None, true));
+    assert_eq!(split(100), (Some("Res".to_string()), false));
+}
+
 /// Every lookup of a method no class declares ends in Perl's root class. The
 /// language says what that has, so the lookup waits for no `UNIVERSAL.pm`:
 /// one landing in the middle of a check drops every answer it kept. A file
@@ -4016,7 +4064,7 @@ fn a_slot_written_from_a_parameter_reads_open_with_rows_on() {
         let fa = crate::build::builder::build(&tree, src.as_bytes());
         for _ in 0..2 {
             let t = fa.inferred_type_via_bag_ctx("$p", crate::model::witnesses::ReadPoint::position(tree_sitter::Point::new(2, 0)), Some(&idx));
-            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("XB"))))), "rows {rows}");
+            assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("XB"))), Beside::Anything)), "rows {rows}");
         }
     }
 }
@@ -4164,7 +4212,7 @@ fn a_call_storing_into_the_hash_it_is_passed_reads_another_key_of_it() {
         "U",
     );
     let (id, _) = read_through_rows(&[&u], "use U;\nmy ($p, $q) = U::mk('x'); my $id = $q->{id};\n1;\n", "$id", tree_sitter::Point::new(2, 0));
-    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")))));
+    assert_eq!(id, Some(InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything)));
 }
 
 /// A call runs before the store around it, so what it is passed does not hold
@@ -4232,7 +4280,7 @@ fn a_loop_over_an_exit_answering_nothing_reads_its_writes_with_rows_on() {
     let src = "use Prod;\nmy @products = Prod->get_all;\nmy $b = $products[1];\n1;\n";
     let (t, _) = read_through_rows(&[&obj, &prod], src, "$b", tree_sitter::Point::new(3, 0));
     // `Prod|…`: the open arm already takes in an element that is missing.
-    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))));
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))), Beside::Anything)));
 }
 
 /// The same loop when the exit is itself another file's row, which asks on
@@ -4254,7 +4302,7 @@ fn a_question_asked_inside_a_row_closes_none_of_the_row_s_unknowns() {
         let ext = parse_source_to_cached(&format!("package Ext;\nsub fetch {{ my $c = shift; {fetch} }}\n1;\n"), "Ext");
         let far = parse_source_to_cached(&format!("package Far;\n{far}\n1;\n"), "Far");
         let (t, _) = read_through_rows(&[&obj, &prod, &ext, &far], src, "$b", tree_sitter::Point::new(3, 0));
-        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))))), "{fetch}");
+        assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Prod"))), Beside::Anything)), "{fetch}");
     }
 }
 

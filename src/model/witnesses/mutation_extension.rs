@@ -191,7 +191,7 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
 pub(crate) fn takes_writes(t: &InferredType) -> bool {
     match t {
         // A value nothing types may be undef, which a write vivifies.
-        InferredType::Open(_) | InferredType::Unknown => true,
+        InferredType::Open(_, _) | InferredType::Unknown => true,
         InferredType::Union(arms) => arms.iter().any(takes_writes),
         // A write through no reference vivifies (`extend_in_place`).
         InferredType::Undef | InferredType::Optional(_) | InferredType::Hopefully(_) => true,

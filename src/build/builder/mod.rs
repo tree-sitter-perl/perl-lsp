@@ -104,6 +104,7 @@ use walk::WalkTask;
 mod visit_decl;
 mod visit_use;
 mod emit;
+mod operators;
 mod visit_calls;
 mod frameworks;
 mod visit_method;
@@ -682,6 +683,9 @@ struct Builder<'a> {
     one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
+    /// Whether no object can come out of an operator, by its text
+    /// (`operators.rs`).
+    plain_operators: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, bool>>,
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
@@ -939,6 +943,9 @@ struct Builder<'a> {
     /// constructs whose tests prove something: read by `assemble_joins`.
     untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
+    /// Each read of a part of a variable a narrowing is about
+    /// (`WitnessBag::read_parts_as_places`).
+    part_reads: Vec<(Span, Place)>,
     /// Each arm a test narrows, by the place it narrows there.
     narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 

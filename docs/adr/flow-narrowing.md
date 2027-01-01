@@ -340,11 +340,6 @@ read takes the last one's facts alone (`Witness::restates_from`,
 `LiveWindow::is_dead`): N lines cost N. A guard that states a type of its own, or
 may answer nothing, leaves its neighbours speaking.
 
-`TODO(slot-guard-value)`: what a test says of a slot (`$h->{mode} eq 'read'`,
-and `isa` and `ref` alike) is read by a method call on the slot alone. The rule:
-the slot's `Expr`, stored or passed on, reads the guards of its place too, as a
-pack's member read does.
-
 A `grep` used as a count speaks for every value of the list it counted
 (`every_value_facts`): where it counted none, each value failed its test, and
 where it counted as many as the list holds, each passed. The subject is the
@@ -543,17 +538,41 @@ own place where a narrowing gives that place a value
 a member a guard proves unset (`!isset($this->x)`, `$this->x === null`)
 is a lazy init, as `??=` is.
 
-A member read's value is two facts on its `Expr`: the member of its receiver's
-class, and after it, where a guard gives its place a value anywhere, the place
-as it stands at the read. The last to answer speaks, so a read no guard holds
-over is the member's. That is what a tested property stored or passed on gives
-(`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
+A read of a part of a variable, a Perl slot (`$h->{x}`) or a pack's member,
+holds two facts on its `Expr`: the container's part, and after it, where the
+file says anything of its place, the place as it stands at the read
+(`WitnessBag::read_parts_as_places`). The last to answer speaks, so a read no
+guard holds over is the container's part. What a use shows (`@{ $h->{x} }`)
+meets whichever spoke, at the read (`meet_uses`): the place never answers from
+its uses alone, which would put a bare list over one whose elements are known.
+A test that only rules values out of the part (`ref $h->{x} eq 'HASH'`, in the
+branch or past an early return) is such a use too (`Witness::tested`): held as
+the value the test read, it would hide what the container learns of the part
+later (`$h->{x}{k}`).
+That is what a tested slot or property stored or passed on gives
+(`if ($h->{x}->isa('Foo')) { f($h->{x}) }`,
+`if ($this->dog !== null) { f($this->dog); }`). `TODO(member-write-values)`: a
 write says nothing of the place past it (`if (!$this->dog) { $this->dog = new
 Dog; }`), as it does of a variable: the rule is a write's value over the arm it
 is in, joined past the construct as a variable's is.
 
 No loop joins a part of a variable, so a proof about one ends where a loop
 starts that writes it (`proved_region`).
+
+A proof an undef passes (`!$h->{x}`, `!defined $h->{x}`, a failed `ref`) ends
+at the first use that makes a container of that undef (`Access::Filled`:
+`$h->{x}{k} = 5`): the container holds what the use made, and no test read it.
+Of a variable it stands, and the use meets it: no container says more.
+
+A diagnostic asks a part by its place and a point. Where no fact stands on the
+place there and only its uses hold, the answer is the read's own
+(`WitnessBag::read_of_part`), so a branch the slot's test rules out reads as
+`Never` to the lint as it does to the code. A deref site is kept for the lints
+only where a fact or a test speaks of its place (`Witness::place_told`).
+
+The object a method runs on stands in for `$_[0]`, a guess. A test it passes
+leaves it; one that refuses it tested a value nothing typed, and says alone
+what that is, as for the variable it is unpacked into.
 
 Python's document declares `isinstance` and C++'s `dynamic_cast` as
 `@narrow.is` atoms naming their `@narrow.type`, read through the

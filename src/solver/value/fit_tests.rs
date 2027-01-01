@@ -150,7 +150,7 @@ fn a_list_is_a_map_only_where_the_language_says() {
 #[test]
 fn a_write_sharpens_the_choice_it_lands_on() {
     let a = hash(&[("a", T::Numeric)]);
-    let open = |t: T| T::Open(Box::new(t));
+    let open = |t: T| T::Open(Box::new(t), Beside::Anything);
     assert_eq!(written_under(&a, &T::HashRef, &PHP), open(a.clone()));
     assert_eq!(written_under(&a, &maybe(T::HashRef), &PHP), open(a.clone()));
     assert_eq!(written_under(&a, &any_of(&[T::HashRef, T::String]), &PHP), open(any_of(&[a, T::String])));

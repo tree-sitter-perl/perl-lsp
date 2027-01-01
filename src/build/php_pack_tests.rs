@@ -1,6 +1,7 @@
 //! The PHP pack: namespaces, class declarations and the file's use-map.
 
 #[cfg(feature = "php")]
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, InferredType, ObjectOf};
 use super::*;
 use crate::build::packs::php_pack;
@@ -4594,8 +4595,8 @@ fn a_members_value_is_its_own_namespaces() {
     assert_eq!(ty("c"), Some(T::ClassName("Gizmo".into())), "the method's return");
     assert_eq!(ty("a"), Some(T::Numeric), "the constant holds what it is declared with");
     // A static property is the class's, set past whatever ran before.
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property");
-    assert_eq!(ty("e"), Some(T::Open(Box::new(T::ClassName("Gadget".into())))), "the static property, reached illegally");
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::ClassName("Gadget".into())), Beside::Anything)), "the static property");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::ClassName("Gadget".into())), Beside::Anything)), "the static property, reached illegally");
 }
 
 const UNTYPED_LEGAL: &str = "<?php
@@ -4679,8 +4680,8 @@ fn a_literal_types_and_an_initializer_flows_into_its_property() {
     assert_eq!(ty("a"), Some(T::Numeric));
     assert_eq!(ty("b"), Some(T::String));
     assert_eq!(ty("c"), Some(T::Bool));
-    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")))), "the initializer of an untyped property, or what another file writes");
-    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric))));
+    assert_eq!(ty("d"), Some(T::Open(Box::new(T::text("app")), Beside::Anything)), "the initializer of an untyped property, or what another file writes");
+    assert_eq!(ty("e"), Some(T::Open(Box::new(T::Numeric), Beside::Anything)));
 }
 
 const FLOWING_LITERALS: &str = "<?php
@@ -6919,7 +6920,7 @@ function m(Logger $q) { if ($q instanceof FileLogger) { return $q; } return $q; 
     let file_logger = || T::ClassName(ObjectOf::exactly("FileLogger"));
     assert_eq!(
         at("x", 6, 42),
-        Some(T::Open(Box::new(file_logger()))),
+        Some(T::Open(Box::new(file_logger()), Beside::Anything)),
         "a member reads its writes, opened, within its declaration"
     );
     assert_eq!(at("n", 8, 39), Some(T::text("s")), "a write retires an entry bound");
@@ -8084,7 +8085,7 @@ fn a_property_default_is_one_write_among_others() {
     let ret = |member: &str, read: &str| {
         php(&format!("<?php\nclass C {{ {member}\nfunction f() {{ return {read}; }} }}\n")).sub_return_type_at_arity("f", Some(0))
     };
-    let open = |t: T| Some(T::Open(Box::new(t)));
+    let open = |t: T| Some(T::Open(Box::new(t), Beside::Anything));
     assert_eq!(ret("public $p = null;", "$this->p"), Some(T::Unknown), "null, or anything");
     assert_eq!(ret("public $p = '';", "$this->p"), open(T::text("")));
     assert_eq!(ret("public $p = 1;", "$this->p"), ret("public static $p = 1;", "self::$p"), "an instance property reads as a static one");
@@ -8195,6 +8196,31 @@ $it = $x;
     let (takes, calls): (&'static str, &'static str) = (format!("<?php\n{TAKES}").leak(), format!("<?php\n{CALLS}").leak());
     assert_eq!(Workspace::new(&[("/w/calls.php", one)]).held("/w/calls.php"), holds);
     assert_eq!(Workspace::new(&[("/w/calls.php", calls), ("/w/takes.php", takes)]).held("/w/calls.php"), holds);
+}
+
+/// What one function leaves in a `global`, by a call it passes it to or by the
+/// comment that types it, every other function reading that global finds.
+#[cfg(feature = "php")]
+#[test]
+fn a_global_holds_what_other_functions_leave_in_it() {
+    const SRC: &str = "<?php
+class Dog {}
+class Cat {}
+function leaves(&$x) { $x = new Cat; }
+/** @global Dog $pet */
+function says() { global $pet; return $pet; }
+/** @global Dog $pet */
+function says_too() { global $pet; return $pet; }
+function silent() { global $pet; return $pet; }
+function passes() { global $other; leaves($other); return $other; }
+function passes_too() { global $other; leaves($other); }
+function reads() { global $other; return $other; }
+$it = says();
+$it = silent();
+$it = passes();
+$it = reads();
+";
+    assert_eq!(Workspace::new(&[("/w/shared.php", SRC)]).held("/w/shared.php"), ["Dog", "Dog|…", "Cat", "Cat|…"]);
 }
 
 /// What a call leaves in a variable where its declaration says it
@@ -8345,7 +8371,7 @@ fn php_stored_variables_open_past_entry_and_each_call() {
     let written = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); return $g; }\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "<?php\nclass Bar {}\n$g = null;\nfunction f() { global $g; $g = new Bar(); hi(); return $g; }\n";
-    assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()))), "a call may set it");
+    assert_eq!(ret(called), Some(crate::model::file_analysis::InferredType::Open(Box::new(bar()), Beside::Anything)), "a call may set it");
 }
 
 /// A subscript whose key is a variable reads what any of the keys holds.
@@ -9137,6 +9163,35 @@ fn a_class_test_is_read_however_it_is_written() {
     assert_eq!(read("$x = new A; match (true) { $y > 3 => 1, $y > 2 => 1, $y > 1 => $x = new B, default => 1 }; $x->run();"), "N\\A|N\\B");
 }
 
+/// A `match` runs one of its arms, or throws where none fits: what an arm
+/// stores no other arm sees, and all of them may have run past it.
+#[cfg(feature = "php")]
+#[test]
+fn a_match_runs_one_arm_or_throws() {
+    for (body, says) in [
+        ("match ($y) { 1 => $x = new A, 2, 3 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, default => 1 }; $x->run();", "N\\A|N\\C"),
+        ("$x = new C; match ($y) { default => 1, 1 => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B|N\\C"),
+        ("$x = new C; match ($y) { 0 => 1, default => $x = new A, 2 => $x = new B }; $x->run();", "N\\A|N\\B|N\\C"),
+        ("$x = new C; match ($y) { 1 => $x = new A }; $x->run();", "N\\A"),
+        ("$x = new C; match ($y) { default => $x = new A }; $x->run();", "N\\A"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => $x->run() };", "N\\C"),
+        ("$x = new C; match (true) { $y > 1 => $x = new A, $y > 0 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match (true) { default => $x = new A, $y > 0 => $x = new B }; $x->run();", "N\\A|N\\B"),
+        ("$x = new C; match ($y) { 1 => $x = new A, 2 => throw new C }; $x->run();", "N\\A"),
+        ("$x = new C; $z = match ($y) { 1 => $x = new A, default => throw new C }; $x->run();", "N\\A"),
+        ("$x = new C; $y ? $x = new A : throw new C; $x->run();", "N\\A"),
+        ("$x = new C; $y ? throw new C : $x = new A; $x->run();", "N\\A"),
+        ("$z = $x ?? throw new C; $x->run();", "unknown"),
+    ] {
+        let src = format!("<?php\nnamespace N;\nclass A {{}}\nclass B {{}}\nclass C {{}}\nfunction f($x, $y) {{\n    {body}\n}}\n");
+        let fa = php(&src);
+        let read = fa.inferred_type_via_bag("x", at(&src, "$x->run", 0)).map_or_else(|| "unknown".to_string(), |t| fa.render_type(&t));
+        assert_eq!(read, says, "{body}");
+    }
+}
+
 /// A class's own type parameters are what the object asked is given for
 /// them: by the arguments its type writes, or by what a class between
 /// states (`@extends`, `@implements`, `@use`), in another file too.
@@ -9613,6 +9668,45 @@ $it = $o->yields();
     let ws = Workspace::new(&[("/w/Owner.php", OWNER), ("/w/Use.php", USE)]);
     let filled = ["Many<Dog>", "Dog", "Rel<Dog>", "Many<Dog>", "Many<Dog>|null", "Cat|Many<Dog>", "Cat", "Dog", "Dog"];
     assert_eq!(ws.held("Use.php"), [&filled[..], &["array", "array", "array|Traversable"]].concat());
+}
+
+/// A body is worked out for what its declared return leaves out, so where the
+/// class takes no type arguments nothing it calls is asked.
+#[cfg(feature = "php")]
+#[test]
+fn a_declared_return_that_leaves_nothing_out_asks_nothing_of_the_body() {
+    const TYPES: &str = "<?php
+class Dog {}
+/** @template T */
+class Box { /** @param T $x */ public function __construct($x) {} }
+class Kennel {
+  public function find() { return new Dog; }
+  public function boxed() { return new Box(new Dog); }
+}
+";
+    const OWNER: &str = "<?php
+class Owner {
+  public function dog(Kennel $k): Dog { return $k->find(); }
+  public function box(Kennel $k): Box { return $k->boxed(); }
+}
+";
+    const DOG: &str = "<?php
+$it = (new Owner)->dog(new Kennel);
+";
+    const BOX: &str = "<?php
+$it = (new Owner)->box(new Kennel);
+";
+    let asked = |file| {
+        crate::util::ghost_stats::counted("consult.stored_answer", || {
+            let ws = Workspace::new(&[("/w/types.php", TYPES), ("/w/Owner.php", OWNER), ("/w/dog.php", DOG), ("/w/box.php", BOX)]);
+            let _once_each = crate::model::witnesses::ResolutionSession::enter(Some(&ws.idx));
+            ws.held(file)
+        })
+    };
+    // `new Owner`, `new Kennel`, the class `Dog` that is named, and `dog`; never `find`
+    assert_eq!(asked("/w/dog.php"), (vec!["Dog".to_string()], 4));
+    // the same four for `box`, and what it runs: `boxed`, on a `Kennel`, and the `new Box` in it
+    assert_eq!(asked("/w/box.php"), (vec!["Box<Dog>".to_string()], 7));
 }
 
 /// What a callable written in a function captured is what a call of it

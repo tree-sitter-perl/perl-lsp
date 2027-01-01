@@ -360,7 +360,7 @@ fn a_key_widened_to_anything_is_a_key_nothing_types() {
     let values = [T::Unknown, keyed(vec![("d".into(), Some(Held::new(keyed(vec![any("d")]))))]), hash(vec![("d", d)]), T::Undef];
     let flat = join_all(&values, &Unordered).unwrap();
     let step = join_part(&values[..3], &Unordered).unwrap();
-    let written = T::Open(Box::new(hash(vec![("d", T::Unknown)])));
+    let written = T::Open(Box::new(hash(vec![("d", T::Unknown)])), Beside::Anything);
     assert_eq!(flat, written, "{}", show(&flat));
     assert_eq!(join(&step, &values[3], &Unordered), written, "{}", show(&step));
 }
@@ -495,7 +495,7 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
         let mut pre = |t: &InferredType| match t {
             InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], ListForm::Ref))),
             InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
-            InferredType::Open(_) if reading == Reading::Meanings => Some(InferredType::Unknown),
+            InferredType::Open(_, _) if reading == Reading::Meanings => Some(InferredType::Unknown),
             // On meanings `HashRef` is a reference to any hash, so it stands
             // above every keyed shape of that form (the solver's join drops
             // them under it; the registry's keeps them for the keys a hint
@@ -534,7 +534,7 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
         // arm's to cover, and a read off it hopes for every key. On hints
         // that loses the vivified shape: undef written reads `{ k: N }`,
         // undef ⊔ untyped written reads untyped (the lab does the same).
-        if a.may_be_absent() && matches!(ab, InferredType::Open(_) | InferredType::Unknown) {
+        if a.may_be_absent() && matches!(ab, InferredType::Open(_, _) | InferredType::Unknown) {
             continue;
         }
         for write in &writes {
@@ -602,7 +602,7 @@ fn a_write_is_laid_wherever_the_place_may_take_it() {
         extend_in_place(&mut t, &[WriteKey::Hash("k".into())], Some(&T::Numeric), crate::model::witnesses::Lands::by_reference(true), &Unordered);
         assert_eq!(t, written, "{} written reads {}", show(&place), show(&t));
     }
-    for place in [T::HashRef, T::ArrayRef, T::Unknown, T::Open(Box::new(T::String))] {
+    for place in [T::HashRef, T::ArrayRef, T::Unknown, T::Open(Box::new(T::String), Beside::Anything)] {
         assert!(lays_writes(&place, || true) && takes_writes(&place), "{}", show(&place));
     }
     for place in [T::Numeric, T::String, T::ClassName("A".into())] {
@@ -620,7 +620,7 @@ fn a_named_write_adds_no_more_than_what_it_makes() {
     use InferredType as T;
     let deep = hash(vec![("k", hash(vec![("j", T::String), ("i", T::Numeric)])), ("a", T::String)]);
     let list = T::Sequence(Seq::tuple(vec![T::String, T::Numeric].into(), ListForm::Ref));
-    let stood = [T::Undef, T::Unknown, T::Numeric, T::HashRef, T::ArrayRef, T::ClassName("A".into()), T::Open(Box::new(T::String)), hash(vec![("k", T::String)]), hash(vec![("a", T::String)]), union(vec![T::Numeric, hash(vec![("k", T::Numeric)])]), deep, list];
+    let stood = [T::Undef, T::Unknown, T::Numeric, T::HashRef, T::ArrayRef, T::ClassName("A".into()), T::Open(Box::new(T::String), Beside::Anything), hash(vec![("k", T::String)]), hash(vec![("a", T::String)]), union(vec![T::Numeric, hash(vec![("k", T::Numeric)])]), deep, list];
     let key = |k: &str| WriteKey::Hash(k.into());
     let orders: [&dyn TypeOrder; 3] = [&Unordered, &Classes, &Maps];
     for order in orders {
@@ -645,7 +645,7 @@ fn a_hash_that_may_hold_any_key_meets_every_key_of_a_larger_one() {
     let any = |k: &str, t: T| T::HashWithKeys { keys: SharedKeys::in_order(vec![(k.into(), Some(Held::new(t)))]), rest: Some(KeyRest::unknown()), form: ListForm::Ref };
     let names: Vec<String> = (10..60).map(|n| format!("n{n}")).collect();
     let sure = |t: T| Held::new(t);
-    let maybe = |t: T| Held::new(T::Open(Box::new(t))).hoped(true);
+    let maybe = |t: T| Held::new(T::Open(Box::new(t), Beside::Anything)).hoped(true);
     let keys = |held: &dyn Fn(T) -> Held| names.iter().map(|k| (k.clone(), Some(held(T::Numeric)))).collect::<Vec<_>>();
     let large = T::HashWithKeys { keys: SharedKeys::in_order(keys(&sure)), rest: None, form: ListForm::Ref };
 
@@ -674,7 +674,7 @@ fn a_key_past_the_cap_is_met_again_by_the_same_rest() {
 
     let once = join(&four, &any, &Unordered);
     assert_eq!(once, every(Held::new(T::Unknown).hoped(true), rest()), "{}", show(&once));
-    let named = every(Held::new(T::Open(Box::new(class("E")))).hoped(true), rest());
+    let named = every(Held::new(T::Open(Box::new(class("E")), Beside::Anything)).hoped(true), rest());
     let twice = join(&once, &any, &Unordered);
     assert_eq!(twice, named, "{}", show(&twice));
 }

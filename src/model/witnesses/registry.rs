@@ -1,6 +1,7 @@
 //! `ReducerRegistry`: registration order, the recursive edge-chasing
 //! query (`query_rec`), and its cycle-guard/memo state.
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolFlags, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
 use crate::model::conventions::OverloadGives;
@@ -304,7 +305,7 @@ impl<'a> ClassLadder<'a> {
     /// the ladder walks on past it (`untyped_settles`).
     fn settles(&self, v: &ReducedValue) -> bool {
         self.untyped_settles
-            || !matches!(v, ReducedValue::Type(InferredType::Unknown | InferredType::Open(_)))
+            || !matches!(v, ReducedValue::Type(InferredType::Unknown | InferredType::Open(_, _)))
     }
 }
 
@@ -527,6 +528,11 @@ impl EndsSoFar {
     }
 }
 
+/// Whether `att` says what a part of a variable holds.
+fn is_of_part(att: &WitnessAttachment) -> bool {
+    matches!(att, WitnessAttachment::Place(place) | WitnessAttachment::Join { place, .. } if !place.is_variable())
+}
+
 /// Whether `att` is a place read, or a part of one down keys and indexes: a
 /// value its writes make up, which a question can take a part of.
 fn drills_a_place(bag: &WitnessBag, att: &WitnessAttachment) -> bool {
@@ -712,7 +718,7 @@ fn force_under(t: InferredType, keys: &[crate::model::file_analysis::WriteKey], 
             (_, [WriteKey::Remove]) => {}
             (InferredType::Lazy(l), _) => out.push(l.clone()),
             (InferredType::Union(arms), _) => arms.iter().for_each(|t| held_at(t, keys, out)),
-            (InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),
+            (InferredType::Open(t, _) | InferredType::Optional(t) | InferredType::Hopefully(t), _) => held_at(t, keys, out),
             (InferredType::HashWithKeys { keys: held, .. }, [WriteKey::Hash(k), below @ ..]) => {
                 held.iter().filter(|(n, _)| n == k).filter_map(|(_, h)| h.as_ref()).for_each(|h| held_at(&h.open(), below, out));
             }
@@ -816,7 +822,7 @@ fn lazy_at_top(t: &InferredType) -> bool {
     match t {
         InferredType::Lazy(_) => true,
         InferredType::Union(arms) => arms.iter().any(lazy_at_top),
-        InferredType::Open(t) | InferredType::Optional(t) | InferredType::Hopefully(t) => lazy_at_top(t),
+        InferredType::Open(t, _) | InferredType::Optional(t) | InferredType::Hopefully(t) => lazy_at_top(t),
         _ => false,
     }
 }
@@ -833,7 +839,7 @@ pub(super) fn force_top_with(t: InferredType, order: &dyn crate::model::file_ana
         order,
         &mut |n| match n {
             InferredType::Lazy(l) => Some(force(l)),
-            InferredType::Union(_) | InferredType::Open(_) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
+            InferredType::Union(_) | InferredType::Open(_, _) | InferredType::Optional(_) | InferredType::Hopefully(_) => None,
             // A container's slots stay lazy.
             other => Some(other.clone()),
         },
@@ -4491,9 +4497,9 @@ impl QueryState {
             InferredType::Hopefully(part) => match *part {
                 // Missing in every value it is read off: the read is undef.
                 InferredType::Never => InferredType::Undef,
-                // What nothing names may be missing as much as anything, so
+                // What may be anything may be missing as much as anything, so
                 // the mark says no more beside it.
-                open @ (InferredType::Unknown | InferredType::Open(_)) => open,
+                open @ (InferredType::Unknown | InferredType::Open(_, Beside::Anything)) => open,
                 part => InferredType::hoped(part),
             },
             t => t,
@@ -5324,7 +5330,7 @@ impl ReducerRegistry {
         };
         fn on_instances(t: InferredType, is: &dyn Fn(&InferredType) -> bool, mark: &mut dyn FnMut(InferredType) -> InferredType) -> InferredType {
             match t {
-                InferredType::Open(known) => InferredType::Open(Box::new(on_instances(*known, is, mark))),
+                InferredType::Open(known, by) => InferredType::Open(Box::new(on_instances(*known, is, mark)), by),
                 InferredType::Union(arms) => arms.map(|a| on_instances(a.clone(), is, mark)),
                 InferredType::AllOf(ref facts) => {
                     let marked = facts.iter().map(|f| on_instances(f.clone(), is, mark)).collect();
@@ -7048,7 +7054,7 @@ impl ReducerRegistry {
             v => v,
         };
         let v = self.cap_by_bound(bag, q, state, &materialized, v);
-        let v = meet_uses(bag, q, v);
+        let v = self.meet_uses(bag, q, state, v);
         // A callable whose every arm leaves, a place written only by such
         // expressions: nothing overrides it further up, and the chase reads
         // it as the bottom it is. What an asker outside hears is
@@ -7121,7 +7127,7 @@ impl ReducerRegistry {
                 (!ladder.untyped_settles && held).then(|| {
                     let complete = state.low_cut >= pos;
                     // What the local fold knew of it stands (`X | …`).
-                    let open = matches!(v, ReducedValue::Type(InferredType::Open(_)));
+                    let open = matches!(v, ReducedValue::Type(InferredType::Open(_, _)));
                     if complete && !open { ReducedValue::Type(InferredType::Unknown) } else { v.clone() }
                 })
             };
@@ -7358,6 +7364,51 @@ impl ReducerRegistry {
                 })
             })
         })
+    }
+
+    /// The uses of a place as a reference that hold at the read: past each
+    /// one, the place holds only what that use takes (`UseNeeds`), so the
+    /// stated value meets it. A meet after the fold, not a guard read of the
+    /// operand: writes between the use and the read land first, and a part
+    /// write commutes with the meet. A value the solver still holds by name
+    /// meets as an aux term, never as a guess.
+    ///
+    /// A part of a variable (`$h->{k}`) holds what its container holds there, so
+    /// its uses meet that, at the read (`WitnessBag::read_parts_as_places`): alone
+    /// they would answer for it, with less. A part a guess stands in for
+    /// (`$_[0]`, the object of a method) is no object the uses refuse: they were
+    /// made of a value nothing typed, as a guard's test is (`bound_stood_in`).
+    fn meet_uses(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, v: ReducedValue) -> ReducedValue {
+        if !bag.has_uses() {
+            return v;
+        }
+        let (of, at) = match q.attachment {
+            read @ WitnessAttachment::Expr(span) => match bag.part_read(read) {
+                Some(place) => (place, span.start),
+                None => return v,
+            },
+            WitnessAttachment::Place(p) if !p.is_variable() && v == ReducedValue::None => return v,
+            place if place.is_temporal() => match q.point() {
+                Some(point) => (place, point.at),
+                None => return v,
+            },
+            _ => return v,
+        };
+        let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(of.clone())), at);
+        if uses.is_empty() {
+            return v;
+        }
+        let met = meet_all(&uses, q, v.clone());
+        match (&met, v) {
+            (ReducedValue::Type(m), ReducedValue::Type(held)) if m.is_never() && !held.is_never() => {
+                let place_q = q.derive(of).at(Some(ReadPoint::position(at)));
+                match self.bound_stood_in(bag, &place_q, state, at, Some(held)) {
+                    Some(_) => met,
+                    None => meet_all(&uses, q, ReducedValue::None),
+                }
+            }
+            _ => met,
+        }
     }
 
     /// A guard's operand `base_t`, as the guard tests it: where the bound on
@@ -8928,7 +8979,7 @@ impl ReducerRegistry {
             receiver,
             args,
             opened: false,
-            admits: Default::default(),
+            past: Default::default(),
         })))
     }
 
@@ -9149,10 +9200,9 @@ impl ReducerRegistry {
             crate::util::ghost_stats::count("lazy_rhs.forced_nothing");
         }
         let mut t = slot_value(t).stored();
-        for needs in &l.admits {
+        for by in meets_of(l.past.iter().copied()) {
             // As a step, which a value still being solved takes as a term.
-            let step = ProjectionStep::Admits(super::Use::Ref(crate::model::file_analysis::use_needs(*needs)));
-            t = self.read_step(bag, &fq, state, t, &step).unwrap_or(InferredType::Unknown);
+            t = self.read_step(bag, &fq, state, t, &ProjectionStep::Admits(by)).unwrap_or(InferredType::Unknown);
         }
         if l.opened {
             super::mutation_extension::extend_in_place(&mut t, &[crate::model::file_analysis::WriteKey::Unknown], None, Lands::default(), class_order(&fq));
@@ -10140,8 +10190,10 @@ impl ReducerRegistry {
                         // A kind test the assumption passes leaves it as it
                         // was (`reftype $o eq 'HASH'` takes a blessed hash);
                         // one that refuses it tested a value nothing typed, as
-                        // does a text test, which says what that was.
-                        None if matches!(step, ProjectionStep::Admits(_) | ProjectionStep::Compared(_)) => {
+                        // does a text test, which says what that was. What
+                        // stands in for a part has no bound beneath the test
+                        // to speak where the test says nothing.
+                        None if matches!(step, ProjectionStep::Admits(_) | ProjectionStep::Compared(_)) || is_of_part(q.attachment) => {
                             let passed = base_t.and_then(|t| self.read_step(bag, q, state, t.clone(), step).filter(|p| !p.is_never()).map(|_| t));
                             Some(passed.unwrap_or(InferredType::Unknown))
                         }
@@ -10235,7 +10287,7 @@ impl ReducerRegistry {
                             made.makes_reference().map(|fresh| InferredType::empty_container(fresh == super::Fresh::Hash, crate::model::file_analysis::ListForm::Ref))
                         }
                         super::Composite::Claimed { says, of } => {
-                            let held = given(part(of)).filter(|t| t.is_known());
+                            let held = of.as_ref().and_then(|of| given(part(of))).filter(|t| t.is_known());
                             let says = self.bound_type(bag, q, state, says).filter(|t| t.is_known());
                             match (says, held) {
                                 (Some(says), Some(held)) => Some(crate::model::file_analysis::claimed(&says, &held, class_order(q))),
@@ -10328,8 +10380,14 @@ impl ReducerRegistry {
                             // one, and on the characters of two strings
                             // elsewhere (`use feature 'bitwise'` aside, which
                             // makes it a number always).
+                            // A number by all that is known of it counts as
+                            // one: what it may be besides opens the answer.
+                            let is_number = |t: &Option<Operand>| {
+                                let Some(Operand::Known(t)) = t else { return false };
+                                let known = if let InferredType::Open(known, _) = t { known } else { t };
+                                matches!(known, InferredType::Numeric | InferredType::Bool)
+                            };
                             let sides = [part(left), part(right)];
-                            let is_number = |t: &Option<Operand>| matches!(t, Some(Operand::Known(InferredType::Numeric | InferredType::Bool)));
                             let plain = match sides.iter().any(is_number) {
                                 true => InferredType::Numeric,
                                 false => crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, class_order(q)),
@@ -10748,7 +10806,8 @@ impl ReducerRegistry {
 
     /// What an operator gives by one operand, `side`: each object it may be
     /// answers its class's overload (`callee`), `rest` where it has none;
-    /// anything else it may be gives `rest`, and an open value anything.
+    /// anything else it may be gives `rest`, a guess where it may be an object
+    /// of a class nothing names.
     #[allow(clippy::too_many_arguments)]
     fn operand_gives(
         &self,
@@ -10772,17 +10831,20 @@ impl ReducerRegistry {
             let call = eng::SendCall { site, callee: callee.clone(), args, passes, demand, home, cases: Vec::new(), otherwise: Some(rest) };
             return eng::mint_aux(side.clone(), eng::AuxOp::Send(Box::new(call)));
         }
-        let mut plainly = side.may_be_absent();
+        let mut guessed = side.receiver_is_open();
+        let mut plainly = guessed || side.may_be_absent();
         let mut gives = Vec::new();
         for arm in side.receiver_arms() {
             match arm.is_object() {
                 true => gives.push(self.overload_gives(bag, q, state, site, callee, arm.clone(), args.clone(), passes, demand, &rest)),
-                false => plainly = true,
+                false => {
+                    plainly = true;
+                    guessed |= !arm.is_text_or_number();
+                }
             }
         }
-        if side.receiver_is_open() {
-            plainly = true;
-            gives.push(InferredType::Unknown);
+        if guessed {
+            gives.push(rest.clone().beside_an_overload());
         }
         if plainly {
             gives.push(rest);
@@ -10889,7 +10951,7 @@ impl ReducerRegistry {
             return match crate::model::file_analysis::ancestry_closed(&class, ctx.package_parents, ctx.index.lookup(), &declared) {
                 true => rest.clone(),
                 // A parent nobody can read may have one.
-                false => crate::model::file_analysis::join(rest, &InferredType::Unknown, class_order(q)),
+                false => rest.clone().beside_an_overload(),
             };
         };
         match step.gives {
@@ -13849,7 +13911,7 @@ fn arm_by_arm(
         }
         InferredType::Hopefully(inner) => InferredType::hoped(part(*inner)),
         InferredType::Optional(inner) => join(&part(*inner), &InferredType::Undef, order),
-        InferredType::Open(inner) => join(&part(*inner), &InferredType::Unknown, order),
+        InferredType::Open(inner, by) => InferredType::with_beside(part(*inner), by, InferredType::Unknown, order),
         t => one(t),
     }
 }
@@ -13887,22 +13949,15 @@ fn arg_writes_stated(bag: &WitnessBag, att: &WitnessAttachment) -> Option<bool> 
 }
 
 
-/// The uses of a place as a reference that hold at the read: past each
-/// one, the place holds only what that use takes (`UseNeeds`), so the
-/// stated value meets it. A meet after the fold, not a guard read of the
-/// operand: writes between the use and the read land first, and a part
-/// write commutes with the meet. A value the solver still holds by name
-/// meets as an aux term, never as a guess.
-fn meet_uses(bag: &WitnessBag, q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
-    if !q.attachment.is_temporal() || !bag.has_uses() {
-        return v;
-    }
-    let Some(point) = q.point() else { return v };
-    let uses = bag.uses_holding(&WitnessAttachment::Uses(Box::new(q.attachment.clone())), point.at);
-    match uses[..] {
-        [] => v,
-        _ => meet_all(&uses, q, v),
-    }
+/// The meets `uses` make, in the order they are made. A context that says
+/// more of the value says all a lesser one does: of the scalar uses, the
+/// greatest names what the others left untyped.
+fn meets_of(uses: impl Iterator<Item = Use> + Clone) -> impl Iterator<Item = Use> {
+    let scalar = uses.clone().filter_map(|u| match u {
+        Use::Scalar(s) => Some(s),
+        Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. } => None,
+    }).max();
+    uses.filter(|u| !matches!(u, Use::Scalar(_))).chain(scalar.map(Use::Scalar))
 }
 
 /// `v` met with each of `uses` (`meet_uses`).
@@ -13935,15 +13990,8 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
         ReducedValue::None => None,
         other => return other,
     };
-    // A context that says more of the value says all a lesser one does:
-    // of the scalar uses holding here, the greatest names the untyped part.
-    let scalar = uses.iter().filter_map(|u| match u {
-        Use::Scalar(s) => Some(*s),
-        Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. } => None,
-    }).max();
-    let refs = uses.iter().copied().filter(|u| matches!(u, Use::Ref(_) | Use::Failed(_) | Use::Reference | Use::Kind(_) | Use::Number { .. }));
     let silent = t.is_none();
-    for by in refs.chain(scalar.map(Use::Scalar)) {
+    for by in meets_of(uses.iter().copied()) {
         let base = t.take().unwrap_or(InferredType::Unknown);
         t = Some(base.used_by(by, order, &mut held(by)));
     }
@@ -14273,6 +14321,7 @@ impl ReducerRegistry {
         // Whether what is written, or guarded, is any part of the value.
         let keeps = |op: &eng::AuxOp, base: &InferredType| match op {
             eng::AuxOp::When { holds, .. } => holds.may_hold(base),
+            eng::AuxOp::Ask(_) => base.leaves_out(q),
             _ => super::mutation_extension::takes_writes(base),
         };
         // Whether a reading takes in the values nothing is known to keep: one
@@ -14381,14 +14430,21 @@ impl ReducerRegistry {
                     let by_base = turn.by_base;
                     // A value written into what keeps none of it leaves that as it
                     // was, whatever the value.
+                    // So is a stated type that leaves nothing out, whatever
+                    // would fill it in.
                     let left_as = eng::with_aux(k, |a| {
-                        let base = match &a.base {
+                        let filled = match &a.op {
+                            eng::AuxOp::Ask(ask) => ask.filled(),
+                            _ => None,
+                        };
+                        let base = match filled.unwrap_or(&a.base) {
                             InferredType::Pending { pass } => &closed.get(*pass, class_order(q))?,
                             base => base,
                         };
                         match &a.op {
-                            op @ (eng::AuxOp::Extend { .. } | eng::AuxOp::When { .. }) if !base.passes_named().is_empty() || keeps(op, base) => None,
+                            op @ (eng::AuxOp::Extend { .. } | eng::AuxOp::When { .. } | eng::AuxOp::Ask(_)) if !base.passes_named().is_empty() || keeps(op, base) => None,
                             eng::AuxOp::Extend { .. } => Some(base.clone()),
+                            eng::AuxOp::Ask(_) if filled.is_some() => Some(base.clone()),
                             eng::AuxOp::When { .. } => Some(InferredType::Never),
                             _ => None,
                         }
@@ -14928,7 +14984,7 @@ impl ReducerRegistry {
                         super::Unstripped::Itself => false,
                     })
                         && !base_ty.may_be_absent()
-                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known) if known.may_be_absent()) => None,
+                        && !matches!(&base_ty, crate::model::file_analysis::InferredType::Open(known, _) if known.may_be_absent()) => None,
                     // A value read whole is the value: one that holds
                     // itself keeps its binder.
                     ProjectionStep::Defined(_) if !base_ty.may_be_absent() && !base_ty.is_open() => Some(base_raw),

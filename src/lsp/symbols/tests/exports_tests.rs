@@ -1832,7 +1832,8 @@ fn an_operator_on_an_object_from_another_file_runs_its_overload() {
         ("Num->new->less(Kid->new)", "Diff"),
         ("Num->new->less(3)", "Numeric"),
         ("Diff->new - 1", "Numeric"),
-        ("Orphan->new - 1", "Numeric|…"),
+        // A guess, shown as what the operator makes.
+        ("Orphan->new - 1", "Numeric"),
     ] {
         assert_eq!(shown(value).as_deref(), Some(answer), "{value}");
     }

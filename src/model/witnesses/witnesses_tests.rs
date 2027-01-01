@@ -1,3 +1,4 @@
+use crate::solver::graph::Beside;
 use super::*;
 use crate::model::file_analysis::Unordered;
 use tree_sitter::Point;
@@ -108,7 +109,7 @@ fn a_scalar_use_names_the_untyped_part_under_an_absence_mark() {
     let string = Use::Scalar(ScalarUse::String);
     let hoped = InferredType::Hopefully(Box::new(InferredType::Unknown));
     let got = hoped.used(string, &Unordered);
-    assert_eq!(got, InferredType::Hopefully(Box::new(InferredType::Open(Box::new(InferredType::String)))));
+    assert_eq!(got, InferredType::Hopefully(Box::new(InferredType::Open(Box::new(InferredType::String), Beside::Anything))));
     let class = InferredType::Hopefully(Box::new(InferredType::ClassName("Foo".into())));
     assert_eq!(class.used(string, &Unordered), class, "a closed value stands");
 }
@@ -504,7 +505,7 @@ fn a_scalar_use_names_the_untyped_part() {
     bag.push(used(ScalarUse::Numeric, 3));
     let reg = ReducerRegistry::with_defaults();
     let read = |bag: &WitnessBag, row: usize| reg.query(bag, &ReducerQuery::new(&att, None).at(Some(ReadPoint::position(Point::new(row, 1)))));
-    let open = |t: InferredType| ReducedValue::Type(InferredType::Open(Box::new(t)));
+    let open = |t: InferredType| ReducedValue::Type(InferredType::Open(Box::new(t), Beside::Anything));
     assert_eq!(read(&bag, 0), ReducedValue::None, "before any use");
     assert_eq!(read(&bag, 2), open(InferredType::String));
     assert_eq!(read(&bag, 4), open(InferredType::Numeric), "the greater use names it");

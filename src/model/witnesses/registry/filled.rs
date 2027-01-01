@@ -7,7 +7,7 @@ use super::super::solver::engine as eng;
 use super::super::{ArgCount, ReturnExpr, WitnessBag};
 use super::{hold_exit, QueryState, ReducerQuery, ReducerRegistry};
 use crate::model::file_analysis::{ClassTable, EngineKinds, InferredType};
-use crate::solver::value::questions::left_out::{FilledIn, FillsIn};
+use crate::solver::value::questions::left_out::{FilledIn, FillsIn, TakesArguments};
 
 /// Classes and objects as the query `q` reads them.
 struct ByQuery<'a, 'q> {
@@ -17,14 +17,22 @@ struct ByQuery<'a, 'q> {
     state: &'a mut QueryState,
 }
 
-impl FillsIn<EngineKinds> for ByQuery<'_, '_> {
+impl TakesArguments for ReducerQuery<'_> {
     fn takes_arguments(&self, class: &str) -> Option<bool> {
-        let Some(ctx) = self.q.context else { return Some(false) };
+        let Some(ctx) = self.context else { return Some(false) };
         let takes = !ctx.template_params(class).is_empty();
         let elsewhere = ctx.index.holds_exits() && ctx.symbols.types_named(class).next().is_none();
         (takes || !elsewhere).then_some(takes)
     }
+}
 
+impl TakesArguments for ByQuery<'_, '_> {
+    fn takes_arguments(&self, class: &str) -> Option<bool> {
+        self.q.takes_arguments(class)
+    }
+}
+
+impl FillsIn<EngineKinds> for ByQuery<'_, '_> {
     fn seen_as(&mut self, object: InferredType, class: &str) -> Option<InferredType> {
         self.registry.as_class(self.bag, self.q, self.state, object, class)
     }
@@ -39,7 +47,7 @@ impl ReducerRegistry {
     /// something is.
     #[inline(never)]
     pub(super) fn filled(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, says: InferredType, body: &ReturnExpr) -> InferredType {
-        if !says.leaves_out(&ByQuery { registry: self, bag, q, state }) {
+        if !says.leaves_out(q) {
             return says;
         }
         let gives = match body {
@@ -60,8 +68,7 @@ impl ReducerRegistry {
         if !q.context.is_some_and(|ctx| ctx.index.holds_exits()) {
             return says;
         }
-        let asked = ReturnExpr::Filled { says: Box::new(ReturnExpr::Arg(0)), body: Box::new(ReturnExpr::Arg(1)) };
         let handed = Handed { demand: q.demand(), forwarded: false };
-        hold_exit(q, eng::Question::Stated(Box::new(asked)), None, PassedArgs::new(vec![says, gives]), ArgCount::Exactly(2), handed, None)
+        hold_exit(q, eng::Question::fills(), None, PassedArgs::new(vec![says, gives]), ArgCount::Exactly(2), handed, None)
     }
 }

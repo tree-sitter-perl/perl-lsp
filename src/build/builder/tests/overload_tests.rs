@@ -31,7 +31,7 @@ fn each_gives(before: &str, rows: Vec<(&str, InferredType)>) {
 }
 
 fn open(t: InferredType) -> InferredType {
-    InferredType::Open(Box::new(t))
+    InferredType::Open(Box::new(t), crate::solver::graph::Beside::Overload)
 }
 
 #[test]

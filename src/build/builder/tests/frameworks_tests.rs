@@ -379,7 +379,7 @@ has app;               # no default; getter has no return type
     // The object alone → getter returns its scalar accessor type.
     assert_eq!(
         fa.sub_return_type_at_arity("level", Some(1)),
-        Some(InferredType::Open(Box::new(InferredType::text("info")))),
+        Some(InferredType::Open(Box::new(InferredType::text("info")), Beside::Anything)),
         "Mojo::Base getter on the object alone returns the default-value type"
     );
 
@@ -451,7 +451,7 @@ has ioloop          => sub { My::IOLoop->new };
     // the fold only kicks in for the short-circuit operators.
     assert_eq!(
         fa.sub_return_type_at_arity("ioloop", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::IOLoop"))))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::IOLoop"))), Beside::Anything)),
         "class-constructor default is unaffected by the || fold"
     );
 }
@@ -998,7 +998,7 @@ has flavor => sub { [1, 2, 3] };
 
     assert_eq!(
         fa.find_method_return_type("Sweet", "flavor", None, Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::text("caramel")))),
+        Some(InferredType::Open(Box::new(InferredType::text("caramel")), Beside::Anything)),
         "Sweet::flavor getter returns String (from 'caramel' default), \
          not Sour's ArrayRef"
     );
@@ -1077,7 +1077,7 @@ has name => 'default';
     let rt = fa.find_method_return_type("App", "name", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::text("default")))),
+        Some(InferredType::Open(Box::new(InferredType::text("default")), Beside::Anything)),
         "string default → String getter"
     );
 }
@@ -1126,7 +1126,7 @@ has ua => sub { Mojo::UserAgent->new };
     let rt = fa.find_method_return_type("App", "ua", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Mojo::UserAgent"))))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Mojo::UserAgent"))), Beside::Anything)),
         "sub {{ Foo->new }} default → ClassName getter"
     );
 }
@@ -1143,7 +1143,7 @@ has timeout => 30;
     let rt = fa.find_method_return_type("App", "timeout", None, Some(0));
     assert_eq!(
         rt,
-        Some(InferredType::Open(Box::new(InferredType::Numeric))),
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)),
         "number default → Numeric getter"
     );
 }
@@ -1954,7 +1954,7 @@ package A; sub new { bless {}, shift }
 ",
     );
     let rt = fa.find_method_return_type("S", "app", None, Some(0));
-    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))))));
+    assert_eq!(rt, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("A"))), Beside::Anything)));
 }
 
 /// A one-argument call of a method that is no accessor stores nothing a

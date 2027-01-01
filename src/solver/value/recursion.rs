@@ -133,7 +133,7 @@ impl<K: Kinds> Value<K> {
             T::Sequence(seq) => seq.slots().iter().for_each(|s| f(s)),
             T::Union(arms) => arms.iter().for_each(|a| a.for_each_slot(f)),
             T::AllOf(facts) => facts.iter().for_each(|a| a.for_each_slot(f)),
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => {
+            T::Optional(t) | T::Open(t, _) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => {
                 t.for_each_slot(f)
             }
             T::Branded { base, .. } => base.for_each_slot(f),
@@ -177,7 +177,7 @@ impl<K: Kinds> Value<K> {
             T::AllOf(facts) => all(facts, f).and_then(|facts| T::all_of_rewritten(facts, &Unordered)),
             T::Optional(t) => t.map_slots(f).map(|t| T::Optional(Box::new(t))),
             T::Hopefully(t) => t.map_slots(f).map(|t| T::Hopefully(Box::new(t))),
-            T::Open(t) => t.map_slots(f).map(|t| T::Open(Box::new(t))),
+            T::Open(t, by) => t.map_slots(f).map(|t| T::Open(Box::new(t), *by)),
             T::TypeConstraintOf(Some(t)) => t.map_slots(f).map(|t| T::TypeConstraintOf(Some(Box::new(t)))),
             T::Branded { base, marks } => {
                 base.map_slots(f).map(|base| T::Branded { base: Box::new(base), marks: marks.clone() })
@@ -237,8 +237,8 @@ impl<K: Kinds> Value<K> {
                 Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Undef, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
-            Value::Open(inner) => match inner.top_where_unsolved(order) {
-                Cow::Owned(t) => Cow::Owned(super::join::join(&t, &Value::Unknown, order)),
+            Value::Open(inner, by) => match inner.top_where_unsolved(order) {
+                Cow::Owned(t) => Cow::Owned(Value::with_beside(t, *by, Value::Unknown, order)),
                 Cow::Borrowed(_) => Cow::Borrowed(self),
             },
             Value::Hopefully(inner) => match inner.top_where_unsolved(order) {
@@ -339,10 +339,10 @@ impl<K: Kinds> Value<K> {
                     .without_pass(pass)
                     .map_or(Value::Undef, |t| Value::Optional(Box::new(t))),
             ),
-            Value::Open(inner) => Some(
+            Value::Open(inner, by) => Some(
                 inner
                     .without_pass(pass)
-                    .map_or(Value::Unknown, |t| Value::Open(Box::new(t))),
+                    .map_or(Value::Unknown, |t| Value::Open(Box::new(t), *by)),
             ),
             Value::Hopefully(inner) => inner.without_pass(pass).map(Value::hoped),
             t => Some(t.clone()),

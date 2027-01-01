@@ -45,7 +45,7 @@ fn an_assignment_is_worth_the_value_it_stores() {
         "my $self = shift; return $self->{k} ||= Bar->new;",
         "my $self = shift; my $o = $self->{k} //= Bar->new; return $o;",
     ] {
-        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))), "{body}");
+        assert_eq!(returns(body), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))), Beside::Anything)), "{body}");
     }
     // `cache` answers `{}`, and a key a closed hash lacks reads absent,
     // which `||` and `//` drop, leaving the floor.
@@ -65,17 +65,24 @@ fn an_assignment_is_worth_the_value_it_stores() {
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(want), "{body}");
+        assert_eq!(returns(&body), Some(or_overloaded(want)), "{body}");
     }
-    // Neither side is a number: Perl works on the characters.
+    // Neither side is a number: Perl works on the characters, or runs
+    // what `Bar` overloads.
     for op in ["|=", "&=", "^="] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
+        assert_eq!(returns(&body), Some(or_overloaded(number_or_text())), "{body}");
     }
 }
 
 fn number_or_text() -> InferredType {
     InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
+}
+
+/// What an operator makes, or what the overload of an object's class gives:
+/// the operand is no plain value by its text.
+fn or_overloaded(t: InferredType) -> InferredType {
+    InferredType::Open(Box::new(t), Beside::Overload)
 }
 
 #[test]
@@ -337,7 +344,7 @@ fn a_nested_computed_key_write_types_the_slot_as_a_hash() {
     assert!(
         // the computed key may be any key and `$t` any value: the hash of
         // anything, `HashRef`, or a shape with a rest
-        t.as_ref().map(|t| match t { InferredType::Open(inner) => &**inner, t => t }).is_some_and(|t| t.is_any_hash() || matches!(t, InferredType::HashWithKeys { rest: Some(_), .. })),
+        t.as_ref().map(|t| match t { InferredType::Open(inner, _) => &**inner, t => t }).is_some_and(|t| t.is_any_hash() || matches!(t, InferredType::HashWithKeys { rest: Some(_), .. })),
         "{t:?}"
     );
 }
@@ -368,14 +375,14 @@ fn a_reset_operator_writes_what_assigning_undef_writes() {
     // nobody follows, so the key is what it held, or a value nothing names.
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; my $r = \\$h->{k}; return $h->{k};"),
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))), Beside::Anything)),
     );
     // A reset in a branch may not run, so the key is what it held, or a
     // value nothing names; a delete there takes the key out, so it holds
     // what it held, if it is still there.
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; undef $h->{k} if $_[0]; return $h->{k};"),
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))), Beside::Anything)),
     );
     assert_eq!(
         returns("my $h = {}; $h->{k} = Bar->new; delete $h->{k} if $_[0]; return $h->{k};"),
@@ -390,7 +397,7 @@ fn a_key_handed_to_a_sub_is_written_only_by_a_sub_that_writes_its_arguments() {
     let keeps = "sub keep { my ($v) = @_; return 1 } my %h; $h{k} = Bar->new; keep($h{k}); return $h{k};";
     assert_eq!(returns(keeps), Some(InferredType::ClassName(ObjectOf::exactly("Bar"))), "{keeps}");
     let puts = "sub put { $_[0] = 1; return } my %h; $h{k} = Bar->new; put($h{k}); return $h{k};";
-    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))))), "{puts}");
+    assert_eq!(returns(puts), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Bar"))), Beside::Anything)), "{puts}");
 }
 
 #[test]
@@ -405,7 +412,7 @@ fn a_write_through_a_loop_alias_lands_what_it_wrote() {
 
 #[test]
 fn a_place_whose_second_name_escapes_opens_at_each_later_untraced_write() {
-    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_)));
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_, _)));
     let pre = "my @stash; sub keep { push @stash, $_[0]; return } sub poke { ${ $stash[0] } = Bar->new; return } sub hi { return 1 }";
     // A write through a reference may be the second name.
     let deref = format!("{pre} my $x; my $r = \\$x; $x = 1; $$r = Bar->new; return $x;");
@@ -427,7 +434,7 @@ fn a_place_whose_second_name_escapes_opens_at_each_later_untraced_write() {
 #[test]
 fn a_package_variable_opens_past_entry_and_each_untraced_write() {
     // Open swallows undef: `undef|…` reads as `unknown`.
-    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_) | InferredType::Unknown));
+    let open = |src: &str| matches!(returns(src), Some(InferredType::Open(_, _) | InferredType::Unknown));
     let pre = "sub hi { return 1 }";
     // Whatever ran before the sub may have set it.
     let entry = format!("{pre} our $G; return $G;");

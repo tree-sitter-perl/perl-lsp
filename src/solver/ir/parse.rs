@@ -212,7 +212,10 @@ impl Parser<'_> {
             }
             "Optional" => join(vec![self.tmpl(a, recs)?, val(self.store.undef)]),
             "Hopefully" => join(vec![self.tmpl(a, recs)?, val(self.store.hope)]),
-            "Open" => join(vec![self.tmpl(a, recs)?, val(self.store.unknown)]),
+            "Open" => {
+                let (known, by) = crate::solver::ty::beside(a);
+                join(vec![self.tmpl(known, recs)?, val(self.store.beside(by))])
+            }
             "Union" => join(a.as_array().ok_or("union arms")?.iter().map(|x| self.tmpl(x, recs)).collect::<Result<_, _>>()?),
             "RecVar" => {
                 let i = a.as_u64().unwrap_or(0) as usize;

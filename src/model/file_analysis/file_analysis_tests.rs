@@ -241,7 +241,7 @@ fn test_resolve_return_type_empty() {
 }
 
 fn open(t: InferredType) -> InferredType {
-    InferredType::Open(Box::new(t))
+    InferredType::Open(Box::new(t), Beside::Anything)
 }
 
 #[test]
@@ -2636,7 +2636,7 @@ fn cross_file_slot_write_types_the_read() {
     );
     assert_eq!(
         t,
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))),
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))), Beside::Anything)),
         "read at {read_span:?} should narrow via the parent file's slot write, open to writes no file in hand makes",
     );
     // and the variable that received it — `$x` rides Edge(Expr(read))
@@ -2645,7 +2645,7 @@ fn cross_file_slot_write_types_the_read() {
         crate::model::witnesses::ReadPoint::position(Point { row: 6, column: 0 }),
         Some(&idx),
     );
-    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
+    assert_eq!(t2, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))), Beside::Anything)));
 }
 
 
@@ -2682,7 +2682,7 @@ fn constructor_slot_write_through_an_inherited_new_types_the_read() {
 
     let t = fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 11, column: 0 }), Some(&idx));
     // A slot is open to writes no file in hand makes.
-    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))));
+    assert_eq!(t, Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))), Beside::Anything)));
 }
 
 /// Deterministic cost pin: every class's read of a key the build filed
@@ -2704,7 +2704,7 @@ fn reads_of_a_filed_key_resolve_its_writes_once() {
         let before = materialize_reads();
         for i in 0..classes {
             let at = crate::model::witnesses::ReadPoint::position(Point { row: 5 * i + 4, column: 0 });
-            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))))), "class P{i}");
+            assert_eq!(fa.inferred_type_via_bag_ctx("$x", at, None), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("My::Conn"))), Beside::Anything)), "class P{i}");
         }
         materialize_reads() - before
     };
@@ -2756,7 +2756,7 @@ fn ref_of_the_invocant_names_its_class() {
         Some("Doc"),
     );
     assert_eq!(fa.inferred_type_via_bag_ctx("$self", crate::model::witnesses::ReadPoint::position(Point { row: 10, column: 0 }), None), Some(InferredType::ClassName("Doc".into())));
-    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.inferred_type_via_bag_ctx("$x", crate::model::witnesses::ReadPoint::position(Point { row: 16, column: 0 }), None), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
 }
 
 /// A `shift` in one arm of a construct that runs one arm is not seen from
@@ -3770,7 +3770,7 @@ fn an_open_return_is_displayed_with_its_unknown_part() {
     );
     assert_eq!(
         fa.find_method_return_type("Foo", "a", None, None),
-        Some(InferredType::Open(Box::new(InferredType::text(""))))
+        Some(InferredType::Open(Box::new(InferredType::text("")), Beside::Anything))
     );
     assert_eq!(fa.typed_rows(&[a_of_foo()], None), ["Foo → ''|…"]);
 }
@@ -4282,6 +4282,7 @@ fn a_scope_asks_its_index_for_facts_the_same_whoever_asks() {
     struct Holds;
     impl CrossFileLookup for Holds {
         crate::model::file_analysis::lookup_defaults!(
+        from_any_thread,
         declaring_files,
         bodiless_files,
         files_computing_subs,
@@ -4433,7 +4434,7 @@ fn an_escape_in_a_loop_reaches_past_it() {
 /// answer depended on which read solved the loop first.
 #[test]
 fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
-    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = ($i eq 'x'))) { f() }\n    my $z = $r;\n}\n";
+    let src = "my $r;\nfor (my $i = 0; $i < 9; $i += 1) {\n    if ($r || ($r = defined $i)) { f() }\n    my $z = $r;\n}\n";
     let at = |row, column| crate::model::witnesses::ReadPoint::position(Point { row, column });
     let after_if_first = {
         let fa = build_fa_from_source(src);
@@ -4456,8 +4457,8 @@ fn a_guard_on_a_loop_value_strips_alike_whichever_read_comes_first() {
 /// the name first.
 #[test]
 fn a_rewrite_into_a_wrapper_spells_one_wrapper() {
-    let held = InferredType::Open(Box::new(InferredType::pending(7)));
-    let solved = InferredType::Open(Box::new(InferredType::String));
+    let held = InferredType::Open(Box::new(InferredType::pending(7)), Beside::Anything);
+    let solved = InferredType::Open(Box::new(InferredType::String), Beside::Anything);
     let out = held
         .rewrite(&Unordered, &mut |_| None, &mut |t| matches!(t, InferredType::Pending { pass: 7 }).then(|| solved.clone()))
         .expect("the name was rewritten");
@@ -4540,7 +4541,7 @@ fn an_untyped_arm_counts_whichever_question_came_first() {
         answer
     };
     let alone = ask(false);
-    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::text("")))));
+    assert_eq!(alone, Some(InferredType::Open(Box::new(InferredType::text("")), Beside::Anything)));
     assert_eq!(ask(true), alone);
 }
 

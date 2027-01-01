@@ -39,6 +39,8 @@ pub enum Work {
     Checking,
     /// Its symbols' uses counted, one symbol a pass.
     Counting,
+    /// Read for the uses of a name asked for.
+    Searching,
     /// A request about it answered: the request's name.
     Answering(Cow<'static, str>),
 }
@@ -58,6 +60,7 @@ impl fmt::Display for Work {
             Work::Reading => f.write_str("reading"),
             Work::Checking => f.write_str("checking"),
             Work::Counting => f.write_str("counting uses in"),
+            Work::Searching => f.write_str("searching"),
             Work::Answering(request) => write!(f, "answering {request} in"),
         }
     }

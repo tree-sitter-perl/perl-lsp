@@ -405,7 +405,7 @@ fn local_jumps_state_that_evaluation_ends_there() {
     leaves.sort();
     assert_eq!(leaves, vec!["goto &g", "last", "next", "redo", "return 1"]);
     // What `g` returns is an arm of `f`, and nothing here states it.
-    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
 }
 
 /// `exec` replaces the process, or returns false where the command could
