@@ -202,7 +202,7 @@ impl<'o, K: Kinds> Fitting<'o, K> {
                 self.one(&Value::map_of(Value::Numeric, Value::Unknown, ListForm::Ref), b)
             }
             (Value::ArrayRef, Value::Sequence(_)) => {
-                let any = v::Seq::new(Vec::new(), vec![v::Held::raw(Value::Unknown)], ListForm::Ref);
+                let any = v::Seq::new(Vec::new(), vec![v::Held::raw(Value::Unknown)], ListForm::Ref, false);
                 self.lists(&any, b)
             }
             // The values of a hash or a list spread out (`%h`, `@a`) are no
@@ -220,7 +220,7 @@ impl<'o, K: Kinds> Fitting<'o, K> {
             (Value::Sequence(s), Value::HashRef | Value::HashWithKeys { .. }) if self.order.holds(Subsumption::ListIntoMap) => {
                 self.one(&s.as_keyed(self.order), b)
             }
-            (Value::HashWithKeys { keys, rest, form }, Value::Sequence(_) | Value::ArrayRef)
+            (Value::HashWithKeys { keys, rest, form, .. }, Value::Sequence(_) | Value::ArrayRef)
                 if self.order.holds(Subsumption::ListIntoMap) && *form == ListForm::Ref =>
             {
                 match rest {
@@ -309,7 +309,7 @@ impl<'o, K: Kinds> Fitting<'o, K> {
     /// them had beside a rest that takes any, so a bound's named keys and its
     /// rest are read together.
     fn maps(&mut self, a: &Value<K>, b: &Value<K>) -> Fit {
-        let (Value::HashWithKeys { keys, rest, form }, Value::HashWithKeys { keys: named, rest: others, form: of }) = (a, b) else {
+        let (Value::HashWithKeys { keys, rest, form, .. }, Value::HashWithKeys { keys: named, rest: others, form: of, .. }) = (a, b) else {
             unreachable!("two maps")
         };
         if form != of {

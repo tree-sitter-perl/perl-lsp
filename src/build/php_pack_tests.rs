@@ -7595,20 +7595,20 @@ fn containers_display_in_phps_words() {
     use crate::model::file_analysis::{Held, InferredType as T, KeyRest, ListForm, Seq, SharedKeys};
     let fa = php("<?php\n");
     let held = |t: T| Held::new(t);
-    let list = T::Sequence(Seq::new(vec![], vec![held(T::Numeric)], ListForm::Ref));
+    let list = T::Sequence(Seq::new(vec![], vec![held(T::Numeric)], ListForm::Ref, false));
     assert_eq!(fa.render_type(&list), "list<int|float>");
-    let tuple = T::Sequence(Seq::new(vec![held(T::Numeric), held(T::String)], vec![], ListForm::Ref));
+    let tuple = T::Sequence(Seq::new(vec![held(T::Numeric), held(T::String)], vec![], ListForm::Ref, true));
     assert_eq!(fa.render_type(&tuple), "array{int|float, string}");
     let map = T::HashWithKeys {
         keys: SharedKeys::new(vec![]),
         rest: Some(KeyRest { key: held(T::String), value: held(T::Numeric) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     assert_eq!(fa.render_type(&map), "array<string, int|float>");
     let shape = T::HashWithKeys {
         keys: SharedKeys::new(vec![("id".to_string(), Some(held(T::Numeric)))]),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     assert_eq!(fa.render_type(&shape), "array{id: int|float}");
 }

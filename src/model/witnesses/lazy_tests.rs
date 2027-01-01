@@ -53,7 +53,7 @@ fn a_held_store_reads_each_query_its_own_term() {
     let hash = |t: InferredType| InferredType::HashWithKeys {
         keys: SharedKeys::in_order(vec![("a".to_string(), Some(Held::new(t)))]),
         rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
+        form: crate::model::file_analysis::ListForm::Ref, made: true,
     };
     for row in [1, 2] {
         spelling_opens();
@@ -71,7 +71,7 @@ fn wide_hash(tag: usize, keys: usize) -> InferredType {
     InferredType::HashWithKeys {
         keys: SharedKeys::in_order((0..keys).map(|k| (format!("k{tag}_{k}"), Some(Held::new(InferredType::Undef)))).collect()),
         rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
+        form: crate::model::file_analysis::ListForm::Ref, made: true,
     }
 }
 
@@ -135,7 +135,7 @@ fn an_escape_leaves_the_right_side_it_opens_untyped() {
     let holding = |v: InferredType| InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![("k".into(), Some(Held::new(v)))]),
         rest: None,
-        form: Default::default(),
+        form: Default::default(), made: true,
     };
     let asked = |hops: &[WriteKey]| {
         spelling_opens();

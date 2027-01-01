@@ -105,7 +105,7 @@ impl AuxOp {
     fn once_is_enough(&self) -> bool {
         use crate::model::file_analysis::WriteKey;
         match self {
-            AuxOp::Extend { hops, value: None, how: Lands { replaces: false, .. } } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::AnyKey | WriteKey::AnyIndex)),
+            AuxOp::Extend { hops, value: None, how: Lands { replaces: false, .. } } => hops.iter().all(|h| matches!(h, WriteKey::Unknown | WriteKey::Opened | WriteKey::AnyKey | WriteKey::AnyIndex)),
             AuxOp::Project(step) => matches!(step, crate::model::witnesses::ProjectionStep::Admits(_) | crate::model::witnesses::ProjectionStep::Compared(_)),
             AuxOp::Extend { .. } | AuxOp::Member(_) | AuxOp::Blessed(_) | AuxOp::Send(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => false,
         }
@@ -128,7 +128,7 @@ pub enum AuxOp {
     Send(Box<SendCall>),
     /// A reference taken to the base (`\@a`, `\%h` when `hash`): the same
     /// container held by reference.
-    Reference { hash: bool },
+    Reference { hash: bool, by: crate::solver::graph::Maker },
     /// A question this file's chase would put to the index (an exit): held
     /// as an unknown the reader answers with its own index (`AskCall`). The
     /// base is the receiver the question carries (`Unknown` where it
@@ -4096,7 +4096,7 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
                 held.push(KTerm::Extend(Box::new(KTerm::Const(C::Hope)), write_path(hops, Lands::default()), Box::new(value.clone().unwrap_or(KTerm::Const(C::NoValue)))));
                 // a computed key makes a hash, which other writes may fill
                 if let Some(WriteKey::AnyKey) = hops.first() {
-                    held.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys: Vec::new(), rest: Some(Box::new((any(), any()))) });
+                    held.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys: Vec::new(), rest: Some(Box::new((any(), any()))), made: !open });
                 }
             }
             let (here, slot) = k.own_unknown();
@@ -4110,7 +4110,7 @@ fn lay_writes_here(k: &mut Keyer, me: &KTerm, writes: Vec<SlotWrite>, open: bool
         }
         keys.push((key.to_string(), one(held)));
     }
-    arms.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys, rest: open.then(|| Box::new((any(), any()))) });
+    arms.push(KTerm::Hash { form: u8::from(ListForm::Ref), keys, rest: open.then(|| Box::new((any(), any()))), made: !open });
     arms
 }
 
@@ -4182,12 +4182,12 @@ fn lowered(k: &mut Keyer, e: &Equation) -> Result<Lowered, Unspelled> {
             KTerm::Join(std::iter::once(base).chain(opened).collect())
         }
         AuxOp::When { holds, value } => KTerm::When(Box::new(base), holds.guard(), Box::new(k.term(value)?)),
-        AuxOp::Reference { hash } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference(*hash))]),
+        AuxOp::Reference { hash, by } => KTerm::Read(Box::new(base), vec![Step::P(PStep::Reference { hash: *hash, made: *by })]),
         AuxOp::Settled(on) => {
             let mut to = vec![k.term(&on.object)?];
             if !on.args.is_empty() {
                 let slots = on.args.iter().map(|a| k.term(a)).collect::<Result<_, _>>()?;
-                let passed = KTerm::Seq { form: 1, slots, rest: 0 };
+                let passed = KTerm::Seq { form: 1, slots, rest: 0, made: true };
                 let any = KTerm::Value(InferredType::ClassName(crate::model::file_analysis::ObjectOf::or_below(&on.own)));
                 to.push(KTerm::When(Box::new(passed), crate::solver::graph::Guard::Holds(on.own.clone()), Box::new(any)));
             }
@@ -4436,7 +4436,7 @@ pub fn list_term(
     match op {
         ListOp::Map | ListOp::IfAny => {
             let pass = pass.map_or(InferredType::Unknown, values);
-            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], ListForm::Ref))
+            InferredType::Sequence(Seq::new(vec![Held::new(values(source))], vec![Held::new(pass)], ListForm::Ref, true))
         }
         ListOp::Keys | ListOp::Values | ListOp::Each | ListOp::EachPair | ListOp::Pick | ListOp::Run { .. } => source.0,
         ListOp::Grep | ListOp::Sort | ListOp::Reverse | ListOp::Repeat(_) | ListOp::Cut { .. } => values(source),
@@ -4733,7 +4733,7 @@ mod tests {
     /// `[String, Numeric]` is three nodes, in the key and again in the answer.
     #[test]
     fn a_solved_system_is_charged_for_its_answers_too() {
-        let t = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": ["String", "Numeric"] } } }));
+        let t = ty(json!({ "Sequence": { "form": 0, "made": true, "rest": null, "slots": { "Def": ["String", "Numeric"] } } }));
         let k = SysKey::of(&[Equation { name: 1, term: EqTerm::Body(&t) }], LangRules::PERL).ok().expect("spelled");
         let answers = Solved { values: vec![Some(t)], named_by: None };
         assert_eq!(solve_memo::held_bytes(&k, &answers), 6 * std::mem::size_of_val(answers.values[0].as_ref().unwrap()));
@@ -4747,7 +4747,7 @@ mod tests {
     /// or the string: the least solution, not a depth the rounds stopped at.
     #[test]
     fn a_frame_holding_itself_solves_to_its_least_value() {
-        let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "rest": null, "slots": { "Def": [hold(7)] } } }] }));
+        let t = ty(json!({ "Union": ["String", { "Sequence": { "form": 0, "made": true, "rest": null, "slots": { "Def": [hold(7)] } } }] }));
         let out = solve_frames(&[Equation { name: 7, term: EqTerm::Body(&t) }], &crate::model::file_analysis::Unordered).expect("spelled");
         let (name, v) = &out[0];
         assert_eq!(*name, 7);
@@ -5116,7 +5116,7 @@ mod tests {
         let order = &crate::model::file_analysis::Unordered;
         let object = InferredType::ClassName(crate::model::file_analysis::ObjectOf::exactly("B"));
         let own = InferredType::FirstParam { package: "A".into() };
-        let of = |k: serde_json::Value| ty(json!({ "HashWithKeys": { "form": 1, "keys": { "Def": [["k", k]] }, "rest": null } }));
+        let of = |k: serde_json::Value| ty(json!({ "HashWithKeys": { "form": 1, "made": true, "keys": { "Def": [["k", k]] }, "rest": null } }));
         defer_frame(3, InferredType::String);
         defer_frame(4, of(hold(3)));
         let settled = mint_aux(ty(hold(4)), AuxOp::Settled(Box::new(SettledOn { own: "A".into(), object: object.clone(), args: vec![] })));
@@ -5129,7 +5129,7 @@ mod tests {
             Ok(ReadOpen::Another) => None,
             Err(_) => panic!("the system is solved"),
         };
-        let with = |v: InferredType| Some(ty(json!({ "HashWithKeys": { "form": 1, "keys": { "Def": [["k", serde_json::to_value(crate::model::file_analysis::join(&InferredType::String, &v, order)).unwrap()]] }, "rest": null } })));
+        let with = |v: InferredType| Some(ty(json!({ "HashWithKeys": { "form": 1, "made": true, "keys": { "Def": [["k", serde_json::to_value(crate::model::file_analysis::join(&InferredType::String, &v, order)).unwrap()]] }, "rest": null } })));
         assert_eq!(told(&mut open, &[]), with(InferredType::String));
         widen_frame(3, crate::model::file_analysis::join(&InferredType::String, &own, order));
         assert_eq!(told(&mut open, &[3]), with(object));
@@ -5233,7 +5233,7 @@ mod tests {
     #[test]
     fn a_kept_answer_is_named_by_who_asks() {
         use crate::model::file_analysis::RecName;
-        let node = ty(json!({ "HashWithKeys": { "form": 0, "keys": { "Def": [["next", hold(1)]] }, "rest": null } }));
+        let node = ty(json!({ "HashWithKeys": { "form": 0, "made": true, "keys": { "Def": [["next", hold(1)]] }, "rest": null } }));
         let number = InferredType::Numeric;
         let eqs: Vec<Equation> = (1..=20).map(|name| Equation { name, term: EqTerm::Body(if name == 1 { &node } else { &number }) }).collect();
         let named_for = |variable: &str| {
@@ -5256,9 +5256,9 @@ mod tests {
         let _query = crate::util::query_budget::enter();
         for holds in [json!("Numeric"), hold(2)] {
             for variable in ["$node", "$link"] {
-                let shape = json!({ "HashWithKeys": { "form": 0, "keys": { "Def": [["next", { "RecVar": 0 }], ["of", holds]] }, "rest": null } });
+                let shape = json!({ "HashWithKeys": { "form": 0, "made": true, "keys": { "Def": [["next", { "RecVar": 0 }], ["of", holds]] }, "rest": null } });
                 let named = json!({ "Def": [{ "name": { "Variable": variable }, "site": null }] });
-                let list = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [{ "Rec": { "defs": { "Def": [shape] }, "root": 0, "names": named } }] } } }));
+                let list = ty(json!({ "Sequence": { "form": 0, "made": true, "rest": null, "slots": { "Def": [{ "Rec": { "defs": { "Def": [shape] }, "root": 0, "names": named } }] } } }));
                 let number = InferredType::Numeric;
                 let eqs: Vec<Equation> = (1..=20).map(|name| Equation { name, term: EqTerm::Body(if name == 1 { &list } else { &number }) }).collect();
                 let out = solve_frames(&eqs, &crate::model::file_analysis::Unordered).expect("spelled");
@@ -5275,7 +5275,7 @@ mod tests {
     fn a_reader_of_a_recursion_does_not_name_it() {
         use crate::model::file_analysis::RecName;
         let _query = crate::util::query_budget::enter();
-        let tree = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [hold(1)] } } }));
+        let tree = ty(json!({ "Sequence": { "form": 0, "made": true, "rest": null, "slots": { "Def": [hold(1)] } } }));
         let was = ty(json!({ "Union": [hold(1), hold(2)] }));
         let eqs = [Equation { name: 1, term: EqTerm::Body(&tree) }, Equation { name: 2, term: EqTerm::Body(&was) }];
         let names = |x: u32| GoesBy::by(Some(DefName::new(RecName::Variable(if x == 1 { "$tree" } else { "$was" }.into()), None)));
@@ -5294,7 +5294,7 @@ mod tests {
     fn a_shape_no_unknown_is_goes_by_what_builds_it() {
         use crate::model::file_analysis::RecName;
         let _query = crate::util::query_budget::enter();
-        let list = |form: u32, slot: serde_json::Value| ty(json!({ "Sequence": { "form": form, "rest": null, "slots": { "Def": [slot] } } }));
+        let list = |form: u32, slot: serde_json::Value| ty(json!({ "Sequence": { "form": form, "made": true, "rest": null, "slots": { "Def": [slot] } } }));
         let (tree, stack) = (list(0, json!({ "Union": ["String", hold(1), hold(2)] })), list(1, hold(1)));
         let eqs = [Equation { name: 1, term: EqTerm::Body(&tree) }, Equation { name: 2, term: EqTerm::Body(&stack) }];
         let names = |x: u32| GoesBy::by(Some(DefName::new(RecName::Variable(if x == 1 { "$tree" } else { "@stack" }.into()), None)));
@@ -5311,7 +5311,7 @@ mod tests {
     fn a_recursion_goes_by_the_variable_filled_first() {
         use crate::model::file_analysis::RecName;
         let _query = crate::util::query_budget::enter();
-        let list = |slot: serde_json::Value| ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": [slot] } } }));
+        let list = |slot: serde_json::Value| ty(json!({ "Sequence": { "form": 0, "made": true, "rest": null, "slots": { "Def": [slot] } } }));
         let (node, is) = (list(json!({ "Union": ["String", hold(3)] })), ty(json!({ "Union": [hold(1), hold(2)] })));
         let eqs = [
             Equation { name: 1, term: EqTerm::Body(&node) },
@@ -5333,10 +5333,10 @@ mod tests {
     /// list held twice is as much to print as two alike.
     #[test]
     fn a_shared_list_is_room_wherever_it_stands() {
-        let list = r#"{"Sequence":{"form":0,"rest":null,"slots":DEF}}"#;
+        let list = r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":DEF}}"#;
         let (def, back) = (list.replace("DEF", r#"{"Def":["Numeric","String"]}"#), list.replace("DEF", r#"{"Ref":0}"#));
         let printed = |second: &str| {
-            let t: InferredType = serde_json::from_str(&format!(r#"{{"HashWithKeys":{{"form":0,"keys":{{"Def":[["a",{def}],["b",{second}]]}},"rest":null}}}}"#)).unwrap();
+            let t: InferredType = serde_json::from_str(&format!(r#"{{"HashWithKeys":{{"form":0,"made":true,"keys":{{"Def":[["a",{def}],["b",{second}]]}},"rest":null}}}}"#)).unwrap();
             SysKey::of(&[Equation { name: 1, term: EqTerm::Body(&t) }], LangRules::PERL).ok().expect("spelled").printed()
         };
         assert_eq!((printed(&back), printed(&def)), (7, 7));

@@ -648,10 +648,9 @@ out its own text reaches:
     open_it($ENV{MODE})    # Reader|Writer
 
 `ref $x` is known by its text where `$x` is known to be no object: `HASH`
-or `ARRAY` of a hash or a list that holds only what was written into it,
+or `ARRAY` of a hash or a list the code made (`docs/adr/made-containers.md`),
 `''` of a string, a number or `undef` (`Value::unblessed_kind`). Code
-handed a hash may bless it and may write to it, and either way the type
-says so by an open rest, so there the string is any. Of an object it is a
+handed a hash may bless it, so there the string is any. Of an object it is a
 class's name, never `HASH`. So `kind({ a => 1 })` reads the way under
 `ref $x eq 'HASH'` alone.
 

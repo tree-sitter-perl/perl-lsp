@@ -15,6 +15,7 @@ pub fn write_hop(h: &super::WriteKey) -> Hop {
         W::AnyKey => Hop::AnyKey,
         W::AnyIndex => Hop::AnyIndex,
         W::Unknown => Hop::Unknown,
+        W::Opened => Hop::Opened,
         W::Append => Hop::Append,
         W::Prepend => Hop::Prepend,
         W::Shift => Hop::Shift,

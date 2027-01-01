@@ -566,7 +566,7 @@ fn a_write_into_a_slot_put_off_lands_on_its_typed_value() {
     let key = |k: &str| (k.to_string(), Some(Held::new(InferredType::Numeric)));
     assert_eq!(
         t,
-        Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![key("a"), key("k")]), rest: None, form: ListForm::Ref }),
+        Some(InferredType::HashWithKeys { keys: SharedKeys::in_order(vec![key("a"), key("k")]), rest: None, form: ListForm::Ref, made: true }),
         "{t:?}"
     );
 }

@@ -2857,21 +2857,21 @@ fn containers_display_in_pythons_words() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
     let fa = py_in("", None);
     let held = |t: InferredType| Held::new(t);
-    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], ListForm::Ref));
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::String)], ListForm::Ref, false));
     assert_eq!(fa.render_type(&list), "list[String]");
     let tuple =
-        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], ListForm::Ref));
+        InferredType::Sequence(Seq::new(vec![held(InferredType::String), held(InferredType::Bool)], vec![], ListForm::Ref, true));
     assert_eq!(fa.render_type(&tuple), "tuple[String, Bool]");
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![]),
         rest: Some(KeyRest { key: held(InferredType::String), value: held(InferredType::Bool) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     assert_eq!(fa.render_type(&map), "dict[String, Bool]");
     let shape = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![("id".to_string(), Some(held(InferredType::String)))]),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     assert_eq!(fa.render_type(&shape), "{ id: String }");
 }

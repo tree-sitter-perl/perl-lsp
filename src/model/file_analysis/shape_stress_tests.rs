@@ -335,7 +335,7 @@ fn loops_that_grow_what_they_hold() {
         // `%$h` copies what `$h` holds out, so its parts read opened, and
         // the recursion closes two levels in, past the opened copy.
         ("spread_self", "{ k?: { k?: μT1. { k?: T1, seed?: Numeric|…, … }|…, seed?: Numeric|…, … }, seed: Numeric }"),
-        ("double_hash", "{ l?: { l?: μT1. { l?: T1, leaf?: Numeric|…, r?: T1, … }|…, leaf?: Numeric|…, r?: T1, … }, leaf?: Numeric, r?: { l?: T1, leaf?: Numeric|…, r?: T1, … } }"),
+        ("double_hash", "{ l?: { l?: μT1. { l?: T1, leaf?: Numeric|…, r?: μT2. { l?: T1, leaf?: Numeric|…, r?: T2, … }|…, … }|…, leaf?: Numeric|…, r?: T2, … }, leaf?: Numeric, r?: { l?: T1, leaf?: Numeric|…, r?: T2, … } }"),
         // An array literal round a loop joins with the empty array before
         // it, at the loop head: a list of what it holds.
         ("double", "Sequence<>|Sequence<Sequence<μT1. Sequence<T1…>|……>, Sequence<T1…>>"),
@@ -364,11 +364,11 @@ fn loops_that_grow_what_they_hold() {
         // `$n = $n->{prev}` copies each level out, so the levels read opened.
         // The loop leaves past its condition's use of `$n` as a hash, so what
         // comes back is one: the opened rest a hash ref, the absence gone.
-        ("walk_down", "{ i?: Numeric|…, leaf?: Numeric|…, prev?: μT1. { i?: Numeric|…, leaf?: Numeric|…, prev?: T1, … }|…, … }"),
+        ("walk_down", "{ i?: Numeric|…, leaf?: Numeric|…, prev?: { i?: Numeric|…, leaf?: Numeric|…, prev?: μT1. { i?: Numeric|…, leaf?: Numeric|…, prev?: T1, … }|…, … }|…, … }"),
         // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
-            "{ flags: Numeric|…, stack: Sequence<Sequence<μT1. { pair?: μT2. Sequence<T1, unknown>|…, under?: μT3. { pair?: T2, under?: T3, v?: Numeric|…, … }|…, v?: Numeric|…, … }, unknown, Numeric>…>, top: { pair?: Sequence<T1, unknown>, under?: T1, v: Numeric|… } }",
+            "{ flags: Numeric|…, stack: Sequence<Sequence<{ pair?: μT1. Sequence<μT2. { pair?: T1, under?: μT3. { pair?: T1, under?: T3, v?: Numeric|…, … }|…, v?: Numeric|…, … }, unknown>|…, under?: T3, v?: Numeric|…, … }, unknown, Numeric>…>, top: { pair?: Sequence<T2, unknown>, under?: T2, v: Numeric|… } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");
@@ -468,7 +468,7 @@ fn a_shape_grown_from_a_pass_is_still_the_pass() {
     use crate::model::file_analysis::{Held, ListForm, Seq};
     let values = |slots: &[InferredType]| InferredType::Sequence(Seq::tuple(slots.to_vec().into(), ListForm::Values));
     let one = values(&[InferredType::Numeric]);
-    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], ListForm::Values);
+    let any = Seq::new(Vec::new(), vec![Held::new(InferredType::Unknown)], ListForm::Values, true);
     assert_eq!(InferredType::pending(7).spread(&Unordered), Some(any.clone()));
     let unsolved = InferredType::Union(UnionArms::unjoined(vec![one.clone(), InferredType::pending(7)]));
     let spread = unsolved.spread(&Unordered).expect("an arm that may be a list spreads");
@@ -498,7 +498,7 @@ fn recursions_through_a_list_join_by_its_layout() {
         .collect::<Vec<_>>()
         .into(),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     let close = |body: InferredType| close_pass(7, Some(&body), &[], &Default::default(), &Unordered).value.expect("closed");
     let bare = close(list_of(7, None));
@@ -534,10 +534,13 @@ fn a_long_run_of_literals_and_writes() {
     let mut t = top.clone();
     let mut depth = 0;
     // Each literal is stored into the next one, so each is escaped there:
-    // the key holds it hoped and open.
-    while let Some(Some(next)) = t.key_value("a") {
+    // the key holds it hoped and open. The first key reads the value before
+    // anything held it, so that one alone is known to be no object.
+    while let Some(Some(next)) = t.key_value("b") {
         assert_eq!(keys_of(held(&t)), ["a", "b", "c"], "at {depth}");
-        assert_eq!(under(held(&t), "b"), next);
+        let c = under(held(&t), "c");
+        let InferredType::Sequence(twice) = held(&c) else { panic!("at {depth}: {c:?}") };
+        assert_eq!(held(twice.slots()[1].term()), held(&next), "at {depth}");
         t = held(&next).clone();
         depth += 1;
     }
@@ -754,7 +757,7 @@ fn tower(depth: usize, leaf: InferredType) -> InferredType {
     (0..depth).rev().fold(leaf, |under, i| InferredType::HashWithKeys {
         keys: vec![(format!("n{i}"), Some(Held::new(under))), ("v".to_string(), Some(Held::new(InferredType::Numeric)))].into(),
         rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
+        form: crate::model::file_analysis::ListForm::Ref, made: true,
     })
 }
 
@@ -770,10 +773,10 @@ fn a_slot_joined_with_a_value_the_lattice_supplies_stays_in_the_graph() {
     let hash = InferredType::HashWithKeys {
         keys: vec![("value".to_string(), Some(Held::new(InferredType::String)))].into(),
         rest: Some(KeyRest { key: Held::new(InferredType::Numeric), value: Held::new(InferredType::pending(7)) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     let each = InferredType::Union(UnionArms::unjoined(vec![hash, InferredType::pending(7)]));
-    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], ListForm::Ref));
+    let body = InferredType::Sequence(Seq::new(vec![], vec![Held::new(each)], ListForm::Ref, false));
     let php = LatticeRules::new(&[Subsumption::ListIntoMap]);
     let closed = close_pass(7, Some(&body), &[], &Default::default(), &php).value.expect("closed");
     assert!(!closed.names_a_pass(), "{closed:?}");
@@ -830,7 +833,7 @@ fn a_closed_shape_is_named_by_the_one_value_it_is() {
         ]
         .into(),
         rest: None,
-        form: crate::model::file_analysis::ListForm::Ref,
+        form: crate::model::file_analysis::ListForm::Ref, made: true,
     };
     let named = |answer: Option<DefName>, holders: Vec<Option<DefName>>| Naming { answer, holders };
     let n = DefName::new(RecName::Variable("$n".into()), None);

@@ -151,15 +151,18 @@ impl Core {
         self.atom(&o.text)
     }
 
-    /// A hash over slots whose values exist (a write's result, a constant).
+    /// A hash over slots whose values exist (a write's result, a constant),
+    /// one the code made where it has no rest.
     pub fn hash(&mut self, form: u8, keys: Vec<(String, Slot)>, rest: Option<(Slot, Slot)>) -> N {
-        let arm = Self::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest);
+        let made = rest.is_none();
+        let arm = Self::hash_arm(form, keys.into_iter().map(|(k, s)| (k.into(), s)).collect(), rest, made);
         self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
 
-    /// A list over slots whose values exist.
+    /// A list over slots whose values exist, one the code made where its
+    /// length is known.
     pub fn seq(&mut self, form: u8, slots: Vec<Slot>, rest: u32) -> N {
-        let arm = Arm::seq(form, slots, rest);
+        let arm = Arm::seq(form, slots, rest, rest == 0);
         let arm = self.cut_open(arm);
         self.done(Val { arms: Arms::one(arm), ..Val::default() })
     }
@@ -570,8 +573,8 @@ impl Store {
                 Some(any) => self.arm_le(x, &any, assumed),
                 None => false,
             },
-            (Arm::Hash { form: fa, keys: ka, rest: ra }, Arm::Hash { form: fb, keys: kb, rest: rb }) => {
-                if fa != fb {
+            (Arm::Hash { form: fa, keys: ka, rest: ra, made: ma }, Arm::Hash { form: fb, keys: kb, rest: rb, made: mb }) => {
+                if fa != fb || ma < mb {
                     return false;
                 }
                 for (k, s) in ka {
@@ -612,8 +615,8 @@ impl Store {
                     (Some((ak, av)), Some((bk, bv))) => self.le_in(ak.n, bk.n, assumed) && self.le_in(av.n, bv.n, assumed),
                 }
             }
-            (Arm::Seq { form: fa, slots: sa, rest: ra, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, .. }) => {
-                fa == fb && self.seq_le((sa, *ra as usize), (sb, *rb as usize), assumed)
+            (Arm::Seq { form: fa, slots: sa, rest: ra, made: ma, .. }, Arm::Seq { form: fb, slots: sb, rest: rb, made: mb, .. }) => {
+                fa == fb && ma >= mb && self.seq_le((sa, *ra as usize), (sb, *rb as usize), assumed)
             }
             _ => false,
         }
@@ -806,7 +809,7 @@ impl Writer<'_> {
             Arm::Atom(x) => Ty::Unit(x.to_string()),
             Arm::Class(c) => Ty::Class(c.named(|c| c.to_string())),
             Arm::Object { on, inside } => Ty::Object { on: Box::new(self.arm(&on.bare(), ctx)), inside: Box::new(self.slot(*inside, ctx)) },
-            Arm::Hash { form, keys, rest } => Ty::Hash {
+            Arm::Hash { form, keys, rest, .. } => Ty::Hash {
                 form: *form,
                 keys: keys
                     .iter()

@@ -11,6 +11,7 @@
 //! read. Each refusal says which (`Unstorable`), so the reader decodes that
 //! key and the count says what a richer form would buy.
 
+use crate::solver::graph::Maker;
 use crate::model::witnesses::Lands;
 use super::engine::{self, AskCall, Aux, AuxOp, Question};
 use crate::model::file_analysis::{InferredType, WriteKey};
@@ -44,7 +45,7 @@ pub enum StoredOp {
     /// `AuxOp::Opened`.
     Opened { by: super::engine::Escapes },
     Project(ProjectionStep),
-    Reference { hash: bool },
+    Reference { hash: bool, by: Maker },
     Ask { question: StoredQuestion, args: StoredArgs, arity: ArgCount, demand: StoredDemand, on_receiver: bool, otherwise: Option<InferredType> },
     /// A call on a value the system holds, by a callee every index names
     /// alike (`SendHome::Index`). Its cases are not kept: each is a lookup
@@ -289,7 +290,7 @@ pub(super) fn equation(k: u32, to_local: &dyn Fn(&InferredType) -> Result<Inferr
         AuxOp::Opened { by } => StoredOp::Opened { by },
         AuxOp::Project(step) => StoredOp::Project(step),
         AuxOp::Member(read) => StoredOp::Project(read.step),
-        AuxOp::Reference { hash } => StoredOp::Reference { hash },
+        AuxOp::Reference { hash, by } => StoredOp::Reference { hash, by },
         AuxOp::When { holds, value } => StoredOp::When { holds, value: to_local(&value)? },
         AuxOp::Settled(on) => StoredOp::Settled(engine::SettledOn {
             object: to_local(&on.object)?,
@@ -371,7 +372,7 @@ pub fn store(t: &InferredType) -> Result<StoredSystem, Unstorable> {
 /// term, holding them. `None` when the query's budget stops the renaming
 /// short (a half-renamed system would name another query's unknowns).
 pub fn load(s: &StoredSystem) -> Option<InferredType> {
-    let placeholder = || Aux { base: InferredType::Unknown, op: AuxOp::Reference { hash: false } };
+    let placeholder = || Aux { base: InferredType::Unknown, op: AuxOp::Reference { hash: false, by: Maker::Held } };
     let names: Vec<u32> = s.eqs.iter().map(|_| engine::adopt_aux(placeholder())).collect();
     let map = |n: u32| n.checked_sub(engine::AUX_BASE).and_then(|i| names.get(i as usize).copied());
     let read = |x: &InferredType| rename(x, &map);
@@ -390,7 +391,7 @@ pub fn load(s: &StoredSystem) -> Option<InferredType> {
             StoredOp::Relay { writes } => AuxOp::Relay { writes: writes.iter().map(|(hops, v)| (hops.clone(), v.as_ref().map(read))).collect() },
             StoredOp::Opened { by } => AuxOp::Opened { by: by.clone() },
             StoredOp::Project(step) => AuxOp::read(step.clone()),
-            StoredOp::Reference { hash } => AuxOp::Reference { hash: *hash },
+            StoredOp::Reference { hash, by } => AuxOp::Reference { hash: *hash, by: *by },
             StoredOp::When { holds, value } => AuxOp::When { holds: holds.clone(), value: read(value) },
             StoredOp::Settled(on) => AuxOp::Settled(Box::new(engine::SettledOn { own: on.own.clone(), object: read(&on.object), args: on.args.iter().map(read).collect() })),
             StoredOp::Blessed(made) => {

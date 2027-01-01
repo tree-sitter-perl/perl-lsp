@@ -497,7 +497,7 @@ fn test_non_bless_hashref_stays_hashref() {
     let fa = build_fa(src);
     let ty = fa.inferred_type_via_bag("$h", Point::new(2, 9));
     // `return $h` moves the hash to the caller: it stays as written.
-    assert_eq!(ty, Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref }), "unblessed hashref stays a hash");
+    assert_eq!(ty, Some(InferredType::HashWithKeys { keys: SharedKeys::new(Vec::new()), rest: None, form: crate::model::file_analysis::ListForm::Ref, made: true }), "unblessed hashref stays a hash");
 }
 
 /// Only a lexical the returning callable declared is moved by a return.
@@ -1069,12 +1069,12 @@ fn a_loop_head_with_no_entry_reads_the_top() {
 /// whose list a recursive call splices) is a term the solver applies: the
 /// sub returns the list by reference. Every element is unknown here (`@_`,
 /// and what `b` splices is `a`'s own), and a list by reference of any
-/// length of unknown values is the solver's `ArrayRef`.
+/// length of unknown values, which `a` made.
 #[test]
 fn a_reference_to_a_list_still_being_solved_is_the_list_by_reference() {
     let fa = build_fa("package T;\nsub a {\n  my @g = @_;\n  for my $i (reverse 0 .. $#g) {\n    if (ref $g[$i]) {\n      splice @g, $i, 1, b($g[$i]);\n    }\n  }\n  return \\@g;\n}\nsub b {\n  my ($x) = @_;\n  return @{ a(@$x) };\n}\n1;\n");
     let ty = fa.sub_return_type_at_arity("a", None);
-    assert_eq!(ty, Some(InferredType::ArrayRef));
+    assert_eq!(ty, Some(super::made_list_of(InferredType::Unknown)));
 }
 
 /// The inner of two nested loop heads of `var`, asked alone and asked after
@@ -1222,10 +1222,10 @@ fn test_refgen_types_by_what_it_references() {
     // `my %h` / `my @a` start empty; taking a reference hands them on,
     // so anything may be added.
     assert_eq!(at("$hr"), Some(super::escaped_empty_hash_shape()));
-    assert_eq!(at("$ar"), Some(InferredType::ArrayRef));
+    assert_eq!(at("$ar"), Some(super::made_list_of(InferredType::Unknown)));
     assert_eq!(at("$sr"), None);
     assert!(matches!(at("$cr"), Some(InferredType::CodeRef { return_edge: Some(_) })), "{:?}", at("$cr"));
-    assert_eq!(at("$dr"), Some(InferredType::ArrayRef));
+    assert_eq!(at("$dr"), Some(super::made_list_of(InferredType::Unknown)));
 }
 
 #[test]
@@ -1437,7 +1437,7 @@ fn test_no_numeric_on_array_variable() {
     // its bare declaration states.
     let fa = build_fa("my @arr;\nmy $n = @arr + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("@arr", Point::new(2, 0));
-    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), ListForm::Values));
+    let empty = InferredType::Sequence(crate::model::file_analysis::Seq::new(Vec::new(), Vec::new(), ListForm::Values, true));
     assert_eq!(ty, Some(empty), "@arr should not get Numeric constraint");
 }
 
@@ -2806,7 +2806,7 @@ fn the_path_that_skips_a_modified_statement_keeps_its_tests_writes() {
 fn a_deref_of_a_maybe_missing_untyped_value_is_not_empty() {
     let fa = build_fa("sub f { my ($c) = @_; my $h = {}; $h->{a} = g() if $c; my $j = $h->{a}; my %k = %$j; return \\%k }\n");
     let ret = fa.sub_return_type_at_arity("f", None).map(|t| format_type_shape(&t));
-    assert!(ret.as_deref().is_some_and(|t| t.contains('…')), "{ret:?}");
+    assert!(ret.as_deref().is_some_and(|t| t == "HashRef"), "{ret:?}");
 }
 
 /// `ref`/`reftype`/`blessed` return a tag naming the variable they were

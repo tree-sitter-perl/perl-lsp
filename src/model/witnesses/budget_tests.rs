@@ -62,8 +62,10 @@ fn bytes(n: u64) -> Budgets {
 }
 
 /// What `RECURSIVE`'s `parse` returns: a list of `['group', <parse again>]`
-/// and `['word', $t, <the list itself>]`, open for what `$t` may hold.
-const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>";
+/// and `['word', $t, <the list itself>]`, open for what `$t` may hold. The
+/// list a `word` was given is known to be no object, and the one returned
+/// after it was handed out is not, so the two are told apart.
+const PARSE_RETURNS: &str = "μT1. Sequence<μT2. Sequence<'group', T1>|Sequence<'word', String|…, Sequence<T2…>>|……>";
 
 /// What is proven of it when the budget stops the loop's pushes from being
 /// read: `my @left` came back as a list, and may be more.
@@ -82,13 +84,13 @@ fn shown(v: &ReducedValue) -> String {
 
 /// `Tree::parse`'s whole answer: a list of what each round pushes, a
 /// `group` holding the parser's own answer or a `word` holding the list.
-const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>";
+const PARSED: &str = "μT1. Sequence<μT2. Sequence<'group', T1>|Sequence<'word', String|…, Sequence<T2…>>|……>";
 
 /// The same, stopped at its last charge: the list it was building, open.
-const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
+const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', Sequence<T1…>>|Sequence<'word', String|…, Sequence<T1…>>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3899, bytes: 110109 };
+const PARSE_COST: Cost = Cost { work: 4083, bytes: 111853 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_, _)))
@@ -104,7 +106,7 @@ fn a_spent_work_budget_answers_what_was_proven_open() {
     // Past its budget by the lanes the frames cut inside it were asked again
     // on, which it is charged: every cut frame is, beneath an open
     // recurrence or not.
-    assert_eq!(spent.work, 1_550, "{TIGHT} and what the lanes walked");
+    assert_eq!(spent.work, 1_563, "{TIGHT} and what the lanes walked");
 }
 
 #[test]
@@ -215,7 +217,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2020, bytes: 57062 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2125, bytes: 58148 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -526,7 +528,7 @@ fn an_arm_of_a_fold_costs_the_same_past_any_number_of_arms() {
         cost.work
     };
     let (few, some, many) = (cost(16), cost(24), cost(32));
-    assert_eq!((some - few, many - some), (3_840, 3_840));
+    assert_eq!((some - few, many - some), (4_080, 4_080));
 }
 
 /// A loop's head is one question, whichever line of the loop reads the place.

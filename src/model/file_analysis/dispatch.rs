@@ -1092,6 +1092,10 @@ pub enum WriteKey {
     /// slot leaves a list of unknown length. A removal makes no level: where
     /// the container is not there, nothing changes.
     Remove,
+    /// As `Unknown`, by code that does not hold the container itself: what it
+    /// holds may be anything, and it is as unblessed as it was. Made by a
+    /// read of the value, never by a build.
+    Opened,
 }
 
 impl WriteKey {
@@ -1143,7 +1147,7 @@ impl WriteKey {
             | WriteKey::Insert(_)
             | WriteKey::Reorder => PathStep::Array(Slots::All),
             // Whatever the value refers to, its kind unsaid.
-            WriteKey::Unknown | WriteKey::AnyEntry | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove => PathStep::Deref,
+            WriteKey::Unknown | WriteKey::Opened | WriteKey::AnyEntry | WriteKey::Clear | WriteKey::Admits(_) | WriteKey::Remove => PathStep::Deref,
         }
     }
 

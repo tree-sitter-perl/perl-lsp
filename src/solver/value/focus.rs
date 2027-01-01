@@ -49,7 +49,7 @@ const SLOTS: &str = "\0slots";
 
 /// A value that goes by `name`: one nothing a hash's rest names takes in.
 fn by_name<K: Kinds>(name: String) -> Value<K> {
-    let named = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(name, None)]), rest: None, form: ListForm::Ref };
+    let named = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(name, None)]), rest: None, form: ListForm::Ref, made: true };
     Value::TypeConstraintOf(Some(Box::new(named)))
 }
 
@@ -744,7 +744,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 }
                 self.meet(&held);
             }
-            Step::W(Hop::Unknown | Hop::AnyKey | Hop::AnyEntry) => {
+            Step::W(Hop::Unknown | Hop::Opened | Hop::AnyKey | Hop::AnyEntry) => {
                 let mut held = Vec::new();
                 for v in found {
                     match v {
@@ -783,7 +783,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 | PStep::Values
                 | PStep::Slot(_)
                 | PStep::Tail(_)
-                | PStep::Reference(_)
+                | PStep::Reference { .. }
                 | PStep::Constructed
                 | PStep::Invocant
                 | PStep::RefTag(_)
@@ -865,7 +865,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             // two by what the question does there.
             (Value::Rec(_), _) => v.clone(),
             (Value::HashWithKeys { .. } | Value::Sequence(_), None | Some(None)) => self.named(v),
-            (Value::HashWithKeys { keys, rest, form }, Some(Some(shown))) => {
+            (Value::HashWithKeys { keys, rest, form, made }, Some(Some(shown))) => {
                 let rest = rest.as_ref().map(|r| KeyRest { key: r.key.clone(), value: self.cut_slot(&r.value) });
                 let keys = match self.cuts.keys.get(&keys.addr()) {
                     Some(cut) => cut.clone(),
@@ -875,7 +875,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                         cut
                     }
                 };
-                Value::HashWithKeys { keys, rest, form: *form }
+                Value::HashWithKeys { keys, rest, form: *form, made: *made }
             }
             (Value::Sequence(seq), Some(Some(_))) => {
                 let at = seq.slots().addr();
@@ -957,7 +957,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
             return self.named.get(n).cloned();
         }
         Some(match v {
-            Value::HashWithKeys { keys, rest, form } => {
+            Value::HashWithKeys { keys, rest, form, made } => {
                 let rest = match rest {
                     Some(r) => Some(KeyRest { key: r.key.clone(), value: self.told_slot(&r.value, back)? }),
                     None => None,
@@ -971,7 +971,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                         told
                     }
                 };
-                Value::HashWithKeys { keys: told, rest, form: *form }
+                Value::HashWithKeys { keys: told, rest, form: *form, made: *made }
             }
             Value::Sequence(seq) => {
                 let at = seq.slots().addr();
@@ -1085,7 +1085,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
         if [NodeMark::Back, NodeMark::Never, NodeMark::Pass].iter().any(|m| of.holds_mark(*m)) {
             return None;
         }
-        let rest = |r: &KeyRest<K>| Value::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: Some(r.clone()), form: ListForm::Ref };
+        let rest = |r: &KeyRest<K>| Value::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: Some(r.clone()), form: ListForm::Ref, made: true };
         let rest = rests.iter().map(rest).reduce(|a, b| super::join::join(&a, &b, order))?;
         let met = |hoped| met_by_rest(&stand_in_key(hoped), &rest, order);
         (met(false).as_ref() == Some(there) && met(true).as_ref() == Some(may)).then(|| of.met_by_rest(&rest, order))?
@@ -1103,7 +1103,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
 /// What a key holding `slot` holds once its hash is joined with `rest`, one
 /// that names no key and holds others.
 pub(super) fn met_by_rest<K: Kinds>(slot: &Option<Held<K>>, rest: &Value<K>, order: &dyn TypeOrder) -> Option<Option<Held<K>>> {
-    let one = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(THERE.to_string(), slot.clone())]), rest: None, form: ListForm::Ref };
+    let one = Value::HashWithKeys { keys: SharedKeys::in_order(vec![(THERE.to_string(), slot.clone())]), rest: None, form: ListForm::Ref, made: true };
     match super::join::join(&one, rest, order) {
         Value::HashWithKeys { keys, .. } => keys.held(THERE).cloned(),
         _ => None,

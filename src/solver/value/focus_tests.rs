@@ -117,7 +117,7 @@ fn a_key_is_asked_for_only_where_it_picks_the_part() {
     let hash = |named: &[&str], key: T, value: T| T::HashWithKeys {
         keys: SharedKeys::in_order(named.iter().map(|k| ((*k).into(), Some(Held::new(T::String)))).collect()),
         rest: Some(KeyRest { key: Held::new(key), value: Held::new(value) }),
-        form: ListForm::Values,
+        form: ListForm::Values, made: false,
     };
     for (held, asked) in [
         (hash(&[], T::Unknown, T::Unknown), 0),
@@ -144,11 +144,11 @@ fn a_part_left_out_is_no_kind_beside_itself() {
     let hash = |held: InferredType| InferredType::HashWithKeys {
         keys: SharedKeys::in_order(["a", "b", "c", "d", "e", "f"].map(|k| (k.to_string(), Some(Held::new(held.clone())))).to_vec()),
         rest: Some(KeyRest { key: Held::new(InferredType::Unknown), value: Held::new(InferredType::Unknown) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     let of = |held: InferredType| join_all(&[InferredType::Numeric, InferredType::String, class(0), hash(held)], &Unordered).expect("some arm");
     let values = |fixed: Vec<InferredType>, rest: Vec<InferredType>| {
-        InferredType::Sequence(Seq::new(fixed.into_iter().map(Held::new).collect(), rest.into_iter().map(Held::new).collect(), ListForm::Values))
+        InferredType::Sequence(Seq::new(fixed.into_iter().map(Held::new).collect(), rest.into_iter().map(Held::new).collect(), ListForm::Values, false))
     };
     let met = InferredType::CodeRef { return_edge: None };
     let one = values(vec![met.clone(), class(0), of(met.clone())], vec![]);

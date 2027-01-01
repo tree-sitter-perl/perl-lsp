@@ -127,7 +127,7 @@ fn class(c: &str) -> T {
 
 fn hash(mut keys: Vec<(String, T)>) -> T {
     keys.sort_by(|a, b| crate::solver::value::join::key_order(&a.0, &b.0));
-    T::HashWithKeys { keys: keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect(), rest: None, form: Default::default() }
+    T::HashWithKeys { keys: keys.into_iter().map(|(k, v)| (k, Some(Held::new(v)))).collect(), rest: None, form: Default::default(), made: true }
 }
 
 fn list(slots: Vec<T>, repeats: bool) -> T {
@@ -364,7 +364,7 @@ fn two_lists_and_a_map_are_one_map_whichever_two_meet_first() {
     let strings = list(vec![T::Regexp, T::String], true);
     let named = hash(vec![("k".into(), T::Numeric)]);
     // `array{k?: number, number => number|regexp|string}`
-    let one = r#"[{"HashWithKeys":{"keys":{"Def":[["k",{"Hopefully":"Numeric"}]]},"rest":{"key":"Numeric","value":{"Union":["Numeric","Regexp","String"]}},"form":0}}]"#;
+    let one = r#"[{"HashWithKeys":{"keys":{"Def":[["k",{"Hopefully":"Numeric"}]]},"rest":{"key":"Numeric","value":{"Union":["Numeric","Regexp","String"]}},"form":0,"made":false}}]"#;
     for (two, third) in [([&numbers, &strings], &named), ([&numbers, &named], &strings), ([&strings, &named], &numbers)] {
         let met = ValueStores::default().join(&two, &PHP, WIDE).expect("joined");
         assert_eq!(afresh(PHP, &join(vec![met, third.clone()])).as_deref(), Some(one), "{two:?} first");

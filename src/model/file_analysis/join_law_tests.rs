@@ -101,12 +101,12 @@ fn value(rng: &mut Rng, depth: usize, recs: &[InferredType], order: &dyn TypeOrd
                 key: Held::new(if rng.below(2) == 0 { T::String } else { T::Numeric }),
                 value: held(rng, depth - 1, recs, order),
             });
-            built(T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng) }, order)
+            built(T::HashWithKeys { keys: SharedKeys::in_order(keys), rest, form: form(rng), made: true }, order)
         }
         3..=5 => {
             let mut part = |n: usize| (0..rng.below(n)).map(|_| held(rng, depth - 1, recs, order)).collect::<Vec<_>>();
             let (prefix, rest) = (part(3), part(3));
-            built(T::Sequence(Seq::new(prefix, rest, form(rng))), order)
+            built(T::Sequence(Seq::new(prefix, rest, form(rng), false)), order)
         }
         // Past the cap as often as under it.
         6..=7 => {
@@ -281,7 +281,7 @@ fn fuzz_the_join_is_a_lattice_join_over_recursions() {
 
 fn hash<T: Into<Held>>(keys: Vec<(&str, T)>) -> InferredType {
     let keys = keys.into_iter().map(|(k, t)| (k.to_string(), Some(t.into()))).collect();
-    InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref }
+    InferredType::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref, made: true }
 }
 
 fn union(arms: Vec<InferredType>) -> InferredType {
@@ -338,8 +338,8 @@ fn a_value_joined_with_itself_is_built_as_beside_another() {
         (missing.clone(), hash::<T>(vec![])),
         (hash(vec![("in", missing.clone())]), hash(vec![("in", hash::<T>(vec![]))])),
         (
-            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![never()], ListForm::Ref)),
-            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![], ListForm::Ref)),
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![never()], ListForm::Ref, true)),
+            T::Sequence(Seq::new(vec![Held::new(T::String)], vec![], ListForm::Ref, true)),
         ),
         (hash(vec![("in", hash(vec![("d", T::Never)]))]), T::Never),
     ] {
@@ -355,7 +355,7 @@ fn a_value_joined_with_itself_is_built_as_beside_another() {
 fn a_key_widened_to_anything_is_a_key_nothing_types() {
     use InferredType as T;
     let any = |k: &str| (k.to_string(), None);
-    let keyed = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref };
+    let keyed = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref, made: true };
     let d = join_all(&[T::ArrayRef, T::Regexp, T::Numeric, T::ClassName("B".into()), T::Undef], &Unordered).unwrap();
     let values = [T::Unknown, keyed(vec![("d".into(), Some(Held::new(keyed(vec![any("d")]))))]), hash(vec![("d", d)]), T::Undef];
     let flat = join_all(&values, &Unordered).unwrap();
@@ -383,7 +383,7 @@ fn a_write_to_a_joined_hash_replaces_its_number_key() {
 #[test]
 fn a_union_is_one_value_in_whatever_order_its_arms_were_given() {
     use InferredType as T;
-    let list = T::Sequence(Seq::new(vec![], vec![Held::new(T::String)], ListForm::Ref));
+    let list = T::Sequence(Seq::new(vec![], vec![Held::new(T::String)], ListForm::Ref, false));
     let arms = [T::Numeric, T::ClassName("A".into()), hash(vec![("a", T::String)]), list];
     let written = arms.to_vec();
     let shown = |t: &T| match t {
@@ -493,8 +493,8 @@ fn writes_laid_are_monotone(name: &str, order: &dyn TypeOrder) {
     // `A|C` with `C` an `A` is `A`, however the value came to spell it.
     fn norm(t: &InferredType, reading: Reading, order: &dyn TypeOrder) -> InferredType {
         let mut pre = |t: &InferredType| match t {
-            InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], ListForm::Ref))),
-            InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
+            InferredType::ArrayRef => Some(InferredType::Sequence(Seq::new(vec![], vec![Held::new(InferredType::Unknown)], ListForm::Ref, false))),
+            InferredType::HashWithKeys { keys, rest: Some(rest), form: ListForm::Ref, .. } if keys.is_empty() && *rest == KeyRest::unknown() => Some(InferredType::HashRef),
             InferredType::Open(_, _) if reading == Reading::Meanings => Some(InferredType::Unknown),
             // On meanings `HashRef` is a reference to any hash, so it stands
             // above every keyed shape of that form (the solver's join drops
@@ -642,16 +642,16 @@ fn a_named_write_adds_no_more_than_what_it_makes() {
 #[test]
 fn a_hash_that_may_hold_any_key_meets_every_key_of_a_larger_one() {
     use InferredType as T;
-    let any = |k: &str, t: T| T::HashWithKeys { keys: SharedKeys::in_order(vec![(k.into(), Some(Held::new(t)))]), rest: Some(KeyRest::unknown()), form: ListForm::Ref };
+    let any = |k: &str, t: T| T::HashWithKeys { keys: SharedKeys::in_order(vec![(k.into(), Some(Held::new(t)))]), rest: Some(KeyRest::unknown()), form: ListForm::Ref, made: false };
     let names: Vec<String> = (10..60).map(|n| format!("n{n}")).collect();
     let sure = |t: T| Held::new(t);
     let maybe = |t: T| Held::new(T::Open(Box::new(t), Beside::Anything)).hoped(true);
     let keys = |held: &dyn Fn(T) -> Held| names.iter().map(|k| (k.clone(), Some(held(T::Numeric)))).collect::<Vec<_>>();
-    let large = T::HashWithKeys { keys: SharedKeys::in_order(keys(&sure)), rest: None, form: ListForm::Ref };
+    let large = T::HashWithKeys { keys: SharedKeys::in_order(keys(&sure)), rest: None, form: ListForm::Ref, made: true };
 
     let grown = |more: Vec<(&str, Held)>| {
         let more = more.into_iter().map(|(k, h)| (k.to_string(), Some(h)));
-        T::HashWithKeys { keys: SharedKeys::in_order(keys(&maybe).into_iter().chain(more).collect()), rest: Some(KeyRest::unknown()), form: ListForm::Ref }
+        T::HashWithKeys { keys: SharedKeys::in_order(keys(&maybe).into_iter().chain(more).collect()), rest: Some(KeyRest::unknown()), form: ListForm::Ref, made: false }
     };
     let once = join(&large, &any("a", T::String), &Unordered);
     assert_eq!(once, grown(vec![("a", Held::new(T::String).hoped(true))]), "{}", show(&once));
@@ -667,9 +667,9 @@ fn a_key_past_the_cap_is_met_again_by_the_same_rest() {
     use InferredType as T;
     let class = |c: &str| T::ClassName(c.into());
     let names: Vec<String> = (10..60).map(|n| format!("n{n}")).collect();
-    let every = |held: Held, rest: Option<KeyRest>| T::HashWithKeys { keys: SharedKeys::in_order(names.iter().map(|k| (k.clone(), Some(held.clone()))).collect()), rest, form: ListForm::Ref };
+    let every = |held: Held, rest: Option<KeyRest>| T::HashWithKeys { keys: SharedKeys::in_order(names.iter().map(|k| (k.clone(), Some(held.clone()))).collect()), rest, form: ListForm::Ref, made: true };
     let rest = || Some(KeyRest { key: Held::new(T::String), value: Held::new(class("E")) });
-    let any = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: rest(), form: ListForm::Ref };
+    let any = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: rest(), form: ListForm::Ref, made: true };
     let four = every(Held::new(union(vec![T::Numeric, T::String, T::ArrayRef, T::Regexp])), None);
 
     let once = join(&four, &any, &Unordered);
@@ -688,7 +688,7 @@ fn an_unlisted_key_of_an_untyped_rest_is_untyped() {
     let h = T::HashWithKeys {
         keys: SharedKeys::in_order(vec![]),
         rest: Some(KeyRest { key: Held::new(T::Unknown), value: Held::new(T::Unknown) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     assert_eq!(h.key_value("k"), Some(None));
 }
@@ -781,7 +781,7 @@ fn reads_are_monotone(rounds: usize, seed: u64) {
 fn a_group_cut_at_its_missing_slot_holds_no_slot_without_a_value() {
     use InferredType as T;
     let group = |held: T| vec![Held::new(held), Held::new(T::Hopefully(Box::new(T::Never)))];
-    let list = |rest| Seq::new(vec![Held::new(T::Numeric)], rest, ListForm::Values);
+    let list = |rest| Seq::new(vec![Held::new(T::Numeric)], rest, ListForm::Values, true);
     let exact = |slots: Vec<T>| Seq::tuple(SharedSeq::new(slots.into_iter().map(Held::new).collect()), ListForm::Values);
     assert_eq!(list(group(T::Never)), exact(vec![T::Numeric]));
     assert_eq!(list(group(T::String)), exact(vec![T::Numeric, T::Hopefully(Box::new(T::String))]));
@@ -797,7 +797,7 @@ fn a_reversed_list_of_pairs_is_pairs() {
     use crate::model::witnesses::ProjectionStep as P;
     use InferredType as T;
     let held = |ts: [T; 2]| ts.map(Held::new).to_vec();
-    let list = |prefix, rest| T::Sequence(Seq::new(prefix, rest, ListForm::Values));
+    let list = |prefix, rest| T::Sequence(Seq::new(prefix, rest, ListForm::Values, true));
     let pairs = list(held([T::String, T::Numeric]), held([T::Bool, T::Regexp]));
     let back = read_closed(&pairs, &P::List(ListOp::Reverse), &Unordered).unwrap();
     let either = |a: T, b: T| join(&a, &b, &Unordered);
@@ -814,7 +814,7 @@ fn a_cut_inside_a_pair_is_any_number_of_either() {
     use crate::model::witnesses::ProjectionStep as P;
     use InferredType as T;
     let held = |ts: Vec<T>| ts.into_iter().map(Held::new).collect::<Vec<_>>();
-    let list = |prefix, rest| T::Sequence(Seq::new(held(prefix), held(rest), ListForm::Values));
+    let list = |prefix, rest| T::Sequence(Seq::new(held(prefix), held(rest), ListForm::Values, true));
     let cut = |at, len| read_closed(&list(vec![T::Bool], vec![T::String, T::Numeric]), &P::List(ListOp::Cut { at, len }), &Unordered).unwrap();
     assert_eq!(cut(0, Some(1)), list(vec![T::Bool], vec![]), "all before the pairs");
     assert_eq!(cut(1, None), list(vec![], vec![T::String, T::Numeric]), "whole pairs");
@@ -832,9 +832,9 @@ fn a_slot_of_too_many_kinds_is_copied_out_as_unknown() {
     use crate::model::witnesses::ProjectionStep as P;
     use InferredType as T;
     let kinds = [T::ArrayRef, T::Regexp, T::CodeRef { return_edge: None }, T::Bool, T::Numeric];
-    let list = T::Sequence(Seq::new(kinds.into_iter().map(Held::new).collect(), vec![Held::new(T::String)], ListForm::Ref));
+    let list = T::Sequence(Seq::new(kinds.into_iter().map(Held::new).collect(), vec![Held::new(T::String)], ListForm::Ref, false));
     let last = read_closed(&list, &P::List(ListOp::Run { from: -4, to: -4 }), &Unordered).unwrap();
-    assert_eq!(last, T::Sequence(Seq::new(vec![Held::new(T::Unknown)], vec![], ListForm::Values)));
+    assert_eq!(last, T::Sequence(Seq::new(vec![Held::new(T::Unknown)], vec![], ListForm::Values, true)));
 }
 
 /// A loop over a hash binds what each key holds, however many there are.
@@ -845,7 +845,7 @@ fn any_element_of_a_wide_hash_is_any_of_its_values() {
     use InferredType as T;
     let holds = |i: usize| if i == 17 { T::Regexp } else { T::Numeric };
     let keys = (0..20).map(|i| (format!("k{i:02}"), Some(Held::new(holds(i))))).collect();
-    let wide = T::HashWithKeys { keys, rest: None, form: ListForm::Ref };
+    let wide = T::HashWithKeys { keys, rest: None, form: ListForm::Ref, made: true };
     assert_eq!(read_closed(&wide, &ProjectionStep::Element, &Unordered), Some(join(&T::Numeric, &T::Regexp, &Unordered)));
 }
 
@@ -998,7 +998,7 @@ fn a_long_list_keeps_its_group_in_step() {
     use InferredType as T;
     let held = |ts: Vec<T>| ts.into_iter().map(Held::new).collect::<Vec<_>>();
     let pairs = |n: usize| [T::String, T::Numeric].into_iter().cycle().take(n).collect::<Vec<_>>();
-    let entry = T::Sequence(Seq::new(held(pairs(66)), held(pairs(2)), ListForm::Values));
+    let entry = T::Sequence(Seq::new(held(pairs(66)), held(pairs(2)), ListForm::Values, false));
     let entries = vec![(T::Bool, EntryGives::One), (entry, crate::model::file_analysis::EntryGives::List)];
     let T::Sequence(list) = InferredType::listed(entries, ListForm::Ref, &Unordered) else { panic!("a list") };
     assert_eq!(list.prefix(), held([vec![T::Bool], pairs(64)].concat()));
@@ -1037,11 +1037,11 @@ fn a_name_filled_in_inside_a_recursion_joins_as_if_it_had_been_there() {
     let order: &dyn TypeOrder = &Classes;
     let (hole, me) = (T::pending(77), T::pending(78));
     let class = |s: &str| T::ClassName(s.into());
-    let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), ListForm::Ref));
+    let list = |rest: Vec<T>| T::Sequence(Seq::new(vec![], rest.into_iter().map(Held::new).collect(), ListForm::Ref, false));
     let hash = |keys: Vec<(&str, T)>| T::HashWithKeys {
         keys: SharedKeys::in_order(keys.into_iter().map(|(k, v)| (k.to_string(), Some(Held::new(v)))).collect()),
         rest: None,
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: true,
     };
     let at = crate::model::file_analysis::Span { start: Default::default(), end: Default::default() };
     let named = |c: &str| T::RefTagOf { subject: None, site: crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), at), via: crate::model::file_analysis::RefTagFn::Ref, of: None, names: Some(Box::new(class(c))) };
@@ -1065,7 +1065,7 @@ fn a_join_over_a_part_joins_the_parts_values() {
     use InferredType as T;
     let class = |c: &str| T::ClassName(c.into());
     let key = |k: &str, v: T, hoped: bool| (k.to_string(), Some(Held::new(v).hoped(hoped)));
-    let hash = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref };
+    let hash = |keys: Vec<(String, Option<Held>)>| T::HashWithKeys { keys: SharedKeys::in_order(keys), rest: None, form: ListForm::Ref, made: true };
     let kinds = |t: Option<T>| {
         let mut arms = match t.expect("a value") {
             T::Union(arms) => arms.iter().map(|a| format!("{a:?}")).collect(),

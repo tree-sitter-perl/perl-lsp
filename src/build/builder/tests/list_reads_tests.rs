@@ -46,7 +46,7 @@ fn a_negative_index_reaches_the_rest_and_the_prefix() {
     use crate::model::file_analysis::{Held, ListForm, Seq, Unordered};
     use crate::solver::value::Value::Numeric as N;
     // `[-1]` is one of the rest, or the Numeric before none of it.
-    let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], ListForm::Values);
+    let seq = Seq::new(vec![Held::new(N)], vec![Held::new(InferredType::Bool)], ListForm::Values, false);
     assert_eq!(format_type_shape(&InferredType::Sequence(seq.clone())), "Sequence<Numeric, Bool…>");
     assert_eq!(format_type_shape(&seq.element_at(-1, &Unordered)), "Hopefully<Bool|Numeric>");
     assert_eq!(seq.element_at(0, &Unordered), N);
@@ -200,7 +200,7 @@ fn a_key_a_shape_does_not_name_reads_its_rest_hoped_for() {
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![("id".to_string(), Some(Held::new(InferredType::Numeric)))]),
         rest: Some(KeyRest { key: Held::new(InferredType::String), value: Held::new(InferredType::String) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     assert_eq!(map.key_value("id"), Some(Some(InferredType::Numeric)));
     assert_eq!(map.key_value("name"), Some(Some(InferredType::hoped(InferredType::String))));
@@ -216,15 +216,15 @@ fn containers_display_in_perls_words() {
     use crate::model::file_analysis::{Held, KeyRest, ListForm, Seq, SharedKeys};
     let fa = build_fa("my $x = 1;\n");
     let held = |t: InferredType| Held::new(t);
-    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::Numeric)], ListForm::Ref));
+    let list = InferredType::Sequence(Seq::new(vec![], vec![held(InferredType::Numeric)], ListForm::Ref, false));
     assert_eq!(fa.render_type(&list), "ArrayRef[Numeric]");
     let tuple =
-        InferredType::Sequence(Seq::new(vec![held(InferredType::Numeric), held(InferredType::String)], vec![], ListForm::Ref));
+        InferredType::Sequence(Seq::new(vec![held(InferredType::Numeric), held(InferredType::String)], vec![], ListForm::Ref, true));
     assert_eq!(fa.render_type(&tuple), "Sequence<Numeric, String>");
     let map = InferredType::HashWithKeys {
         keys: SharedKeys::new(vec![]),
         rest: Some(KeyRest { key: held(InferredType::String), value: held(InferredType::Numeric) }),
-        form: ListForm::Ref,
+        form: ListForm::Ref, made: false,
     };
     assert_eq!(fa.render_type(&map), "HashRef[Numeric]");
 }
@@ -432,7 +432,7 @@ my $n = 1;
 fn an_open_rest_slot_is_grouped() {
     use crate::model::file_analysis::{Held, ListForm, Seq};
     let open = InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything);
-    let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], ListForm::Values);
+    let seq = Seq::new(vec![Held::new(InferredType::String)], vec![Held::new(open)], ListForm::Values, false);
     assert_eq!(format_type_shape(&InferredType::Sequence(seq)), "Sequence<String, (Numeric|…)…>");
 }
 

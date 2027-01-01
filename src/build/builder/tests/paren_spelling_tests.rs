@@ -43,8 +43,7 @@ fn array_literal_type_in_parens() {
         Some(InferredType::Sequence(crate::model::file_analysis::Seq::new(
             vec![crate::model::file_analysis::Held::new(InferredType::Numeric), crate::model::file_analysis::Held::new(InferredType::text("x"))],
             Vec::new(),
-            crate::model::file_analysis::ListForm::Ref,
-        )))
+            crate::model::file_analysis::ListForm::Ref, true)))
     );
 }
 
@@ -206,8 +205,7 @@ fn a_list_assignments_paren_is_its_list() {
     let one = crate::model::file_analysis::Seq::new(
         vec![crate::model::file_analysis::Held::new(InferredType::text("x"))],
         Vec::new(),
-        crate::model::file_analysis::ListForm::Ref,
-    );
+        crate::model::file_analysis::ListForm::Ref, true);
     assert_eq!(returns("my @a = ('x'); \\@a"), InferredType::Sequence(one), "a one-element list");
     let fa = build_fa("package A;\nsub f { my ($n) = (5); $n }\nsub g { my $n = (5); $n }\n1;\n");
     assert_eq!(fa.sub_return_type_at_arity("f", None), Some(InferredType::Numeric));

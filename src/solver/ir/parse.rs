@@ -202,13 +202,13 @@ impl Parser<'_> {
                     Value::Null => None,
                     r => Some((slot(self, &r["key"], recs)?, slot(self, &r["value"], recs)?)),
                 };
-                Rc::new(Term::Hash { form, keys, rest })
+                Rc::new(Term::Hash { form, keys, made: rest.is_none(), rest })
             }
             "Sequence" => {
                 let form = a["form"].as_u64().unwrap_or(0) as u8;
                 let slots = a["slots"].as_array().ok_or("tmpl slots")?.iter().map(|x| slot(self, x, recs)).collect::<Result<Vec<_>, _>>()?;
                 let rest = crate::solver::ty::rest_of(a, slots.len()).map_err(|e| e.0)?;
-                Rc::new(Term::Seq { form, slots, rest })
+                Rc::new(Term::Seq { form, slots, rest, made: rest == 0 })
             }
             "Optional" => join(vec![self.tmpl(a, recs)?, val(self.store.undef)]),
             "Hopefully" => join(vec![self.tmpl(a, recs)?, val(self.store.hope)]),
@@ -271,7 +271,7 @@ impl Parser<'_> {
                     None | Some(Value::Null) => None,
                     Some(r) => Some((val(self.store.unknown), self.term(r)?)),
                 };
-                Rc::new(Term::Hash { form, keys, rest })
+                Rc::new(Term::Hash { form, keys, made: rest.is_none(), rest })
             }
             "seq" => {
                 let form = a.get("form").and_then(|f| f.as_u64()).map(|f| f as u8).unwrap_or(form);
@@ -283,7 +283,7 @@ impl Parser<'_> {
                         1
                     }
                 };
-                Rc::new(Term::Seq { form, slots, rest })
+                Rc::new(Term::Seq { form, slots, rest, made: rest == 0 })
             }
             "read" => {
                 let l = a.as_array().ok_or("read")?;
@@ -432,7 +432,7 @@ fn proj_step(v: &Value) -> PStep {
         };
     }
     if let Some(r) = v.get("Reference") {
-        return PStep::Reference(r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false));
+        return PStep::Reference { hash: r.get("hash").and_then(|h| h.as_bool()).unwrap_or(false), made: crate::solver::graph::Maker::Held };
     }
     if let Some(op) = v.get("List").and_then(|o| serde_json::from_value(o.clone()).ok()) {
         return PStep::List(op);

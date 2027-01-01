@@ -178,11 +178,13 @@ fn written_as_shape(t: &InferredType) -> Option<std::borrow::Cow<'_, InferredTyp
             Vec::new(),
             vec![Held::new(InferredType::Unknown)],
             ListForm::Ref,
+            false,
         )))),
         InferredType::HashRef => Some(std::borrow::Cow::Owned(InferredType::HashWithKeys {
             keys: crate::model::file_analysis::SharedKeys::new(Vec::new()),
             rest: Some(KeyRest::unknown()),
             form: ListForm::Ref,
+            made: false,
         })),
         _ => None,
     }
@@ -291,7 +293,7 @@ pub(crate) fn extend_in_place_typing(shape: &mut InferredType, hops: &[WriteKey]
 /// way (a copy of a missing key is undef, which nothing shares), and leaves
 /// an atom as it was (a write through a string is no write).
 pub(crate) fn escapes<V>(hops: &[WriteKey], vtype: Option<V>) -> bool {
-    vtype.is_none() && hops.last() == Some(&WriteKey::Unknown)
+    vtype.is_none() && matches!(hops.last(), Some(WriteKey::Unknown | WriteKey::Opened))
 }
 
 /// The keys a write goes under, where it names every one of them.
@@ -385,13 +387,14 @@ pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
             keys: SharedKeys::in_order(vec![(k.clone(), vivify(rest, vtype, open).map(Held::new))]),
             rest: open.then(KeyRest::unknown),
             form: ListForm::Ref,
+            made: !open,
         }),
         WriteKey::Index(0) => Some(InferredType::Sequence(Seq::tuple(
             vec![vivify(rest, vtype, open).unwrap_or(InferredType::Unknown)].into(),
             ListForm::Ref,
         ))),
         // Holes before the slot: a list of what it holds.
-        WriteKey::Index(i) if *i > 0 => Some(list_holding(vivify(rest, vtype, open))),
+        WriteKey::Index(i) if *i > 0 => Some(list_holding(vivify(rest, vtype, open), !open)),
         // A computed key still names the container it writes into, and
         // the one entry it made, as a computed key into a hash with no rest
         // makes its rest.
@@ -405,8 +408,9 @@ pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
                 },
             }),
             form: ListForm::Ref,
+            made: !open,
         }),
-        WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open))),
+        WriteKey::AnyIndex => Some(list_holding(vivify(rest, vtype, open), !open)),
         // A push or unshift onto nothing is a list of what it added.
         WriteKey::Append | WriteKey::Prepend => {
             let v = vtype.cloned().unwrap_or(InferredType::Unknown);
@@ -428,6 +432,7 @@ pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
         // a list or map that is not there makes nothing.
         WriteKey::Index(_)
         | WriteKey::Unknown
+        | WriteKey::Opened
         | WriteKey::AnyEntry
         | WriteKey::Extend
         | WriteKey::Insert(_)
@@ -438,10 +443,7 @@ pub(crate) fn vivify(hops: &[WriteKey], vtype: Option<&InferredType>, open: bool
     }
 }
 
-/// A list of `elem` at no known position; `ArrayRef` when nothing types it.
-fn list_holding(elem: Option<InferredType>) -> InferredType {
-    match elem {
-        Some(e) if e.is_known() => InferredType::list_of(e, ListForm::Ref),
-        _ => InferredType::ArrayRef,
-    }
+/// A list of `elem` at no known position.
+fn list_holding(elem: Option<InferredType>, made: bool) -> InferredType {
+    Seq::new(Vec::new(), vec![Held::new(elem.unwrap_or(InferredType::Unknown))], ListForm::Ref, made).into_value()
 }

@@ -65,7 +65,7 @@ fn an_escape_opens_a_wide_join_whole() {
     let got = solved(&mut s, 2, |s, x| {
         let held = s.join(&[x[0], base]);
         let held = s.with_hope(held);
-        let hash = s.lit_hash(0, vec![("a".into(), Slot { n: held })], None);
+        let hash = s.lit_hash(0, vec![("a".into(), Slot { n: held })], None, true);
         let none = s.novalue;
         let escaped = s.extend(hash, vec![Step::W(Hop::Unknown)], none);
         vec![s.join(&k), s.read(escaped, &[Step::P(PStep::HashKey("a".into()))])]
@@ -118,7 +118,7 @@ fn a_held_join_waits_for_the_settle_it_is_in() {
         .map(|(key, kind)| {
             let v = s.atom(kind);
             let v = s.read(v, &[Step::P(PStep::Stored)]);
-            s.lit_hash(0, vec![(key.into(), Slot { n: v })], None)
+            s.lit_hash(0, vec![(key.into(), Slot { n: v })], None, true)
         })
         .to_vec();
     of.push(s.read(x, &[Step::P(PStep::Present)]));
@@ -144,8 +144,8 @@ fn a_slot_that_gains_a_member_never_holds_fewer() {
     let node = s.hole();
     let all = s.join(&[a, b, c, d, e]);
     let (four, two) = (s.join(&[a, b, c, d]), s.join(&[a, e]));
-    let next = s.lit_hash(0, vec![("d".into(), Slot { n: two })], None);
-    let first = s.lit_hash(0, vec![("d".into(), Slot { n: four }), ("next".into(), Slot { n: next })], None);
+    let next = s.lit_hash(0, vec![("d".into(), Slot { n: two })], None, true);
+    let first = s.lit_hash(0, vec![("d".into(), Slot { n: four }), ("next".into(), Slot { n: next })], None, true);
     let step = s.read(node, &[Step::P(PStep::HashKey("next".into()))]);
     let either = s.join(&[first, step]);
     s.fill_hole(node, either);
@@ -170,11 +170,11 @@ fn two_hashes_joined_in_passing_are_joined_afresh() {
     let start = s.next_node();
     let of = |s: &mut Store, v: N| {
         let keys = (0..60).map(|i| (format!("k{i}"), Slot { n: v })).collect();
-        s.lit_hash(0, keys, None)
+        s.lit_hash(0, keys, None, true)
     };
     let a = of(&mut s, one);
-    let none = s.lit_hash(0, vec![], None);
-    let holder = s.lit_hash(0, vec![("in".into(), Slot { n: none })], None);
+    let none = s.lit_hash(0, vec![], None, true);
+    let holder = s.lit_hash(0, vec![("in".into(), Slot { n: none })], None, true);
     // a round after the other two
     let b = s.read(holder, &[Step::P(PStep::HashKey("in".into()))]);
     let c = of(&mut s, other);
@@ -194,11 +194,11 @@ fn two_hashes_joined_in_passing_are_joined_afresh() {
 fn a_wide_join_hears_a_variable_written_after_it_was_named() {
     let mut s = store();
     let [k1, k2] = ["K1", "K2"].map(|k| s.class(k));
-    let four: Vec<N> = ["Y0", "Y1", "Y2", "Y3"].map(|k| (k.to_string(), Slot { n: s.class(k) })).map(|kv| s.lit_hash(0, vec![kv], None)).to_vec();
+    let four: Vec<N> = ["Y0", "Y1", "Y2", "Y3"].map(|k| (k.to_string(), Slot { n: s.class(k) })).map(|kv| s.lit_hash(0, vec![kv], None, true)).to_vec();
     let start = s.next_node();
     let h = s.hole();
     let first = s.join(&[h, k1]);
-    let of = s.lit_hash(0, vec![("k".into(), Slot { n: k1 })], None);
+    let of = s.lit_hash(0, vec![("k".into(), Slot { n: k1 })], None, true);
     let read = s.read(of, &[Step::P(PStep::HashKey("k".into()))]);
     let written = s.join(&[read, k2]);
     s.fill_hole(h, written);

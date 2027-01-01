@@ -108,7 +108,7 @@
       "note": "TODO(maybe-file-types)"
     },
     {
-      "id": "limit-perl-returned-container",
+      "id": "perl-returned-container",
       "difficulty": "hard",
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/perl",
@@ -119,8 +119,8 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "TODO(returned-containers)"
+      "status": "gold",
+      "note": "a container a sub returns is known to be no object"
     },
     {
       "id": "limit-perl-scalar-reference",

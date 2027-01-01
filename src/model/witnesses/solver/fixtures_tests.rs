@@ -141,17 +141,17 @@ fn arm_key_cmp_is_key_order() {
     };
     let mut arms = vec![
         Arm::Atom("Numeric".into()), Arm::Atom("HashRef".into()), Arm::Atom("{\"x\":1}".into()), Arm::Class(ObjectOf::or_below("Foo")), Arm::Class(ObjectOf::or_below("Bar::Baz")), Arm::Class(ObjectOf::exactly("Foo")),
-        Arm::Hash { form: 0, keys: keys(&[]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None },
-        Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))) }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None },
-        Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None },
-        Arm::Hash { form: 0, keys: keys(&["a_1"]), rest: Some((s(1), s(2))) },
-        Arm::Hash { form: 10, keys: keys(&["a"]), rest: None }, Arm::Hash { form: 2, keys: keys(&["a"]), rest: None },
-        Arm::Hash { form: 0, keys: keys(&["it's", "a\\b", "t\tab\n"]), rest: None }, Arm::Hash { form: 0, keys: keys(&["Europe/Berlin", "x.y-z"]), rest: None },
-        Arm::Hash { form: 0, keys: keys(&["\u{e9}t\u{e9}", "e\u{301}", "\u{301}e", "\u{7f}", "\u{0}", "\u{1F600}"]), rest: Some((s(1), s(2))) },
-        Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None },
+        Arm::Hash { form: 0, keys: keys(&[]), rest: None, made: true }, Arm::Hash { form: 0, keys: keys(&["a"]), rest: None, made: true },
+        Arm::Hash { form: 0, keys: keys(&["a", "b"]), rest: Some((s(1), s(2))), made: false }, Arm::Hash { form: 1, keys: keys(&["ab"]), rest: None, made: true },
+        Arm::Hash { form: 0, keys: keys(&["a b", "z"]), rest: None, made: true }, Arm::Hash { form: 0, keys: keys(&["a\"q"]), rest: None, made: true },
+        Arm::Hash { form: 0, keys: keys(&["a_1"]), rest: Some((s(1), s(2))), made: false },
+        Arm::Hash { form: 10, keys: keys(&["a"]), rest: None, made: true }, Arm::Hash { form: 2, keys: keys(&["a"]), rest: None, made: true },
+        Arm::Hash { form: 0, keys: keys(&["it's", "a\\b", "t\tab\n"]), rest: None, made: true }, Arm::Hash { form: 0, keys: keys(&["Europe/Berlin", "x.y-z"]), rest: None, made: true },
+        Arm::Hash { form: 0, keys: keys(&["\u{e9}t\u{e9}", "e\u{301}", "\u{301}e", "\u{7f}", "\u{0}", "\u{1F600}"]), rest: Some((s(1), s(2))), made: false },
+        Arm::Hash { form: 0, keys: keys(&["\u{200b}", "~"]), rest: None, made: true },
     ];
     for (f, n, r) in [(0u8, 0usize, 0u32), (0, 9, 1), (0, 10, 1), (1, 2, 0), (0, 12, 2), (0, 12, 10), (0, 1, 1), (0, 100, 0)] {
-        arms.push(Arm::seq(f, vec![s(1); n], r));
+        arms.push(Arm::seq(f, vec![s(1); n], r, false));
     }
     for a in &arms {
         for b in &arms {
@@ -174,14 +174,14 @@ fn le(a: &str, b: &str) -> bool {
     s.le(x, y)
 }
 
-const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
-const SEQ_NN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
-const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
-const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric"]}}}"#;
-const H_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
-const H_AB: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a","Numeric"],["b","Numeric"]]},"rest":null}}"#;
-const H_HOPE_A: &str = r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":null}}"#;
-const H1_A: &str = r#"{"HashWithKeys":{"form":1,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
+const SEQ_NSN: &str = r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":{"Def":["Numeric","String","Numeric"]}}}"#;
+const SEQ_NN: &str = r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":{"Def":["Numeric","Numeric"]}}}"#;
+const SEQ_NNN: &str = r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":{"Def":["Numeric","Numeric","Numeric"]}}}"#;
+const SEQ_NSTAR: &str = r#"{"Sequence":{"form":0,"made":false,"rest":1,"slots":{"Def":["Numeric"]}}}"#;
+const H_A: &str = r#"{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
+const H_AB: &str = r#"{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["a","Numeric"],["b","Numeric"]]},"rest":null}}"#;
+const H_HOPE_A: &str = r#"{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":null}}"#;
+const H1_A: &str = r#"{"HashWithKeys":{"form":1,"made":true,"keys":{"Def":[["a","Numeric"]]},"rest":null}}"#;
 
 #[test]
 fn holds() {
@@ -225,8 +225,8 @@ fn does_not_hold() {
         (r#"{"Hopefully":"Never"}"#, r#""Top""#),
         (r#"{"Hopefully":"Top"}"#, r#""Top""#),
         (
-            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
-            r#"{"Sequence":{"form":0,"rest":null,"slots":{"Def":["Top"]}}}"#,
+            r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":{"Def":[{"Hopefully":"Numeric"}]}}}"#,
+            r#"{"Sequence":{"form":0,"made":true,"rest":null,"slots":{"Def":["Top"]}}}"#,
         ),
         (r#""Top""#, r#"{"Open":"Numeric"}"#),
         (H_A, H_AB),
@@ -246,17 +246,17 @@ fn a_value_reads_back_from_its_cells_as_itself() {
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
-        r#"{"Open":[{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric","String"]}}},"Anything"]}"#,
+        r#"{"Open":[{"Sequence":{"form":0,"made":false,"rest":1,"slots":{"Def":["Numeric","String"]}}},"Anything"]}"#,
         // undef is said beside an overload, which anything swallows
         r#"{"Open":["Numeric","Overload"]}"#,
         r#"{"Open":[{"Optional":"Numeric"},"Overload"]}"#,
-        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
+        r#"{"HashWithKeys":{"form":0,"made":false,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
         // a class and a key named like the solver's top keep their names
         r#"{"ClassName":"Top"}"#,
-        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
+        r#"{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["Top","Numeric"]]},"rest":null}}"#,
         // a tree whose nodes hold lists of nodes, met first at the list
-        r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"Rec":{"defs":{"Def":[{"HashWithKeys":{"form":0,"keys":{"Def":[["kids",{"Hopefully":{"RecVar":1}}],["leaf","Numeric"]]},"rest":null}},{"Sequence":{"form":0,"rest":1,"slots":{"Def":[{"RecVar":0}]}}}]},"names":null,"root":1}}}],["leaf","Numeric"]]},"rest":null}}"#,
+        r#"{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["kids",{"Hopefully":{"Rec":{"defs":{"Def":[{"HashWithKeys":{"form":0,"made":true,"keys":{"Def":[["kids",{"Hopefully":{"RecVar":1}}],["leaf","Numeric"]]},"rest":null}},{"Sequence":{"form":0,"made":false,"rest":1,"slots":{"Def":[{"RecVar":0}]}}}]},"names":null,"root":1}}}],["leaf","Numeric"]]},"rest":null}}"#,
     ] {
         let t: InferredType = serde_json::from_str(j).unwrap();
         let mut s = graph::Store::new(&SOLVER_RULES);
@@ -446,7 +446,7 @@ fn two_ref_tags_of_one_place_are_one_string() {
     let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
     let class = |c: &str| T::ClassName(c.into());
     let a_or_more = T::Open(Box::new(class("A")), Beside::Anything);
-    let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };
+    let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref, made: true };
     for (one, two, names) in [
         (T::Undef, class("A"), Some(class("A"))),
         (unblessed.clone(), class("A"), Some(a_or_more.clone())),
@@ -481,7 +481,7 @@ fn a_self_store_through_a_held_value_is_a_recursion() {
             "sccs": [{ "id": 0, "unknowns": [0, 1], "canonical_order": [0, 1], "heads": [] }],
             "equations": [
                 { "x": 0, "term": { "extend": {
-                    "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["a", "Numeric"]] }, "rest": null } } },
+                    "base": { "ty": { "HashWithKeys": { "form": 0, "made": true, "keys": { "Def": [["a", "Numeric"]] }, "rest": null } } },
                     "hops": [{ "Hash": "tail" }],
                     "replaces": true,
                     "value": { "x": 1 },
@@ -517,7 +517,7 @@ fn a_self_store_through_later_writes_is_a_recursion() {
             { "x": 0, "term": { "x": 1 } },
             { "x": 1, "term": { "extend": { "base": { "x": 2 }, "hops": ["Unknown"], "replaces": false, "value": null } } },
             { "x": 2, "term": { "extend": {
-                "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["d", "HashRef"]] }, "rest": null } } },
+                "base": { "ty": { "HashWithKeys": { "form": 0, "made": true, "keys": { "Def": [["d", "HashRef"]] }, "rest": null } } },
                 "hops": [{ "Hash": "twig" }],
                 "replaces": true,
                 "value": { "x": 0 },
@@ -552,7 +552,7 @@ fn a_self_store_through_a_guard_step_is_a_recursion() {
             { "x": 0, "term": { "join": [admits(1), admits(3)] } },
             { "x": 1, "term": { "extend": { "base": { "x": 3 }, "hops": ["Unknown"], "replaces": false, "value": null } } },
             { "x": 3, "term": { "extend": {
-                "base": { "ty": { "HashWithKeys": { "form": 0, "keys": { "Def": [["h", "Numeric"]] }, "rest": null } } },
+                "base": { "ty": { "HashWithKeys": { "form": 0, "made": true, "keys": { "Def": [["h", "Numeric"]] }, "rest": null } } },
                 "hops": [{ "Hash": "twig" }],
                 "replaces": true,
                 "value": { "x": 0 },
@@ -685,7 +685,7 @@ fn the_rank_rises_with_the_cells_a_reference_names() {
     let cells = [s.atom("Numeric"), s.class("Leaf"), s.undef];
     let mut acc = graph::Val::default();
     for n in cells {
-        let one = graph::Val { arms: crate::solver::arms::Arms::one(graph::Arm::Loc { hash: true, cell: graph::Slot { n } }), ..graph::Val::default() };
+        let one = graph::Val { arms: crate::solver::arms::Arms::one(graph::Arm::Loc { hash: true, cell: graph::Slot { n }, made: crate::solver::graph::Maker::Held }), ..graph::Val::default() };
         let more = s.join_vals(&acc, &one);
         assert!(s.rank(&more) > s.rank(&acc), "{:?} -> {:?}\n  {acc:?}\n  {more:?}", s.rank(&acc), s.rank(&more));
         assert_eq!(more.arms.len(), 1, "{more:?}");

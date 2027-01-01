@@ -1,10 +1,5 @@
 //! Whether a method call dies on a value: the one answer `argument-breaks-sub`,
 //! `deref-shape-mismatch` and `override-breaks-parent` read.
-//!
-//! TODO(returned-containers): a container a sub hands back whose contents are
-//! open (`return [@l]`, `return \@found`) says nothing at its caller. A call
-//! answers the whole value, in this file and from a stored row alike, so
-//! that the code made it has to travel on the value.
 
 use super::*;
 use crate::model::witnesses::Reads;
@@ -20,9 +15,7 @@ impl FileAnalysis {
         module_index: Option<&dyn CrossFileLookup>,
         read: &dyn Fn(Reads) -> Option<Top>,
     ) -> UseVerdict {
-        // An undef told by the value as a whole may have been made a container
-        // by a write to a part of it, which the top says.
-        let Some(value) = read(Reads::Unblessed).filter(|t| !t.may_be_undef()).or_else(|| read(Reads::Top)) else { return UseVerdict::Takes };
+        let Some(value) = read(Reads::Top) else { return UseVerdict::Takes };
         value.where_it_dies(UsedAs::Method { every_class_has_it: &|| self.every_class_has(method, module_index) })
     }
 
