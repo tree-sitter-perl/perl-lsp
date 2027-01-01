@@ -564,6 +564,10 @@ pub trait CrossFileLookup {
     /// answers its index's identity, so reading through it keeps those keys.
     fn identity(&self) -> usize;
 
+    /// This lookup, where several threads may ask it at once; `None` for one
+    /// that notes what a single read asks it.
+    fn from_any_thread(&self) -> Option<&(dyn CrossFileLookup + Sync)>;
+
     /// Which index answers for `class`'s parents and children: two lookups
     /// that agree here answer alike for it, so what a sweep worked out for
     /// one is the other's (`SweepFamilies`). An index is its own.
@@ -1327,6 +1331,11 @@ macro_rules! lookup_defaults {
             cached: &std::sync::Arc<$crate::model::file_analysis::CachedModule>,
         ) -> std::sync::Arc<$crate::model::file_analysis::FileAnalysis> {
             self.whole_present(cached)
+        }
+    };
+    (@one from_any_thread) => {
+        fn from_any_thread(&self) -> Option<&(dyn $crate::model::file_analysis::CrossFileLookup + Sync)> {
+            None
         }
     };
     (@one ref_candidate_paths) => {
@@ -2122,6 +2131,7 @@ impl<'a> CrossFileLookup for ScopedLookup<'a> {
         sweep_consult_answer,
         remember_sweep_consult,
         above_cached,
+        from_any_thread,
     );
     // Facts about a file, the same whoever asks.
     fn stored_row(

@@ -669,6 +669,42 @@ impl ModuleIndex {
 
 }
 
+/// How the asking thread's reads wait and what they gather, for a read split
+/// over several threads.
+pub(crate) struct ReadTerms {
+    waits: Waits,
+    gathers: bool,
+    missed: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl ReadTerms {
+    pub(crate) fn of_this_thread() -> ReadTerms {
+        ReadTerms { waits: WAIT_HERE.get(), gathers: PENDING.with(|p| p.borrow().is_some()), missed: Default::default() }
+    }
+
+    /// Run `read` on this thread as the asking one would.
+    pub(crate) fn on_this_thread<R>(&self, read: impl FnOnce() -> R) -> R {
+        let _waiting = crate::util::hold::hold(&WAIT_HERE, self.waits);
+        let outer = PENDING.with(|p| p.replace(self.gathers.then(Default::default)));
+        let out = read();
+        let missed = PENDING.with(|p| p.replace(outer));
+        if let Some(missed) = missed.filter(|m| !m.is_empty()) {
+            self.missed.lock().unwrap().extend(missed);
+        }
+        out
+    }
+
+    /// Leave what every thread's reads missed to the asking thread's gather.
+    pub(crate) fn close(self) {
+        let missed = self.missed.into_inner().unwrap();
+        PENDING.with(|p| {
+            if let Some(pending) = p.borrow_mut().as_mut() {
+                pending.extend(missed);
+            }
+        });
+    }
+}
+
 /// Whether a read waits in place for a name the resolver has not answered.
 #[derive(Clone, Copy)]
 enum Waits {

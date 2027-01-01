@@ -233,6 +233,9 @@ impl CrossFileLookup for IndexReads<'_> {
             _ => self.identity(),
         }
     }
+    fn from_any_thread(&self) -> Option<&(dyn CrossFileLookup + Sync)> {
+        None
+    }
     fn resolution_epoch(&self) -> u64 {
         self.inner().map_or(0, |i| i.resolution_epoch())
     }

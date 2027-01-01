@@ -451,6 +451,10 @@ impl CrossFileLookup for ModuleIndex {
         include_scope,
         flat_scope,
     );
+    fn from_any_thread(&self) -> Option<&(dyn CrossFileLookup + Sync)> {
+        Some(self)
+    }
+
     fn resolution_epoch(&self) -> u64 {
         // The same additive counter the enrichment-key memo validates
         // against — one home for "has anything a cross-file read depends

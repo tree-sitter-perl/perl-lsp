@@ -2367,7 +2367,7 @@ fn the_chase_reads_the_index_through_its_handle() {
         .collect();
     let seen = count_lines(&files, &|l| l.contains("CrossFileLookup"));
     let allow: &[(&str, usize, &str)] = &[
-        ("model/witnesses/index_reads.rs", 7, "the handle itself"),
+        ("model/witnesses/index_reads.rs", 8, "the handle itself, which stays on its thread"),
         ("model/witnesses/registry.rs", 17, "the copy the index holds of a bag's file (`indexed_copy`: which row stands for a bag, never an answer), a memo scope keyed by the index it was opened on (identity only), \
           a request's scope and the key-owner answers a solve files in it (the asking lookup's identity and \
           resolution epoch, read to file an answer, never to answer one), and consult helpers handed the \
@@ -2376,7 +2376,7 @@ fn the_chase_reads_the_index_through_its_handle() {
           the candidate walk beneath the wrapper that holds its reads aside, what of the asking file \
           that walk's answer is keyed by (`heard_by`), and what a child's file \
           replaces on an object (`children_writing`)"),
-        ("model/witnesses/session.rs", 21, "resolution sessions keyed by the index's identity, the epoch an answer began \
+        ("model/witnesses/session.rs", 22, "resolution sessions keyed by the index's identity, a split walk's among them, the epoch an answer began \
           under and is kept under (`AsOf`), the query \
           budget meters read off it, and the sweep's receiver memo keyed by its identity and epoch; \
           the consult passes the handle's `lookup()`; a question of its own, asked apart"),
