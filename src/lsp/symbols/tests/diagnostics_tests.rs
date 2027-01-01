@@ -1108,6 +1108,7 @@ fn a_class_with_no_new_is_told_so() {
         ("package Base; use Maker; package Bare; our @ISA = 'Base'; sub hi { 1 }", vec![]),
         ("package Bare; use Maker (); sub hi { 1 }", vec![1]),
         ("package Bare; use Not::There; sub hi { 1 }", vec![]),
+        ("package Bare; use strict; use warnings; use feature; sub hi { 1 }", vec![1]),
         ("use feature 'class'; class Bare { method hi { 1 } }", vec![]),
     ] {
         let idx = crate::index::module_index::ModuleIndex::new_for_test();
