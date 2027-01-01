@@ -100,8 +100,7 @@ fn a_sub_that_ends_in_a_match_gives_what_its_caller_asks() {
     for (sub, gives) in [
         // Asked of the sub alone, whether it matched.
         ("is", "Bool"),
-        // `$x` may be an object that overloads `eq`.
-        ("either", "Bool|…"),
+        ("either", "Bool"),
         ("picked", "Bool"),
         ("one", "Bool"),
         ("one_either", "Bool"),

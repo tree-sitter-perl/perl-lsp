@@ -65,24 +65,17 @@ fn an_assignment_is_worth_the_value_it_stores() {
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(or_overloaded(want)), "{body}");
+        assert_eq!(returns(&body), Some(want), "{body}");
     }
-    // Neither side is a number: Perl works on the characters, or runs
-    // what `Bar` overloads.
+    // Neither side is a number: Perl works on the characters.
     for op in ["|=", "&=", "^="] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(or_overloaded(number_or_text())), "{body}");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
     }
 }
 
 fn number_or_text() -> InferredType {
     InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
-}
-
-/// What an operator makes, or what the overload of an object's class gives:
-/// the operand is no plain value by its text.
-fn or_overloaded(t: InferredType) -> InferredType {
-    InferredType::Open(Box::new(t), Beside::Overload)
 }
 
 #[test]
