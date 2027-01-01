@@ -61,6 +61,7 @@ checks! {
     UncheckedKey = "unchecked-key",
     OverrideBreaksParent = "override-breaks-parent",
     ArgumentBreaksSub = "argument-breaks-sub",
+    ArgumentMayBreakSub = "argument-may-break-sub",
     MemberAccessOperator = "member-access-operator",
     MemberAccessPeel = "member-access-peel",
     UseAfterMove = "use-after-move",

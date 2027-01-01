@@ -104,7 +104,7 @@ run_case() {
         local -a cmd=("$bin" "${lang[@]}" "$verb" "$root")
         # The off-by-default checks too: an input only they read does no work
         # otherwise, and a row that sees no work fails.
-        [[ $family/$verb = Checks*/--check ]] && cmd+=(--use-after-move --optional-deref --deref-shape --redundant-guard --unresolved-dispatch --override-breaks-parent --misspelled-class)
+        [[ $family/$verb = Checks*/--check ]] && cmd+=(--use-after-move --optional-deref --deref-shape --argument-may-break-sub --redundant-guard --unresolved-dispatch --override-breaks-parent --misspelled-class)
         if [ "$verb" = --equiv-dump ]; then
             [ -n "$max$known$grows" ] || [ "$name" = floor ] || continue
             mkdir -p "$work/dump"
