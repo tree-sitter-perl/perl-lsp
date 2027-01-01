@@ -68,27 +68,41 @@ pub(super) fn list_in_pairs(lists: &PairLists, out: &mut Findings) {
 /// a run that has one of them does: an install may bring another.
 /// TODO(maybe-file-types): the checks that rest on a type say nothing there.
 pub(super) fn argument_breaks_sub(arguments: &BrokenArguments, out: &mut Findings) {
-    for b in &arguments.broken {
+    for b in arguments.broken.iter().filter(|b| !b.may) {
         let there = named_files(&b.only_in).map_or_else(String::new, |files| format!(" in {files}"));
         let mut say = |message: String| out.with(b.at, message, |f| f.hint_unless(|| b.only_in.is_empty()));
-        let (uses, using) = match &b.by {
-            ArgumentUse::Reference(needs) => match needs.rep {
-                RefRep::Hash => ("uses it as a hash reference".to_string(), "using it as a hash reference".to_string()),
-                RefRep::Array => ("uses it as an array reference".to_string(), "using it as an array reference".to_string()),
-                RefRep::Code => ("calls it".to_string(), "calling it".to_string()),
-            },
-            ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
-            ArgumentUse::Declared(_) => {
-                say(format!("argument {} is {}, but '{}'{there} takes {}", b.nth, arguments.is(b), b.called, arguments.takes(b)));
-                continue;
-            }
-        };
-        let how = match &b.handed_on {
-            Some(to) => format!("handing it on to '{to}', which {uses}"),
-            None => using,
+        let Some(how) = used_to_death(b) else {
+            say(format!("argument {} is {}, but '{}'{there} takes {}", b.nth, arguments.is(b), b.called, arguments.takes(b)));
+            continue;
         };
         say(format!("argument {} is {}, and '{}' dies on it{there}, {how}", b.nth, arguments.is(b), b.called));
     }
+}
+
+/// A hint: some of the values the argument may be go on.
+pub(super) fn argument_may_break_sub(arguments: &BrokenArguments, out: &mut Findings) {
+    for b in arguments.broken.iter().filter(|b| b.may) {
+        let Some(how) = used_to_death(b) else { continue };
+        out.at(b.at, format!("argument {} may be {}, and '{}' dies on that, {how}", b.nth, arguments.is(b), b.called));
+    }
+}
+
+/// The use the sub dies on, as a message ends; none where the call itself is
+/// refused.
+fn used_to_death(b: &crate::index::sub_needs::BrokenNeed) -> Option<String> {
+    let (uses, using) = match &b.by {
+        ArgumentUse::Reference(needs) => match needs.rep {
+            RefRep::Hash => ("uses it as a hash reference".to_string(), "using it as a hash reference".to_string()),
+            RefRep::Array => ("uses it as an array reference".to_string(), "using it as an array reference".to_string()),
+            RefRep::Code => ("calls it".to_string(), "calling it".to_string()),
+        },
+        ArgumentUse::Method(name) => (format!("calls '{name}' on it"), format!("calling '{name}' on it")),
+        ArgumentUse::Declared(_) => return None,
+    };
+    Some(match &b.handed_on {
+        Some(to) => format!("handing it on to '{to}', which {uses}"),
+        None => using,
+    })
 }
 
 /// `files` as a message names them, by their own names; none for none.

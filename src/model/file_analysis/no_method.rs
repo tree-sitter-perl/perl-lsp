@@ -26,10 +26,12 @@ impl FileAnalysis {
         value.where_it_dies(UsedAs::Method { every_class_has_it: &|| self.every_class_has(method, module_index) })
     }
 
-    /// Whether a call of `method` dies on the value of the expression at
-    /// `span`, undef included.
-    pub fn method_dies_on(&self, span: Span, method: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
-        self.expr_top(span, module_index).is_some_and(|t| t.is_undef())
-            || matches!(self.method_verdict(method, module_index, &|reads| self.expr_type_reading(span, module_index, reads).map(Top::of)), UseVerdict::Dies(_))
+    /// What a call of `method` makes of the value of the expression at
+    /// `span`. It dies on one that is undef, whose arms name none.
+    pub fn method_called_on(&self, span: Span, method: &str, module_index: Option<&dyn CrossFileLookup>) -> UseVerdict {
+        match self.expr_top(span, module_index).is_some_and(|t| t.is_undef()) {
+            true => UseVerdict::Dies(Vec::new()),
+            false => self.method_verdict(method, module_index, &|reads| self.expr_type_reading(span, module_index, reads).map(Top::of)),
+        }
     }
 }

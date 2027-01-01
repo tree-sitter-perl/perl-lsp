@@ -24,7 +24,8 @@ ByReferencePlaces = "by-reference-places", Taken(Php), Loses {
 - **Who closes it:** the work it belongs to, or `Fits` where nobody took it.
 - **What a person loses**, with an example. The example is an xfail row in
   gold, over `gold-corpus/limits-fixture/`, so a fix is noticed when it lands.
-- **Whether Veesh has answered.** `Accepted` holds the link to the answer.
+- **Whether Veesh has answered.** `Accepted` holds the link to the card the
+  answer was given on; `perl-lsp --limits` prints it.
 - `Inside` is a limit no person sees, and says why that is so.
 
 ## What holds it

@@ -74,6 +74,10 @@ pub struct DiagnosticOptions {
     /// Turn OFF `argument-breaks-sub` (a call passes what the body of the sub
     /// it runs dies on, `docs/adr/argument-needs.md`), which is on by default.
     pub disable_argument_breaks_sub: bool,
+    /// Fire `argument-may-break-sub`: a call passes what the body of the sub
+    /// dies on for some of the values it may be, an operator's result that a
+    /// class may overload among them. Off by default.
+    pub argument_may_break_sub: bool,
     /// Fire `unchecked-index`: an unguarded deref of a value read at an
     /// index the list may not reach (`Hopefully<T>` from a rest slot). Off
     /// by default; the type says `Hopefully` either way.
@@ -102,6 +106,7 @@ impl DiagnosticOptions {
             disable_missing_declaration: false,
             disable_sub_defined_again: false,
             disable_argument_breaks_sub: false,
+            argument_may_break_sub: true,
             unchecked_index: true,
             unchecked_key: true,
             override_breaks_parent: true,
@@ -125,6 +130,7 @@ impl DiagnosticOptions {
             disable_missing_declaration: has("--disable-missing-declaration"),
             disable_sub_defined_again: has("--disable-sub-defined-again"),
             disable_argument_breaks_sub: has("--disable-argument-breaks-sub"),
+            argument_may_break_sub: has("--argument-may-break-sub"),
             unchecked_index: has("--unchecked-index"),
             unchecked_key: has("--unchecked-key"),
             override_breaks_parent: has("--override-breaks-parent"),

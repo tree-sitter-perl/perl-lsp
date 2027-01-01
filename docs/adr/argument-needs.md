@@ -138,6 +138,13 @@ calls reach and types none of its arguments.
   which perl looks up as a class name;
 - a method call under `use autobox` (`LexicalHint::MethodsOnPlainValues`).
 
+`argument-may-break-sub` (Perl, a hint, off by default;
+`--argument-may-break-sub`, `argumentMayBreakSub`) says where the sub dies on
+some of those values: one arm of several, or what an operator gives where a
+class may overload it (`"by " . $who`). It reads `where_it_dies`, as
+`deref-may-die` does, so undef, which every reader tells apart, and a value
+beside which anything may stand say nothing here either.
+
 Of a declared type, a warning needs every value the argument may be to be
 refused (`Value::is_refused`). So it says nothing of:
 

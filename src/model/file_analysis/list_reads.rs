@@ -223,12 +223,14 @@ impl InferredType {
     }
 
     /// The arms a use dies on, and whether others go on. Undef is left out:
-    /// every reader tells it apart.
+    /// every reader tells it apart. What an operator gives dies as its known
+    /// arms do, but never for sure: an overload may give something else.
     pub fn where_it_dies(&self, used: UsedAs) -> UseVerdict {
         if self.is_never() {
             return UseVerdict::NeverRuns;
         }
-        if self.receiver_is_open() || !self.is_known() {
+        let overloadable = matches!(self.defined_part(), Some(InferredType::Open(_, Beside::Overload)));
+        if self.receiver_is_open() && !overloadable || !self.is_known() {
             return UseVerdict::Takes;
         }
         let arms = self.receiver_arms();
@@ -237,7 +239,7 @@ impl InferredType {
         // failed `ref $x` leaves), and that may name a class.
         let plain = said.contains(&Takes::CannotTell(Unsaid::MayNameAClass));
         let mut dying: Vec<InferredType> = Vec::new();
-        let mut all = true;
+        let mut all = !overloadable;
         for (arm, said) in arms.iter().zip(said) {
             let dies = said == Takes::Dies && !(plain && matches!(arm, InferredType::Numeric | InferredType::Bool));
             all &= dies;
