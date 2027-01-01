@@ -111,6 +111,21 @@ use CGI qw(param);   # says what it brings: no hint, and `header()` is reported
 A missing module that explains nothing in the file is not said: `use DBI;`
 brings methods, and those are asked of the class.
 
+A sub put into a package is a method of it, so what a `use` line may bring is
+asked for a method too, over every class it is looked for in:
+
+```perl
+package Email::Abstract;
+use Module::Pluggable;       # puts a `plugins` here
+__PACKAGE__->plugins;        # quiet
+```
+
+What this misses is a module that gives its caller a parent
+(`push @{"${caller}::ISA"}, __PACKAGE__`), and a module that isn't installed
+whose `use` line has a list (`use Class::Tiny qw(a b)`): the list reads as all
+it brings. `new` is asked for like any other method, so both show as a false
+hint on `Foo->new`.
+
 The hint waits for a settled answer (`ModuleIndex::is_not_installed`): the
 module was looked for under the current map and is nowhere. Where there is no
 `perl` to say where installed modules are, as in the browser, there is no

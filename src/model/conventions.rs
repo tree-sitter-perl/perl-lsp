@@ -637,6 +637,7 @@ const PERL_ROOT: RootSurface = {
             method("import", &["@names"], "Called by `use`. Does nothing in a class that declares none."),
             method("unimport", &["@names"], "Called by `no`. Does nothing in a class that declares none."),
         ],
+        keyword_members: &[method(CONSTRUCTOR, &["%fields"], "Makes an object. Takes each `:param` field by its name.")],
     }
 };
 

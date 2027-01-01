@@ -16,6 +16,7 @@ use std::path::Path;
 /// (`TODO(python-stdlib-roots)`).
 const PYTHON_ROOT: RootSurface = RootSurface {
     class: None,
+    keyword_members: &[],
     members: &[RootMember {
         name: "__init__",
         reach: RootReach::Both,

@@ -18,7 +18,7 @@
       "note": "TODO(unknown-constants)"
     },
     {
-      "id": "limit-perl-missing-new",
+      "id": "diag-class-without-new",
       "difficulty": "hard",
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/perl",
@@ -29,8 +29,7 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "TODO(perl-missing-new)"
+      "status": "gold"
     },
     {
       "id": "limit-perl-typo-past-defined",

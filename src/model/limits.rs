@@ -192,7 +192,6 @@ limits! {
     PackReturnedMoves = "pack-returned-moves", Fits(PackLanguages), ShippedUnread;
     PassedOnCallers = "passed-on-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-passed-on"), loses: "an argument that is itself an untyped parameter of the caller adds nothing", veesh: NotAsked };
     PerlKindTests = "perl-kind-tests", Taken(WholeProgram), Loses { example: Gold("limit-perl-defined-test"), loses: "`pick(undef)` also reads the `return` that only a defined argument reaches", veesh: NotAsked };
-    PerlMissingNew = "perl-missing-new", Fits(Small), Loses { example: Gold("limit-perl-missing-new"), loses: "`Foo->new` gets no warning where `Foo` has no `new`", veesh: NotAsked };
     PerlScannedScope = "perl-scanned-scope", Fits(QueryPaths), ShippedUnread;
     PerlWatcherCap = "perl-watcher-cap", Fits(QueryPaths), ShippedUnread;
     PhpArrayPlus = "php-array-plus", Taken(Php), Loses { example: Gold("limit-php-array-plus"), loses: "`['a' => 1] + ['b' => 'x']` has no type", veesh: NotAsked };

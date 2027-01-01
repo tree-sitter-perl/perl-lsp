@@ -968,6 +968,16 @@ impl FileAnalysis {
             want.admits_decl(SymKind::Method, None, self.member_spaces()).then_some(())?;
             Some(MethodResolution::Root { class: root.class.unwrap_or(class_name).to_string(), member: root.member(member)? })
         })
+        .or_else(|| {
+            let given = root.keyword_member(member)?;
+            self.declared_by_keyword(class_name, module_index).then(|| MethodResolution::Root { class: class_name.to_string(), member: given })
+        })
+    }
+
+    /// Whether `class` is declared with the language's keyword for a class.
+    fn declared_by_keyword(&self, class: &str, module_index: Option<&dyn CrossFileLookup>) -> bool {
+        let declares = |file: &FileAnalysis| file.symbols.types_named(class).any(|s| s.kind == SymKind::Class);
+        declares(self) || module_index.is_some_and(|idx| idx.visible_def_candidates(class, Acquire::Land).iter().any(|m| declares(&idx.symbols_present(m))))
     }
 
     /// Whether every class has the method: the language gives it to all of
