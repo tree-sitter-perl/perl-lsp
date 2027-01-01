@@ -150,8 +150,8 @@ pub(crate) fn cli_limits(args: &[String]) {
         let says = match row.seen {
             Seen::Inside(why) => format!("nothing a person sees: {why}"),
             Seen::ShippedUnread => "on main before this table, not looked at yet".to_string(),
-            Seen::Loses { example: Example::Gold(id), loses, veesh } => format!("{loses} [{veesh:?}; gold row {id}]"),
-            Seen::Loses { example: Example::NotMade(why), loses, veesh } => format!("{loses} [{veesh:?}; no example: {why}]"),
+            Seen::Loses { example: Example::Gold(id), loses, veesh } => format!("{loses} [{veesh}; gold row {id}]"),
+            Seen::Loses { example: Example::NotMade(why), loses, veesh } => format!("{loses} [{veesh}; no example: {why}]"),
         };
         let owner = match row.owner {
             Owner::Taken(work) => format!("{work:?}"),
