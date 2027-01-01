@@ -123,6 +123,13 @@ The persist path (a workspace file's and a dependency's alike) opens one
 memo around the bake and the projections: they ask the same questions of
 the finished analysis, index withheld.
 
+The index can move while a long walk is under way. The walk still holds the
+epoch it began in, and an epoch only grows, so it finds nothing in a memo of a
+newer one, and files nothing there (`with_current_memo`). It must not empty it
+either: each frame of such a walk that was asked again on a lane of its own
+emptied what the lane before it had filed, and Math::BigInt solved one
+question twelve times over (2026-12-29).
+
 A file has several analyses at once: as built, with its imports typed, as
 last saved and as edited. Each has a bag of its own, so a question that goes
 on to other files skips its own by path (`CachedModule::is_file_of`). Told by

@@ -185,6 +185,10 @@ impl EngineRules for SolverRules {
         value_of(v).is_some_and(InferredType::says_its_class)
     }
 
+    fn is_an_object(&self, v: &OpaqueValue) -> bool {
+        value_of(v).is_some_and(InferredType::is_an_object)
+    }
+
     fn is_placeholder(&self, v: &OpaqueValue) -> bool {
         value_of(v).is_some_and(InferredType::is_to_come)
     }

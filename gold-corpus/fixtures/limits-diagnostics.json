@@ -150,7 +150,7 @@
         ]
       },
       "status": "gold",
-      "note": "`+` may be overloaded, so what it gives is a guess and proves nothing"
+      "note": "the overload of `+` says what it gives"
     },
     {
       "id": "limit-perl-needs-through-values",

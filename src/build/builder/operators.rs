@@ -6,18 +6,46 @@ use super::*;
 use crate::model::witnesses::{Composite, StatedType, WitnessAttachment, WitnessPayload};
 
 impl<'a> Builder<'a> {
-    /// What the operator at `node` gives, `plain` being what Perl's own
-    /// makes: that where the text alone says that no operand is an object,
-    /// and what the operands' values make of it elsewhere.
-    pub(super) fn operator_value(&mut self, node: Node<'a>, plain: StatedType) -> WitnessPayload {
-        let of = self.operands(node).unwrap_or_default();
-        if of.iter().all(|o| self.is_plain(*o)) {
+    /// What `node` gives: `plain`, or what an operand's class answers where
+    /// it overloads the operator `node` applies.
+    // TODO(overloads-left-out): `"$a $b"` runs `.`, `<$it>` runs `<>`, `-e $p`
+    // runs `-X`, and `@$x` runs `@{}`: each is typed as the operator's own.
+    // Rule: the first three are this payload with the named key; a deref asks
+    // the class for the container it hands back.
+    // TODO(postfix-old-value): `$n++` is typed as what it leaves in `$n`,
+    // where Perl gives what `$n` held. Rule: the write holds the operator's
+    // value and the expression the old one.
+    pub(super) fn operator_payload(&mut self, node: Node<'a>, plain: StatedType) -> WitnessPayload {
+        use crate::model::conventions;
+        // `=~` and `!~` run their pattern; no class overloads them.
+        if crate::cst::pattern_op(node, self.source).is_some() {
             return plain.into();
         }
-        let of = of.into_iter().filter(|o| !self.is_plain(*o)).collect::<Vec<_>>();
-        of.iter().for_each(|o| self.emit_expr_witness(*o));
-        let of = of.into_iter().map(|o| WitnessAttachment::Expr(node_to_span(o))).collect();
-        WitnessPayload::Composite(Box::new(Composite::Operator { makes: plain.into(), of }))
+        let op = self.get_operator_text(node);
+        let (op, sides) = match node.kind_of() {
+            Kind::PostincExpression | Kind::PreincExpression => (op, [node.field(Field::Operand), None]),
+            Kind::UnaryExpression => (op.map(|op| if op == "-" { conventions::NEGATION.into() } else { op }), [node.field(Field::Operand), None]),
+            Kind::LogicalNotExpression => (Some("!".into()), [node.field(Field::Operand), None]),
+            Kind::BinaryExpression | Kind::EqualityExpression | Kind::RelationalExpression | Kind::AssignmentExpression => {
+                (op, [node.field(Field::Left), node.field(Field::Right)])
+            }
+            Kind::Func1opCallExpression | Kind::FunctionCallExpression | Kind::AmbiguousFunctionCallExpression => {
+                let mut args = self.extract_call_args(node).into_iter();
+                let name = crate::cst::callee_word(node, self.source).and_then(conventions::overloaded_builtin);
+                (name.map(str::to_string), [args.next(), args.next()])
+            }
+            _ => return plain.into(),
+        };
+        let Some(op) = op else { return plain.into() };
+        if sides.iter().flatten().all(|side| self.is_plain(*side)) {
+            return plain.into();
+        }
+        let [left, right] = sides.map(|side| {
+            let side = side?;
+            self.emit_expr_witness(side);
+            Some(WitnessAttachment::Expr(node_to_span(side)))
+        });
+        WitnessPayload::Composite(Box::new(Composite::operator(&op, left, right, plain)))
     }
 
     /// The operands of the overloadable operator `node` is.
@@ -31,7 +59,7 @@ impl<'a> Builder<'a> {
             }
             Kind::PostincExpression | Kind::PreincExpression | Kind::LogicalNotExpression | Kind::UnaryExpression => sides(&[Field::Operand]),
             _ => crate::cst::callee_word(node, self.source)
-                .is_some_and(crate::model::conventions::is_overloaded_builtin)
+                .is_some_and(|name| crate::model::conventions::overloaded_builtin(name).is_some())
                 .then(|| self.extract_call_args(node)),
         }
     }

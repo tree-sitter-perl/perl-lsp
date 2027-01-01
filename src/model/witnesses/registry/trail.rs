@@ -153,7 +153,7 @@ pub(super) fn asks(callee: &Callee, class: Option<&str>) -> Counted {
         Callee::Method { .. } | Callee::Construct { .. } => None,
         Callee::Package { package, .. } | Callee::Bare { package, .. } => Some(package.as_str()),
         Callee::Function { member_of, .. } => member_of.as_deref(),
-        Callee::Value(_) | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } => None,
+        Callee::Value(_) | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } | Callee::Overload { .. } => None,
     };
     let name = match callee {
         Callee::Construct { .. } => "a constructor",

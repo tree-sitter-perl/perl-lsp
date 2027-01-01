@@ -1386,7 +1386,7 @@ fn test_string_comparison_infers_string() {
 }
 
 /// An increment writes its scalar: past it the scalar holds the number the
-/// operator makes, whatever it held.
+/// operator makes, or what an object nothing here types answers for it.
 #[test]
 fn test_increment_infers_numeric() {
     let fa = build_fa("my $x = f();\n$x++;\nmy $z;");
@@ -1642,7 +1642,7 @@ fn test_return_type_propagation_method_call() {
     assert_eq!(
         fa.sub_return_type_at_arity("add", None),
         Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)),
-        "add should return Numeric"
+        "a number, unless an operand no call gave is an object"
     );
     let ty = fa.inferred_type_via_bag("$sum", Point::new(10, 0));
     assert_eq!(

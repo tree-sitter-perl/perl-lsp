@@ -943,7 +943,7 @@ impl WitnessPayload {
             WitnessPayload::Invoke { callee, receiver, args, .. } => {
                 match callee {
                     Callee::Value(t) | Callee::Held { method: t, .. } | Callee::Runs(t) => f(t),
-                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) => {}
+                    Callee::Method { .. } | Callee::Function { .. } | Callee::Construct { .. } | Callee::Package { .. } | Callee::Bare { .. } | Callee::Code(_) | Callee::Overload { .. } => {}
                 }
                 if let Some(t) = receiver {
                     f(t);
@@ -1753,11 +1753,7 @@ pub enum Composite {
     // bundle) these are always numeric and `|.=` & co. are the string ops.
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
-    Bitwise { left: WitnessAttachment, right: WitnessAttachment },
-    /// An operator a class may overload, over the operands whose text does
-    /// not rule an object out: `makes` where no value of theirs is one, and
-    /// that or what an overload gives elsewhere.
-    Operator { makes: BagType, of: Vec<WitnessAttachment> },
+    Bitwise { op: Box<str>, left: WitnessAttachment, right: WitnessAttachment },
     /// `\@a` / `\%h`: a reference to the container `of` reads, the same
     /// list or keyed shape held by reference; a container nothing types is
     /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
@@ -1781,6 +1777,11 @@ pub enum Composite {
     /// `key` (`ProjectionStep::Lookup`). Kept at the END for bincode
     /// variant-index stability (bump `EXTRACT_VERSION`).
     Lookup { of: WitnessAttachment, key: WitnessAttachment, by: crate::solver::graph::LookupBy },
+    /// An operator's value: what the class of an operand answers where it
+    /// overloads `op`, `plain` where neither does. `right` is `None` for an
+    /// operator of one operand. Kept at the END for bincode variant-index stability (bump
+    /// `EXTRACT_VERSION`).
+    Operator { op: Box<str>, left: Option<WitnessAttachment>, right: Option<WitnessAttachment>, plain: BagType },
     /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
     /// read as the sharper of the two, an empty start as what it is for
     /// ([`claimed`](crate::model::file_analysis::claimed)). Kept at the END
@@ -1858,8 +1859,8 @@ impl Composite {
             Composite::Reference { of, .. } => vec![of],
             Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
-            Composite::Bitwise { left, right } => vec![left, right],
-            Composite::Operator { of, .. } => of.iter().collect(),
+            Composite::Bitwise { left, right, .. } => vec![left, right],
+            Composite::Operator { left, right, .. } => left.iter().chain(right).collect(),
             Composite::Lookup { of, key, .. } => vec![of, key],
             Composite::Claimed { of, .. } => of.iter().collect(),
         }
@@ -1887,15 +1888,15 @@ impl Composite {
                     f(&mut pass.value);
                 }
             }
-            Composite::Bitwise { left, right } => {
+            Composite::Bitwise { left, right, .. } => {
                 f(left);
                 f(right);
             }
-            Composite::Operator { of, .. } => of.iter_mut().for_each(f),
             Composite::Lookup { of, key, .. } => {
                 f(of);
                 f(key);
             }
+            Composite::Operator { left, right, .. } => left.iter_mut().chain(right).for_each(f),
             Composite::Claimed { says, of } => {
                 says.for_each_attachment_mut(f);
                 of.iter_mut().for_each(f);
@@ -2284,6 +2285,24 @@ pub enum Callee {
     /// in, where a name that starts `SUPER::` is looked up from. Kept at the
     /// END for bincode variant-index stability.
     Held { method: WitnessAttachment, writer: Option<Box<str>> },
+    /// The method an object's class overloads the operator `op` with
+    /// (`conventions::overload_steps`), run with the other operand and
+    /// whether the two are swapped. Kept at the END for bincode
+    /// variant-index stability.
+    Overload { op: Box<str>, asked: OverloadAsk },
+}
+
+/// Which operand's class an overload is asked of, so which names it tries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OverloadAsk {
+    /// The left operand's: the operator's own overloads, then `nomethod`,
+    /// before which the right operand's own overload goes.
+    Left,
+    /// The right operand's, where the left has none.
+    Right,
+    /// The right operand's own overload alone, asked ahead of the left's
+    /// `nomethod`.
+    BeforeNomethod,
 }
 
 impl Callee {
@@ -2291,7 +2310,7 @@ impl Callee {
     pub fn name(&self) -> Option<&str> {
         match self {
             Callee::Method { name, .. } | Callee::Function { name, .. } | Callee::Package { name, .. } | Callee::Bare { name, .. } => Some(name),
-            Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } => None,
+            Callee::Value(_) | Callee::Construct { .. } | Callee::Code(_) | Callee::Runs(_) | Callee::Held { .. } | Callee::Overload { .. } => None,
         }
     }
 
@@ -2336,7 +2355,7 @@ impl Callee {
             }
             Callee::Package { package, name, over } => Callee::Package { package: package.clone(), name: named(name), over: over.clone() },
             Callee::Bare { package, name } => Callee::Bare { package: package.clone(), name: named(name) },
-            Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
+            Callee::Overload { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
         })
     }
 

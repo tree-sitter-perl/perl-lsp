@@ -1809,6 +1809,53 @@ fn a_call_of_an_imported_method_has_the_type_of_the_sub_that_runs() {
     assert_eq!([ty("Kid"), ty("Tidy"), ty("Base")], ["{ of?: 'txt'|…, … }", "Sequence<Numeric|…, unknown…>", "Sequence<Numeric|…, unknown…>"]);
 }
 
+/// An operator on an object of a class another file declares runs the
+/// overload that class has, inherited ones too.
+#[test]
+fn an_operator_on_an_object_from_another_file_runs_its_overload() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    // Each in the file its name loads: one that only opens a package proves
+    // nothing of a call elsewhere (`stand_in_tests`).
+    let module = |name: &str, src: &str| idx.register_workspace_module(format!("/w/lib/{name}.pm").into(), std::sync::Arc::new(parse_analysis(src)));
+    module("Num", "package Num;\nuse overload '-' => sub { $_[0]->minus };\nsub new { bless {}, shift }\nsub minus { Diff->new }\nsub less { my ($self, $n) = @_; return $n - 1 }\n1;\n");
+    module("Diff", "package Diff;\nsub new { bless {}, shift }\n1;\n");
+    module("Kid", "package Kid;\nuse parent 'Num';\n1;\n");
+    module("Orphan", "package Orphan;\nuse parent 'Not::Here';\nsub new { bless {}, shift }\n1;\n");
+    let shown = |value: &str| {
+        let fa = parse_analysis(&format!("package main;\nmy $x = {value};\n$x;\n"));
+        let at = crate::model::witnesses::ReadPoint::position(tree_sitter::Point { row: 2, column: 0 });
+        fa.inferred_type_via_bag_ctx("$x", at, Some(&idx)).map(|t| crate::model::file_analysis::format_inferred_type(&t))
+    };
+    for (value, answer) in [
+        ("Num->new - 1", "Diff"),
+        ("1 - Kid->new", "Diff"),
+        ("Num->new->less(Kid->new)", "Diff"),
+        ("Num->new->less(3)", "Numeric"),
+        ("Diff->new - 1", "Numeric"),
+        // A guess, shown as what the operator makes.
+        ("Orphan->new - 1", "Numeric"),
+    ] {
+        assert_eq!(shown(value).as_deref(), Some(answer), "{value}");
+    }
+}
+
+/// What an unknown operand gives may be an object, so a test for one is no
+/// dead branch; on a plain number it is.
+#[test]
+fn a_test_for_an_object_an_operator_may_give_can_hold() {
+    for (body, dead) in [
+        ("my ($n) = @_; my $d = $n - 1; if (ref $d) { $d->go }", false),
+        ("my $n = 3; my $d = $n - 1; if (ref $d) { $d->go }", true),
+    ] {
+        let fa = parse_analysis(&format!("package main;\nsub f {{ {body} }}\n1;\n"));
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        let warned = collect_diagnostics(&fa, &idx, Default::default())
+            .into_iter()
+            .any(|d| matches!(&d.code, Some(NumberOrString::String(c)) if c == "never-runs"));
+        assert_eq!(warned, dead, "{body}");
+    }
+}
+
 /// `use overload 'int' => …` lists an operator, so `int($p)` is still Perl's.
 /// `use Over 'length'` brings a sub, which runs instead.
 #[test]

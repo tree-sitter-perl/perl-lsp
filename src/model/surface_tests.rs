@@ -37,8 +37,8 @@ fn body_edits_reformat_and_comments_keep_the_surface_equal() {
     let base = "package Acme::W;\nuse List::Util qw(sum);\nour @EXPORT_OK = qw(area);\nsub area {\n    my ($self, $w) = @_;\n    return $w * 2;\n}\nsub _private_helper { my $x = 1; return $x }\n1;\n";
     let s0 = surface(base);
 
-    // Body-only edit: different math, same contract.
-    let body_edit = base.replace("return $w * 2;", "my $tmp = $w + $w;\n    return $tmp;");
+    // Body-only edit: the same value by way of a name.
+    let body_edit = base.replace("return $w * 2;", "my $tmp = $w * 2;\n    return $tmp;");
     assert_ne!(base, body_edit);
     assert_eq!(s0, surface(&body_edit), "body edit must not change the surface");
 

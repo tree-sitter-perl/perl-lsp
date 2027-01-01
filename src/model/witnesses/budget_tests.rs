@@ -69,7 +69,7 @@ const PARSE_RETURNS: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word
 /// read: `my @left` came back as a list, and may be more.
 const PARSE_CUT: &str = "ArrayRef|…";
 
-/// Under what `RECURSIVE`'s `parse` costs, about 3,400.
+/// Under what `RECURSIVE`'s `parse` costs, about 3,900.
 const TIGHT: u64 = 1_500;
 
 /// What a person is shown of a returned type.
@@ -88,7 +88,7 @@ const PARSED: &str = "μT1. Sequence<Sequence<'group', T1>|Sequence<'word', Stri
 const PARSED_BUT_THE_LAST: &str = "Sequence<μT1. Sequence<'group', μT2. Sequence<T1…>>|Sequence<'word', String|…, T2>|……>|…";
 
 /// What `Tree::parse` costs, asked whole.
-const PARSE_COST: Cost = Cost { work: 3899, bytes: 110109 };
+const PARSE_COST: Cost = Cost { work: 3910, bytes: 110629 };
 
 fn is_open(v: &ReducedValue) -> bool {
     matches!(v, ReducedValue::Type(InferredType::Unknown) | ReducedValue::Type(InferredType::Open(_, _)))
@@ -215,7 +215,7 @@ fn the_same_query_costs_the_same_every_time() {
         let (value, _, spent) = ask(&fa, Budgets::UNBOUNDED);
         assert_eq!((shown(&value).as_str(), spent), (PARSED, PARSE_COST));
         let (value, _, spent) = ask(&fa, work(PARSE_COST.work / 2));
-        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2020, bytes: 57062 }));
+        assert_eq!((shown(&value).as_str(), spent), ("ArrayRef|…", Cost { work: 2026, bytes: 57582 }));
     }
     let there = std::thread::spawn(|| ask(&analyze(RECURSIVE), Budgets::UNBOUNDED).2).join().unwrap();
     assert_eq!(there, PARSE_COST);
@@ -464,6 +464,25 @@ fn an_answer_asked_again_after_a_cut_is_charged_its_whole_walk() {
     let _scope = FoldMemoScope::enter();
     assert!(ask_returns(&fa, "Tree", "outer", work(whole - 5)).1.cut);
     assert_eq!(ask_returns(&fa, "Tree", "again", Budgets::UNBOUNDED).2.work, whole);
+}
+
+/// A call inside a recursion, cut while what it is passed is still being
+/// solved, stays with the question that is solving it. Asked again by itself
+/// it left equations nobody solves, and the question panicked as it ended.
+#[test]
+fn a_cut_inside_a_recursion_leaves_nothing_unsolved() {
+    let fa = analyze(WRAPPED);
+    let whole = {
+        let _scope = FoldMemoScope::enter();
+        ask_returns(&fa, "Tree", "outer", Budgets::UNBOUNDED).2.work
+    };
+    let _scope = FoldMemoScope::enter();
+    let (_, effect, _) = ask_returns(&fa, "Tree", "outer", work(whole / 3));
+    assert!(effect.cut);
+    let (value, effect, _) = ask_returns(&fa, "Tree", "outer", Budgets::UNBOUNDED);
+    assert!(!effect.cut);
+    let ReducedValue::Type(t) = value else { panic!("{value:?}") };
+    assert_eq!(crate::model::file_analysis::format_inferred_type(&t), "Sequence<Sequence<String, String, String>, μT1. Sequence<Sequence<'group', T1>|Sequence<'word', String|…, T1>|……>>");
 }
 
 /// Whether a cut frame is asked again on a lane of its own may not turn on the

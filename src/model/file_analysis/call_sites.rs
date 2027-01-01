@@ -75,6 +75,8 @@ pub enum Uncounted {
     UnwrittenReceiver,
     /// The sub called is declared in no package.
     NoPackage,
+    /// An operator's class picks the sub: `TODO(operator-callers)`.
+    Overload,
 }
 
 /// Where one argument is written, and what its syntax gives there.
@@ -193,6 +195,7 @@ impl FileAnalysis {
             Called::Runs(_) => Counted::Uncounted(Uncounted::Stands),
             Called::Construct { lookup } => Counted::Constructs(lookup),
             Called::Code(_) => Counted::Uncounted(Uncounted::PluginsCode),
+            Called::Overload { .. } => Counted::Uncounted(Uncounted::Overload),
         }
     }
 }

@@ -394,6 +394,10 @@ pub struct SendCall {
     pub demand: crate::model::witnesses::reducers::Handed,
     pub home: SendHome,
     pub cases: Cases,
+    /// What the call gives where the base is no object, or one whose class
+    /// has no such method: an operator's own value (`Callee::Overload`).
+    /// `None` for a method call, where such a base may give anything.
+    pub otherwise: Option<InferredType>,
 }
 
 /// Which systems can fill a call's cases.
@@ -1788,7 +1792,7 @@ fn aux_terms(a: &Aux) -> Vec<&InferredType> {
     let mut ts = vec![&a.base];
     match &a.op {
         AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
-        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref()))),
+        AuxOp::Send(call) => ts.extend(call.args.iter().chain(call.cases.iter().filter_map(|(_, t)| t.as_ref())).chain(&call.otherwise)),
         AuxOp::Ask(ask) => ts.extend(ask.args.iter().chain(&ask.answer).chain(&ask.otherwise)),
         AuxOp::Member(read) => ts.extend(read.cases.iter().filter_map(|(_, t)| t.as_ref())),
         AuxOp::Blessed(of) => ts.extend(of.made.terms().chain(of.cases.iter().filter_map(|(_, t)| t.as_ref()))),
@@ -1805,9 +1809,10 @@ fn aux_terms_mut(a: &mut Aux) -> Vec<&mut InferredType> {
     match &mut a.op {
         AuxOp::Extend { value: Some(v), .. } | AuxOp::When { value: v, .. } => ts.push(v),
         AuxOp::Send(call) => {
-            let SendCall { args, cases, .. } = &mut **call;
+            let SendCall { args, cases, otherwise, .. } = &mut **call;
             ts.extend(args.iter_mut());
             ts.extend(cases.iter_mut().filter_map(|(_, t)| t.as_mut()));
+            ts.extend(otherwise.iter_mut());
         }
         AuxOp::Ask(ask) => {
             let AskCall { args, answer, otherwise, .. } = &mut **ask;
@@ -2236,6 +2241,7 @@ fn rewrite_aux(k: u32, order: &dyn TypeOrder, at: At) -> Option<Aux> {
         AuxOp::Send(call) => {
             call.args.iter_mut().for_each(&mut read);
             call.cases.iter_mut().filter_map(|(_, c)| c.as_mut()).for_each(&mut read);
+            call.otherwise.iter_mut().for_each(&mut read);
         }
         AuxOp::Ask(ask) => {
             ask.args.iter_mut().for_each(&mut read);
@@ -2677,6 +2683,7 @@ impl Stands {
         let (before, after) = (was.op.cases()?, now.op.cases()?);
         let read_alike = match (&was.op, &now.op) {
             (AuxOp::Member(a), AuxOp::Member(b)) => a.step == b.step,
+            (AuxOp::Send(a), AuxOp::Send(b)) => a.otherwise == b.otherwise,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         };
         let kept = before.iter().all(|(on, _)| after.iter().any(|(k, _)| k == on));
@@ -3092,7 +3099,7 @@ fn value_terms<'a>(a: &'a Aux, cases: Option<Vec<&'a InferredType>>, reach: &Rea
         AuxOp::Project(step) => read(step).collect(),
         // The same container, held by reference.
         AuxOp::Reference { .. } => vec![(&a.base, if reach.is_itself() { Reach::parts() } else { reach.clone() })],
-        AuxOp::Send(call) => alike(filled(&call.cases)),
+        AuxOp::Send(call) => alike(filled(&call.cases).into_iter().chain(&call.otherwise).collect()),
         AuxOp::Member(member) => read(&member.step).chain(alike(filled(&member.cases))).collect(),
         AuxOp::Ask(ask) => alike(ask.answer.iter().collect()),
         AuxOp::When { value, .. } => alike(vec![value]),
@@ -3251,9 +3258,15 @@ impl Dispatched {
     /// and those not answered before.
     pub fn of(&mut self, send: u32, in_hand: &InHand) -> (usize, Receivers) {
         self.catch_up(in_hand);
-        let calls = with_aux(send, |a| matches!(a.op, AuxOp::Send(_))).unwrap_or(false);
+        // A string names a class a method is called on; an operator takes it
+        // as the string it is.
+        let (calls, by_name) = with_aux(send, |a| match &a.op {
+            AuxOp::Send(call) => (true, call.otherwise.is_none()),
+            _ => (false, false),
+        })
+        .unwrap_or_default();
         let mut new = Vec::new();
-        let i = self.read((send, None, calls), &mut new);
+        let i = self.read((send, None, by_name), &mut new);
         self.new_reads(new, in_hand, Vec::new());
         let r = &mut self.reads[i];
         if r.told.holds(&r.all) {
@@ -4231,10 +4244,19 @@ impl CasesOn {
             AuxOp::Blessed(_) => CasesOn { beside: uncased(&base), asked: base, unanswered: Some(InferredType::Unknown) },
             // A call the engine answers nothing for may answer anything: the
             // top, never the bottom.
-            AuxOp::Send(_) => {
-                let asked = KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]);
-                CasesOn { beside: uncased(&asked), asked, unanswered: Some(InferredType::Unknown) }
-            }
+            AuxOp::Send(call) => match &call.otherwise {
+                None => {
+                    let asked = KTerm::Read(Box::new(base), vec![Step::P(PStep::Invocant)]);
+                    CasesOn { beside: uncased(&asked), asked, unanswered: Some(InferredType::Unknown) }
+                }
+                // A string names a class a method is called on; an operator
+                // takes it as the string it is.
+                Some(plain) => {
+                    let when = |guard, then| KTerm::When(Box::new(base.clone()), guard, Box::new(then));
+                    let beside = KTerm::Join(vec![when(Guard::NoObject, k.term(plain)?), when(Guard::MayOverload, k.term(&plain.clone().beside_an_overload())?)]);
+                    CasesOn { beside, asked: base, unanswered: Some(plain.clone()) }
+                }
+            },
             AuxOp::Extend { .. } | AuxOp::Project(_) | AuxOp::Reference { .. } | AuxOp::Ask(_) | AuxOp::Relay { .. } | AuxOp::Opened { .. } | AuxOp::When { .. } | AuxOp::Settled(_) => return Ok(None),
         };
         Ok(Some((on, cases)))
@@ -4869,6 +4891,7 @@ mod tests {
             demand: crate::model::witnesses::reducers::Handed::NONE,
             home: SendHome::Index,
             cases,
+            otherwise: None,
         }))
     }
 

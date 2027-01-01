@@ -55,11 +55,13 @@ fn map_gives_each_pass_per_element() {
     let src = "\
 sub ids { my @us = (Q->new, Q->new); my @r = map { $_->new } @us; return @r }
 sub pairs { my @xs = ('a'); my @m = map { ($_, 1) } @xs; return @m }
+sub block { my @xs = (1, 2); my @m = map { $_ * 2 } @xs; return @m }
 sub expr { my @xs = (1, 2); my @m = map $_ * 2, @xs; return @m }
 sub seen { my @xs = ('a', 'b'); my %s = map { $_ => 1 } @xs; my $v = $s{q}; return $v }
 sub deref { my $r = [1, 2]; my @m = map { 'x' } @$r; return @m }";
     assert_eq!(returns(src, "ids"), "Sequence<Q, Q>");
     assert_eq!(returns(src, "pairs"), "Sequence<'a', Numeric>");
+    assert_eq!(returns(src, "block"), "Sequence<Numeric, Numeric>");
     assert_eq!(returns(src, "expr"), "Sequence<Numeric, Numeric>");
     assert_eq!(returns(src, "seen"), "Hopefully<Numeric>");
     assert_eq!(returns(src, "deref"), "Sequence<'x', 'x'>");

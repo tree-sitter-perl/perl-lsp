@@ -2524,13 +2524,15 @@ impl<'a> Builder<'a> {
             // compound write stores the assignment's value, not the RHS; an
             // in-place edit (`$x++`) stores its own value.
             let mut write_at = None;
-            if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
-                write_at = Some(crate::cst::assignment_write_point(self.syntax, assign));
-                source_span = node_to_span(self.stored_value(assign, src));
-            } else if crate::cst::scalar_edit_target(src).is_some() {
+            // `my $was = $n++` is two writes: the edit's own, of `$n`, and the
+            // assignment's, whose source the edit is.
+            if crate::cst::scalar_edit_target(src).is_some_and(|edited| caps.target.is_some_and(|t| t.id() == edited.id())) {
                 write_at = Some(crate::cst::assignment_write_point(self.syntax, src));
                 // A statement `$x++;` is no value the walk typed.
                 self.emit_expr_witness(src);
+            } else if let Some(assign) = self.syntax.parent(src).filter(|p| p.is(Kind::AssignmentExpression)) {
+                write_at = Some(crate::cst::assignment_write_point(self.syntax, assign));
+                source_span = node_to_span(self.stored_value(assign, src));
             }
             if let Some(lhs_node) = caps.target {
                 if let Some(slots) = self.lhs_list_slots(lhs_node) {

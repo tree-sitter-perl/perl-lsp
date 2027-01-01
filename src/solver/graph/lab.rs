@@ -52,6 +52,9 @@ impl EngineRules for NoRules {
     fn says_its_class(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }
+    fn is_an_object(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
+        false
+    }
     fn is_placeholder(&self, _: &crate::solver::ty::OpaqueValue) -> bool {
         false
     }

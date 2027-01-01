@@ -628,6 +628,8 @@ fn bodies_that_share_the_writes_of_a_variable_read_all_of_them() {
     use crate::model::witnesses::{JoinRole, ReadPoint, WitnessAttachment};
     for (first, last, closures, want) in [
         ("$x + 1", "$x + 1", false, "Numeric"),
+        // Nothing here declares `Foo`, which may overload `+`: a guess, shown
+        // as what the operator makes.
         ("Foo->new", "'a'", false, "Numeric|Foo|'a'"),
         ("Foo->new", "'a'", true, "Numeric|Foo|'a'"),
         ("undef", "Foo->new", false, "Maybe<Numeric|Foo>"),

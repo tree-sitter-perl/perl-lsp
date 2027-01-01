@@ -1056,6 +1056,12 @@ impl<K: Kinds> Value<K> {
         }
     }
 
+    /// Whether one arm is an object, or a value not read yet. A string that
+    /// names a class says its class and is no object.
+    pub(crate) fn is_an_object(&self) -> bool {
+        matches!(self.without_hope(), Value::Never | Value::Pending { .. } | Value::Lazy(_)) || self.is_object()
+    }
+
     /// Whether this is a reference to a hash or an array that may hold parts
     /// it does not name: a bare one, or a shape with a rest, which is what a
     /// bare one joined with a shape is. What a reader allows a bare one it
@@ -1794,7 +1800,7 @@ impl<K: Kinds> Value<K> {
     /// Whether every value of this is text, a number, a boolean or undef: no
     /// reference among them, which might be an object.
     pub fn is_text_or_number(&self) -> bool {
-        !self.receiver_is_open() && self.receiver_arms().iter().all(|a| a.is_string() || matches!(a, Value::Numeric | Value::Bool))
+        !self.receiver_is_open() && self.receiver_arms().iter().all(|a| a.is_string() || matches!(a, Value::Numeric | Value::Bool | Value::Never))
     }
 
     /// The string `said`, for a test to state an answer with.
@@ -2013,6 +2019,12 @@ impl Beside {
 }
 
 impl<K: Kinds> Value<K> {
+    /// What an operator gives where a class nothing names may overload it:
+    /// this, its own value, as a guess.
+    pub(crate) fn beside_an_overload(self) -> Self {
+        Value::with_beside(self, Beside::Overload, Value::Unknown, &Unordered)
+    }
+
     /// An open value made again from its parts: `known`, the arms it names,
     /// beside `rest`, what its open part comes to. A part still untyped is
     /// what `by` says it was.

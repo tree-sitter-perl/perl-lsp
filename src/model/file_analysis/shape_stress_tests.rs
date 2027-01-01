@@ -368,7 +368,7 @@ fn loops_that_grow_what_they_hold() {
         // `\@stack` is moved into the returned hash: no escape opens it.
         (
             "combos",
-            "{ flags: Numeric|…, stack: Sequence<Sequence<μT1. { pair?: μT2. Sequence<T1, unknown>|…, under?: μT3. { pair?: T2, under?: T3, v?: Numeric|…, … }|…, v?: Numeric|…, … }, unknown, Numeric>…>, top: { pair?: Sequence<T1, unknown>, under?: T1, v: Numeric|… } }",
+            "{ flags: Numeric, stack: Sequence<Sequence<μT1. { pair?: μT2. Sequence<T1, Numeric>|…, under?: μT3. { pair?: T2, under?: T3, v?: Numeric|…, … }|…, v?: Numeric|…, … }, Numeric, Numeric>…>, top: { pair?: Sequence<T1, Numeric>, under?: T1, v: Numeric } }",
         ),
     ] {
         assert_eq!(shape(&fa, sub), expected, "{sub}");

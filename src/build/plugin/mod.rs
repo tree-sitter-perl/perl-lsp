@@ -1505,6 +1505,12 @@ impl Code {
     pub fn text(&self) -> &str {
         &self.0
     }
+
+    /// The object's method `name`, called with the arguments as passed;
+    /// `None` where no method can have that name.
+    pub(crate) fn calls_method(name: &str) -> Option<Code> {
+        Code::try_from(format!("my $object = shift; $object->{name}(@_)")).ok()
+    }
 }
 
 impl TryFrom<String> for Code {

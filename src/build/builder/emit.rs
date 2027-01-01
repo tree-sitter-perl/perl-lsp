@@ -460,6 +460,7 @@ impl<'a> Builder<'a> {
             }
 
             Kind::BinaryExpression if self.is_list_building_operator(node) => self.list_building_payload(node),
+            Kind::BinaryExpression if matches!(self.get_operator_text(node).as_deref(), Some("&" | "|" | "^")) => self.bitwise_payload(node),
             Kind::BinaryExpression
             | Kind::EqualityExpression
             | Kind::RelationalExpression
@@ -476,7 +477,8 @@ impl<'a> Builder<'a> {
             | Kind::TransliterationExpression
             | Kind::Func0opCallExpression
             | Kind::Func1opCallExpression => self
-                .infer_expression_result_type(node),
+                .infer_expression_result_type(node)
+                .map(|plain| self.operator_payload(node, plain)),
 
             // Variable — Edge to its Variable attachment. Registry
             // materialization routes through `query_variable_type`
@@ -609,21 +611,9 @@ impl<'a> Builder<'a> {
                     self.emit_expr_witness(rhs);
                     Some(self.slot_value(rhs))
                 }
-                crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => {
-                    Some(self.operator_value(node, StatedType::string()))
-                }
-                crate::cst::AssignOp::Numeric => {
-                    Some(self.operator_value(node, StatedType::number()))
-                }
-                crate::cst::AssignOp::Bitwise => {
-                    let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
-                    self.emit_expr_witness(left);
-                    self.emit_expr_witness(right);
-                    Some(WitnessPayload::Composite(Box::new(crate::model::witnesses::Composite::Bitwise {
-                        left: WitnessAttachment::Expr(node_to_span(left)),
-                        right: WitnessAttachment::Expr(node_to_span(right)),
-                    })))
-                }
+                crate::cst::AssignOp::Append | crate::cst::AssignOp::Repeat => Some(self.operator_payload(node, StatedType::string())),
+                crate::cst::AssignOp::Numeric => Some(self.operator_payload(node, StatedType::number())),
+                crate::cst::AssignOp::Bitwise => self.bitwise_payload(node),
                 crate::cst::AssignOp::OrElse | crate::cst::AssignOp::DefinedOr => None,
             },
 
@@ -636,6 +626,20 @@ impl<'a> Builder<'a> {
 
             _ => None,
         }
+    }
+
+    /// A bitwise operator's value: a string over two strings, else a number,
+    /// or what an operand's class overloads it with.
+    fn bitwise_payload(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+        use crate::model::witnesses::{Composite, WitnessAttachment, WitnessPayload};
+        let (left, right) = (node.field(Field::Left)?, node.field(Field::Right)?);
+        self.emit_expr_witness(left);
+        self.emit_expr_witness(right);
+        Some(WitnessPayload::Composite(Box::new(Composite::Bitwise {
+            op: self.get_operator_text(node)?.into(),
+            left: WitnessAttachment::Expr(node_to_span(left)),
+            right: WitnessAttachment::Expr(node_to_span(right)),
+        })))
     }
 
     /// A `shift` call or `$_[N]` positional read — a PARAMETER pull. The
@@ -1910,7 +1914,8 @@ impl<'a> Builder<'a> {
             // A builtin's value is its own return slot, the same one the
             // named-unary arm reads; a builtin with none says nothing.
             _ if self.runs_builtin(&written, node) => {
-                return self.builtin_value(&written, node);
+                let plain = self.builtin_value(&written, node)?;
+                return Some(self.operator_payload(node, plain));
             }
             Some(package) => Some((super::visit_use::qualifier_package(package).to_string(), leaf.to_string())),
             // A word before an arrow is a sub its package has or a class,
@@ -2106,12 +2111,12 @@ impl<'a> Builder<'a> {
     }
 
     /// What the builtin `name` gives, called at `node`.
-    fn builtin_value(&mut self, name: &str, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    fn builtin_value(&self, name: &str, node: Node<'a>) -> Option<StatedType> {
         use crate::cst::Groups;
         let held = crate::model::builtins::builtin_returns(name)?;
         if crate::model::builtins::READS_RECORDS.contains(&name) && self.reads_whole(node) {
             // Nothing left to read gives no value.
-            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values).into());
+            return Some(StatedType::tuple_of(vec![StatedType::string().maybe_absent()], crate::model::file_analysis::ListForm::Values));
         }
         let undef_among_parts = crate::model::builtins::cuts_by_a_pattern(name)
             && crate::cst::call_arg(node, 0).is_some_and(|by| match by.kind_of() {
@@ -2120,24 +2125,21 @@ impl<'a> Builder<'a> {
                 _ => true,
             });
         Some(match undef_among_parts {
-            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values).into(),
-            false if crate::model::conventions::is_overloaded_builtin(name) => self.operator_value(node, held.into()),
-            false => StatedType::from(held).into(),
+            true => StatedType::list_of(StatedType::string().maybe_undef(), crate::model::file_analysis::ListForm::Values),
+            false => StatedType::from(held),
         })
     }
 
     /// Infer the result type of an expression (not its operands — those are handled elsewhere).
     /// e.g. `$a + $b` produces Numeric, `$a . $b` produces String.
-    /// TODO(overloaded-operators): the operands' class says what its overload
-    /// gives; here that is a guess (`Composite::Operator`).
-    pub(super) fn infer_expression_result_type(&mut self, node: Node<'a>) -> Option<crate::model::witnesses::WitnessPayload> {
+    pub(super) fn infer_expression_result_type(&self, node: Node<'a>) -> Option<StatedType> {
         match node.kind_of() {
             Kind::BinaryExpression => {
                 let op = self.get_operator_text(node);
                 match op.as_deref() {
-                    Some("+" | "-" | "*" | "/" | "%" | "**") => Some(self.operator_value(node, StatedType::number())),
-                    Some("." | "x") => Some(self.operator_value(node, StatedType::string())),
-                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value).map(Into::into),
+                    Some("+" | "-" | "*" | "/" | "%" | "**" | "<<" | ">>") => Some(StatedType::number()),
+                    Some("." | "x" | "&." | "|." | "^.") => Some(StatedType::string()),
+                    _ => crate::cst::pattern_op(node, self.source).map(pattern_value),
                 }
             }
             // A comparison yields a boolean, EXCEPT the ordering operators
@@ -2146,30 +2148,33 @@ impl<'a> Builder<'a> {
             // `lt`/`gt`/… under relational.
             Kind::EqualityExpression | Kind::RelationalExpression => {
                 match self.get_operator_text(node).as_deref() {
-                    Some("<=>" | "cmp") => Some(self.operator_value(node, StatedType::number())),
-                    Some(_) => Some(self.operator_value(node, StatedType::boolean())),
+                    Some("<=>" | "cmp") => Some(StatedType::number()),
+                    Some(_) => Some(StatedType::boolean()),
                     None => None,
                 }
             }
             // `!$x` / `!!$x` is the boolify idiom; `not $x` its low-prec
             // spelling. `-$x` / `+$x` / `\$x` are also `unary_expression`,
             // so gate on the operator.
-            Kind::LogicalNotExpression => Some(self.operator_value(node, StatedType::boolean())),
+            Kind::LogicalNotExpression => Some(StatedType::boolean()),
             Kind::UnaryExpression => match self.get_operator_text(node).as_deref() {
-                Some("!") => Some(self.operator_value(node, StatedType::boolean())),
+                Some("!") => Some(StatedType::boolean()),
+                // A number or a string by its operand (`-'foo'` is `'-foo'`).
+                Some("-" | "~") => Some(StatedType::unknown()),
+                Some("~.") => Some(StatedType::string()),
                 _ => None,
             },
-            Kind::PostincExpression | Kind::PreincExpression => Some(self.operator_value(node, StatedType::number())),
+            Kind::PostincExpression | Kind::PreincExpression => Some(StatedType::number()),
             Kind::ReadlineExpression | Kind::CommandString | Kind::CommandHeredocToken | Kind::FileglobExpression => {
                 self.builtin_value(crate::cst::builtin_written_as_operator(node)?, node)
             }
             Kind::MatchRegexp | Kind::SubstitutionRegexp | Kind::TransliterationExpression => {
-                Some(pattern_value(crate::cst::pattern_op(node, self.source)?).into())
+                Some(pattern_value(crate::cst::pattern_op(node, self.source)?))
             }
             Kind::Func1opCallExpression | Kind::Func0opCallExpression => {
                 let name = node.child(0)?.utf8_text(self.source).ok()?;
                 if crate::model::conventions::CompileTimeToken::parse(name).is_some() {
-                    return self.token_value(node).map(Into::into);
+                    return self.token_value(node);
                 }
                 self.builtin_value(name, node)
             }

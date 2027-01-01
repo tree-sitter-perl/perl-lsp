@@ -197,7 +197,8 @@ limits! {
     OpenIntoBinder = "open-into-binder", Taken(Solver), ShippedUnread;
     OpenStoredRest = "open-stored-rest", Taken(Solver), ShippedUnread;
     OperatorCallers = "operator-callers", Fits(Callables), Loses { example: Gold("limit-perl-callers-operator"), loses: "hover on `$other` in the sub `use overload '+'` names shows nothing `$sum + $bug` passes", veesh: NotAsked };
-    OverloadedOperators = "overloaded-operators", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-operator"), loses: "`$date + 1` shows `Numeric` where `$date` overloads `+` to give a date, so nothing knows its methods", veesh: NotAsked };
+    OverloadEnds = "overload-ends", Fits(Solver), Loses { example: Gold("limit-perl-overload-ends"), loses: "code after `$stop + 1` still counts as run where the class's `+` always dies", veesh: NotAsked };
+    OverloadsLeftOut = "overloads-left-out", Taken(TypeGaps), Loses { example: Gold("limit-perl-overloaded-string"), loses: "`\"$rope/x\"` is a string even where `$rope` overloads `.` to give a rope; `<$it>`, `-e $file` and `@$set` read past an overload too", veesh: NotAsked };
     OwnQuestionGuards = "own-question-guards", Taken(FalseWarnings), ShippedUnread;
     PackCollectedKeys = "pack-collected-keys", Taken(PackLanguages), ShippedUnread;
     PackInitializerKind = "pack-initializer-kind", Taken(PackLanguages), ShippedUnread;
@@ -210,6 +211,7 @@ limits! {
     PerlScannedScope = "perl-scanned-scope", Fits(QueryPaths), ShippedUnread;
     PerlWatcherCap = "perl-watcher-cap", Fits(QueryPaths), ShippedUnread;
     PhpArrayPlus = "php-array-plus", Taken(Php), Loses { example: Gold("limit-php-array-plus"), loses: "`['a' => 1] + ['b' => 'x']` has no type", veesh: Accepted(card!("cmsg_01WEHwB3HeRRGSuYYjuwAQouAif45VHP5XAYvpfDmnhbBH")) };
+    PostfixOldValue = "postfix-old-value", Fits(TypeGaps), Loses { example: Gold("limit-perl-postfix-old-value"), loses: "`my $was = $id++` has the type `$id` holds after, not before", veesh: NotAsked };
     PythonContainerEscape = "python-container-escape", Fits(PackLanguages), ShippedUnread;
     PythonStdlibRoots = "python-stdlib-roots", Fits(PackLanguages), ShippedUnread;
     ReadonlyClosureWrites = "readonly-closure-writes", Taken(WholeProgram), ShippedUnread;

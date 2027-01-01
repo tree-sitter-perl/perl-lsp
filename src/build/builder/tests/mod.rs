@@ -71,6 +71,7 @@ mod arity_guards_tests;
 mod length_tests;
 mod lookup_tests;
 mod text_tests;
+mod overload_tests;
 
 #[path = "../narrowing_tests.rs"]
 mod narrowing;

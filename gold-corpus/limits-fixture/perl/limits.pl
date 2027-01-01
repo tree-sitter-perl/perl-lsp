@@ -35,5 +35,18 @@ authored(\1);
 
 package Clock { use overload '+' => sub { Clock->new }; sub new { bless {}, shift } sub hour { 1 } }
 my $later = Clock->new + 1;
+
+package Rope { use overload '.' => sub { Rope->new }; sub new { bless {}, shift } }
+my $rope = Rope->new;
+my $path = "$rope/x";
+
+package Stop { use overload '+' => sub { die 'no' }; sub new { bless {}, shift } }
+my $stop = Stop->new;
+my $done;
+if (rand > 0.5) { $done = 1; my $sum = $stop + 1 }
+print $done;
+
+my $name = 'aa';
+my $was = $name++;
 sub told { my ($clock) = @_; return $clock->hour }
 told(Clock->new + 1);

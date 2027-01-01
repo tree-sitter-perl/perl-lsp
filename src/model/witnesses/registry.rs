@@ -4,6 +4,7 @@
 use crate::solver::graph::Beside;
 use crate::model::file_analysis::{Acquire, DispatchTarget, FileAnalysis, SymbolFlags, SymbolTable};
 use crate::model::file_analysis::ObjectOf;
+use crate::model::conventions::OverloadGives;
 use crate::solver::shared::NodeMark;
 use super::solver::listed::{Calls, Listed};
 use super::*;
@@ -1895,11 +1896,19 @@ fn asked_under(q: &ReducerQuery) -> Option<usize> {
 }
 
 /// Run `f` on the open memo, first emptying it if `stamp` names generations
-/// it does not hold: they never repeat, so every entry it has is dead.
+/// it does not hold: they never repeat, so every entry it has is dead. An
+/// epoch only grows, so a walk the index moved under holds a stamp older than
+/// the memo's: nothing there is its own (`None`), and what the memo holds is
+/// newer than the walk, not dead.
 fn with_current_memo<T>(stamp: &FoldMemoStamp, f: impl FnOnce(&mut FoldMemo) -> T) -> Option<T> {
     FOLD_MEMO.with(|m| {
         let mut m = m.borrow_mut();
         let memo = m.as_mut()?;
+        let same_bag = stamp.bag.is_none_or(|b| memo.bag == Some(b));
+        if same_bag && stamp.epoch.is_some_and(|e| e < memo.epoch) {
+            crate::util::ghost_stats::count("fold_memo.stale_asker");
+            return None;
+        }
         if !stamp.matches(memo) {
             memo.clear();
             if stamp.bag.is_some() {
@@ -3859,7 +3868,7 @@ impl QueryState {
                 for (key, receiver) in todo {
                     let send = &filling.sends[i];
                     let asked = match &send.op {
-                        eng::AuxOp::Send(call) => call.callee.asked_on(receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
+                        eng::AuxOp::Send(call) => reg.asked_on(bag, q, &call.callee, receiver.class_name()).map(|att| (att, receiver_key(&self_receiver(Some(receiver.clone()), q.context)))),
                         _ => None,
                     };
                     let round = self.dispatches.round_of(send.name, &send.op, &key, asked.as_ref());
@@ -3968,6 +3977,7 @@ impl QueryState {
             demand: call.demand,
             passes: call.passes,
             args: args.clone(),
+            otherwise: call.otherwise.clone().filter(|_| reg.may_not_overload(bag, q, &call.callee, &receiver)),
         };
         let lives = |n: &u32| self.settled.contains_key(n) || eng::is_deferred(*n) || eng::is_aux(*n) || eng::frame_open(*n);
         match self.entries.get_mut(&asking) {
@@ -4010,7 +4020,7 @@ impl QueryState {
         let name = self.name_pass();
         self.entries.insert(asking.clone(), Entry::Asked { name, met: false });
         eng::frame_opens(name);
-        let (counted, ret) = reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), args, call.passes, call.demand).reopened();
+        let (counted, ret) = reg.dispatch_send(bag, q, self, call, receiver, args, call.passes).reopened();
         eng::frame_closes(name);
         // Whoever met the question while it was asked holds the name. And a
         // call held back may be asked again, and its answers joined: by name
@@ -4073,10 +4083,16 @@ impl QueryState {
     fn dispatch_round(&mut self, reg: &ReducerRegistry, bag: &WitnessBag, q: &ReducerQuery, name: u32, outer: RoundTo, send: u32, key: &super::solver::engine::Receiver, receiver: InferredType, call: &super::solver::engine::SendCall) -> trail::Answered<Option<InferredType>> {
         let order = class_order(q);
         match self.round_taking_in(&outer, key, call, order) {
+            // It stands for what the other call gives, which may give another
+            // value than this one where no overload runs.
             Some(TakenIn::By(name)) => {
-                return trail::asks(&call.callee, receiver.class_name()).gives(self.settled_case(Some(name), q));
+                let given = match call.otherwise.as_ref().filter(|_| reg.may_not_overload(bag, q, &call.callee, &receiver)) {
+                    Some(rest) => crate::model::file_analysis::join(&name, rest, order),
+                    None => name,
+                };
+                return trail::asks(&call.callee, receiver.class_name()).gives(self.settled_case(Some(given), q));
             }
-            Some(TakenIn::Again(with)) => return reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), with, call.passes, call.demand),
+            Some(TakenIn::Again(with)) => return reg.dispatch_send(bag, q, self, call, receiver, with, call.passes),
             None => {}
         }
         let of = (call.callee.clone(), key.clone(), call.demand);
@@ -4089,7 +4105,7 @@ impl QueryState {
         };
         let held = self.round_call(&passed, whole, receiver.class_name().is_none(), name);
         self.rounds_sent.entry(of).or_default().push((send, self.rounds.0.len() - 1));
-        reg.dispatch_invoke(bag, q, self, call.site, &call.callee, Some(receiver), held, passes, call.demand)
+        reg.dispatch_send(bag, q, self, call, receiver, held, passes)
     }
 
     /// File the cases `fill_sends` gathered on their calls. `stopped` short,
@@ -10359,7 +10375,7 @@ impl ReducerRegistry {
                                 class_order(q),
                             ))
                         }
-                        super::Composite::Bitwise { left, right } => {
+                        super::Composite::Bitwise { op, left, right } => {
                             // Perl's `|` works on numbers where either side is
                             // one, and on the characters of two strings
                             // elsewhere (`use feature 'bitwise'` aside, which
@@ -10372,15 +10388,15 @@ impl ReducerRegistry {
                                 matches!(known, InferredType::Numeric | InferredType::Bool)
                             };
                             let sides = [part(left), part(right)];
-                            let gives = match sides.iter().any(is_number) {
+                            let plain = match sides.iter().any(is_number) {
                                 true => InferredType::Numeric,
                                 false => crate::model::file_analysis::join(&InferredType::Numeric, &InferredType::String, class_order(q)),
                             };
-                            Some(operator_gives(gives, sides.iter().all(rules_out_an_object), class_order(q)))
+                            Some(self.operated(bag, q, state, w.span.start, op, sides.map(|side| Some(given(side))), plain))
                         }
-                        super::Composite::Operator { makes, of } => {
-                            let plain = of.iter().all(|o| rules_out_an_object(&part(o)));
-                            Some(operator_gives(makes.handed_on().clone(), plain, class_order(q)))
+                        super::Composite::Operator { op, left, right, plain } => {
+                            let sides = [left, right].map(|side| side.as_ref().map(|att| given(part(att))));
+                            Some(self.operated(bag, q, state, w.span.start, op, sides, plain.handed_on().clone())).filter(|t| !matches!(t, InferredType::Unknown))
                         }
                         super::Composite::Reference { of, hash } => {
                             // A container the solver still holds by name is
@@ -10433,7 +10449,7 @@ impl ReducerRegistry {
                     let strict = matches!(
                         &**c,
                         super::Composite::Hash { .. } | super::Composite::Array(_) | super::Composite::Concat(_)
-                            | super::Composite::Bitwise { .. } | super::Composite::Reference { .. } | super::Composite::Lookup { .. } | super::Composite::Claimed { .. }
+                            | super::Composite::Bitwise { .. } | super::Composite::Operator { .. } | super::Composite::Reference { .. } | super::Composite::Lookup { .. } | super::Composite::Claimed { .. }
                     );
                     let value = match strict && unbuilt.get() {
                         true => Some(InferredType::Never),
@@ -10759,6 +10775,252 @@ impl ReducerRegistry {
         self.query_rec(bag, &sub_q, state).operand()
     }
 
+    /// The value of the operator `op` over `sides`, as Perl runs it: the
+    /// left operand's overload, else the right's with the two swapped, else
+    /// `plain`. An operator of one operand has `None` in place of the other.
+    /// An operand nothing types may be an object of any class, and so may
+    /// what the operator gives.
+    #[allow(clippy::too_many_arguments)]
+    fn operated(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        op: &str,
+        sides: [Option<Option<InferredType>>; 2],
+        plain: InferredType,
+    ) -> InferredType {
+        let order = class_order(q);
+        let sides = sides.map(|side| side.map(|t| top_where_not_held(t.unwrap_or(InferredType::Unknown), order)));
+        let passed = |other: &Option<InferredType>| super::reducers::PassedArgs::new(vec![other.clone().unwrap_or(InferredType::Undef), InferredType::Bool]);
+        let mut value = plain.clone();
+        let passes = ArgCount::Exactly(2);
+        let demand = super::reducers::Handed { demand: Some(super::CallDemand::Scalar), forwarded: false };
+        for (side, other, asked) in [(&sides[1], &sides[0], OverloadAsk::Right), (&sides[0], &sides[1], OverloadAsk::Left)] {
+            let Some(side) = side else { continue };
+            value = self.operand_gives(bag, q, state, site, &Callee::Overload { op: op.into(), asked }, side, passed(other), passes, demand, value);
+        }
+        value
+    }
+
+    /// What an operator gives by one operand, `side`: each object it may be
+    /// answers its class's overload (`callee`), `rest` where it has none;
+    /// anything else it may be gives `rest`, a guess where it may be an object
+    /// of a class nothing names.
+    #[allow(clippy::too_many_arguments)]
+    fn operand_gives(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        side: &InferredType,
+        args: super::reducers::PassedArgs,
+        passes: ArgCount,
+        demand: super::reducers::Handed,
+        rest: InferredType,
+    ) -> InferredType {
+        if matches!(side, InferredType::Never) {
+            return side.clone();
+        }
+        if holds_solver_name(side) {
+            use super::solver::engine as eng;
+            let home = eng::SendCall::home_of(callee, bag);
+            let call = eng::SendCall { site, callee: callee.clone(), args, passes, demand, home, cases: Vec::new(), otherwise: Some(rest) };
+            return eng::mint_aux(side.clone(), eng::AuxOp::Send(Box::new(call)));
+        }
+        let mut guessed = side.receiver_is_open();
+        let mut plainly = guessed || side.may_be_absent();
+        let mut gives = Vec::new();
+        for arm in side.receiver_arms() {
+            match arm.is_object() {
+                true => gives.push(self.overload_gives(bag, q, state, site, callee, arm.clone(), args.clone(), passes, demand, &rest)),
+                false => {
+                    plainly = true;
+                    guessed |= !arm.is_text_or_number();
+                }
+            }
+        }
+        if guessed {
+            gives.push(rest.clone().beside_an_overload());
+        }
+        if plainly {
+            gives.push(rest);
+        }
+        crate::model::file_analysis::join_all(&gives, class_order(q)).unwrap_or(InferredType::Unknown)
+    }
+
+    /// What the operator `callee` names gives on the object `recv`: what its
+    /// class's overload answers, `rest` where it has none. An object that
+    /// may be of a class below may run that class's (`versions_below`).
+    #[allow(clippy::too_many_arguments)]
+    fn overload_gives(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        recv: InferredType,
+        args: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+        rest: &InferredType,
+    ) -> InferredType {
+        let (Callee::Overload { op, asked }, Some(ctx)) = (callee, q.context) else { return rest.clone() };
+        let steps = crate::model::conventions::overload_steps(op, *asked);
+        let below = or_below(&recv);
+        if ctx.index.holds_exits() {
+            // A class or parent another file holds may have an overload Perl
+            // tries ahead of the one found here, and so may a class below.
+            let sure = below.is_none() && recv.class_name().is_some_and(|c| class_overloads(bag, ctx, c, &steps[0].method()));
+            if !sure {
+                let question = super::solver::engine::Question::Call(callee.clone());
+                return hold_exit(q, question, Some(recv), args, arity, demand, Some(rest.clone()));
+            }
+        }
+        // Of the classes an object is of at once, one that overloads is the one
+        // whose version runs, as for a method (`dispatch_on_each_class`).
+        if let Some(whole @ InferredType::AllOf(_)) = recv.defined_part() {
+            let overloads = |t: &&InferredType| {
+                let Some(class) = t.class_name() else { return false };
+                let has = |c: &String| overload_step(bag, ctx, c, &steps).is_some();
+                class_family(ctx, class).is_none_or(|family| family.iter().any(has))
+            };
+            let answers: Vec<_> =
+                whole.facts().iter().filter(overloads).map(|on| self.overload_gives(bag, q, state, site, callee, on.clone(), args.clone(), arity, demand, rest)).collect();
+            return crate::model::file_analysis::join_all(&answers, class_order(q)).unwrap_or_else(|| rest.clone());
+        }
+        let versions = match below {
+            Some(class) if !ctx.index.holds_exits() => {
+                let names: Vec<String> = steps.iter().map(|s| s.method()).collect();
+                match versions_below(bag, ctx, class, &names) {
+                    // Asked one by one, classes with no overload among them
+                    // would each give `rest`.
+                    Versions::Each(_) if !class_family(ctx, class).is_some_and(|f| f.iter().any(|c| names.iter().any(|n| class_overloads(bag, ctx, c, n)))) => Versions::One,
+                    versions => versions,
+                }
+            }
+            _ => Versions::One,
+        };
+        let mut answers = Vec::new();
+        match versions {
+            Versions::Each(asked) => {
+                for Asked { on, object } in asked {
+                    let (on, object) = (object_as(&recv, on), object_as(&recv, object));
+                    answers.push(self.overload_version(bag, q, state, site, callee, &steps, on, &object, args.clone(), arity, demand, rest));
+                }
+            }
+            versions => {
+                if matches!(versions, Versions::TooMany) {
+                    answers.push(InferredType::Unknown);
+                }
+                let object = recv.clone();
+                answers.push(self.overload_version(bag, q, state, site, callee, &steps, recv, &object, args, arity, demand, rest));
+            }
+        }
+        crate::model::file_analysis::join_all(&answers, class_order(q)).unwrap_or(InferredType::Unknown)
+    }
+
+    /// `overload_gives` by the version `recv`'s own class runs: the first of
+    /// `steps` it has. `object` is what it answers for where it gives the
+    /// object back (`dispatch_version`).
+    #[allow(clippy::too_many_arguments)]
+    fn overload_version(
+        &self,
+        bag: &WitnessBag,
+        q: &ReducerQuery,
+        state: &mut QueryState,
+        site: Point,
+        callee: &Callee,
+        steps: &[crate::model::conventions::OverloadStep<'_>],
+        recv: InferredType,
+        object: &InferredType,
+        args: super::reducers::PassedArgs,
+        arity: ArgCount,
+        demand: super::reducers::Handed,
+        rest: &InferredType,
+    ) -> InferredType {
+        let (Callee::Overload { op, asked }, Some(ctx), Some(class)) = (callee, q.context, recv.class_name().map(str::to_string)) else {
+            return rest.clone();
+        };
+        let Some(step) = overload_step(bag, ctx, &class, steps) else {
+            let declared = |c: &str| crate::model::file_analysis::class_declared(c, ctx.symbols, ctx.index.lookup());
+            return match crate::model::file_analysis::ancestry_closed(&class, ctx.package_parents, ctx.index.lookup(), &declared) {
+                true => rest.clone(),
+                // A parent nobody can read may have one.
+                false => rest.clone().beside_an_overload(),
+            };
+        };
+        match step.gives {
+            OverloadGives::Plain => return rest.clone(),
+            OverloadGives::Object => return object.clone(),
+            OverloadGives::Returned | OverloadGives::Either => {}
+        }
+        let args = match step.passes_number(op) {
+            true => super::reducers::PassedArgs::new(vec![InferredType::Numeric, InferredType::Bool]),
+            false => args,
+        };
+        // The other operand's own overload runs before this `nomethod`.
+        let other = args
+            .clone()
+            .take_first()
+            .filter(|_| *asked == OverloadAsk::Left && step.is_nomethod())
+            .map(|other| (other, super::reducers::PassedArgs::new(vec![recv.clone(), InferredType::Bool])));
+        let method = Callee::Method { name: step.method(), lookup: Lookup::Named(class), constructs: false, beside: false };
+        let own = self.dispatch_version(bag, q, state, site, &method, Some(recv), Some(object), args, arity, demand).unwrap_or(InferredType::Unknown);
+        let own = match step.gives {
+            OverloadGives::Either => crate::model::file_analysis::join(&own, object, class_order(q)),
+            _ => own,
+        };
+        match other {
+            Some((other, swapped)) => {
+                let theirs = Callee::Overload { op: op.clone(), asked: OverloadAsk::BeforeNomethod };
+                self.operand_gives(bag, q, state, site, &theirs, &other, swapped, arity, demand, own)
+            }
+            None => own,
+        }
+    }
+
+    /// Whether the operator `callee` names may give its own value on `recv`:
+    /// some class it may be of answers it with no method's return.
+    fn may_not_overload(&self, bag: &WitnessBag, q: &ReducerQuery, callee: &Callee, recv: &InferredType) -> bool {
+        let answered = |class: &str| self.asked_on(bag, q, callee, Some(class)).is_some();
+        // Of several classes at once, the one that overloads answers.
+        !recv.facts().iter().any(|on| match or_below(on) {
+            Some(class) => q.context.and_then(|ctx| class_family(ctx, class)).is_some_and(|family| family.iter().all(|c| answered(c))),
+            None => on.class_name().is_some_and(answered),
+        })
+    }
+
+    /// The question a call of `callee` on a receiver of `class` puts to it.
+    fn asked_on(&self, bag: &WitnessBag, q: &ReducerQuery, callee: &Callee, class: Option<&str>) -> Option<WitnessAttachment> {
+        match callee {
+            Callee::Overload { op, asked } => {
+                let class = class?;
+                let steps = crate::model::conventions::overload_steps(op, *asked);
+                // Where the operator's value is that method's and no more.
+                let step = overload_step(bag, q.context?, class, &steps).filter(|s| s.gives == OverloadGives::Returned && !s.is_nomethod())?;
+                Some(WitnessAttachment::returns_of(class.to_string(), step.method()))
+            }
+            callee => callee.asked_on(class),
+        }
+    }
+
+    /// The call `send` names on `receiver`, one its system's base can be.
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_send(&self, bag: &WitnessBag, q: &ReducerQuery, state: &mut QueryState, call: &super::solver::engine::SendCall, receiver: InferredType, args: super::reducers::PassedArgs, passes: ArgCount) -> trail::Answered<Option<InferredType>> {
+        match &call.otherwise {
+            Some(rest) => {
+                let counted = trail::asks(&call.callee, receiver.class_name());
+                counted.gives(Some(self.overload_gives(bag, q, state, call.site, &call.callee, receiver, args, passes, call.demand, rest)))
+            }
+            None => self.dispatch_invoke(bag, q, state, call.site, &call.callee, Some(receiver), args, passes, call.demand),
+        }
+    }
+
     /// The value of an `Invoke`: materialize the receiver and arguments,
     /// pick the lookup attachment, and query it with the receiver's full
     /// type and the argument types substituted.
@@ -10999,6 +11261,7 @@ impl ReducerRegistry {
                 demand,
                 home: super::solver::engine::SendCall::home_of(callee, bag),
                 cases: Vec::new(),
+                otherwise: None,
             };
             return Some(super::solver::engine::mint_aux(base, super::solver::engine::AuxOp::Send(Box::new(call))));
         }
@@ -11098,7 +11361,7 @@ impl ReducerRegistry {
         }
         let (versions, open) = match (callee, q.context, or_below(&recv)) {
             (Callee::Method { name, lookup: Lookup::Receiver, .. }, Some(ctx), Some(class)) if !ctx.index.holds_exits() => {
-                (versions_below(bag, ctx, class, name), may_run_unseen_version(bag, ctx, class, name))
+                (versions_below(bag, ctx, class, std::slice::from_ref(name)), may_run_unseen_version(bag, ctx, class, name))
             }
             _ => (Versions::One, false),
         };
@@ -11107,17 +11370,10 @@ impl ReducerRegistry {
             Versions::One | Versions::TooMany => self.dispatch_version(bag, q, state, site, callee, Some(recv), whole, arg_types, arity, demand),
             Versions::Each(asked) => {
                 crate::util::ghost_stats::count("dispatch.versions");
-                // The object is the same one whichever class it turns out to be
-                // of: what is known of its inside goes along.
-                let object_of = |of: Option<ObjectOf>| match (of.map(InferredType::ClassName), recv.defined_part().and_then(|t| t.inside())) {
-                    (None, _) => recv.clone(),
-                    (Some(on), Some(inside)) => InferredType::object_with(on, inside.clone()),
-                    (Some(on), None) => on,
-                };
                 let answers: Vec<_> = asked
                     .into_iter()
                     .map(|Asked { on, object }| {
-                        let (on, object) = (object_of(on), object_of(object));
+                        let (on, object) = (object_as(&recv, on), object_as(&recv, object));
                         self.dispatch_version(bag, q, state, site, callee, Some(on), Some(whole.unwrap_or(&object)), arg_types.clone(), arity, demand).unwrap_or(InferredType::Unknown)
                     })
                     .collect();
@@ -11293,7 +11549,7 @@ impl ReducerRegistry {
                 };
                 vec![(looked_up(WitnessAttachment::returns_of(owner, remote)), recv.clone())]
             }
-            Callee::Runs(_) => unreachable!("answered before a lookup"),
+            Callee::Runs(_) | Callee::Overload { .. } => unreachable!("answered before a lookup"),
             Callee::Value(att) | Callee::Held { method: att, .. } => {
                 let called = self.operand(bag, q, state, site, att)?.handed_on();
                 return self.call_value(bag, q, state, &called, recv, arg_types, arity, demand);
@@ -11951,7 +12207,11 @@ impl ReducerRegistry {
                     _ => None,
                 }
             }
-            Callee::Construct { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) => None,
+            // TODO(overload-ends): what an overload's body never comes back
+            // from, or writes, is not read off the operator that runs it.
+            // Rule: the operator ends as the method it runs does. Owner: the
+            // callee-summary layer.
+            Callee::Construct { .. } | Callee::Value(_) | Callee::Held { .. } | Callee::Runs(_) | Callee::Code(_) | Callee::Overload { .. } => None,
         }
     }
 
@@ -12249,24 +12509,38 @@ struct Asked {
     object: Option<ObjectOf>,
 }
 
-/// The versions of `name` an object of `class` or any below it may run.
+/// The object `recv` where it turns out to be `of` that class, `recv` itself
+/// where that is `None`. It is the same object whichever class it is of: what
+/// is known of its inside goes along.
+fn object_as(recv: &InferredType, of: Option<ObjectOf>) -> InferredType {
+    match (of.map(InferredType::ClassName), recv.defined_part().and_then(|t| t.inside())) {
+        (None, _) => recv.clone(),
+        (Some(on), Some(inside)) => InferredType::object_with(on, inside.clone()),
+        (Some(on), None) => on,
+    }
+}
+
+/// The versions of `names` an object of `class` or any below it may run: a
+/// method, or every one an operator looks for.
 /// Few classes are asked one by one, each on an object of exactly it, one
 /// that inherits its version too: what a body calls on itself is then that
 /// class's alone, where under `C or a child` each such call asks every
 /// version again, and in classes whose methods all call each other that never
 /// thins out. Past `ONE_BY_ONE` each version is asked once, for all who run
 /// it, which may answer more and never less (`docs/adr/exact-classes.md`).
-fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> Versions {
+fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, names: &[String]) -> Versions {
     const ONE_BY_ONE: usize = 8;
     let Some(family) = class_family(ctx, class) else { return Versions::TooMany };
     let idx = ctx.index.lookup();
     let parents = |c: &str| crate::model::file_analysis::real_parents_of(c, ctx.package_parents, idx);
     // A parent outside the family may be where a class gets it from.
     let own = |c: &String| {
-        defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
-            || idx.is_some_and(|idx| crate::model::file_analysis::declared_in_package(idx, c, name).is_some())
-            || wraps_method(ctx, c, name, 1)
-            || parents(c).iter().any(|p| !family.contains(p))
+        let defines = |name: &String| {
+            defines_member_here(bag, c, crate::model::file_analysis::NamespaceId::CALLABLES, name)
+                || idx.is_some_and(|idx| crate::model::file_analysis::declared_in_package(idx, c, name).is_some())
+                || wraps_method(ctx, c, name, 1)
+        };
+        names.iter().any(defines) || parents(c).iter().any(|p| !family.contains(p))
     };
     let versions: Vec<&String> = std::iter::once(&family[0]).chain(family[1..].iter().filter(|c| own(c))).collect();
     // No object is of an interface itself, only of a class below it, which
@@ -12297,6 +12571,17 @@ fn versions_below(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -
         Asked { object: on.clone(), on }
     });
     Versions::Each(asked.collect())
+}
+
+/// Whether `class` has the overload method `name`, its own or inherited.
+fn class_overloads(bag: &WitnessBag, ctx: &BagContext, class: &str, name: &str) -> bool {
+    defined_up_from(bag, ctx, on_class, &WitnessAttachment::returns_of(class.to_string(), name.to_string()))
+}
+
+/// The first of `steps` that `class` has.
+fn overload_step<'s, 'a>(bag: &WitnessBag, ctx: &BagContext, class: &str, steps: &'s [crate::model::conventions::OverloadStep<'a>]) -> Option<&'s crate::model::conventions::OverloadStep<'a>> {
+    let has = |name: String| class_overloads(bag, ctx, class, &name);
+    steps.iter().find(|s| has(s.method()) && (s.beside().next().is_none() || s.beside().any(has)))
 }
 
 /// How `called` ends as the index's rows say, which hold each definition as
@@ -12554,6 +12839,14 @@ fn imported_callable(ctx: &BagContext, att: &WitnessAttachment) -> Option<Witnes
     let WitnessAttachment::Member { owner, space, name, aspect: MemberAspect::Returns } = att else { return None };
     let found = crate::model::file_analysis::import_run_as_method(ctx.imports, ctx.package_parents, owner, name, ctx.index.answering()?)?;
     Some(WitnessAttachment::Member { owner: found.module, space: *space, name: found.remote, aspect: MemberAspect::Returns })
+}
+
+/// The return `att` asks of a class, asked of `class`.
+fn on_class(att: &WitnessAttachment, class: String) -> WitnessAttachment {
+    match att {
+        WitnessAttachment::Member { space, name, aspect, .. } => WitnessAttachment::Member { owner: class, space: *space, name: name.clone(), aspect: *aspect },
+        att => att.clone(),
+    }
 }
 
 /// The classes the member `att` of `owner` is asked of where `owner` does not
@@ -13391,6 +13684,9 @@ struct Asking {
     demand: Handed,
     passes: ArgCount,
     args: PassedArgs,
+    /// What the call gives where the receiver may have no such method, which
+    /// two operators that ask one method need not share.
+    otherwise: Option<InferredType>,
 }
 
 /// What a question a call asks has for its answer.
@@ -13709,21 +14005,6 @@ fn meet_all(uses: &[Use], q: &ReducerQuery, v: ReducedValue) -> ReducedValue {
 /// How many unknowns an answer lists before it is one itself.
 const UNKNOWNS_LISTED: usize = 4;
 
-/// Whether an operand is known to hold no object, whose class may overload
-/// the operator. One still being solved is not known to.
-fn rules_out_an_object(t: &Option<Operand>) -> bool {
-    matches!(t, Some(Operand::Known(t)) if t.is_text_or_number())
-}
-
-/// What an operator gives: `makes` over plain operands, and that or what an
-/// overload gives elsewhere.
-fn operator_gives(makes: InferredType, plain: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
-    match plain {
-        true => makes,
-        false => InferredType::with_beside(makes, Beside::Overload, InferredType::Unknown, order),
-    }
-}
-
 /// What `\@a` or, for a `hash`, `\%h` gives of a container read as `t`.
 fn reference_to(t: &InferredType, hash: bool, order: &dyn crate::model::file_analysis::TypeOrder) -> InferredType {
     t.referenced(hash, order).unwrap_or_else(|| InferredType::bare_reference(hash))
@@ -13940,6 +14221,10 @@ impl ReducerRegistry {
         let ask = &ask.measured(&|t| measured_spread(t, class_order(q)));
         let recv = ask.on_receiver.then(|| base.clone());
         match &ask.question {
+            eng::Question::Call(callee @ Callee::Overload { .. }) => {
+                let rest = ask.otherwise.clone().unwrap_or(InferredType::Unknown);
+                Some(self.operand_gives(bag, q, state, Point::new(0, 0), callee, base, ask.args.clone(), ask.arity, ask.demand, rest))
+            }
             eng::Question::Call(callee) => self.dispatch_invoke(bag, q, state, Point::new(0, 0), callee, recv, ask.args.clone(), ask.arity, ask.demand).answer(),
             eng::Question::Value { on } => {
                 let mut args = ask.args.clone();
@@ -14234,7 +14519,7 @@ impl ReducerRegistry {
                             settle_on(a.base.clone(), &receiver, &on.object, &on.args, class_order(q))
                         }
                         eng::AuxOp::Opened { by } => self.opened_by(bag, q, state, a.base.clone(), by.clone()),
-                        eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().all(|a| a.passes_named().is_empty()) => {
+                        eng::AuxOp::Send(call) if call.fills_in(bag) && call.args.iter().chain(&call.otherwise).all(|a| a.passes_named().is_empty()) => {
                             // Its receiver in hand, it is the call as a body
                             // read in place asks it: one that comes back
                             // round to a body being walked shares that
@@ -14243,7 +14528,11 @@ impl ReducerRegistry {
                             // value the calls pass.
                             // One nothing answers was called all the same, so
                             // it may be any value.
-                            self.dispatch_on_each(bag, q, state, call.site, &call.callee, Some(a.base.clone()), call.args.clone(), call.passes, call.demand).unwrap_or(InferredType::Unknown)
+                            if let Some(rest) = &call.otherwise {
+                                self.operand_gives(bag, q, state, call.site, &call.callee, &a.base, call.args.clone(), call.passes, call.demand, rest.clone())
+                            } else {
+                                self.dispatch_on_each(bag, q, state, call.site, &call.callee, Some(a.base.clone()), call.args.clone(), call.passes, call.demand).unwrap_or(InferredType::Unknown)
+                            }
                         }
                         eng::AuxOp::Ask(ask) if ask.args.iter().chain(&ask.otherwise).all(|a| a.passes_named().is_empty()) => {
                             match held_answer(ask, self.answer_ask(bag, q, state, &a.base, ask), class_order(q)) {
@@ -15038,7 +15327,7 @@ fn waits_on(bag: &WitnessBag, ctx: &BagContext, reads: &super::EdgeReads, call: 
                 _ => continue,
             };
             match callee {
-                Callee::Value(_) | Callee::Held { .. } | Callee::Construct { .. } | Callee::Runs(_) | Callee::Code(_) => return None,
+                Callee::Value(_) | Callee::Held { .. } | Callee::Construct { .. } | Callee::Runs(_) | Callee::Code(_) | Callee::Overload { .. } => return None,
                 Callee::Function { local: Some(sid), member_of: None, .. } => {
                     let own = WitnessAttachment::SymbolEffects(*sid);
                     if bag.iter_attachment(&own).any(|w| matches!(w.payload, WitnessPayload::Gated { .. })) && want == EndsAsk::Ends {

@@ -65,13 +65,12 @@ fn an_assignment_is_worth_the_value_it_stores() {
         (">>=", InferredType::Numeric),
     ] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(or_overloaded(want)), "{body}");
+        assert_eq!(returns(&body), Some(want), "{body}");
     }
-    // Neither side is a number: Perl works on the characters, or runs
-    // what `Bar` overloads.
+    // Neither side is a number: Perl works on the characters.
     for op in ["|=", "&=", "^="] {
         let body = format!("return cache->{{k}} {op} Bar->new;");
-        assert_eq!(returns(&body), Some(or_overloaded(number_or_text())), "{body}");
+        assert_eq!(returns(&body), Some(number_or_text()), "{body}");
     }
 }
 
@@ -79,18 +78,12 @@ fn number_or_text() -> InferredType {
     InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![InferredType::Numeric, InferredType::String]))
 }
 
-/// What an operator makes, or what the overload of an object's class gives:
-/// the operand is no plain value by its text.
-fn or_overloaded(t: InferredType) -> InferredType {
-    InferredType::Open(Box::new(t), Beside::Overload)
-}
-
 #[test]
 fn a_compound_operator_types_its_target_by_its_result() {
     for (body, want) in [
         (r#"my $s = "a"; $s .= 2; return $s"#, InferredType::String),
-        (r#"my $s = "a"; $s .= Bar->new; return $s"#, or_overloaded(InferredType::String)),
-        (r#"my $s = 1; $s += Bar->new; return $s"#, or_overloaded(InferredType::Numeric)),
+        (r#"my $s = "a"; $s .= Bar->new; return $s"#, InferredType::String),
+        (r#"my $s = 1; $s += Bar->new; return $s"#, InferredType::Numeric),
         (r#"my $s = "a"; $s x= 3; return $s"#, InferredType::String),
         (r#"my $s = 1; $s .= "x"; return $s"#, InferredType::String),
         (r#"my $s = "a"; $s |= 1; return $s"#, InferredType::Numeric),
@@ -105,6 +98,17 @@ fn a_compound_operator_types_its_target_by_its_result() {
     }
     assert_eq!(class(returns("my $s; $s ||= Baz->new; return $s")).as_deref(), Some("Baz"));
     assert_eq!(class(returns("my $s = Bar->new; $s &&= Baz->new; return $s")).as_deref(), Some("Baz"));
+}
+
+/// `my $was = $n++` writes `$n` where the edit ends, after the edit has read
+/// it: the number is made of what `$n` held, not of itself.
+#[test]
+fn an_edit_that_is_assigned_reads_what_it_edits() {
+    for edit in ["$n++", "$n--", "++$n", "--$n"] {
+        for body in [format!("my $n = 1; my $was = {edit}; return $was;"), format!("my $n = 1; my $was = {edit}; return $n;")] {
+            assert_eq!(returns(&body), Some(InferredType::Numeric), "{body}");
+        }
+    }
 }
 
 #[test]
@@ -195,8 +199,7 @@ sub g6 { my $x = maybe(1); return unless defined $x; $x ||= Baz->new; return $x 
     assert_eq!(ret("g1"), opt(InferredType::Union(crate::model::file_analysis::UnionArms::unjoined(vec![bar_or_a_child, baz]))));
     // The RHS reads the narrowed value; the write then ends the region.
     assert_eq!(ret("g2"), opt(InferredType::ClassName(ObjectOf::exactly("Baz"))));
-    // Undef where the guard fails, whatever `.` gave where it passed.
-    assert_eq!(ret("g3"), Some(or_overloaded(InferredType::Optional(Box::new(InferredType::String)))));
+    assert_eq!(ret("g3"), opt(InferredType::String));
     // `my $x;` is undef, so `||=` always takes the RHS.
     assert_eq!(ret("g4"), Some(bar()));
     // An optional LHS falls back to the RHS floor.
@@ -225,7 +228,7 @@ fn element_writes_extend_an_empty_hash() {
         returns("my $h = {}; $h->{k} = Bar->new; $h->{k} ||= Baz->new; return $h->{k};"),
         Some(either("Bar", "Baz")),
     );
-    assert_eq!(returns("my $h = {}; $h->{k} .= 'x'; return $h->{k};"), Some(or_overloaded(InferredType::String)));
+    assert_eq!(returns("my $h = {}; $h->{k} .= 'x'; return $h->{k};"), Some(InferredType::String));
     // The memoized-accessor idiom on a file-level cache.
     let src = format!("{PRELUDE}my $cache = {{}};\nsub user {{ $cache->{{user}} ||= Bar->new }}\n1;\n");
     let got = build_fa(&src).sub_return_type_at_arity("user", None);

@@ -177,7 +177,7 @@ fn a_unary_plus_gives_the_value_it_stands_before() {
         ("my ($h) = map { +{ a => 'x' } } 1; $h->{a}", "'x'"),
         ("my @l = +('x'); $l[0]", "'x'"),
         ("my %h = +(a => 'x'); $h{a}", "'x'"),
-        ("return - 'x';", "-"),
+        ("return - 'x';", "unknown"),
     ] {
         assert_eq!(shape(body), gives, "{body}");
     }

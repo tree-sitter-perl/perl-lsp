@@ -501,7 +501,7 @@ fn held_calls<'f>(fa: &'f FileAnalysis, idx: &ModuleIndex, scope: &ScopedLookup<
             // TODO(needs-through-values): what the value holds may be one sub
             // of several, each with needs of its own.
             Counted::ByValue(..) => continue,
-            Counted::Uncounted(Uncounted::PluginsCode | Uncounted::Stands) => continue,
+            Counted::Uncounted(Uncounted::PluginsCode | Uncounted::Stands | Uncounted::Overload) => continue,
         };
         let WitnessPayload::Invoke { callee, receiver, .. } = &w.payload else { continue };
         let asker = File::Asker(fa);

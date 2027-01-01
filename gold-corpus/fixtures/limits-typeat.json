@@ -227,7 +227,7 @@
       "note": "TODO(magic-increment)"
     },
     {
-      "id": "limit-perl-overloaded-operator",
+      "id": "perl-overloaded-operator",
       "difficulty": "hard",
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/perl",
@@ -242,8 +242,65 @@
           "Numeric"
         ]
       },
+      "status": "gold",
+      "note": "`+` runs the method the class overloads it with"
+    },
+    {
+      "id": "limit-perl-overloaded-string",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 40,
+      "col": 4,
+      "expect": {
+        "all": [
+          "Rope"
+        ],
+        "none": [
+          "String"
+        ]
+      },
       "status": "xfail",
-      "note": "TODO(overloaded-operators)"
+      "note": "TODO(overloads-left-out)"
+    },
+    {
+      "id": "limit-perl-overload-ends",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 46,
+      "col": 7,
+      "expect": {
+        "all": [
+          "Undef"
+        ],
+        "none": [
+          "Maybe"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(overload-ends)"
+    },
+    {
+      "id": "limit-perl-postfix-old-value",
+      "difficulty": "hard",
+      "semantic_area": "limits",
+      "root": "gold-corpus/limits-fixture/perl",
+      "file": "limits.pl",
+      "line": 49,
+      "col": 4,
+      "expect": {
+        "all": [
+          "'aa'"
+        ],
+        "none": [
+          "Numeric"
+        ]
+      },
+      "status": "xfail",
+      "note": "TODO(postfix-old-value)"
     }
   ]
 }

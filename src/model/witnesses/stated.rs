@@ -97,6 +97,14 @@ impl From<StatedType> for WitnessPayload {
     }
 }
 
+impl super::Composite {
+    /// The value of the operator `op`, `plain` where no operand's class
+    /// overloads it.
+    pub fn operator(op: &str, left: Option<super::WitnessAttachment>, right: Option<super::WitnessAttachment>, plain: StatedType) -> super::Composite {
+        super::Composite::Operator { op: op.into(), left, right, plain: plain.into() }
+    }
+}
+
 /// A callable's return as its site states it.
 impl From<StatedType> for ReturnExpr {
     fn from(t: StatedType) -> ReturnExpr {

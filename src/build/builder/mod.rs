@@ -94,6 +94,7 @@ use infra::ForwardDeclaration;
 mod plugin_emit;
 mod callback_contracts;
 mod class_names;
+mod overloads;
 mod plugin_code;
 pub(crate) use plugin_code::reads_as_sub_body;
 #[cfg(test)]
