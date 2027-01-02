@@ -183,6 +183,39 @@ fn param_types() {
     ]
 }
 
+// What the callables a route is given are called with. A verb's action sits
+// anywhere among the arguments (`get '/x' => sub {…} => 'name'`,
+// `get '/x' => [format => 0] => sub {…}`), so every argument holding a
+// callable is one. `$r->get(…)` calls the Route method, and `get …` in a Lite
+// app the sub of the same name `mojo-lite` binds there (`del` is `delete`).
+fn callback_contracts() {
+    let route = "Mojolicious::Routes::Route";
+    let controller = "Mojolicious::Controller->new";
+    let out = [];
+    for verb in ["get", "post", "put", "patch", "options", "any", "under", "websocket", "delete"] {
+        for target in [
+            #{ Method: #{ class: route, name: verb } },
+            #{ Sub: #{ "package": route, name: verb } },
+        ] {
+            out += #{ slot: #{ target: target, place: #{ any: true } }, passes: [ controller ], when: () };
+        }
+    }
+    // `$r->any('/x')->to(cb => sub ($c) {…})`: `cb` is where a verb puts its
+    // action too.
+    out += #{ slot: #{ target: #{ Method: #{ class: route, name: "to" } }, place: #{ any: true } },
+              passes: [ controller ],
+              when: #{ place: #{ any: true }, "is": "cb" } };
+    // `$r->add_condition(name => sub ($route, $c, $captures, $arg) {…})`.
+    out += #{ slot: #{ target: #{ Method: #{ class: "Mojolicious::Routes", name: "add_condition" } }, place: #{ from_start: 1 } },
+              passes: [ route + "->new", controller ],
+              when: () };
+    // `$r->add_shortcut(name => sub ($route, @args) {…})`.
+    out += #{ slot: #{ target: #{ Method: #{ class: "Mojolicious::Routes", name: "add_shortcut" } }, place: #{ from_start: 1 } },
+              passes: [ route + "->new" ],
+              when: () };
+    out
+}
+
 // A route is a first-class thing — it has identity (the `Controller#action`
 // pair), an owning app/package, and a target method. Emitting only the
 // MethodCallRef would make routes "just a ref into Users.pm" which is

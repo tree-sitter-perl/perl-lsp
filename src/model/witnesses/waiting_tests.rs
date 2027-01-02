@@ -145,7 +145,8 @@ fn a_class_gone_on_with_in_another_file_opens_the_slots_it_writes() {
 }
 
 /// `|=` gives a number where either side is one, and works on the characters
-/// of two strings. What a caller passes is waited for, so it says neither.
+/// of two strings. What a caller passes is waited for, so it says neither,
+/// and may be an object that overloads it.
 #[test]
 fn a_bitwise_write_to_an_argument_is_no_number_by_itself() {
     let bits = "package Bits;\nsub both { my ($c, $x, $y) = @_; $x |= $y; return $x }\nsub mask { my ($c, $x) = @_; $x |= 4; return $x }\n";

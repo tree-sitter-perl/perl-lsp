@@ -181,6 +181,7 @@ fn init_schema_in_txn(conn: &Connection) -> rusqlite::Result<()> {
         .and_then(|_| conn.prepare(sql::SHAPE_REFS.registered()).map(|_| ()))
         .and_then(|_| conn.prepare(sql::SHAPE_SYMS.registered()).map(|_| ()))
         .and_then(|_| conn.prepare(sql::SHAPE_HELD.registered()).map(|_| ()))
+        .and_then(|_| conn.prepare(sql::SHAPE_CALLS.registered()).map(|_| ()))
         .is_ok()
         // The columns the current format DROPPED must be gone. Probing only
         // for what the new shape HAS would pass on the old twelve-column

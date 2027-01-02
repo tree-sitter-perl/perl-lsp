@@ -138,6 +138,13 @@ calls reach and types none of its arguments.
   which perl looks up as a class name;
 - a method call under `use autobox` (`LexicalHint::MethodsOnPlainValues`).
 
+`argument-may-break-sub` (Perl, a hint, off by default;
+`--argument-may-break-sub`, `argumentMayBreakSub`) says where the sub dies on
+some of those values: one arm of several, or what an operator gives where a
+class may overload it (`"by " . $who`). It reads `where_it_dies`, as
+`deref-may-die` does, so undef, which every reader tells apart, and a value
+beside which anything may stand say nothing here either.
+
 Of a declared type, a warning needs every value the argument may be to be
 refused (`Value::is_refused`). So it says nothing of:
 
@@ -177,11 +184,13 @@ for the other.
 
 - A need that turns on another argument's value.
 - A reference to a scalar (`\1`, `\$x`): `TODO(scalar-references)`.
-- An operator an object overloads (`$date + 1`) is typed as a number, so a
-  method called on the result is flagged though perl runs it:
-  `TODO(overloaded-operators)`.
+- An operator over what may be an object (`$date + 1`): a class may overload
+  it, so its result is a guess (`Composite::Operator`) and breaks no sub, a
+  true number that would included: `TODO(overloaded-operators)`. Over operands
+  known to be text or numbers it is no guess.
 - A method called on a container a sub hands back with open contents
   (`show(found())` of `return \@found`): `TODO(returned-containers)`.
 - Of the declared ones: a rest parameter, an argument given by name, and a call
   through a variable.
-- Callbacks, and subs named by a string.
+- A call through a value (`TODO(needs-through-values)`), so callbacks too, and
+  subs named by a string.

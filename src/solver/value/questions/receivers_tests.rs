@@ -1,5 +1,6 @@
 //! What a value answers as a receiver, over a table of two declarations.
 
+use crate::solver::graph::Beside;
 use super::{object_of, ClassTable, DispatchTarget};
 use crate::model::file_analysis::{InferredType as T, UnionArms};
 
@@ -69,7 +70,7 @@ fn a_receiver_that_may_be_several_names_each_once() {
     assert_eq!(classes.single(), None);
 
     // A path nothing names leaves a hope and no proof.
-    let open = T::Open(Box::new(class("Foo"))).classes(&Table);
+    let open = T::Open(Box::new(class("Foo")), Beside::Anything).classes(&Table);
     assert!(open.is_open());
     assert_eq!((open.single(), open.hoped()), (None, Some("Foo")));
     // So does an arm that says no class.

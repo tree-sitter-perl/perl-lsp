@@ -15,6 +15,7 @@ mod exports_tests;
 mod openness_tests;
 mod lint_tests;
 mod argument_needs_tests;
+mod callers_tests;
 mod ignore_actions_tests;
 mod ignore_tests;
 mod inlay_tests;

@@ -1070,6 +1070,84 @@ fn never_runs_lines(source: &str) -> Vec<u32> {
         .collect()
 }
 
+/// A name a package's `use` lines bring from the package itself, straight or
+/// round through another module, is declared nowhere: what a call of it gives
+/// is unknown, and code that reads it runs.
+#[test]
+fn a_name_imported_round_in_a_circle_gives_an_unknown_value() {
+    let shared = "use Exporter;\nour @ISA = 'Exporter';\nour @EXPORT = qw(check);\n";
+    let user = "package A;\nuse V;\nsub f {\n  my (%arg) = check(@_);\n  my $spec = $arg{spec};\n  return $spec->{x};\n}\n1;\n";
+    let straight = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\n1;\n".to_string())];
+    let round = [("/p/V.pm", format!("package V;\n{shared}use W;\n1;\n")), ("/p/W.pm", format!("package W;\n{shared}use V;\n1;\n"))];
+    let declared = [("/p/V.pm", format!("package V;\n{shared}1;\n")), ("/p/VPP.pm", "package V;\nuse V;\nsub check { die 'no' }\n1;\n".to_string())];
+    for (files, says) in [(straight, vec![]), (round, vec![]), (declared, vec![5])] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in &files {
+            let mut analysis = parse_analysis(source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test((*path).into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(user), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{files:?}");
+    }
+}
+
+/// `new` is a method like any other: nothing gives a class one. A class that
+/// inherits it, or whose `use` line may bring it, is left alone.
+#[test]
+fn a_class_with_no_new_is_told_so() {
+    let maker = "package Maker;\nsub import {\n  my $into = caller;\n  *{\"${into}::new\"} = sub { bless {}, shift };\n}\n1;\n";
+    for (class, says) in [
+        ("package Bare; sub hi { 1 }", vec![1]),
+        ("package Bare; sub new { bless {}, shift } sub hi { 1 }", vec![]),
+        ("package Base; sub new { bless {}, shift } package Bare; our @ISA = 'Base'; sub hi { 1 }", vec![]),
+        ("package Bare; use Moo; sub hi { 1 }", vec![]),
+        ("package Bare; use parent 'Not::There'; sub hi { 1 }", vec![]),
+        ("package Bare; use Maker; sub hi { 1 }", vec![]),
+        ("package Base; use Maker; package Bare; our @ISA = 'Base'; sub hi { 1 }", vec![]),
+        ("package Bare; use Maker (); sub hi { 1 }", vec![1]),
+        ("package Bare; use Not::There; sub hi { 1 }", vec![]),
+        ("package Bare; use strict; use warnings; use feature; sub hi { 1 }", vec![1]),
+        ("use feature 'class'; class Bare { method hi { 1 } }", vec![]),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        let mut analysis = parse_analysis(maker);
+        analysis.set_origin(Some(std::path::Path::new("/p/Maker.pm")));
+        idx.insert_workspace_for_test("/p/Maker.pm".into(), analysis);
+        let found = collect_diagnostics(&parse_analysis(&format!("{class}\npackage main; Bare->new;\n")), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("unresolved-method".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{class}");
+    }
+}
+
+/// A sub put into a class the code computes may be the version an object of a
+/// class below runs, whatever the class it is known by has. A class named
+/// where the sub is put is no other class, and a file that names neither that
+/// class nor one between them overrides nothing of it.
+#[test]
+fn a_sub_put_into_a_computed_class_may_be_the_version_that_runs() {
+    let base = "package Base;\nsub new { bless {}, shift }\nsub parts { return }\nsub go {\n  my ($self) = @_;\n  for my $p ($self->parts) {\n    $p->run;\n  }\n}\n1;\n";
+    for (uses, put, says) in [
+        ("use Base ();", "*{\"${into}::parts\"} = sub { @l };", vec![]),
+        ("use Base ();", "Sub::Install::install_sub({ code => sub { @l }, into => $into, as => 'parts' });", vec![]),
+        ("use Base (); use Mojo::Util 'monkey_patch';", "monkey_patch $into, parts => sub { @l };", vec![]),
+        ("", "*{\"${into}::parts\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"${into}::others\"} = sub { @l };", vec![6]),
+        ("use Base ();", "*{\"Other::parts\"} = sub { @l };", vec![6]),
+    ] {
+        let idx = crate::index::module_index::ModuleIndex::new_for_test();
+        for (path, source) in [("/p/Base.pm", base.to_string()), ("/p/Setup.pm", format!("package Setup;\n{uses}\nsub import {{\n  my ($c, @l) = @_;\n  my $into = caller;\n  {put}\n}}\n1;\n"))] {
+            let mut analysis = parse_analysis(&source);
+            analysis.set_origin(Some(std::path::Path::new(path)));
+            idx.insert_workspace_for_test(path.into(), analysis);
+        }
+        let found = collect_diagnostics(&parse_analysis(base), &idx, Default::default());
+        let lines: Vec<u32> = found.iter().filter(|d| d.code == Some(NumberOrString::String("never-runs".into()))).map(|d| d.range.start.line).collect();
+        assert_eq!(lines, says, "{uses} {put}");
+    }
+}
+
 /// `while () { … }` tests nothing, so it goes round until a `last`: the
 /// second loop has what the first one put in `@held`.
 #[test]
@@ -1161,6 +1239,52 @@ fn a_kept_test_of_an_element_leaves_both_branches() {
     }
     let always = "my @l = ({ x => 1 });\nmy $new = !$l[0];\nif ($new) {\nprint $l[0]->{x} } else {\nprint $l[0]->{x} }\n";
     assert_eq!(never_runs_lines(always), vec![3], "the element is always there");
+}
+
+/// A branch a slot's own test rules out never runs, however the slot is used
+/// there and whether or not another branch follows. A key that may be any of
+/// several rules nothing out.
+#[test]
+fn a_branch_a_filled_slot_rules_out_never_runs() {
+    let given = "my @l = ({ x => 1 });\nmy $h = { k => sub { 1 } };\nmy %c = (a => \\&f, b => \\&g);\nsub f { 1 }\nsub g { 2 }\nmy $k = shift;\n";
+    for (slot, used) in [("$l[0]", "$l[0]->{x}"), ("$l[0]", "$l[0]->m"), ("$h->{k}", "$h->{k}->(1)")] {
+        assert_eq!(never_runs_lines(&format!("{given}if (!{slot}) {{\nprint {used};\n}}\n")), vec![7], "{used}");
+    }
+    let any = format!("{given}if ($c{{$k}} and ref $c{{$k}} eq 'CODE') {{\n$c{{$k}}->(1);\n}}\n");
+    assert_eq!(never_runs_lines(&any), Vec::<u32>::new());
+}
+
+/// A value stored through a variable that tests the variable, or makes a
+/// value of its own of it, does not hold it: the test reads it as it stands
+/// before the store, and what the test guards runs.
+#[test]
+fn a_test_in_a_stored_value_leaves_what_it_guards() {
+    for value in [
+        "ref($r) ? $r->{q} : 0",
+        "ref $r && $r->{q}",
+        "(ref($r) && $r->{q}) ? 1 : 0",
+        "($r) ? $r->{q} : 0",
+        "do { if (ref $r) { $r->{q} } else { 0 } }",
+        "!ref($r) ? 0 : $r->{q}",
+        "defined($r) && ref($r) eq 'HASH' ? $r->{q} : 0",
+    ] {
+        for slot in ["$r->{e}", "$$r{e}", "$r->{e}{f}"] {
+            let src = format!("sub f {{ my ($c, $r) = @_;\n{slot} = {value};\nreturn $r }}\n");
+            assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{slot} = {value}");
+        }
+    }
+}
+
+/// An `else` arm runs where the other did not: what the first arm's use made
+/// of a slot is not there, wherever the slot is written later.
+#[test]
+fn an_else_arm_reads_a_slot_the_first_arm_did_not_use() {
+    let choice = "(ref $h->{e} eq 'ARRAY') ? $h->{e}->[0] :\n$h->{e}->state";
+    let branch = "0;\nif (ref $h->{e} eq 'ARRAY') { $h->{e}->[0] } else { $h->{e}->state }";
+    for picked in [choice, branch] {
+        let src = format!("sub f {{ my $h = shift; g(\\$h->{{t}});\nmy $s = {picked};\ng(\\$h->{{u}}{{t}}, $h) }}\n");
+        assert_eq!(never_runs_lines(&src), Vec::<u32>::new(), "{src}");
+    }
 }
 
 /// Using an undef as a hash or an array makes one, so where the kept test
@@ -2830,4 +2954,25 @@ fn a_builder_nobody_wrote_yet_is_no_missing_method() {
         .map(|d| d.range.start.line)
         .collect();
     assert_eq!(found, [3], "a method the code calls is still missing");
+}
+
+/// A sub with no name is its file's own. `lib.pl` and `mock.pl` run together
+/// and each has one in `main`: what `lib.pl`'s gives, nothing, is not what
+/// `mock.pl`'s does, and its items have the keys its list was given.
+#[test]
+fn an_unnamed_sub_is_not_another_scripts() {
+    let idx = crate::index::module_index::ModuleIndex::new_for_test();
+    let read = |name: &str, src: &str| {
+        let path = crate::util::canonical_path::CanonicalPath::fixture(std::path::PathBuf::from(format!("/p/{name}")));
+        let mut analysis = parse_analysis(src);
+        analysis.set_origin(Some(path.as_path()));
+        idx.register_workspace_resident(path.to_path_buf(), std::sync::Arc::new(analysis));
+        idx.cached_by_path(&path).unwrap()
+    };
+    read("lib.pl", "my $f = sub { return undef };\n1;\n");
+    read("mock.pl", "require './lib.pl';\nmy @jobs = ({ command => 1 });\n*cron::jobs = sub { map { { %$_ } } @jobs };\n1;\n");
+    let user = read("use.pl", "foreach my $j (cron::jobs()) {\n    print $j->{user} eq 1 && $j->{command};\n}\n");
+    let diags = collect_diagnostics(&user.analysis, &idx, DiagnosticOptions::default());
+    let on_command: Vec<&Diagnostic> = diags.iter().filter(|d| d.message.contains("'command'")).collect();
+    assert!(on_command.is_empty(), "{on_command:?}");
 }

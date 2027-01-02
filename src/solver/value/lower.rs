@@ -3,6 +3,7 @@
 //! equation term over the system's unknowns. The inverse of `readback`,
 //! with no text in between.
 
+use crate::solver::graph::Beside;
 use super::{Held, Kinds, ParametricType, Returns, Value};
 use crate::solver::graph::{Guard, Keys, Name, On, PStep, Slot, Step, Store, N};
 use crate::solver::keyed::Node;
@@ -72,11 +73,22 @@ impl<K: Kinds> Drop for KTerm<K> {
 pub enum Const {
     /// The top: a value nothing types.
     Unknown,
+    /// What an operator a class overloads may give.
+    Overload,
     /// A slot that may be absent.
     Hope,
     Undef,
     /// A write with no value typed.
     NoValue,
+}
+
+impl From<Beside> for Const {
+    fn from(by: Beside) -> Const {
+        match by {
+            Beside::Overload => Const::Overload,
+            Beside::Anything => Const::Unknown,
+        }
+    }
 }
 
 impl<K: Kinds> KTerm<K> {
@@ -121,6 +133,11 @@ impl<K: Kinds> KTerm<K> {
             });
             n
         })
+    }
+
+    /// What those nodes take in memory, an estimate.
+    pub fn bytes(&self) -> usize {
+        usize::try_from(self.nodes()).unwrap_or(usize::MAX).saturating_mul(size_of::<Value<K>>())
     }
 
     /// Type nodes the term is written out, a shared list wherever it stands:
@@ -336,7 +353,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
                     }
                 }
                 I::Union(arms) => arms.iter().for_each(|a| self.count(a)),
-                I::Optional(x) | I::Hopefully(x) | I::Open(x) => self.count(x),
+                I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => self.count(x),
                 I::Rec(r) => {
                     let defs = r.defs();
                     if met(self, (defs.addr(), REC, 0, 0)) {
@@ -383,7 +400,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
         Ok(match t {
             I::Pending { .. } => self.hold(t)?,
             I::Union(arms) => KTerm::Join(arms.iter().map(|a| self.term(a)).collect::<Result<_, _>>()?),
-            I::Open(x) => KTerm::join2(self.term(x)?, Const::Unknown),
+            I::Open(x, by) => KTerm::join2(self.term(x)?, (*by).into()),
             I::Hopefully(x) => KTerm::join2(self.term(x)?, Const::Hope),
             I::Optional(x) => KTerm::join2(self.term(x)?, Const::Undef),
             t => self.tmpl(t)?,
@@ -498,7 +515,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::Object { on, inside } => KTerm::Object(on.clone(), Box::new(slot(self, inside)?)),
             I::Optional(x) => KTerm::join2(self.tmpl(x)?, Const::Undef),
             I::Hopefully(x) => KTerm::join2(self.tmpl(x)?, Const::Hope),
-            I::Open(x) => KTerm::join2(self.tmpl(x)?, Const::Unknown),
+            I::Open(x, by) => KTerm::join2(self.tmpl(x)?, (*by).into()),
             I::Union(arms) => KTerm::Join(arms.iter().map(|a| self.tmpl(a)).collect::<Result<_, _>>()?),
             I::Rec(r) => self.recursion(r)?,
             I::RecVar(i) => match self.inside {
@@ -541,7 +558,7 @@ impl<'a, K: Kinds> Keyer<'a, K> {
             I::AllOf(facts) => facts.iter().try_for_each(|a| self.check_holds(a)),
             I::Parametric(ParametricType::Instance { args, .. }) => args.iter().try_for_each(|a| self.check_holds(a)),
             I::CodeRef { return_edge: Some(Returns::Stated(sig)) } => sig.parts.iter().try_for_each(|a| self.check_holds(a)),
-            I::Optional(x) | I::Open(x) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
+            I::Optional(x) | I::Open(x, _) | I::Hopefully(x) | I::TypeConstraintOf(Some(x)) => self.check_holds(x),
             I::Branded { base, .. } => self.check_holds(base),
             I::Object { inside, .. } => self.check_holds(inside.term()),
             I::Rec(r) => r.defs().iter().try_for_each(|d| self.check_holds(d)),
@@ -746,6 +763,7 @@ impl<'s, K: Kinds> Lower<'s, K> {
             KTerm::Value(t) => term::val(self.closed(t)),
             KTerm::Const(c) => term::val(match c {
                 Const::Unknown => self.store.unknown,
+                Const::Overload => self.store.beside(Beside::Overload),
                 Const::Hope => self.store.hope,
                 Const::Undef => self.store.undef,
                 Const::NoValue => self.store.novalue,
@@ -836,9 +854,9 @@ impl<'s, K: Kinds> Lower<'s, K> {
                 let n = self.closed_in(x, env);
                 self.store.closed_hoped(n)
             }
-            I::Open(x) => {
+            I::Open(x, by) => {
                 let n = self.closed_in(x, env);
-                let u = self.store.unknown;
+                let u = self.store.beside(*by);
                 self.store.join(&[n, u])
             }
             I::Union(arms) => {
@@ -973,7 +991,7 @@ pub fn printed_size<K: Kinds>(t: &Value<K>) -> usize {
                 keys.printed(&|(_, h)| h.as_ref().map_or(0, held)).saturating_add(rest)
             }
             I::Sequence(s) => s.slots().printed(held),
-            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => go(x),
             I::Union(arms) => arms.iter().map(go).fold(0, u64::saturating_add),
             I::Rec(r) => r.defs().printed(go),
             I::Object { inside, .. } => held(inside),
@@ -1000,7 +1018,7 @@ pub fn held_size<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -
                 ks.saturating_add(rest.as_ref().map_or(0, |r| held(&r.key, seen).saturating_add(held(&r.value, seen))))
             }
             I::Sequence(s) if seen.insert(s.slots().digest()) => s.slots().iter().map(|h| held(h, seen)).fold(0, usize::saturating_add),
-            I::Optional(x) | I::Hopefully(x) | I::Open(x) => go(x, seen),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => go(x, seen),
             I::Union(arms) => arms.iter().map(|a| go(a, seen)).fold(0, usize::saturating_add),
             I::Object { inside, .. } => held(inside, seen),
             I::Rec(r) if seen.insert(r.defs().digest()) => r.defs().iter().map(|d| go(d, seen)).fold(0, usize::saturating_add),
@@ -1009,6 +1027,11 @@ pub fn held_size<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -
     }
     let mut seen = Default::default();
     values.into_iter().map(|t| go(t, &mut seen)).fold(0, usize::saturating_add)
+}
+
+/// What those nodes take in memory, an estimate.
+pub fn held_bytes<'a, K: Kinds>(values: impl IntoIterator<Item = &'a Value<K>>) -> usize {
+    held_size(values).saturating_mul(size_of::<Value<K>>())
 }
 
 /// A slot's term and whether it is hoped for (a `Hopefully` term counts
@@ -1080,7 +1103,7 @@ pub fn dispatched_in<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
                     }
                 }
             }
-            I::Optional(x) | I::Hopefully(x) | I::Open(x) => walk(x, f, seen),
+            I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => walk(x, f, seen),
             I::Union(arms) => arms.iter().for_each(|a| walk(a, f, seen)),
             I::Rec(r) => r.defs().iter().for_each(|d| walk(d, f, seen)),
             // A name: what it holds is reached through the name's equation.
@@ -1100,7 +1123,7 @@ pub fn dispatched_as<'a, K: Kinds>(t: &'a Value<K>, f: &mut dyn FnMut(Dispatched
     match t {
         I::ClassName(c) => f(Dispatched::Object(c)),
         I::Object { on, .. } => dispatched_as(on, f, named),
-        I::Optional(x) | I::Hopefully(x) | I::Open(x) => dispatched_as(x, f, named),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => dispatched_as(x, f, named),
         I::Union(arms) => arms.iter().for_each(|a| dispatched_as(a, f, named)),
         // Every def, not the root alone: an arm may stand as another def.
         I::Rec(r) => r.defs().iter().for_each(|d| dispatched_as(d, f, named)),
@@ -1135,7 +1158,7 @@ pub fn held_at<'a, 'p, K: Kinds>(t: &'a Value<K>, path: &'p [PartAt], found: &mu
     let Some((step, below)) = path.split_first() else { return found(t, path) };
     match t {
         I::Pending { .. } | I::Rec(_) => found(t, path),
-        I::Optional(x) | I::Hopefully(x) | I::Open(x) => held_at(x, path, found),
+        I::Optional(x) | I::Hopefully(x) | I::Open(x, _) => held_at(x, path, found),
         I::Object { inside, .. } => held_at(held_parts(inside).1, path, found),
         I::Union(arms) => arms.iter().for_each(|a| held_at(a, path, found)),
         I::HashWithKeys { keys, rest, .. } => {

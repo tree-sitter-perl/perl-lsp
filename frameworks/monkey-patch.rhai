@@ -11,10 +11,6 @@
 // HTTP verbs are that shape. Modelling it is const folding through a pure
 // builtin, which is in scope for the fold and not for this plugin; see
 // `docs/prompt-method-resolution-residuals.md`.
-//
-// The Sub::Install / Class::Method::Modifiers family is the same capability
-// wearing a hashref-options shape (`install_sub({ code, into, as })`); it
-// rides this seam once a pattern classifies hashref args for function calls.
 
 fn id() { "monkey-patch" }
 
@@ -62,7 +58,7 @@ fn patterns() {
 }
 
 // The class receiving the methods: a literal, or `__PACKAGE__`. A runtime
-// `$class` does not fold — an honest miss, never a guess.
+// `$class` does not fold: no class is known to have the method, and any may.
 fn target_class(m) {
     let t = m.captures.target;
     if t == () { return (); }
@@ -73,7 +69,6 @@ fn target_class(m) {
 fn on_match(pattern, m) {
     let out = [];
     let cls = target_class(m);
-    if cls == () { return out; }
 
     let args = m.captures.args;
     if args == () { return out; }
@@ -106,6 +101,10 @@ fn on_match(pattern, m) {
             // shared name vocabulary rather than testing for one bad
             // character: a symbol named `$_` is not reachable by any call.
             if !is_callable_sub_name(name) { continue; }
+            if cls == () {
+                out += #{ UnplacedSub: #{ name: name, span: m.span } };
+                continue;
+            }
             out += #{
                 Method: #{
                     name: name,

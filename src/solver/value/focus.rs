@@ -247,7 +247,7 @@ impl<K: Kinds> Default for Rebuilt<K> {
 fn containers<'v, K: Kinds>(v: &'v Value<K>, out: &mut Vec<&'v Value<K>>) {
     match v {
         Value::HashWithKeys { .. } | Value::Sequence(_) | Value::Rec(_) | Value::HashRef | Value::ArrayRef => out.push(v),
-        Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => containers(t, out),
+        Value::Optional(t) | Value::Open(t, _) | Value::Hopefully(t) => containers(t, out),
         Value::Branded { base, .. } => containers(base, out),
         // a question goes through an object to what it holds
         Value::Object { inside, .. } => containers(inside.term(), out),
@@ -277,7 +277,7 @@ fn is_list<K: Kinds>(v: &Value<K>) -> bool {
 /// Whether some of what `v` may be is untyped.
 fn may_be_untyped<K: Kinds>(v: &Value<K>) -> bool {
     match v {
-        Value::Open(_) | Value::Unknown => true,
+        Value::Open(_, _) | Value::Unknown => true,
         Value::Optional(t) | Value::Hopefully(t) => may_be_untyped(t),
         Value::Branded { base, .. } => may_be_untyped(base),
         Value::Union(arms) => arms.iter().any(may_be_untyped),
@@ -907,7 +907,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 seq.with_slots(self.cuts.slots[&at].clone())
             }
             (Value::Optional(t), _) => Value::Optional(Box::new(self.cut(t))),
-            (Value::Open(t), _) => Value::Open(Box::new(self.cut(t))),
+            (Value::Open(t, by), _) => Value::Open(Box::new(self.cut(t)), *by),
             (Value::Hopefully(t), _) => Value::Hopefully(Box::new(self.cut(t))),
             (Value::Branded { base, marks }, _) => Value::Branded { base: Box::new(self.cut(base)), marks: marks.clone() },
             (Value::Object { on, inside }, _) => Value::object_with((**on).clone(), self.cut_slot(inside)),
@@ -983,7 +983,7 @@ impl<'o, K: Kinds> Parts<'o, K> {
                 seq.with_slots(back.lists.slots[&at].clone())
             }
             Value::Optional(t) => Value::Optional(Box::new(self.told(t, back)?)),
-            Value::Open(t) => Value::Open(Box::new(self.told(t, back)?)),
+            Value::Open(t, by) => Value::Open(Box::new(self.told(t, back)?), *by),
             Value::Hopefully(t) => Value::Hopefully(Box::new(self.told(t, back)?)),
             Value::Branded { base, marks } => Value::Branded { base: Box::new(self.told(base, back)?), marks: marks.clone() },
             Value::Object { on, inside } => Value::object_with((**on).clone(), self.told_slot(inside, back)?),

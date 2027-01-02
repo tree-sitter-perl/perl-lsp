@@ -226,6 +226,13 @@ fn default_budget_ms() -> u64 {
     crate::util::settings::Budget::ResolveMilliseconds.number().unwrap_or(30_000)
 }
 
+fn default_deadline() -> Option<std::time::Instant> {
+    match default_budget_ms() {
+        0 => None,
+        ms => Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
+    }
+}
+
 /// RAII handle. Only the OUTERMOST guard owns the session — a nested
 /// `enter` (a verb that composes two walks) rides the open one rather
 /// than resetting the memo mid-walk.
@@ -258,10 +265,7 @@ impl ResolutionSession {
                 walk: Walk {
                     id: NEXT_SESSION.with(|n| n.replace(n.get().saturating_add(1))),
                     fuel,
-                    deadline: match default_budget_ms() {
-                        0 => None,
-                        ms => Some(std::time::Instant::now() + std::time::Duration::from_millis(ms)),
-                    },
+                    deadline: default_deadline(),
                     exhausted: false,
                     stats: SessionStats::default(),
                 },
@@ -353,6 +357,22 @@ impl ResolutionSession {
     }
 
 
+    /// Run `f` in a session of its own, the thread's open one set aside and
+    /// put back after. A session keeps answers a cycle cut short
+    /// (`remember_candidate_answer`), so what it answers turns on what was
+    /// asked in it before; `f` hears of nothing asked outside it.
+    pub fn apart<R>(idx: &dyn CrossFileLookup, f: impl FnOnce() -> R) -> R {
+        struct Before(Option<SessionState>);
+        impl Drop for Before {
+            fn drop(&mut self) {
+                SESSION.with(|s| *s.borrow_mut() = self.0.take());
+            }
+        }
+        let _before = Before(SESSION.with(|s| s.borrow_mut().take()));
+        let _own = Self::enter(Some(idx));
+        f()
+    }
+
     /// Declare that this walk answered with less than it could have. Any
     /// degradation a consumer cannot otherwise see routes here — the
     /// budget, and the enrichment depth cap, whose declines silently serve
@@ -371,6 +391,65 @@ impl ResolutionSession {
                 }
             }
         });
+    }
+}
+
+/// The open walk's budget, for a walk whose files are read on several threads.
+/// Each part has a session of its own (`ResolutionSession::apart`), because
+/// which part a thread takes after another is chance.
+pub struct SharedWalk {
+    /// What each part may consult: what the walk had left when it split, not
+    /// a share, which would turn on how many parts there are.
+    fuel: u64,
+    deadline: Option<std::time::Instant>,
+    /// Time the parts spent waiting (`off_the_clock`), given back to those
+    /// still to come.
+    waited: std::sync::atomic::AtomicU64,
+    degraded: std::sync::atomic::AtomicBool,
+}
+
+impl SharedWalk {
+    /// The budget of the session open on this thread, or a fresh one.
+    pub fn of_the_open_session() -> SharedWalk {
+        let open = SESSION.with(|s| s.borrow().as_ref().map(|st| (st.walk.fuel, st.walk.deadline)));
+        let (fuel, deadline) = open.unwrap_or_else(|| (default_fuel(), default_deadline()));
+        SharedWalk { fuel, deadline, waited: Default::default(), degraded: Default::default() }
+    }
+
+    /// Run `read` in a session of its own on this budget.
+    pub fn part<R>(&self, idx: &dyn CrossFileLookup, read: impl FnOnce() -> R) -> R {
+        use std::sync::atomic::Ordering::Relaxed;
+        let deadline = self.deadline.map(|at| at + std::time::Duration::from_nanos(self.waited.load(Relaxed)));
+        ResolutionSession::apart(idx, || {
+            SESSION.with(|s| {
+                if let Some(st) = s.borrow_mut().as_mut() {
+                    st.walk.fuel = self.fuel;
+                    st.walk.deadline = deadline;
+                }
+            });
+            let out = read();
+            SESSION.with(|s| {
+                let Some((ends, exhausted)) = s.borrow().as_ref().map(|st| (st.walk.deadline, st.walk.exhausted)) else { return };
+                if let (Some(from), Some(to)) = (deadline, ends) {
+                    self.waited.fetch_add(to.saturating_duration_since(from).as_nanos() as u64, Relaxed);
+                }
+                if exhausted {
+                    self.degraded.store(true, Relaxed);
+                }
+            });
+            out
+        })
+    }
+
+    /// Say on the asking thread's session what the parts' sessions met.
+    pub fn close(self) {
+        if self.degraded.into_inner() {
+            SESSION.with(|s| {
+                if let Some(st) = s.borrow_mut().as_mut() {
+                    st.walk.exhausted = true;
+                }
+            });
+        }
     }
 }
 

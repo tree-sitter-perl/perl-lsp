@@ -870,7 +870,7 @@ fn conditional_deref_types_its_arm_only() {
     }
     // An element read vivifies its operand, a write that holds past the arm
     // on the path that ran it: `$b` may be the array it made.
-    assert_eq!(at("$b", 6, 0), Some(InferredType::Open(Box::new(InferredType::ArrayRef))), "$b past its arm");
+    assert_eq!(at("$b", 6, 0), Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)), "$b past its arm");
     assert_eq!(at("$d", 6, 0), Some(InferredType::ArrayRef));
 }
 
@@ -880,10 +880,10 @@ fn conditional_deref_types_its_arm_only() {
 #[test]
 fn every_use_observes_on_one_rule() {
     let fa = build_fa(
-        "sub f {\nmy ($n, $s, $e, $self) = @_;\nmy $y = $e ? $n + 1 : 0;\nprint 1 if $e && $s eq 'x';\nmy @l = @{$self->{items}};\nmy $v = Foo->new; $v . '';\nreturn;\n}\n",
+        "sub f {\nmy ($n, $s, $e, $self) = @_;\nmy $y = $e ? $n + 1 : 0;\nprint 1 if $e && $s eq 'x';\nmy @l = @{$self->{items}};\nmy $v = Foo->new; $v . '';\nreturn $self->{items};\n}\n",
     );
     let at = |v: &str, row: usize, col: usize| fa.inferred_type_via_bag(v, Point::new(row, col));
-    assert_eq!(at("$n", 2, 18), Some(InferredType::Open(Box::new(InferredType::Numeric))), "inside the arm");
+    assert_eq!(at("$n", 2, 18), Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "inside the arm");
     assert_eq!(at("$n", 6, 0), Some(InferredType::Unknown), "past the arm");
     assert_eq!(at("$s", 6, 0), Some(InferredType::Unknown), "past the short-circuit");
     use crate::model::file_analysis::{Binding, PathStep, Place, Slot, Slots};
@@ -892,7 +892,7 @@ fn every_use_observes_on_one_rule() {
         root: Binding::Lexical(self_sym.id),
         path: vec![PathStep::Deref, PathStep::Hash(Slots::One(Slot::Const("items".into())))],
     };
-    assert_eq!(fa.place_type_at(&items, crate::model::witnesses::ReadPoint::position(Point::new(6, 0)), None), Some(InferredType::ArrayRef));
+    assert_eq!(fa.place_type_at(&items, crate::model::witnesses::ReadPoint::position(Point::new(6, 7)), None), Some(InferredType::ArrayRef), "where it is read");
     assert_eq!(at("$v", 6, 0).as_ref().and_then(|t| t.class_name()), Some("Foo"));
 }
 
@@ -1151,7 +1151,7 @@ fn a_loop_head_with_an_untyped_entry_solves() {
         ReducedValue::Type(t) => Some(t),
         ReducedValue::Effects(_) | ReducedValue::None => None,
     };
-    assert!(matches!(&t, Some(InferredType::Open(_))), "a list beside the top: {t:?}");
+    assert!(matches!(&t, Some(InferredType::Open(_, _))), "a list beside the top: {t:?}");
 }
 
 /// A loop's head join lands where its test starts, and the test's first
@@ -1159,7 +1159,7 @@ fn a_loop_head_with_an_untyped_entry_solves() {
 #[test]
 fn a_loop_test_uses_the_value_its_head_joins() {
     let fa = build_fa("sub f {\nmy ($h) = @_;\nmy $b = '';\nif ($h) { $b = $h->{p}; }\nwhile ($b !~ m/x/) {\nprint 1;\n$b .= 'x';\n}\nreturn;\n}\n");
-    assert_eq!(fa.inferred_type_via_bag("$b", Point::new(5, 0)), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa.inferred_type_via_bag("$b", Point::new(5, 0)), Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 /// A variable declared in a loop's test is bound afresh each pass, so no
@@ -1169,7 +1169,7 @@ fn a_loop_test_uses_the_value_its_head_joins() {
 fn a_loop_test_declaration_is_bound_each_pass() {
     let fa = build_fa("sub f {\nmy ($s) = @_;\nwhile (my ($a, $t) = $s->row()) {\nwhile ($t =~ /x(.*)/) {\nprint 1;\n$t = g();\n}\n}\n}\n");
     assert_eq!(fa.inferred_type_via_bag("$t", Point::new(3, 0)), Some(InferredType::Unknown), "nothing types the row's slot");
-    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(4, 0)), Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(fa.inferred_type_via_bag("$t", Point::new(4, 0)), Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 /// A ternary's arms are no scopes: the arm after the one that writes
@@ -1316,11 +1316,11 @@ fn test_postfix_hash_deref_infers_hashref() {
 fn test_binary_numeric_ops_infer_numeric() {
     let fa = build_fa("my $x = f();\nmy $a = $x + 1;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))), "+ operator");
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "+ operator");
 
     let fa = build_fa("my $x = f();\nmy $a = $x * 2;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))), "* operator");
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "* operator");
 }
 
 #[test]
@@ -1349,14 +1349,14 @@ fn test_assignment_from_string_concat_infers_result() {
 fn test_string_concat_infers_string() {
     let fa = build_fa("my $s = f();\nmy $a = $s . \"x\";\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String))), ". operator");
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)), ". operator");
 }
 
 #[test]
 fn test_string_repeat_infers_string() {
     let fa = build_fa("my $s = f();\n$s x 3;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String))), "x operator");
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)), "x operator");
 }
 
 #[test]
@@ -1364,11 +1364,11 @@ fn test_numeric_comparison_infers_numeric() {
     let fa = build_fa("my $x = f();\nmy $y = f();\n$x == $y;\nmy $z;");
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(3, 0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric)))
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything))
     );
     assert_eq!(
         fa.inferred_type_via_bag("$y", Point::new(3, 0)),
-        Some(InferredType::Open(Box::new(InferredType::Numeric)))
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything))
     );
 }
 
@@ -1377,11 +1377,11 @@ fn test_string_comparison_infers_string() {
     let fa = build_fa("my $x = f();\nmy $y = f();\n$x eq $y;\nmy $z;");
     assert_eq!(
         fa.inferred_type_via_bag("$x", Point::new(3, 0)),
-        Some(InferredType::Open(Box::new(InferredType::String)))
+        Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything))
     );
     assert_eq!(
         fa.inferred_type_via_bag("$y", Point::new(3, 0)),
-        Some(InferredType::Open(Box::new(InferredType::String)))
+        Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything))
     );
 }
 
@@ -1391,7 +1391,7 @@ fn test_string_comparison_infers_string() {
 fn test_increment_infers_numeric() {
     let fa = build_fa("my $x = f();\n$x++;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Numeric));
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)));
     let fa = build_fa("my $x;\n$x++;\nmy $z;");
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(2, 0)), Some(InferredType::Numeric));
 }
@@ -1400,14 +1400,14 @@ fn test_increment_infers_numeric() {
 fn test_regex_match_infers_string() {
     let fa = build_fa("my $s = f();\n$s =~ /pattern/;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String))));
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 #[test]
 fn test_preinc_infers_numeric() {
     let fa = build_fa("my $x = f();\n++$x;\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Numeric));
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)));
 }
 
 #[test]
@@ -1460,7 +1460,7 @@ fn test_builtin_length_infers_string_arg() {
     let ty = fa.inferred_type_via_bag("$s", Point::new(2, 0));
     assert_eq!(
         ty,
-        Some(InferredType::Open(Box::new(InferredType::String))),
+        Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)),
         "length arg should be String"
     );
 }
@@ -1469,7 +1469,7 @@ fn test_builtin_length_infers_string_arg() {
 fn test_builtin_abs_infers_numeric_arg() {
     let fa = build_fa("my $x = f();\nmy $n = abs($x);\nmy $z;");
     let ty = fa.inferred_type_via_bag("$x", Point::new(2, 0));
-    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric))), "abs arg should be Numeric");
+    assert_eq!(ty, Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)), "abs arg should be Numeric");
 }
 
 #[test]
@@ -1641,7 +1641,7 @@ fn test_return_type_propagation_method_call() {
     let fa = build_fa(src);
     assert_eq!(
         fa.sub_return_type_at_arity("add", None),
-        Some(InferredType::Numeric),
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Overload)),
         "add should return Numeric"
     );
     let ty = fa.inferred_type_via_bag("$sum", Point::new(10, 0));

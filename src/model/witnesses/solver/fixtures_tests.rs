@@ -1,6 +1,7 @@
 //! Each hand-made fixture in `fixtures/` solves to its expected least
 //! solution (compared as regular trees), with no re-evaluation; every asked
 //! unknown's answer is written in the fixture.
+use crate::solver::graph::Beside;
 use serde_json::Value;
 use crate::solver::{graph, ir, ty};
 use crate::model::file_analysis::SOLVER_RULES;
@@ -245,7 +246,10 @@ fn a_value_reads_back_from_its_cells_as_itself() {
     for j in [
         r#""Numeric""#,
         r#"{"Hopefully":"Unknown"}"#,
-        r#"{"Open":{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric","String"]}}}}"#,
+        r#"{"Open":[{"Sequence":{"form":0,"rest":1,"slots":{"Def":["Numeric","String"]}}},"Anything"]}"#,
+        // undef is said beside an overload, which anything swallows
+        r#"{"Open":["Numeric","Overload"]}"#,
+        r#"{"Open":[{"Optional":"Numeric"},"Overload"]}"#,
         r#"{"HashWithKeys":{"form":0,"keys":{"Def":[["a",{"Hopefully":"Numeric"}]]},"rest":{"key":"String","value":"String"}}}"#,
         r#"{"Union":["Numeric",{"ClassName":"Foo"}]}"#,
         // a class and a key named like the solver's top keep their names
@@ -291,7 +295,7 @@ fn a_lazy_term_is_carried_and_reads_anything() {
         receiver: None,
         args: Default::default(),
         opened: false,
-        admits: Default::default(),
+        past: Default::default(),
     };
     let value = crate::model::file_analysis::InferredType::Lazy(term.into());
     let lazy = s.opaque(&ty::Opaque::of(r#"{"Lazy":0}"#.to_string(), std::sync::Arc::new(value)));
@@ -406,7 +410,7 @@ fn a_ref_tag_spells_the_class_of_a_held_value() {
     );
     assert!(matches!(two.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == two));
     let unblessed = crate::model::file_analysis::join(&InferredType::ClassName("A".into()), &InferredType::HashRef, &crate::model::file_analysis::Unordered);
-    let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())));
+    let a_or_more = InferredType::Open(Box::new(InferredType::ClassName("A".into())), Beside::Anything);
     assert!(matches!(unblessed.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: Some(n), .. } if *n == a_or_more));
     assert!(matches!(InferredType::HashRef.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered), InferredType::RefTagOf { names: None, .. }));
     let text = InferredType::Numeric.ref_tag(RefTagFn::Ref, site, None, &crate::model::file_analysis::Unordered);
@@ -441,7 +445,7 @@ fn two_ref_tags_of_one_place_are_one_string() {
     let site = crate::model::witnesses::HeldSite::new(crate::model::witnesses::SourceMark::of(b""), Span { start: at, end: at });
     let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
     let class = |c: &str| T::ClassName(c.into());
-    let a_or_more = T::Open(Box::new(class("A")));
+    let a_or_more = T::Open(Box::new(class("A")), Beside::Anything);
     let exactly = crate::model::file_analysis::ObjectOf::exactly("A");
     let (supposed, stated) = (T::ClassName(exactly.told_otherwise()), T::ClassName(exactly));
     let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };

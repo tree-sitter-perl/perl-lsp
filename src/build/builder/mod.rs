@@ -103,6 +103,7 @@ use walk::WalkTask;
 mod visit_decl;
 mod visit_use;
 mod emit;
+mod operators;
 mod visit_calls;
 mod frameworks;
 mod visit_method;
@@ -607,9 +608,9 @@ struct Builder<'a> {
 
     /// Plugin `rails()` manifest union, flattened once.
     rails: Vec<crate::model::file_analysis::Rail>,
-    /// Plugin `param_types()` manifest, grouped by method name. At a matching
+    /// Plugin `param_types()` manifest, by method name, each with its plugin. At a matching
     /// sub declaration in a role-doer, the named param gets a typed TC.
-    param_type_manifest: std::collections::HashMap<String, Vec<plugin::ParamType>>,
+    param_type_manifest: std::collections::HashMap<String, Vec<(String, plugin::ParamType)>>,
     /// The parameters loaders hand a config to, by method name.
     config_slots: std::collections::HashMap<String, Vec<crate::model::file_analysis::ConfigSlot>>,
 
@@ -629,7 +630,7 @@ struct Builder<'a> {
     /// Rules from `param_types()` with `method: None` — applied to every sub
     /// declaration in a matching class, regardless of method name. The
     /// "every action in a controller" case (Catalyst `$c`).
-    param_type_wildcards: Vec<plugin::ParamType>,
+    param_type_wildcards: Vec<(String, plugin::ParamType)>,
     /// True when any rule in `param_type_manifest` or `param_type_wildcards`
     /// has `requires_action_attr: true`. Precomputed after manifest load so
     /// `apply_param_type_manifest` can skip `collect_attributes` (a CST walk
@@ -681,6 +682,9 @@ struct Builder<'a> {
     one_texts: std::cell::RefCell<std::collections::HashMap<(usize, bool), Option<value_tests::OneText<'a>>>>,
     /// What each block's early exits leave holding below them, at each of its
     /// statements.
+    /// Whether no object can come out of an operator, by its text
+    /// (`operators.rs`).
+    plain_operators: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, bool>>,
     past_exits: std::cell::RefCell<std::collections::HashMap<crate::cst::NodeId, demand::Exits<'a>>>,
     /// The node each of `flow_edges` writes through, in step with it
     /// (`push_flow_edge` is the one writer): where a rebind cuts is where
@@ -938,6 +942,9 @@ struct Builder<'a> {
     /// constructs whose tests prove something: read by `assemble_joins`.
     untaken_proofs: Vec<narrowing::UntakenProof<'a>>,
     guard_seeds: Vec<narrowing::GuardSeed<'a>>,
+    /// Each read of a part of a variable a narrowing is about
+    /// (`WitnessBag::read_parts_as_places`).
+    part_reads: Vec<(Span, Place)>,
     /// Each arm a test narrows, by the place it narrows there.
     narrowed_arms: crate::model::file_analysis::HeldRegions<Place>,
 

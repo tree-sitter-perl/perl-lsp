@@ -2,6 +2,7 @@
 //! shredding, invalidation, chunked deferred writes, and the retrieval
 //! views (ref candidates, workspace/symbol rows, dead exports).
 
+use bincode::Options as _;
 use super::*;
 use crate::model::file_analysis::NameSpellings;
 use rusqlite::OptionalExtension;
@@ -88,19 +89,28 @@ pub fn shred_derived_rows(
     // this once per file.
     crate::util::ghost_stats::timed("persist.shred", || {
         in_savepoint(conn, || {
-            shred_derived_rows_inner(conn, path, source, &seeds.refs, &seeds.syms, &seeds.held)
+            shred_derived_rows_inner(conn, path, source, seeds)
         })
     })
+}
+
+/// The rows of a project file whose stored analysis stands and whose rows are
+/// gone (a new row format), read from that analysis whole.
+pub fn shred_stored_rows(conn: &Connection, path: &std::path::PathBuf) -> rusqlite::Result<()> {
+    let path = path.to_string_lossy();
+    match super::load_one(conn, &path).and_then(|whole| whole.row_seeds()) {
+        Some(seeds) => shred_derived_rows(conn, &path, "workspace", &seeds),
+        None => Ok(()),
+    }
 }
 
 fn shred_derived_rows_inner(
     conn: &Connection,
     path: &str,
     source: &str,
-    seeds: &[crate::model::file_analysis::RefRowSeed],
-    sym_seeds: &[crate::model::file_analysis::SymRowSeed],
-    held: &[String],
+    seeds: &crate::model::file_analysis::RowSeeds,
 ) -> rusqlite::Result<()> {
+    let crate::model::file_analysis::RowSeeds { refs, syms, held, calls } = seeds;
     // Sticky workspace tier: project lib/ files are inside the walk AND on
     // the dependency map's search path, so the resolver could re-shred them
     // as a dependency. The walk's verdict wins — downgrading would let the map's
@@ -112,6 +122,7 @@ fn shred_derived_rows_inner(
     conn.execute(sql::REFS_DELETE_FILE_ID.registered(), params![file_id])?;
     conn.execute(sql::SYMS_DELETE_FILE_ID.registered(), params![file_id])?;
     conn.execute(sql::HELD_DELETE_FILE_ID.registered(), params![file_id])?;
+    conn.execute(sql::CALLS_DELETE_FILE_ID.registered(), params![file_id])?;
 
     let generation = crate::index::module_cache::strings_generation(conn);
     INTERN_MEMO.with(|cell| -> rusqlite::Result<()> {
@@ -147,7 +158,7 @@ fn shred_derived_rows_inner(
         // leave every pair fresh.
         let mut insert = conn.prepare_cached(sql::REFS_INSERT.registered())?;
         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for seed in seeds {
+        for seed in refs {
             if !seen.insert(seed.key.as_str()) {
                 continue;
             }
@@ -159,7 +170,7 @@ fn shred_derived_rows_inner(
         // Symbols keep their full row shape — every column has a reader
         // (`sym_rows_matching`, the dead-export view, workspace/symbol).
         let mut insert_sym = conn.prepare_cached(sql::SYMS_INSERT.registered())?;
-        for seed in sym_seeds {
+        for seed in syms {
             let name_id = intern_str(&seed.name, &mut memo)?;
             // A symbol row carries BOTH names: `name_id` is what it is called
             // (`Mojolicious::Sessions` — what workspace/symbol searches and
@@ -202,6 +213,13 @@ fn shred_derived_rows_inner(
         for name in held {
             let name_id = intern_str(name, &mut memo)?;
             insert_held.execute(params![name_id, file_id])?;
+        }
+        let mut insert_calls = conn.prepare_cached(sql::CALLS_INSERT.registered())?;
+        // Only what the project's own files call is ever asked for.
+        for (name, sites) in calls.iter().filter(|_| source == "workspace") {
+            let name_id = intern_str(name, &mut memo)?;
+            let sites = calls_codec().serialize(sites).map_err(|e| rusqlite::Error::ToSqlConversionFailure(e))?;
+            insert_calls.execute(params![name_id, file_id, sites])?;
         }
         Ok(())
     })?;
@@ -388,6 +406,7 @@ fn delete_rows_of(conn: &Connection, file_id: i64) {
     let _ = conn.execute(sql::REFS_DELETE_FILE_ID.registered(), params![file_id]);
     let _ = conn.execute(sql::SYMS_DELETE_FILE_ID.registered(), params![file_id]);
     let _ = conn.execute(sql::HELD_DELETE_FILE_ID.registered(), params![file_id]);
+    let _ = conn.execute(sql::CALLS_DELETE_FILE_ID.registered(), params![file_id]);
 }
 
 /// Has `path` been shredded into the relational index? (`files` presence is
@@ -441,6 +460,28 @@ pub fn ref_candidate_files(conn: &Connection, keys: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// How a file's calls are written: small numbers in one byte, as nearly all of
+/// a row is rows and columns.
+fn calls_codec() -> impl bincode::Options {
+    bincode::DefaultOptions::new()
+}
+
+/// The project files that call `name`, each with its calls of it.
+pub fn calls_named(conn: &Connection, name: &str) -> Vec<(String, Vec<crate::model::file_analysis::CallSite>)> {
+    let read = || -> rusqlite::Result<Vec<_>> {
+        let mut stmt = conn.prepare_cached(sql::CALLS_NAMED.registered())?;
+        let rows = stmt.query_map(params![name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))?;
+        rows.collect()
+    };
+    match read() {
+        Ok(rows) => rows.into_iter().filter_map(|(path, sites)| Some((path, calls_codec().deserialize(&sites).ok()?))).collect(),
+        Err(e) => {
+            log::warn!("callers of '{name}' could not be read: {e}");
+            Vec::new()
+        }
+    }
 }
 
 /// One workspace/symbol row hit: (path, name, kind code, selection span,

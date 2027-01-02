@@ -256,6 +256,7 @@ span: Span,
 },
 PackageVariable { name: String, span: Span },
 MayLoad { path: String, span: Span },
+UnplacedSub { name: String, span: Span },
 RequireDeclaration { required: bool, span: Span },
 Hint { hint: crate::model::file_analysis::LexicalHint, on: bool, span: Span },
 CleanImports {

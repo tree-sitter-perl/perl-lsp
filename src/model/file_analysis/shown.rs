@@ -14,22 +14,32 @@ use crate::model::conventions::{CarrierKind, CarrierSpelling};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown(InferredType);
 
+impl Shown {
+    fn of(answer: InferredType) -> Shown {
+        match answer {
+            // Asked of the whole answer too, as it is written.
+            InferredType::Open(known, Beside::Overload) => Shown(*known),
+            answer => Shown(answer),
+        }
+    }
+}
+
 impl From<InferredType> for Shown {
     fn from(answer: InferredType) -> Shown {
-        Shown(answer)
+        Shown::of(answer)
     }
 }
 
 impl From<&InferredType> for Shown {
     fn from(answer: &InferredType) -> Shown {
-        Shown(answer.clone())
+        Shown::of(answer.clone())
     }
 }
 
 /// What the bag holds may be written, by a reader that may not open it.
 impl From<&crate::model::witnesses::BagType> for Shown {
     fn from(held: &crate::model::witnesses::BagType) -> Shown {
-        Shown(held.handed_on().clone())
+        Shown::of(held.handed_on().clone())
     }
 }
 
@@ -62,7 +72,7 @@ impl FileAnalysis {
                 })
             };
             let shown = answer.rewrite(&order, &mut |_| None, &mut object).unwrap_or(answer);
-            Shown(shown.topmost(&order))
+            Shown::of(shown.topmost(&order))
         })
     }
 }
@@ -500,7 +510,7 @@ impl<'v> TypeRender<'v> {
             InferredType::AllOf(facts) => facts.iter().for_each(|t| self.count(t)),
             InferredType::TypeConstraintOf(Some(t))
             | InferredType::Optional(t)
-            | InferredType::Open(t)
+            | InferredType::Open(t, _)
             | InferredType::Hopefully(t) => self.count(t),
             InferredType::Branded { base, .. } => self.count(base),
             InferredType::Rec(r) => self.count_def(r.clone(), r.root()),
@@ -762,7 +772,7 @@ impl<'v> TypeRender<'v> {
                                 // An open rest slot ends in its own `…`:
                                 // grouped, so the rest's reads apart from it.
                                 let label = match e.term() {
-                                    InferredType::Open(_) => TypeLabel::wrapped("(", [label], "", ")"),
+                                    InferredType::Open(_, Beside::Anything) => TypeLabel::wrapped("(", [label], "", ")"),
                                     _ => label,
                                 };
                                 label.then_str("…")
@@ -824,7 +834,10 @@ impl<'v> TypeRender<'v> {
                 let labels: Vec<TypeLabel> = facts.iter().map(|f| self.fmt(f)).collect();
                 TypeLabel::join(labels, "&")
             }
-            InferredType::Open(known) => self.fmt_arm(known).then_str("|…"),
+            // An overload may give anything, and the operator's own answer
+            // is what a reader of the code expects.
+            InferredType::Open(known, Beside::Overload) => self.fmt(known),
+            InferredType::Open(known, Beside::Anything) => self.fmt_arm(known).then_str("|…"),
             InferredType::Rec(r) => self.fmt_def(r.clone(), r.root()),
             InferredType::RecVar(i) => match self.inside.last().cloned() {
                 Some(r) => self.fmt_def(r, i.get()),

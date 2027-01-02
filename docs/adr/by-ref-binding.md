@@ -42,7 +42,10 @@ A variable passed to a call is written at the call's end, with two answers on
 that write: the argument as passed, then the hidden callable's return. The
 last answer stands, and where nothing answers the one before it does
 (`ExprReturn`). So a by-value parameter leaves the variable as it was, and
-the build never has to know which it is.
+the build never has to know which it is. Where the variable is shared
+between bodies (a `global`), the other bodies read the hidden callable's
+answer alone (`Extraction::HeldOr`, `docs/adr/cfg-tier.md` §Later-running
+bodies).
 
 Two calls that pass a variable write nothing to it:
 

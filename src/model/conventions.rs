@@ -519,6 +519,7 @@ const PERL_ROOT: RootSurface = {
             method("import", &["@names"], "Called by `use`. Does nothing in a class that declares none."),
             method("unimport", &["@names"], "Called by `no`. Does nothing in a class that declares none."),
         ],
+        keyword_members: &[method(CONSTRUCTOR, &["%fields"], "Makes an object. Takes each `:param` field by its name.")],
     }
 };
 
@@ -1283,6 +1284,11 @@ pub fn qualifier_names_a_package(qualifier: &str) -> bool {
 /// lists (`use feature 'say'`) is Perl's own and no sub it brings.
 pub fn turns_on_features(module: &str) -> bool {
     matches!(module, "feature" | "experimental")
+}
+
+/// Whether a class may overload the builtin `name` (`perldoc overload`).
+pub fn is_overloaded_builtin(name: &str) -> bool {
+    matches!(core_function(name), "abs" | "atan2" | "cos" | "exp" | "int" | "log" | "sin" | "sqrt")
 }
 
 /// The builtin `name` calls when it reaches one through `CORE::`

@@ -1,6 +1,7 @@
 //! The Python pack's use-map: the module a file is, its import rows, and
 //! the identities its classes and class spellings carry.
 
+use crate::solver::graph::Beside;
 use crate::model::file_analysis::ObjectOf;
 #[cfg(feature = "python")]
 use crate::model::file_analysis::Acquire;
@@ -299,7 +300,7 @@ fn an_assignment_read_as_a_value_is_what_it_assigns() {
     assert_eq!(fa.inferred_type_via_bag("a", Point::new(5, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("b", Point::new(5, 0)), widget);
     assert_eq!(fa.inferred_type_via_bag("c", Point::new(5, 0)), widget);
-    let member = Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Widget")))));
+    let member = Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Widget"))), Beside::Anything));
     assert_eq!(fa.inferred_type_via_bag("got", Point::new(11, 8)), member, "written through a member another file may write too");
 }
 
@@ -704,7 +705,7 @@ class Outer:
     assert_eq!(fa.inferred_type_via_bag("x", Point::new(6, 4)), Some(InferredType::ClassName("pkg.mod.Outer.Inner".into())));
     assert_eq!(fa.resolve_variable("x", Point::new(6, 5)).map(|s| s.span.start.row), Some(6));
     // in the method, it is the module's, as it may stand when the method runs
-    assert_eq!(fa.inferred_type_via_bag("x", Point::new(8, 15)), Some(InferredType::Open(Box::new(InferredType::ClassName("pkg.mod.Inner".into())))));
+    assert_eq!(fa.inferred_type_via_bag("x", Point::new(8, 15)), Some(InferredType::Open(Box::new(InferredType::ClassName("pkg.mod.Inner".into())), Beside::Anything)));
     assert_eq!(fa.resolve_variable("x", Point::new(8, 15)).map(|s| s.span.start.row), Some(2));
 }
 
@@ -1990,7 +1991,7 @@ fn an_untyped_member_read_leaves_a_return_join_open() {
     let fa = py_in(src, None);
     assert_eq!(
         fa.inferred_type_via_bag("r", Point { row: 11, column: 0 }),
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Ref")))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Ref"))), Beside::Anything))
     );
 }
 
@@ -2436,7 +2437,7 @@ def f(p: P):
     let undeclared = py_in(&src.replace("    headers: CID[str]\n", ""), None);
     assert_eq!(
         undeclared.inferred_type_via_bag("headers", Point::new(9, 11)),
-        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("CID")))))
+        Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("CID"))), Beside::Anything))
     );
 }
 
@@ -2507,7 +2508,7 @@ class H:
         let slot = fa.symbols().iter().any(|s| s.name == "k" && s.package.as_deref() == Some(class));
         member || slot
     };
-    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Sub"))))));
+    assert_eq!(fa.inferred_type_via_bag("p", Point::new(7, 8)), Some(InferredType::Open(Box::new(InferredType::ClassName(ObjectOf::exactly("Sub"))), Beside::Anything)));
     assert!(on("Sub"), "the write lands on the settled receiver's class");
     assert!(!on("Base"), "and on no class an unsettled round read");
 }
@@ -3222,11 +3223,11 @@ fn a_module_global_opens_past_entry_and_each_call() {
     let written = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    return G\n";
     assert_eq!(ret(written), Some(bar()), "a write the body follows replaces what came before");
     let called = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    hi()\n    return G\n";
-    assert_eq!(ret(called), Some(InferredType::Open(Box::new(bar()))), "a call may set it");
+    assert_eq!(ret(called), Some(InferredType::Open(Box::new(bar()), Beside::Anything)), "a call may set it");
     let stored = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar(hi())\n    return G\n";
     assert_eq!(ret(stored), Some(bar()), "a call in the stored right side runs before the store");
     let looped = "class Bar: pass\nG = None\ndef f():\n    global G\n    G = Bar()\n    while c:\n        r = G\n        hi()\n    return r\n";
-    assert_eq!(ret(looped), Some(InferredType::Open(Box::new(bar()))), "a pass reads what the last pass's call left");
+    assert_eq!(ret(looped), Some(InferredType::Open(Box::new(bar()), Beside::Anything)), "a pass reads what the last pass's call left");
     let fa = py_in("G = None\nhi()\nk = G\n", None);
     assert_eq!(fa.inferred_type_via_bag("k", Point { row: 3, column: 0 }), Some(InferredType::Undef), "module code keeps what it writes");
 }

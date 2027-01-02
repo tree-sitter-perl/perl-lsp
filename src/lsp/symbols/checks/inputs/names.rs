@@ -187,9 +187,8 @@ impl<'a> MissingModules<'a> {
 /// warn on any untyped invocant.
 pub(in super::super) struct MethodCalls<'a> {
     file: &'a File<'a>,
-    /// What a plugin says its framework adds to every class (`meta_methods()`),
-    /// and `new` (`TODO(perl-missing-new)`). What the language itself adds
-    /// is resolution's answer (`model::roots`).
+    /// What a plugin says its framework adds to every class (`meta_methods()`).
+    /// What the language itself adds is resolution's answer (`model::roots`).
     answered: HashSet<&'a str>,
     /// The packages this file gives a method. One it opens without any is
     /// likely another file's.
@@ -241,7 +240,7 @@ impl<'a> MethodCalls<'a> {
             })
             .map(|r| (r, analysis.receiver_classes(r, Some(file.module_index), ReceiverPolicy::Stated)))
             .collect();
-        let answered = std::iter::once("new").chain(analysis.plugin.meta_methods.iter().map(String::as_str)).collect();
+        let answered = analysis.plugin.meta_methods.iter().map(String::as_str).collect();
         let with_methods = analysis
             .symbols()
             .every()

@@ -3,6 +3,7 @@
 //! shapes, sequences, unions, recursions, the absence marks) are here, and
 //! an engine kind carries its payload as `K`'s types.
 
+pub use super::graph::Beside;
 use super::keyed::KeyedList;
 pub use super::object::ObjectOf;
 pub use all_of::AllOf;
@@ -488,7 +489,7 @@ pub enum Value<K: Kinds> {
     /// `…` forbids every claim about the WHOLE value — not a class, not
     /// provably undef, never a decided misfit (`docs/adr/union-types.md`
     /// §Open unions). Kept at the END for bincode variant-index stability.
-    Open(Box<Value<K>>),
+    Open(Box<Value<K>>, Beside),
     /// A value that holds itself (a parser node holding the node below it,
     /// a list's tail): the shapes of its cycle, read from one of them. Only
     /// ever what a [`Held`] holds, so nothing reads one without opening it,

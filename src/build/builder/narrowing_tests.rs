@@ -1840,7 +1840,7 @@ fn type_check_function_narrows_its_arm() {
         "package P;\nuse Types::Standard qw(is_ArrayRef);\nsub f {\n    my ($x) = @_;\n    if (is_ArrayRef($x)) {\n        my $v = $x;\n    }\n    my $w = $x;\n}",
     );
     assert_eq!(fa.inferred_type_via_bag("$x", Point::new(5, 16)), Some(InferredType::ArrayRef));
-    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Open(Box::new(InferredType::ArrayRef))), "past the arm, what it proved or anything else");
+    assert_eq!(fa.inferred_type_via_bag("$x", Point::new(7, 13)), Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -1879,7 +1879,7 @@ fn check_function_reads_the_constraint_its_library_declares() {
     assert_eq!(at("$x", 5, 16), Some(InferredType::String), "add_type's parent is what `Name` constrains");
     assert_eq!(at("$y", 9, 13), Some(InferredType::String), "a parent named by the library's own constant chains through it");
     assert_eq!(at("$z", 9, 13), Some(InferredType::ClassName("My::Widget".into())), "Type::Utils `declare … as`");
-    assert_eq!(at("$x", 7, 4), Some(InferredType::Open(Box::new(InferredType::String))), "past the arm, what it proved or anything else");
+    assert_eq!(at("$x", 7, 4), Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)), "past the arm, what it proved or anything else");
 }
 
 #[test]
@@ -2020,7 +2020,7 @@ fn assert_valid_narrows_the_rest_of_the_block() {
 #[test]
 fn a_join_with_an_untyped_path_keeps_the_typed_one_open() {
     let src = "package P;\nsub f {\n    my ($s) = @_;\n    my $x = 'a';\n    if ($s) {\n        $x = $s->read;\n    }\n    $x;\n}";
-    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::text("a")))));
+    assert_eq!(fa_type_at(src, "$x", Point::new(7, 4)), Some(InferredType::Open(Box::new(InferredType::text("a")), Beside::Anything)));
 }
 
 #[test]
@@ -2058,7 +2058,7 @@ fn narrow_an_open_maybe_keeps_its_unknown_part() {
          my $q = Foo->parse($ARGV[0]) // die;\n\
          print $q;\n",
     );
-    let open = |t: InferredType| Some(InferredType::Open(Box::new(t)));
+    let open = |t: InferredType| Some(InferredType::Open(Box::new(t), Beside::Anything));
     assert_eq!(
         fa.inferred_type_via_bag("$p", Point::new(9, 3)),
         open(InferredType::ClassName(ObjectOf::exactly("Foo"))),
@@ -2137,7 +2137,7 @@ fn a_topic_loop_over_the_topics_list_binds_its_elements() {
     // of its elements, and no name for the list.
     let src = "package P;\nsub f {\n    for ([1, 2]) {\n        for (@$_) { my $y = $_; }\n        my $z = $_;\n    }\n}";
     let fa = build_fa(src);
-    let element = InferredType::Open(Box::new(InferredType::Numeric));
+    let element = InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything);
     assert_eq!(fa.inferred_type_via_bag("$y", Point::new(3, 31)), Some(element));
     let z = fa.inferred_type_via_bag("$z", Point::new(4, 19));
     assert!(z.as_ref().is_some_and(|t| t.is_array_shaped()), "past the inner loop, the list again: {z:?}");

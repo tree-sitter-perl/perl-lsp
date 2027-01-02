@@ -123,6 +123,12 @@ impl<'a> IndexReads<'a> {
         Self { reach: Reach::Residual(Some(of)), home: None }
     }
 
+    /// [`IndexReads::residual`] with no key to stop at: the file answers all it
+    /// can, and only what it asks other files is held.
+    pub fn outside_held() -> Self {
+        Self { reach: Reach::Residual(None), home: None }
+    }
+
     /// [`IndexReads::residual`] for a reader that takes every key of the file
     /// together.
     /// `reads` takes what the run left to them and to other files.
@@ -226,6 +232,9 @@ impl CrossFileLookup for IndexReads<'_> {
             Reach::Live(idx) => idx.ancestry_identity(class),
             _ => self.identity(),
         }
+    }
+    fn from_any_thread(&self) -> Option<&(dyn CrossFileLookup + Sync)> {
+        None
     }
     fn resolution_epoch(&self) -> u64 {
         self.inner().map_or(0, |i| i.resolution_epoch())
@@ -390,6 +399,10 @@ impl CrossFileLookup for IndexReads<'_> {
         self.asked("files_computing_subs", &[package]);
         self.inner().map_or_else(Vec::new, |i| i.files_computing_subs(package))
     }
+    fn unplaced_installs(&self, name: &str) -> Vec<crate::model::file_analysis::NamedClasses> {
+        self.asked("unplaced_installs", &[name]);
+        self.inner().map_or_else(Vec::new, |i| i.unplaced_installs(name))
+    }
     fn project_file_at(&self, module: &str) -> bool {
         self.asked("project_file_at", &[module]);
         self.inner().is_some_and(|i| i.project_file_at(module))
@@ -485,6 +498,13 @@ impl CrossFileLookup for IndexReads<'_> {
     fn ref_candidate_paths(&self, keys: &[String]) -> Vec<CanonicalPath> {
         self.asked("ref_candidate_paths", &keys.iter().map(String::as_str).collect::<Vec<_>>());
         self.inner().map_or_else(Vec::new, |i| i.ref_candidate_paths(keys))
+    }
+
+    fn with_callers(&self, name: &str, read: &mut crate::model::file_analysis::ReadCallers) {
+        self.asked("with_callers", &[name]);
+        if let Some(i) = self.inner() {
+            i.with_callers(name, read);
+        }
     }
 
     // The whole index.

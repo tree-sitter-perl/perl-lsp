@@ -59,7 +59,7 @@ fn under(t: &InferredType, key: &str) -> InferredType {
 /// What a key holds, past the hope and the openness an escape gives it.
 fn held(t: &InferredType) -> &InferredType {
     match t.without_hope() {
-        InferredType::Open(inner) => inner,
+        InferredType::Open(inner, _) => inner,
         t => t,
     }
 }
@@ -1027,7 +1027,7 @@ sub inline {
 1;
 ",
     );
-    assert_eq!(shape(&fa, "remove"), "μT1. { next?: { prev?: T1, … }|…, … }|…");
+    assert_eq!(shape(&fa, "remove"), "{ next?: μT1. { prev?: { next?: T1, … }|…, … }|…, … }");
     assert_eq!(shape(&fa, "inline"), "μT1. { prev?: { next?: T1, … }|…, … }|…");
     // Every value the file writes, as `--check` asks them.
     let at = |span: crate::model::file_analysis::Span| fa.expr_type_at_span(span, None);

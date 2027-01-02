@@ -216,9 +216,11 @@ impl FileAnalysis {
         out
     }
 
-    /// Everything the relational rows store of this file.
-    pub fn row_seeds(&self) -> RowSeeds {
-        RowSeeds { refs: self.ref_row_seeds(), syms: self.sym_row_seeds(), held: self.held_row_names() }
+    /// Everything the relational rows store of this file; `None` from a copy
+    /// a part was stripped from, whose rows would state less than the file.
+    pub fn row_seeds(&self) -> Option<RowSeeds> {
+        let rows = || RowSeeds { refs: self.ref_row_seeds(), syms: self.sym_row_seeds(), held: self.held_row_names(), calls: self.call_sites() };
+        self.is_fully_resident().then(rows)
     }
 
     /// A copy applied under `verdicts`: the view of a gated file. The
@@ -656,7 +658,7 @@ impl FileAnalysis {
                 Extraction::Positional(_) | Extraction::Slurpy(_) => return Some(HopedRead::Index),
                 Extraction::KeyOf(_) => return Some(HopedRead::Key),
                 Extraction::Cleared | Extraction::Rebind => return None,
-                Extraction::Whole => {
+                Extraction::Whole | Extraction::HeldOr => {
                     let mut copied = None;
                     for w in self.witnesses.iter_attachment(&WitnessAttachment::Expr(edge.source)) {
                         match &w.payload {

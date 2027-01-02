@@ -132,12 +132,13 @@ impl<'w, 'a, 'n, K: Kinds> Reader<'w, 'a, 'n, K> {
         // undef first, absence around it; the solver's top is `Unknown`, for
         // both stand for any value
         let t = match (v.open, v.abs.undef(), inner) {
-            (true, _, None) => Value::Unknown,
-            (true, _, Some(t)) => Value::Open(Box::new(t)),
-            (false, true, None) => Value::Undef,
-            (false, true, Some(t)) => Value::Optional(Box::new(t)),
-            (false, false, None) => Value::Never,
-            (false, false, Some(t)) => t,
+            (Some(_), _, None) => Value::Unknown,
+            (Some(by), true, Some(t)) => Value::Open(Box::new(Value::Optional(Box::new(t))), by),
+            (Some(by), false, Some(t)) => Value::Open(Box::new(t), by),
+            (None, true, None) => Value::Undef,
+            (None, true, Some(t)) => Value::Optional(Box::new(t)),
+            (None, false, None) => Value::Never,
+            (None, false, Some(t)) => t,
         };
         Some(if v.abs.absent() { Value::Hopefully(Box::new(t)) } else { t })
     }
@@ -390,7 +391,7 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
             Value::Sequence(_) => 3,
             Value::Optional(_) => 4,
             Value::Hopefully(_) => 5,
-            Value::Open(_) => 6,
+            Value::Open(_, _) => 6,
             Value::Union(_) => 7,
             Value::Rec(_) => 8,
             Value::RecVar(_) => 9,
@@ -466,7 +467,8 @@ pub(super) fn arm_order<K: Kinds>(a: &Value<K>, b: &Value<K>) -> std::cmp::Order
                 x.slots().len().cmp(&y.slots().len())
             })
             .then_with(|| x.rest().len().cmp(&y.rest().len())),
-        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) | (Value::Open(x), Value::Open(y)) => arm_order(x, y),
+        (Value::Optional(x), Value::Optional(y)) | (Value::Hopefully(x), Value::Hopefully(y)) => arm_order(x, y),
+        (Value::Open(x, a), Value::Open(y, b)) => arm_order(x, y).then(a.cmp(b)),
         (Value::Union(x), Value::Union(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {
                 let o = arm_order(p, q);

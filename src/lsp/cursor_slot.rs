@@ -57,6 +57,9 @@ pub struct OwnerCtx {
     /// Whose keys the hash carries, when it is the value another key holds:
     /// then the whole answer.
     pub held: Option<crate::model::file_analysis::KeyOwners>,
+    /// The hash as the source writes it: what the callers of the sub it is
+    /// in are asked for.
+    pub written: Option<crate::model::file_analysis::WrittenReceiver>,
 }
 
 /// What kind of hole the cursor sits in (`docs/adr/cursor-slots.md`). Each
@@ -398,8 +401,8 @@ fn slot_from_cursor_context(ctx: CursorContext, typed: &str) -> DetectedSlot {
             },
             DetectorArm::Member,
         ),
-        CursorContext::HashKey { owner_type, var_text, source_sub, held } => (
-            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub, held } },
+        CursorContext::HashKey { owner_type, var_text, source_sub, held, written } => (
+            Slot::Key { owner: OwnerCtx { owner_type, var_text, source_sub, held, written } },
             DetectorArm::HashKey,
         ),
         CursorContext::UseStatement { module_prefix, in_import_list, module_name } => {

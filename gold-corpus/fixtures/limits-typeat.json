@@ -116,7 +116,7 @@
       "note": "TODO(php-array-plus)"
     },
     {
-      "id": "limit-php-match",
+      "id": "php-match-runs-one-arm",
       "difficulty": "hard",
       "semantic_area": "limits",
       "root": "gold-corpus/limits-fixture/php",
@@ -131,8 +131,7 @@
         ],
         "none": []
       },
-      "status": "xfail",
-      "note": "TODO(php-match-branches)"
+      "status": "gold"
     },
     {
       "id": "limit-php-insteadof",

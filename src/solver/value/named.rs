@@ -65,7 +65,7 @@ impl<K: Kinds> GoesBy<K> {
         let mut left = vec![v];
         while let Some(v) = left.pop() {
             let at = match v {
-                Value::Open(t) | Value::Optional(t) | Value::Hopefully(t) => {
+                Value::Open(t, _) | Value::Optional(t) | Value::Hopefully(t) => {
                     left.push(t);
                     continue;
                 }

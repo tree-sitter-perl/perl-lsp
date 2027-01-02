@@ -105,7 +105,7 @@ fn a_class_supposed_is_the_same_class_stated() {
         (vec![supposed("Leaf"), exactly("Leaf")], vec![exactly("Leaf")]),
         (vec![supposed("Leaf"), exactly("Leaf"), supposed("Node")], vec![exactly("Leaf"), supposed("Node")]),
         (vec![supposed("Leaf"), object("Leaf"), exactly("Node")], vec![supposed("Leaf"), object("Leaf"), exactly("Node")]),
-        (vec![supposed("Leaf"), holding(exactly("Leaf"), InferredType::HashRef)], vec![holding(exactly("Leaf"), InferredType::Open(Box::new(InferredType::HashRef)))]),
+        (vec![supposed("Leaf"), holding(exactly("Leaf"), InferredType::HashRef)], vec![holding(exactly("Leaf"), InferredType::Open(Box::new(InferredType::HashRef), crate::solver::graph::Beside::Anything))]),
     ] {
         let mut want = want;
         want.sort();

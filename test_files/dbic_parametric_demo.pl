@@ -17,7 +17,7 @@ use warnings;
 # install. What its methods return is the dbic plugin's to say; it says it of
 # the files that declare these classes.
 package DBIx::Class;
-package DBIx::Class::Row;
+package DBIx::Class::Row; sub new { my ($class) = @_; return bless {}, $class }
 use base 'DBIx::Class';
 package DBIx::Class::Core;
 use base 'DBIx::Class::Row';
