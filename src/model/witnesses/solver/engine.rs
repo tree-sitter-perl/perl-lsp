@@ -3261,6 +3261,10 @@ impl Dispatched {
         }
         let news = r.all.iter().filter(|b| r.told.0.get(b / 64).is_none_or(|w| w >> (b % 64) & 1 == 0));
         let mut out: Receivers = news.map(|b| self.receivers[b].clone()).collect();
+        // A case for a class the code states is the case for the same class
+        // supposed too (`graph::Core::guard_may_hold`).
+        let twice = |on: &Receiver| on.is_supposed() && r.all.iter().any(|b| self.receivers[b].0 != *on && self.receivers[b].0.answers(on));
+        out.retain(|on, _| !twice(on));
         r.told = r.all.clone();
         with_aux(send, |a| {
             if calls && a.base.passes_named().is_empty() {
@@ -3449,6 +3453,17 @@ pub enum Receiver {
 }
 
 impl Receiver {
+    /// Whether the case for this receiver is read for `other` too: the same
+    /// one, or the same class where this one states it
+    /// (`graph::Core::guard_may_hold`).
+    fn answers(&self, other: &Receiver) -> bool {
+        self == other || matches!((self, other), (Receiver::Class(a), Receiver::Class(b)) if a.states(b))
+    }
+
+    fn is_supposed(&self) -> bool {
+        matches!(self, Receiver::Class(c) if c.supposed)
+    }
+
     /// The guard under which the solver reads this receiver's case.
     fn guard(&self) -> crate::solver::graph::Guard {
         use crate::solver::graph::Guard;
@@ -3684,7 +3699,7 @@ fn has_its_cases(k: u32, on: &mut Dispatched) -> bool {
     match with_aux(k, |a| a.op.cases().is_some()) {
         Some(true) => {
             let asked = on.of(k, &none).1;
-            with_aux(k, |a| a.op.cases().is_none_or(|cases| asked.keys().all(|r| cases.iter().any(|(on, _)| on == r)))) != Some(false)
+            with_aux(k, |a| a.op.cases().is_none_or(|cases| asked.keys().all(|r| cases.iter().any(|(on, _)| on.answers(r))))) != Some(false)
         }
         _ => true,
     }
@@ -4926,6 +4941,47 @@ mod tests {
         let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
         assert_eq!(classes(&on.of(pass_of(&d), &InHand { frame: Some((frame, &body)), filling: &filling }).1), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
+    }
+
+    /// The class a constructor was called on asks no case where the same class
+    /// stated is asked one, whichever of the two is met first: that case is
+    /// read for both. Met first, it had its own already.
+    #[test]
+    fn a_class_supposed_is_asked_only_where_it_is_not_stated() {
+        let _scope = Scope::enter();
+        let exactly = crate::model::file_analysis::ObjectOf::exactly("Kid");
+        let supposed = InferredType::ClassName(crate::model::file_analysis::ObjectOf { supposed: true, ..exactly.clone() });
+        let stated = InferredType::ClassName(exactly);
+        let made = send_on(InferredType::ClassName("Lib".into()), vec![]);
+        let read = send_on(made.clone(), vec![]);
+        let asked = |answers: &[&InferredType]| {
+            let mut on = Dispatched::following();
+            let filling = |k: u32| (k == pass_of(&made)).then(|| answers.to_vec());
+            let hand = InHand { frame: None, filling: &filling };
+            let out = on.of(pass_of(&read), &hand).1;
+            out.keys().filter_map(|r| match r { Receiver::Class(o) => Some((o.class.clone(), o.supposed)), _ => None }).collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&[&supposed]), vec![("Kid".to_string(), true)]);
+        assert_eq!(asked(&[&supposed, &stated]), vec![("Kid".to_string(), false)]);
+        assert_eq!(asked(&[&stated, &supposed]), vec![("Kid".to_string(), false)]);
+        forget_aux(&[pass_of(&made), pass_of(&read)]);
+    }
+
+    /// A call whose receiver was both, and is the supposed class alone by now,
+    /// still has its case: the stated one's.
+    #[test]
+    fn the_case_of_a_class_stated_answers_the_same_one_supposed() {
+        let _scope = Scope::enter();
+        let kid = crate::model::file_analysis::ObjectOf::exactly("Kid");
+        let (stated, supposed) = (Receiver::Class(kid.clone()), InferredType::ClassName(kid.told_otherwise()));
+        let has_all = |case: Receiver, on: InferredType| {
+            let sent = pass_of(&mint_aux(on, call(vec![], vec![(case, None)])));
+            let all = sends_filled(&[sent]);
+            forget_aux(&[sent]);
+            all
+        };
+        assert!(has_all(stated, supposed));
+        assert!(!has_all(Receiver::Class(kid.told_otherwise()), InferredType::ClassName(kid)));
     }
 
     /// `$x` handed down a chain of a hundred subs, and the first of them

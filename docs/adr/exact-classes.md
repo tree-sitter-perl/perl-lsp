@@ -54,6 +54,13 @@ same class and no other: beside `Lib or a child`, the supposed `Kid` below it
 is what says that `Kid`'s own methods may be there (formalisms
 `Solver/CalledOn.lean`: `warn_drop_wrong`). A supposed one covers none.
 
+It is also the one entry a join drops: `Kid` supposed beside the same entry
+stated is the stated one (`ObjectOf::states`), and a call asks one question for
+both. That needs no class order, so a stored value may do it. Math::BigInt's
+methods answer objects of three classes, each met both ways, and every question
+about them was asked for each spelling of each. An object that says what it
+holds may, beside its supposed twin, hold anything more.
+
 A class with a parent nobody can see (`use parent 'Not::There'`) is still a
 finished answer of `new`: "no file writes one" is taken from the files there
 are. What reads a class to warn asks for unseen parents itself

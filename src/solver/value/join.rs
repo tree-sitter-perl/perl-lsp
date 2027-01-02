@@ -910,7 +910,8 @@ impl<K: Kinds> Value<K> {
     pub fn uncovered(self, order: &dyn TypeOrder) -> Value<K> {
         self.all_of_told(order).without_arms(order, &|arms| {
             // A class put in only as supposed covers none the code states, and
-            // is covered by the same class stated alone: beside a stated
+            // is covered by the same class stated alone (exactly the same
+            // entry is left out by the join, `ObjectOf::states`): beside a stated
             // `Lib or a child` a supposed `Kid` is what tells a reader that
             // the answer may be one (Lean `CalledOn.lean`: `warn_drop_wrong`).
             let wide_beside = |supposed: bool| -> Vec<&str> {
@@ -948,7 +949,7 @@ impl<K: Kinds> Value<K> {
                         return true;
                     }
                     let wide = if of.supposed { &supposed } else { &stated };
-                    if of.supposed && (held(&ObjectOf { supposed: false, ..of.clone() }) || stated.contains(&&*of.class)) {
+                    if of.supposed && stated.contains(&&*of.class) {
                         return true;
                     }
                     let own = |up: &&str| **up == *of.class;
@@ -1491,8 +1492,10 @@ impl<K: Kinds> Value<K> {
     pub fn tag_rank(&self) -> u64 {
         const ANY: u64 = 16;
         let Value::RefTagOf { names, .. } = self else { return 0 };
+        // A class stated says more than the same one supposed, which it takes in.
+        let named = |c: &Value<K>| -> u64 { c.receiver_arms().iter().map(|a| 3 - a.object_of().is_some_and(|of| of.supposed) as u64).sum() };
         match (names, self.spelled_class()) {
-            (_, Some(c)) => (ANY + 1 + 2 * c.receiver_arms().len() as u64 + c.receiver_is_open() as u64).min(crate::solver::graph::TAG_RANKS - 1),
+            (_, Some(c)) => (ANY + 1 + named(c) + c.receiver_is_open() as u64).min(crate::solver::graph::TAG_RANKS - 1),
             (Some(texts), None) => (texts.receiver_arms().len() as u64).min(ANY - 1),
             (None, None) => ANY,
         }

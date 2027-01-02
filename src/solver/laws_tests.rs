@@ -597,6 +597,32 @@ fn a_list_that_becomes_a_map_ranks_higher() {
     }
 }
 
+/// A class supposed gives way to the same class stated, one entry for one, so
+/// the stated one must rank higher or a solve's rounds would not end
+/// (`Store::commit` panics), whichever of the two says what it holds.
+#[test]
+fn a_class_stated_ranks_above_the_same_one_supposed() {
+    use super::object::ObjectOf;
+    let mut s = Store::with_config(SolveConfig::new(&super::graph::NoRules));
+    let num = s.atom("Numeric");
+    let (stated, supposed) = (ObjectOf::exactly("A"), ObjectOf::exactly("A").told_otherwise());
+    let bare = [s.object(&supposed), s.object(&stated)];
+    let holding = [supposed, stated].map(|c| s.object_holding(super::graph::On::Class(c.named(|c| c.as_str().into())), Slot { n: num }));
+    let class = r#"{"ClassName":{"exactly":"A"}}"#;
+    let object = |inside: &str| format!(r#"{{"Object":{{"inside":{inside},"on":{class}}}}}"#);
+    for (was, with, becomes) in [
+        (bare[0], bare[1], class.to_string()),
+        (holding[0], bare[1], object(r#"{"Open":"Numeric"}"#)),
+        (bare[0], holding[1], object(r#"{"Open":"Numeric"}"#)),
+        (holding[0], holding[1], object(r#""Numeric""#)),
+    ] {
+        let both = s.join(&[was, with]);
+        assert_eq!(shown(&mut s, both), becomes);
+        let (was, is) = (s.force(was), s.force(both));
+        assert!(s.rank(&is) > s.rank(&was), "{was:?} -> {is:?}");
+    }
+}
+
 /// Where a list is a map, a list of any length beside `{ a?: String, ... }`
 /// has every key the map's rest takes, numbers now among them, so `a` may
 /// hold what the list does. A write on the way (`pop`) is what meets the

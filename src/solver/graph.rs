@@ -225,6 +225,15 @@ impl<N> On<N> {
 }
 
 impl On {
+    /// The same class, stated where this one is supposed and the other way
+    /// round.
+    fn told_otherwise(&self) -> Option<On> {
+        match self {
+            On::Class(c) => Some(On::Class(c.told_otherwise())),
+            On::Whole(_) => None,
+        }
+    }
+
     /// The arm of the object nothing is known of the inside of.
     pub fn bare(&self) -> Arm {
         match self {
@@ -311,7 +320,7 @@ pub struct TagFacts {
     pub rank: u64,
 }
 
-pub const TAG_RANKS: u64 = 64;
+pub const TAG_RANKS: u64 = 128;
 
 /// One object `EngineRules::new_object` builds.
 pub enum Made {
@@ -346,6 +355,14 @@ impl Arm {
         match self {
             Arm::Object { on, .. } => std::borrow::Cow::Owned(on.bare()),
             a => std::borrow::Cow::Borrowed(a),
+        }
+    }
+
+    /// The class it is an object of, where it is of one alone.
+    pub fn of_class(&self) -> Option<&ObjectOf<Name>> {
+        match self {
+            Arm::Class(c) | Arm::Object { on: On::Class(c), .. } => Some(c),
+            _ => None,
         }
     }
 
@@ -4184,7 +4201,8 @@ impl Core {
 
     /// What the names among the arms weigh (objects, strings): `String`
     /// weighs more than every string the join drops for it, however many
-    /// there are; no join drops an object.
+    /// there are, and a class the code states more than the one object it
+    /// drops, the same class supposed.
     fn names_rank(&self, arms: &[Arm]) -> u64 {
         // more than the strings a value can hold
         let many = (self.opaque.len() + 8) as u64 * TAG_RANKS;
@@ -4193,6 +4211,7 @@ impl Core {
                 true => many,
                 false => match self.opaque_facts(a).and_then(|f| f.tag.as_ref()) {
                     Some(tag) => tag.rank,
+                    None if a.of_class().is_some_and(|c| !c.supposed) => 2,
                     None => (self.is_tag(a) || !self.objects_of(a).is_empty()) as u64,
                 },
             })
@@ -4466,7 +4485,7 @@ impl Core {
         match g {
             Guard::Is(c) => {
                 let on = Arm::Class(c.named(|c| c.as_str().into()));
-                v.arms.iter().any(|a| *a.bare() == on)
+                v.arms.iter().any(|a| *a.bare() == on || self.name_under(&a.bare(), &on))
             }
             Guard::Object(class) => v.arms.iter().any(|a| self.objects_of(a).iter().any(|x| x.class == *class)),
             Guard::Atom(c) => {
@@ -4656,6 +4675,14 @@ impl Core {
         // a shape is not looked up: its key is the text of all its keys, and
         // the join below finds an equal one anyway
         if self.stands_alone(&t) {
+            if let Arm::Class(c) = &t {
+                let other = Arm::Class(c.told_otherwise());
+                match (c.supposed, under.holds(&other)) {
+                    (true, true) => return,
+                    (false, true) => under.take_out(|a| *a == other),
+                    _ => {}
+                }
+            }
             let string = Arm::Atom("String".into());
             if t == string {
                 under.take_out(|a| self.is_tag(a));
@@ -4696,8 +4723,9 @@ impl Core {
 
     /// `t`, an object, joined with the arm `under` has for the same class,
     /// taken out: one object of a class, holding what either holds, and
-    /// anything where one says nothing of its inside. No other class's
-    /// object is joined, whichever stands above the other.
+    /// anything where one says nothing of its inside. It is stated where
+    /// either is (`ObjectOf::states`). No other class's object is joined,
+    /// whichever stands above the other.
     fn with_its_twin(&mut self, under: &mut Underway, t: Arm) -> Arm {
         let any = Slot { n: self.unknown };
         let (on, inside) = match &t {
@@ -4706,15 +4734,21 @@ impl Core {
             Arm::Atom(x) if !self.objects_of(&t).is_empty() => (On::Whole(x.clone()), any),
             _ => return t,
         };
-        let held = match (under.held_on(&on), &t) {
-            (Some(held), _) => held,
-            (None, Arm::Object { .. }) if under.holds(&on.bare()) => any,
-            _ => return t,
-        };
-        under.take_out(|a| match a {
-            Arm::Object { on: o, .. } => *o == on,
-            a => *a == on.bare(),
+        let same = [on.told_otherwise(), Some(on.clone())];
+        let held = same.into_iter().flatten().find_map(|twin| match (under.held_on(&twin), &t) {
+            (Some(held), _) => Some((twin, held)),
+            (None, Arm::Object { .. }) if under.holds(&twin.bare()) => Some((twin, any)),
+            _ => None,
         });
+        let Some((twin, held)) = held else { return t };
+        under.take_out(|a| match a {
+            Arm::Object { on: o, .. } => *o == twin,
+            a => *a == twin.bare(),
+        });
+        let on = match &on {
+            On::Class(c) if c.supposed => twin,
+            _ => on,
+        };
         let t = Arm::Object { inside: self.slot_join(held, inside), on };
         self.respelled(&t).unwrap_or(t)
     }
@@ -4804,7 +4838,9 @@ impl Core {
 
     /// Whether `y` takes `x` in, for two different arms with no parts: the
     /// one order the join absorbs by (`precise`) and values compare by
-    /// (`arm_le`). No object takes another in, whichever class stands above
+    /// (`arm_le`). A class the code states takes in the same class where it
+    /// is only supposed, which says less (`ObjectOf::supposed`). No other
+    /// object takes one in, whichever class stands above
     /// the other, and none takes in a string that names its class: a join
     /// keeps every class it meets, so no answer hangs on what the asker
     /// knows of the class order (`docs/adr/exact-classes.md`).
@@ -4813,6 +4849,7 @@ impl Core {
             && match y {
                 Arm::Atom(q) if &**q == "String" => self.is_string_arm(x),
                 Arm::Atom(q) if &**q == "Numeric" => self.cfg.rules.bool_into_numeric && matches!(x, Arm::Atom(p) if &**p == "Bool"),
+                Arm::Class(c) => matches!(x, Arm::Class(o) if c.states(o)),
                 _ => false,
             }
     }

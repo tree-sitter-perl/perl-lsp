@@ -446,6 +446,8 @@ fn two_ref_tags_of_one_place_are_one_string() {
     let tag = |t: &T| t.ref_tag(RefTagFn::Ref, site, None, &Unordered);
     let class = |c: &str| T::ClassName(c.into());
     let a_or_more = T::Open(Box::new(class("A")), Beside::Anything);
+    let exactly = crate::model::file_analysis::ObjectOf::exactly("A");
+    let (supposed, stated) = (T::ClassName(exactly.told_otherwise()), T::ClassName(exactly));
     let unblessed = T::HashWithKeys { keys: SharedKeys::in_order(vec![]), rest: None, form: ListForm::Ref };
     for (one, two, names) in [
         (T::Undef, class("A"), Some(class("A"))),
@@ -453,6 +455,7 @@ fn two_ref_tags_of_one_place_are_one_string() {
         (T::HashRef, class("A"), Some(a_or_more)),
         (T::Undef, T::HashRef, None),
         (unblessed, T::HashRef, None),
+        (supposed, stated.clone(), Some(stated)),
     ] {
         for (a, b) in [(tag(&one), tag(&two)), (tag(&two), tag(&one))] {
             let joined = a.tags_joined(&b).expect("one place");
