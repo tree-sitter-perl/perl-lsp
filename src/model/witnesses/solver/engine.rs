@@ -3305,17 +3305,28 @@ impl Dispatched {
                 grown.push(i);
             }
         }
-        // What an equation gives no more, those that read it may have from
-        // another still: they are worked out afresh, each from what it reads.
-        let mut afresh: HashSet<usize> = HashSet::default();
+        self.new_reads(new, in_hand, grown);
+        self.drop_lost(less);
+    }
+
+    /// The reads `less` give less than they did: take what is lost from each,
+    /// and from those that read it, as far as nothing else they read gives it.
+    /// Two that read each other keep what they give one another. A receiver
+    /// kept so is a case asked for and never read (`Guard::Isa`), where
+    /// working out afresh all that reads `less` walks a circle of methods
+    /// whole each time one of its bodies closes a call.
+    fn drop_lost(&mut self, mut less: Vec<usize>) {
+        let mut steps = 0;
         while let Some(i) = less.pop() {
-            if afresh.insert(i) {
-                self.reads[i].all = Bits::default();
-                less.extend(&self.reads[i].into);
+            let mut all = self.reads[i].own.clone();
+            self.reads[i].next.iter().filter(|n| **n != i).for_each(|n| { all.take(&self.reads[*n].all); });
+            steps += 1 + self.reads[i].next.len() as u64;
+            if !all.holds(&self.reads[i].all) {
+                less.extend(self.reads[i].into.iter().copied().filter(|&n| n != i));
+                self.reads[i].all = all;
             }
         }
-        grown.extend(afresh);
-        self.new_reads(new, in_hand, grown);
+        crate::util::query_budget::charge_work(steps);
     }
 
     /// Give the read `i` what `met` says beside what it has.
@@ -4915,6 +4926,35 @@ mod tests {
         let filling = |k: u32| (k == pass_of(&c)).then(|| vec![&answer]);
         assert_eq!(classes(&on.of(pass_of(&d), &InHand { frame: Some((frame, &body)), filling: &filling }).1), vec!["Answer"]);
         forget_aux(&[pass_of(&a), pass_of(&b), pass_of(&c), pass_of(&d)]);
+    }
+
+    /// `$x` handed down a chain of a hundred subs, and the first of them
+    /// written again. Where it still gives the class, though it reads one
+    /// unknown less, no other sub is looked at. Where it gives another class,
+    /// a call met later runs on that one alone.
+    #[test]
+    fn an_equation_written_again_is_followed_only_where_it_gives_less() {
+        let _scope = Scope::enter();
+        let _query = crate::util::query_budget::enter();
+        let class = |c: &str| ty(json!({ "ClassName": c }));
+        let none = InHand { frame: None, filling: &|_| None };
+        defer_frame(200, class("A"));
+        defer_frame(1, ty(json!({ "Union": [{ "ClassName": "A" }, hold(200)] })));
+        (2..=100).for_each(|k| defer_frame(k, ty(json!({ "Union": ["Undef", hold(k - 1)] }))));
+        let last = |arg: &str| pass_of(&send_on(InferredType::pending(100), vec![class(arg)]));
+        let (first, second, third) = (last("1"), last("2"), last("3"));
+        let mut on = Dispatched::following();
+        assert_eq!(classes(&on.of(first, &none).1), ["A"]);
+
+        defer_frame(1, class("A"));
+        let before = crate::util::query_budget::used().work;
+        assert_eq!(classes(&on.of(second, &none).1), ["A"]);
+        let spent = crate::util::query_budget::used().work - before;
+        assert!(spent <= 10, "{spent} steps to see that nothing changed");
+
+        defer_frame(1, class("B"));
+        assert_eq!(classes(&on.of(third, &none).1), ["B"]);
+        forget_aux(&(1..=100).chain([200, first, second, third]).collect::<Vec<u32>>());
     }
 
     /// A class put before a list still being solved: what is at the front, and
