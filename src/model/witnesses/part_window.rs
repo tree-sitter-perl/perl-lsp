@@ -385,13 +385,24 @@ pub(super) struct Landed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Until {
     Never,
-    At(Point),
+    /// To a point: up to it, or (`true`) at it too.
+    To(Point, bool),
     Always,
 }
 
 impl Until {
+    /// What holds at `p`, at the least.
+    fn at(p: Point) -> Until {
+        Until::To(p, true)
+    }
+
+    /// Up to a join at `p`, which a read standing there is past.
+    fn before(p: Point) -> Until {
+        Until::To(p, false)
+    }
+
     fn of(w: &Witness) -> Until {
-        if w.span.start == w.span.end { Until::Always } else { Until::At(w.span.end) }
+        if w.span.start == w.span.end { Until::Always } else { Until::at(w.span.end) }
     }
 }
 
@@ -453,7 +464,7 @@ impl Landed {
         };
         let settled = |&i: &usize| match &ws[i].payload {
             WitnessPayload::Extend(x) if x.weak => Until::Never,
-            _ => joined.get(&i).map_or(Until::Always, |p| Until::At(*p)).min(Until::of(&ws[i])),
+            _ => joined.get(&i).map_or(Until::Always, |p| Until::before(*p)).min(Until::of(&ws[i])),
         };
         landed.settled = writes.parts.nodes.iter().map(|n| Greatest::of(n.through.iter().map(settled).collect())).collect();
         landed.starts = Greatest::of(over.iter().map(|s| Reverse(s.start)).collect());
@@ -475,7 +486,7 @@ impl Landed {
     fn standing<'a>(&'a self, ws: &'a [Witness], from: Option<Point>, read: ReadPoint) -> impl Iterator<Item = usize> + 'a {
         let mut upto = self.solid.partition_point(|&i| ws[i].span.start <= read.at);
         std::iter::from_fn(move || {
-            upto = self.solid_until.last_from(upto, Until::At(read.at))?;
+            upto = self.solid_until.last_from(upto, Until::at(read.at))?;
             Some(self.solid[upto])
         })
         .take_while(move |&i| from.is_none_or(|from| from <= ws[i].span.start))
@@ -508,7 +519,7 @@ impl Steps<'_> {
         let upto = |list: &[usize]| list.partition_point(|&i| site(i) <= at);
         let touched = self.lists.iter().filter_map(|list| list[..upto(list)].last()).map(|&i| site(i)).max();
         // One held to a body that ended changes nothing past it.
-        let past = Until::At(Point { row: at.row, column: at.column + 1 });
+        let past = Until::at(Point { row: at.row, column: at.column + 1 });
         let whole = self.landed.solid_until.last_from(upto(&self.landed.solid), past).map(|k| site(self.landed.solid[k]));
         let step = touched.max(whole)?;
         let joined = self.landed.starts.last_from(upto(&self.landed.marks), Reverse(step)).map(|k| site(self.landed.marks[k]));
@@ -907,7 +918,7 @@ impl WitnessBag {
         }
         let mut upto = through.partition_point(|&i| site(i) <= read.at);
         let sure = loop {
-            match landed.settled[node].last_from(upto, Until::At(read.at)).filter(|k| *k >= first) {
+            match landed.settled[node].last_from(upto, Until::at(read.at)).filter(|k| *k >= first) {
                 Some(k) if read.skips_site(site(through[k])) => upto = k,
                 k => break k.map(|k| through[k]),
             }
@@ -968,7 +979,7 @@ impl WitnessBag {
             // after the last one below it answers without it.
             let i = through[upto];
             let own = here.binary_search_by_key(&(site(i), i), |&h| (site(h), h)).is_ok();
-            let sure = || landed.settled[node].last_from(upto + 1, Until::At(read.at)) == Some(upto);
+            let sure = || landed.settled[node].last_from(upto + 1, Until::at(read.at)) == Some(upto);
             match own {
                 true if site(i) <= read.at && sure() => return None,
                 false if !read.skips_site(site(i)) => break upto,
@@ -977,7 +988,7 @@ impl WitnessBag {
         };
         let i = through[k];
         let WitnessPayload::Extend(KeyExtension { how: Lands { form, .. }, .. }) = ws[i].payload else { return None };
-        let sure = site(i) <= read.at && landed.settled[node].last_from(k + 1, Until::At(read.at)) == Some(k);
+        let sure = site(i) <= read.at && landed.settled[node].last_from(k + 1, Until::at(read.at)) == Some(k);
         let at = if sure { site(i) } else { read.at };
         let witness = Witness {
             payload: WitnessPayload::Extend(KeyExtension { hops: keys[..keys.len() - 1].to_vec(), value: None, how: Lands { replaces: true, form }, weak: !sure, written_by: None }),

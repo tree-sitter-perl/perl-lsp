@@ -75,13 +75,15 @@ A write or an escape that goes *through* a slot holding a term types the term
 first where the slot is closed: the write may die on all it holds. An open
 slot leaves something whatever its terms type as, and a big object is written
 through open slots at every step, so nothing is typed there: a write through
-one passes the terms by, and a dereference is noted on each (`admits`) and
+one passes the terms by, and a dereference is noted on each (`past`) and
 applied once the term is typed. Without the note a `{}` would come back past
 `@{ $self->{line} }`, and only for the question asked first; typed at the
 write instead, two files of FHEM that share a package ran out of memory
 (2026-12-29). An escape that *ends* on one (`$h{k} = f(); g($h{k})`) looks into
 nothing: the term stays, marked `opened`, and the value is opened when a read
 types it.
+What a use or a test says of the slot where it is read
+(`registry::meet_all`) is noted on a term the same way, whichever use it is.
 
 A slot right side that answers nothing, or never finishes (`$x->{k} =
 $n->{k}` on a number), writes the top, laid lazily or not (`slot_value`): a

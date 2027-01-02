@@ -39,6 +39,8 @@ pub enum CursorContext {
         var_text: String,
         source_sub: Option<String>,
         held: Option<crate::model::file_analysis::KeyOwners>,
+        /// The hash, or the reference to it, as the source writes it.
+        written: Option<WrittenReceiver>,
     },
     /// On a `use`/`require` line — completing module name or import list.
     UseStatement {
@@ -279,6 +281,7 @@ pub fn detect_cursor_context(
                         var_text: var_text.to_string(),
                         source_sub: None,
                         held: None,
+                        written: Some(WrittenReceiver::name(var_text, at)),
                     };
                 }
             }
@@ -293,6 +296,7 @@ pub fn detect_cursor_context(
                     var_text: var_text.to_string(),
                     source_sub: None,
                     held: None,
+                    written: None,
                 };
             }
         }
@@ -696,6 +700,7 @@ pub fn detect_cursor_context_tree_with_index(
                             var_text: String::new(),
                             source_sub: Some(call_name),
                             held: None,
+                            written: None,
                         });
                     }
                 }
@@ -809,7 +814,9 @@ fn key_context_on(
         let key = base.is(Kind::HashElementExpression).then(|| base.field(Field::Key)).flatten();
         analysis.value_keys_owner_at(node_to_span(base), key.map(|k| k.start_position()), module_index)
     });
+    let named = crate::cst::canonical_var_name(base, source).map(crate::model::conventions::Invocant::assume_canonical);
     CursorContext::HashKey {
+        written: Some(WrittenReceiver { invocant: named.unwrap_or(crate::model::conventions::Invocant::Expr), span: node_to_span(base) }),
         owner_type: resolve_node_type(base, source, analysis, point, module_index),
         var_text: base.utf8_text(source).unwrap_or("").to_string(),
         source_sub: None,

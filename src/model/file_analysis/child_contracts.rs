@@ -412,7 +412,7 @@ impl FileAnalysis {
                             .iter()
                             .filter(|e| e.target_name == sym.name && e.target_scope == sym.scope && e.target_at <= span.start)
                             .max_by_key(|e| e.target_at)?;
-                        return (matches!(write.extraction, Extraction::Whole) && calls.contains_key(&write.source))
+                        return (write.stored_value().is_some_and(|value| calls.contains_key(&value)))
                             .then(|| (write.source, format!("{}{path}", sym.name)));
                     }
                     _ => {}

@@ -396,7 +396,7 @@
           "\"file\":\"Cmd.pm\",\"line\":\"44\""
         ]
       },
-      "status": "xfail",
+      "status": "gold",
       "note": "The base has `sub _plugin_plugins { return }`; App::Cmd::Setup installs the real one into the subclass with Sub::Install, so the loop does run. An override written as a `sub` is already read."
     },
     {
@@ -412,8 +412,8 @@
           "\"file\":\"Descriptive.pm\",\"line\":\"602\""
         ]
       },
-      "status": "xfail",
-      "note": "`my (%arg) = validate(@_, {...})` (Params::Validate) types `never`, so everything read from it does too. An option with both `default` and `implies` runs this branch."
+      "status": "gold",
+      "note": "`validate` comes from Params::Validate, which a file of its own `use`s (`package Params::Validate; use Params::Validate;`): a name imported round in a circle is unknown, not one that never returns. An option with both `default` and `implies` runs this branch."
     },
     {
       "id": "diag-minion-admin-c",
@@ -428,8 +428,8 @@
           "\"file\":\"Admin.pm\",\"line\":\"35\""
         ]
       },
-      "status": "xfail",
-      "note": "`$prefix->get('/' => \\&_dashboard)`: the handler's first argument is a controller, and `my $c = shift` is read as the plugin."
+      "status": "gold",
+      "note": "`$prefix->get('/' => \\&_dashboard)`: the router calls the handler with a controller, so `my $c = shift` is one."
     }
   ]
 }

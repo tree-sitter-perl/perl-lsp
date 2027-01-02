@@ -48,7 +48,7 @@ impl<K: Kinds> Value<K> {
     /// Whether the value is one value: known on every path, and not a choice
     /// of several.
     pub fn is_settled(&self) -> bool {
-        !matches!(self, Value::Union(_) | Value::Open(_) | Value::Unknown)
+        !matches!(self, Value::Union(_) | Value::Open(_, _) | Value::Unknown)
     }
 
     /// Whether this is a value to offer where `expected` is taken: every
@@ -59,7 +59,7 @@ impl<K: Kinds> Value<K> {
     pub fn suits(&self, expected: &Value<K>, order: &dyn TypeOrder) -> bool {
         // As a bound an open value takes anything, which ranks nothing.
         let expected = match expected.without_hope() {
-            Value::Open(known) => known,
+            Value::Open(known, _) => known,
             e => e,
         };
         // An invocant and an object of its class are two arms to a join, and
@@ -175,7 +175,7 @@ impl<K: Kinds> Value<K> {
     pub fn has_slot_of_its_own(&self, hops: &[Hop]) -> bool {
         let Some((first, rest)) = hops.split_first() else { return true };
         match self {
-            Value::Optional(t) | Value::Open(t) | Value::Hopefully(t) => t.has_slot_of_its_own(hops),
+            Value::Optional(t) | Value::Open(t, _) | Value::Hopefully(t) => t.has_slot_of_its_own(hops),
             Value::Branded { base, .. } => base.has_slot_of_its_own(hops),
             Value::Union(arms) => arms.iter().all(|a| a.has_slot_of_its_own(hops)),
             Value::Sequence(seq) => match first {

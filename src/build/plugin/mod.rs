@@ -742,6 +742,12 @@ pub enum EmitAction {
     /// one that may be passed over (`docs/adr/program-boundaries.md`).
     MayLoad { path: String, span: Span },
 
+    /// The code at `span` puts a sub `name` into a package it computes
+    /// (`install_sub({ into => $class, as => 'x', … })`), so any class may
+    /// have one over the one it inherits. A package the source names takes a
+    /// `Method` instead.
+    UnplacedSub { name: String, span: Span },
+
     /// From the end of `span` to the end of its enclosing scope, every
     /// variable must (`required`) or need not be declared: `use strict`,
     /// `no strict 'vars'`, and the modules that turn strict on for their
@@ -865,6 +871,7 @@ impl EmitAction {
             | EmitAction::Import { .. }
             | EmitAction::PackageVariable { .. }
             | EmitAction::MayLoad { .. }
+            | EmitAction::UnplacedSub { .. }
             | EmitAction::RequireDeclaration { .. }
             | EmitAction::Hint { .. }
             | EmitAction::CleanImports { .. }
@@ -2354,8 +2361,8 @@ impl PluginRegistry {
     }
 
     /// Yield every role-contract parameter-type rule across the registry.
-    pub fn param_types<'a>(&'a self) -> impl Iterator<Item = &'a ParamType> + 'a {
-        self.plugins.iter().flat_map(|p| p.param_types().iter())
+    pub fn param_types<'a>(&'a self) -> impl Iterator<Item = (&'a str, &'a ParamType)> + 'a {
+        self.plugins.iter().flat_map(|p| p.param_types().iter().map(move |t| (p.id(), t)))
     }
 
     /// Union of constraint-constructor names across the registry — the

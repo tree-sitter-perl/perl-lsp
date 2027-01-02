@@ -224,7 +224,25 @@ pub struct AskCall {
     pub otherwise: Option<InferredType>,
 }
 
+impl Question {
+    /// What the first of two values leaves out, read off the second
+    /// (`ReturnExpr::Filled`).
+    pub fn fills() -> Question {
+        use crate::model::witnesses::ReturnExpr;
+        Question::Stated(Box::new(ReturnExpr::Filled { says: Box::new(ReturnExpr::Arg(0)), body: Box::new(ReturnExpr::Arg(1)) }))
+    }
+}
+
 impl AskCall {
+    /// The type that alone may answer, where it leaves nothing out for the
+    /// value it is filled in from ([`Question::fills`]).
+    pub fn filled(&self) -> Option<&InferredType> {
+        use crate::model::witnesses::ReturnExpr;
+        let Question::Stated(re) = &self.question else { return None };
+        let ReturnExpr::Filled { says, body } = &**re else { return None };
+        matches!((&**says, &**body), (ReturnExpr::Arg(0), ReturnExpr::Arg(1))).then(|| self.args.get(0)).flatten()
+    }
+
     /// The question with every list it is asked with that `measure` tells the
     /// values of giving them in its places, and their count.
     pub fn measured(&self, measure: &dyn Fn(&InferredType) -> Option<Vec<InferredType>>) -> std::borrow::Cow<'_, AskCall> {
@@ -1087,7 +1105,8 @@ impl AnothersOwn {
     /// wanted once that is closed and `keeps` it (a blessed object takes no
     /// writes, whatever its slots are given). What a made object holds is
     /// wanted once its class is known, by which some of it may go
-    /// (`AuxOp::Blessed`). Neither `known` nor what only they reach is looked
+    /// (`AuxOp::Blessed`), and what fills in a stated type, once that is known
+    /// to leave something out (`AskCall::filled`). Neither `known` nor what only they reach is looked
     /// at again, and one of them that `closed` has a value for reads as it: a
     /// chain of guards on one value is wanted whole, not each once the one
     /// before it is stepped.
@@ -1119,11 +1138,12 @@ impl AnothersOwn {
                 continue;
             }
             out.push(k);
-            enum By { Write, Guard, Class, All }
-            let only_base = match with_aux(k, |a| match a.op {
+            enum By { Write, Guard, Class, Filled(InferredType), All }
+            let only_base = match with_aux(k, |a| match &a.op {
                 AuxOp::Extend { value: Some(_), .. } => By::Write,
                 AuxOp::When { .. } => By::Guard,
                 AuxOp::Blessed(_) => By::Class,
+                AuxOp::Ask(ask) => ask.filled().map_or(By::All, |says| By::Filled(says.clone())),
                 _ => By::All,
             }) {
                 Some(by @ (By::Write | By::Guard)) => {
@@ -1132,6 +1152,15 @@ impl AnothersOwn {
                     !base.passes_named().is_empty() || with_aux(k, |a| keeps(&a.op, &base)) != Some(true)
                 }
                 Some(By::Class) => true,
+                Some(By::Filled(says)) => {
+                    let says = as_closed(says);
+                    let open = says.passes_named();
+                    if !open.is_empty() || with_aux(k, |a| keeps(&a.op, &says)) != Some(true) {
+                        stack.extend(open);
+                        continue;
+                    }
+                    false
+                }
                 Some(By::All) | None => false,
             };
             match only_base {
@@ -1860,6 +1889,8 @@ pub fn reached_until(t: &InferredType, known: &HashSet<u32>, stops: &dyn Fn(u32)
 enum Walk {
     /// Read the names the unknown's own equation holds too.
     Into,
+    /// Read these of them.
+    To(Vec<u32>),
     Past,
     Stop,
 }
@@ -1878,6 +1909,7 @@ fn walk_names_from(mut stack: Vec<u32>, met: &mut dyn FnMut(u32) -> Walk) {
         }
         match met(n) {
             Walk::Into => with_names(n, |names| stack.extend_from_slice(names)),
+            Walk::To(names) => stack.extend(names),
             Walk::Past => {}
             Walk::Stop => return,
         }
@@ -2497,6 +2529,37 @@ pub fn aux_reached_from<'a>(ts: impl IntoIterator<Item = &'a InferredType>) -> V
         false => Walk::Past,
     });
     out
+}
+
+/// The free unknowns `t` turns on (`free`), through every equation it waits
+/// for, a question held for another file among them. One no call carries
+/// stands in a body that was passed them, and what another file reads is not
+/// in that body.
+pub fn free_reached(t: &InferredType) -> std::collections::BTreeSet<u32> {
+    let mut out = std::collections::BTreeSet::new();
+    walk_names(t, &mut |n| match (is_free(n), is_unknown(n)) {
+        (true, _) => {
+            out.insert(n - FREE_BASE);
+            Walk::Past
+        }
+        (false, true) => match with_aux(n, uncalled_terms).flatten() {
+            Some(names) => Walk::To(names),
+            None => Walk::Into,
+        },
+        (false, false) => Walk::Past,
+    });
+    out
+}
+
+/// What a read no call carries is asked of, where `a` holds one: all it names
+/// but the arguments of the body it stands in.
+fn uncalled_terms(a: &Aux) -> Option<Vec<u32>> {
+    match &a.op {
+        AuxOp::Ask(ask) if ask.arity == crate::model::witnesses::ArgCount::NoCall && matches!(ask.question, Question::Read(_)) => {
+            Some(std::iter::once(&a.base).chain(&ask.answer).chain(&ask.otherwise).flat_map(InferredType::passes_named).collect())
+        }
+        _ => None,
+    }
 }
 
 /// Whether `t` reaches a name that is `one`, or an equation with a term that
@@ -4225,6 +4288,11 @@ impl SysKey {
         self.eqs.iter().map(|(t, _)| t.nodes()).sum()
     }
 
+    /// What those nodes take in memory, an estimate.
+    fn bytes(&self) -> usize {
+        self.eqs.iter().map(|(t, _)| t.bytes()).fold(0, usize::saturating_add)
+    }
+
     /// Type nodes the key's values are written out, each shared list at
     /// every place it stands, as an answer prints them. Past
     /// `WRITE_SIZE_BOUND` that is only sharing unfolding: the nodes held.
@@ -4536,14 +4604,14 @@ pub fn solve_frames_named(eqs: &[Equation<'_>], order: &dyn TypeOrder, untyped: 
 /// its key (`SysKey`), which names its unknowns by position, never by the
 /// engine's names for them; the same body asked under keys it does not read is the same system under
 /// other names (openfoodfacts: one 187-unknown hash system solved 8 times).
-/// Only systems big enough to cost more than the key does are kept; the
-/// keys' bytes are capped and the memo starts afresh past the cap.
+/// Only systems big enough to cost more than the key does are kept; what the
+/// memo holds is capped, keys and answers, and it starts afresh past the cap.
 mod solve_memo {
     use super::*;
     use std::sync::{Arc, Mutex, OnceLock};
 
     const MIN_EQUATIONS: usize = 16;
-    const MAX_KEY_BYTES: usize = 64 << 20;
+    const MAX_BYTES: usize = 64 << 20;
 
     type Every = Arc<Solved>;
 
@@ -4556,6 +4624,11 @@ mod solve_memo {
     struct Memo {
         solved: HashMap<SysKey, (Every, Charged)>,
         bytes: usize,
+    }
+
+    /// What an entry holds: its key and its answers.
+    pub(super) fn held_bytes(k: &SysKey, e: &Solved) -> usize {
+        k.bytes().saturating_add(crate::solver::value::lower::held_bytes(e.values.iter().flatten()))
     }
 
     /// A hit's charge, replayed where the query can pay it; where it cannot,
@@ -4592,10 +4665,9 @@ mod solve_memo {
         if !crate::util::query_budget::metering() {
             return Ok(e);
         }
-        // A type node held in a key: about a key string and a slot.
-        let held = (k.nodes() as usize).saturating_mul(48);
+        let held = held_bytes(k, &e);
         let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
-        if g.bytes + held > MAX_KEY_BYTES {
+        if g.bytes + held > MAX_BYTES {
             *g = Memo::default();
         }
         if g.solved.insert(k.clone(), (Arc::clone(&e), cost)).is_none() {
@@ -4667,6 +4739,15 @@ mod tests {
         };
         assert_eq!(close(MOST_LEFT_OPEN), None);
         assert_eq!(close(MOST_LEFT_OPEN + 1), Some(1));
+    }
+
+    /// `[String, Numeric]` is three nodes, in the key and again in the answer.
+    #[test]
+    fn a_solved_system_is_charged_for_its_answers_too() {
+        let t = ty(json!({ "Sequence": { "form": 0, "rest": null, "slots": { "Def": ["String", "Numeric"] } } }));
+        let k = SysKey::of(&[Equation { name: 1, term: EqTerm::Body(&t) }], LangRules::PERL).ok().expect("spelled");
+        let answers = Solved { values: vec![Some(t)], named_by: None };
+        assert_eq!(solve_memo::held_bytes(&k, &answers), 6 * std::mem::size_of_val(answers.values[0].as_ref().unwrap()));
     }
 
     fn hold(pass: u32) -> Value {

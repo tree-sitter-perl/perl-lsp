@@ -229,21 +229,7 @@ impl NarrowOp {
 
     /// Whether an undef subject comes out as the op says.
     fn holds_of_undef(&self) -> bool {
-        match self {
-            NarrowOp::To(ty) => ty.may_be_undef(),
-            NarrowOp::Refuses { .. } => true,
-            NarrowOp::Compared { texts, .. } => texts.admits(""),
-            NarrowOp::Exactly(_)
-            | NarrowOp::Defined { .. }
-            | NarrowOp::ImpliesDefined { .. }
-            | NarrowOp::TagEq { .. }
-            | NarrowOp::Constrained { .. }
-            | NarrowOp::Admits { .. }
-            | NarrowOp::Refers { .. }
-            | NarrowOp::Number { .. }
-            | NarrowOp::Exists
-            | NarrowOp::Every { .. } => false,
-        }
+        self.clone().payload().is_some_and(|p| p.holds_of_undef())
     }
 
     /// Whether the op states its subject's type outright, whatever the
@@ -2124,8 +2110,9 @@ impl<'a> Builder<'a> {
         let places = if wanted.is_empty() {
             None
         } else {
-            let (idx, sites) = self.place_disturbances(self.syntax.roots(), &wanted);
+            let (idx, sites, reads) = self.place_disturbances(self.syntax.roots(), &wanted);
             self.arrow_deref_sites.extend(sites);
+            self.part_reads = reads;
             Some(idx)
         };
         self.rebinds = self.rebind_index();
@@ -2158,9 +2145,13 @@ impl<'a> Builder<'a> {
             let NarrowSubject::Place { place, key_vars, .. } = &pn.subject else { continue };
             let held = match &pn.fact {
                 RegionFact::Guard { held: Some(held), .. } if !self.held_stands(held, place) => Vec::new(),
-                RegionFact::Guard { since, .. } => crate::model::file_analysis::proved_region(place.is_variable(), pn.region, since, &paths, |over| {
-                    self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over)
-                }),
+                RegionFact::Guard { since, op, .. } => {
+                    let of_undef = op.holds_of_undef();
+                    crate::model::file_analysis::proved_region(place.is_variable(), pn.region, since, &paths, |over| {
+                        let disturbed = self.place_disturbed(places.as_ref(), place, key_vars, pn.scope, pn.region.start, over);
+                        disturbed.into_iter().chain(self.part_filled(place, of_undef, over)).min()
+                    })
+                }
                 // A use's subject must not be rebound from where the use read it.
                 RegionFact::Use { from, .. } => {
                     let since_use = Span { start: *from, end: pn.region.end };
@@ -2190,12 +2181,7 @@ impl<'a> Builder<'a> {
                             // bound on the subject reads (declared-bounds.md).
                             let proof = refined.proof();
                             for payload in [refined, proof] {
-                                facts.push(Witness {
-                                    attachment: crate::model::witnesses::WitnessAttachment::Place(Box::new(subject.clone())),
-                                    source: WitnessSource::Builder("narrowing".into()),
-                                    payload,
-                                    span: region,
-                                });
+                                facts.push(Witness::tested(&subject, payload, region, WitnessSource::Builder("narrowing".into())));
                             }
                         }
                     }
@@ -2230,15 +2216,28 @@ impl<'a> Builder<'a> {
             && (!held.of_undef || kept(&self.filled_undefs, place))
     }
 
-    /// Every use among `pending` that makes a container of an undef, as a
-    /// write of its subject; none where no held test asks (`HeldTest::of_undef`).
+    /// The earliest use within `over` that makes a container of the undef a
+    /// part of a variable holds, where what is asked of it is proved of an
+    /// undef: what the container holds there says what the use made. A
+    /// variable has no container to say it, so its proof stands and the use
+    /// meets it.
+    pub(super) fn part_filled(&self, place: &Place, of_undef: bool, over: Span) -> Option<Point> {
+        (of_undef && !place.is_variable()).then(|| self.filled_undefs.earliest_in(place, over)).flatten()
+    }
+
+    /// Every use among `pending` that makes a container of an undef, at
+    /// where it has run; none where no test an undef passes asks.
     fn filled_undef_index(&self, pending: &[PendingNarrow<'a>]) -> PlaceDisturbanceIndex {
         use crate::model::witnesses::{UndefAtUse, Use, UseNeeds};
         let mut idx = PlaceDisturbanceIndex::default();
-        if self.held_tests(pending).any(|h| h.of_undef) {
+        let of_parts = pending.iter().any(|pn| match (&pn.subject, &pn.fact) {
+            (NarrowSubject::Place { place, .. }, RegionFact::Guard { op, .. }) => !place.is_variable() && op.holds_of_undef(),
+            _ => false,
+        }) || self.untaken_proofs.iter().any(|p| !p.place.is_variable() && p.payload.holds_of_undef());
+        if of_parts || self.held_tests(pending).any(|h| h.of_undef) {
             for pn in pending {
-                if let (NarrowSubject::Place { place, .. }, RegionFact::Use { needs: Use::Ref(UseNeeds { undef: UndefAtUse::Vivifies, .. }), from }) = (&pn.subject, &pn.fact) {
-                    idx.add(*from, Access::Write, place.clone());
+                if let (NarrowSubject::Place { place, .. }, RegionFact::Use { needs: Use::Ref(UseNeeds { undef: UndefAtUse::Vivifies, .. }), .. }) = (&pn.subject, &pn.fact) {
+                    idx.add(pn.region.start, Access::Filled, place.clone());
                 }
             }
         }
@@ -2361,9 +2360,10 @@ impl<'a> Builder<'a> {
         &self,
         roots: impl IntoIterator<Item = Node<'a>>,
         wanted: &std::collections::HashSet<String>,
-    ) -> (PlaceDisturbanceIndex, Vec<crate::model::file_analysis::ArrowDerefSite>) {
+    ) -> (PlaceDisturbanceIndex, Vec<crate::model::file_analysis::ArrowDerefSite>, Vec<(Span, Place)>) {
         let mut idx = PlaceDisturbanceIndex::default();
         let mut sites = Vec::new();
+        let mut reads = Vec::new();
         for root in roots {
             let mut binder = SurveyBinder { builder: self, wanted };
             let mut read_through = std::collections::HashSet::new();
@@ -2401,6 +2401,12 @@ impl<'a> Builder<'a> {
                 if kind == Kind::CoderefCallExpression {
                     return;
                 }
+                if matches!(kind, Kind::HashElementExpression | Kind::ArrayElementExpression) {
+                    let read = crate::cst::read_place(self.syntax, node, self.source, &mut binder);
+                    if let Some(read) = read.filter(|r| r.exact && !r.place.is_variable()) {
+                        reads.push((node_to_span(node), read.place));
+                    }
+                }
                 // Preorder reaches an access before what it reads through,
                 // so the outer access marks the inner one: a deref's operand
                 // sits below the access, not as its direct child.
@@ -2426,20 +2432,28 @@ impl<'a> Builder<'a> {
                 // A write through one member of a closed alias group may
                 // land on what any other holds: it disturbs theirs too.
                 if access == Access::Write {
+                    // An assignment lands once its right side has read what it
+                    // replaces (`$h->{q} = $h->{q}[0]`), as a variable's does.
+                    let (site, at) = match crate::cst::assignment_targeting(self.syntax, node) {
+                        Some(assign) => (assign, assign.end_position()),
+                        None => (node, node.start_position()),
+                    };
                     if let Binding::Lexical(sid) = &read.place.root {
                         if let Some(group) = self.alias_groups.get(sid) {
                             for &m in group.iter().filter(|&&m| m != *sid) {
                                 let place = crate::model::file_analysis::Place { root: Binding::Lexical(m), path: read.place.path.clone() };
-                                idx.add(node.start_position(), access, place);
+                                self.add_rebind(&mut idx, site, at, place);
                             }
                         }
                     }
+                    self.add_rebind(&mut idx, site, at, read.place);
+                    return;
                 }
                 idx.add(node.start_position(), access, read.place);
             });
         }
         idx.seal();
-        (idx, sites)
+        (idx, sites, reads)
     }
 
     /// Run the declarative `@flow` query (`queries/perl/flow.scm`) and mint a

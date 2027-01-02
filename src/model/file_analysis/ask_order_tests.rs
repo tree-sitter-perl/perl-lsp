@@ -451,12 +451,12 @@ sub bpow {
     // holds it as a string, here the one `unshift` put there.
     let unnamed = serde_json::json!({ "HashWithKeys": {
         "form": 0,
-        "keys": { "Def": [["sign", { "Hopefully": { "Open": "String" } }]] },
+        "keys": { "Def": [["sign", { "Hopefully": { "Open": ["String", "Anything"] } }]] },
         "rest": { "key": "Unknown", "value": "Unknown" },
     } });
     let answer = serde_json::json!({ "Optional": { "Union": [{ "ClassName": "main" }, unnamed] } });
     reads_from_either_end(src, "$x->bpow()", Some(serde_json::from_value(answer).expect("a type")));
-    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String))));
+    reads_from_either_end(src, "$x->{sign}", Some(InferredType::Open(Box::new(InferredType::String), Beside::Anything)));
 }
 
 /// A question waits for the frames it reads, never for a call that reads
@@ -539,7 +539,7 @@ sub remake {
 }
 1;
 "#;
-    let a_meta = InferredType::Open(Box::new(an("Meta")));
+    let a_meta = InferredType::Open(Box::new(an("Meta")), Beside::Anything);
     for call in ["$class->build($options)", "$class->make(package => $class, @_)", "Meta->start($class)->remake(@_)"] {
         reads_from_either_end(src, call, Some(a_meta.clone()));
     }
@@ -739,7 +739,8 @@ fn a_right_side_that_never_finishes_leaves_the_container_it_writes() {
 
 /// More writes to one slot than a union holds kinds, one of them reading the
 /// container it writes: the container has the keys written, and none that is
-/// only read (`c`).
+/// only read (`c`). It is a hash and nothing else, as the `exists` before the
+/// read used it as one.
 #[test]
 fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let src = "sub new {
@@ -764,7 +765,7 @@ fn a_slot_with_many_writes_leaves_out_a_key_only_read() {
     let start = at(src, "$self->{c}{b}) {");
     let end = Point::new(start.row, start.column + "$self->{c}".len());
     let read = fa.expr_type_at_span(Span { start, end }, None).map(|t| fa.render_type(&t));
-    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }|…"));
+    assert_eq!(read.as_deref(), Some("{ a?: unknown, b?: unknown, … }"));
 }
 
 /// A hash stored in one slot of itself, whose other keys nobody names: the
@@ -886,7 +887,7 @@ sub new { $class = shift->SUPER::new->{tokens} ||= [] }
 sub get_token { my $self = shift; (@{$self->{tokens}} ? $self->{tokens}[1] : undef) }
 1;
 "#;
-    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+    reads_from_either_end(src, "shift->SUPER::new->{tokens}", Some(InferredType::Open(Box::new(InferredType::ArrayRef), Beside::Anything)));
 }
 
 /// A `splice` met while the loop round it is solved adds what one met on its
@@ -915,9 +916,8 @@ my $all = 0;
 }
 
 /// `$self->{$k} = {}` may land on `line`, so what `line` holds is open and
-/// the `{}` is one value of it. The dereference past it needs that `{}`
-/// typed, whichever question comes first: the second one reads what the
-/// first proved, a list. From ExtUtils::ParseXS.
+/// the `{}` is one value of it. The dereference past it leaves a list and
+/// nothing else, whichever question comes first. From ExtUtils::ParseXS.
 #[test]
 fn a_dereference_types_the_right_sides_an_open_slot_holds() {
     let src = r#"while ($self->f) {
@@ -928,7 +928,7 @@ fn a_dereference_types_the_right_sides_an_open_slot_holds() {
   }
 }
 "#;
-    reads_from_either_end(src, "$self->{line}", Some(InferredType::Open(Box::new(InferredType::ArrayRef))));
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::ArrayRef));
 }
 
 /// A recursion that passes its own calls a different number of arguments
@@ -946,7 +946,7 @@ sub bpow {
     $x
 }
 "#;
-    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")))));
+    reads_from_either_end(src, "$x->bpow(1)->bpow($r)->bpow", Some(InferredType::Open(Box::new(an("P")), Beside::Anything)));
 }
 
 /// `Rat->new` builds a Rat and nothing else, also where its answer was still
@@ -1045,10 +1045,10 @@ sub atan {
     $x->{_es} = $pi->{_es};
 }
 "#;
-    let answer = serde_json::json!({ "Open": { "Union": [
+    let answer = serde_json::json!({ "Open": [{ "Union": [
         { "ClassName": "main" },
-        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": "String" }, "value": "Unknown" } } },
-    ] } });
+        { "HashWithKeys": { "form": 0, "keys": { "Def": [] }, "rest": { "key": { "Open": ["String", "Anything"] }, "value": "Unknown" } } },
+    ] }, "Anything"] });
     reads_from_either_end(src, "$pi", Some(serde_json::from_value(answer).expect("a type")));
 }
 
@@ -1079,7 +1079,7 @@ sub atan {
     $x->{_es} = $pi->{_es};
 }
 "#;
-    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())))));
+    reads_from_either_end(src, "$pi->{_es}", Some(InferredType::Open(Box::new(InferredType::Text("-".into())), Beside::Anything)));
 }
 
 /// A key's right side is typed where the key is read, an answer remembered
@@ -1165,7 +1165,7 @@ sub half {
 }
 "#;
     let either = crate::model::file_analysis::join_all(&[InferredType::Numeric, InferredType::Text("+".into())], &Unordered).expect("a type");
-    reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either))));
+    reads_from_either_end(src, "$self->pi->{$key}", Some(InferredType::Open(Box::new(either), Beside::Anything)));
 }
 
 /// Arms that all leave beside one that gives `undef`: `undef` comes back,
@@ -1302,5 +1302,19 @@ sub find {
     return $table->[0]->[1];
 }
 "#;
-    reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric))));
+    reads_from_either_end(src, "size_of($code)", Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything)));
+}
+
+/// A slot's right side nobody has typed yet takes what a use says of the slot
+/// too: `shift @{ $self->{line} }` leaves a list there, whatever the write
+/// around the loop turns out to have put in it.
+#[test]
+fn a_use_of_a_slot_holds_of_a_right_side_not_typed_yet() {
+    let src = "while ($self->fetch) {
+    while (more() && g(shift @{ $self->{line} }, $self->{line})) {
+        $self = $self->{$member} = {};
+    }
+}
+";
+    reads_from_either_end(src, "$self->{line}", Some(InferredType::ArrayRef));
 }

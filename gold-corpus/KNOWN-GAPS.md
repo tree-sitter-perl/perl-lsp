@@ -77,21 +77,6 @@ the row and written up in the last section here.
 
 ---
 
-## 3. False warnings
-
-### `diag-never-runs-fp-app-cmd`: an override installed at run time
-- **Site:** `App/Cmd.pm:45`, the body of `for my $plugin ($self->_plugin_plugins)`.
-- The class has `sub _plugin_plugins { return }`, and App::Cmd::Setup installs the real one into the subclass with Sub::Install. An override written as a `sub` is read, and then nothing is reported.
-
-### `diag-never-runs-fp-gld`: `validate` types `never`
-- **Site:** `Getopt/Long/Descriptive.pm:603`. `my (%arg) = validate(@_, {...})` types `never`, and so does all that is read from it.
-- **Root cause:** not traced. It shows with the whole substrate as the root, not with that file alone.
-
-### `diag-minion-admin-c`: a route handler's first argument
-- **Site:** `Mojolicious/Plugin/Minion/Admin.pm:36`. In `$prefix->get('/' => \&_dashboard)`, `$c` in `_dashboard` is a controller; it is typed as the plugin, and every method call on it is hinted.
-
----
-
 ## C++ (multi-language tier)
 
 Cross-file macro resolution landed (include-closure gather + expansion +

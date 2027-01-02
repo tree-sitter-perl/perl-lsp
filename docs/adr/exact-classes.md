@@ -109,6 +109,25 @@ How, by the number of classes in the family (proofs: formalisms
   be wider than one by one.
 - **Past 64** the answer is open.
 
+A class can have a method no file writes in it. App::Cmd::Setup puts
+`_plugin_plugins` into the class that says `use App::Cmd::Setup -app`, over the
+`sub _plugin_plugins { return }` its base has:
+
+```perl
+*{"${into}::parts"} = sub { @list };
+Sub::Install::install_sub({ into => $into, as => 'parts', code => sub { @list } });
+```
+
+Which class gets it is only known as the code runs (`ComputedSub::is_unplaced`),
+so where a project file does this for a name, a call of that name on "it or
+a child" also gives the unknown value, and its ends are unknown
+(`may_run_unseen_version`). The file has to name the class, or one above it up to
+the one that declares the method: whoever writes an override knows what it
+overrides. Without that, one generator that puts a `new` into the classes it
+makes would open every `->new` of the project. What this misses is an installer
+that names no class at all and is handed everything as it runs. An exact object is not asked: its class is a file's
+to say, and `docs/adr/openness.md` covers a name that class misses.
+
 Asking a version on "it or a child" where the class could be named asks every
 version again at each call the body makes on itself, and once more for each
 kind of argument. In classes whose methods all call each other that never thins

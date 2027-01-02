@@ -1,6 +1,7 @@
 //! A method call on a receiver a loop grows: `while ($c) { $x = $x->name }`,
 //! `x = start ⊔ call(x)`.
 
+use crate::solver::graph::Beside;
 use super::{Lower, SolveConfig, ValueStore};
 use crate::model::file_analysis::{EngineKinds, InferredType as T, ListForm, RefTagFn, Span};
 use crate::solver::graph::{Guard, LangRules, N};
@@ -135,7 +136,7 @@ fn a_case_holds_where_an_arm_took_its_receiver_in() {
     assert_eq!(answer(class("Leaf"), class("Base")), r#""Regexp""#);
     assert_eq!(answer(T::FirstParam { package: "Leaf".into() }, class("Base")), r#""Regexp""#);
     assert_eq!(answer(ref_string(1, Some("Leaf")), class("Leaf")), r#""Regexp""#);
-    assert_eq!(answer(ref_string(1, None), T::String), r#"{"Open":"Regexp"}"#);
+    assert_eq!(answer(ref_string(1, None), T::String), r#"{"Open":["Regexp","Anything"]}"#);
 }
 
 /// Every schedule settles on one answer.
@@ -185,7 +186,7 @@ fn a_print_cut_short_keeps_which_keys_may_be_missing() {
 #[test]
 fn a_value_prints_whole_in_a_budget_of_its_own_size() {
     use crate::solver::value::lower::printed_size;
-    let row = |i: usize| T::shape_of(vec![("a".into(), T::Numeric), ("b".into(), T::Hopefully(Box::new(T::String))), (format!("c{i}"), T::Open(Box::new(T::HashRef)))], None, ListForm::Ref);
+    let row = |i: usize| T::shape_of(vec![("a".into(), T::Numeric), ("b".into(), T::Hopefully(Box::new(T::String))), (format!("c{i}"), T::Open(Box::new(T::HashRef), Beside::Anything))], None, ListForm::Ref);
     let rows = T::shape_of((0..100).map(|i| (format!("k{i}"), row(i))).collect(), None, ListForm::Ref);
     let list = T::Sequence(crate::model::file_analysis::Seq::tuple(crate::model::file_analysis::SharedSeq::new((0..100).map(|i| crate::model::file_analysis::Held::new(row(i))).collect()), ListForm::Values));
     for value in [T::Numeric, row(0), rows, list] {

@@ -500,6 +500,12 @@ The most common emissions:
   program as a `do` would bring them, so each sees the subs of the others,
   and what they declare is only maybe there: no warning rests on it. Emit
   one per pattern.
+- **`UnplacedSub`** — `#{ name, span }`: the code at `span` puts a sub
+  `name` into a package it computes (`install_sub({ into => $class, … })`,
+  `frameworks/sub-install.rhai`). It may be the version a class below one
+  this file names runs, so a method call of `name` on what may be of such a
+  class also gives an unknown value. Where the package is named, emit a `Method`
+  with that `owner`.
 - **`RequireDeclaration`** — `#{ required, span }`: from the end of
   `span` to the end of its enclosing block, undeclared variables are
   (or, with `required: false`, are no longer) an error — what

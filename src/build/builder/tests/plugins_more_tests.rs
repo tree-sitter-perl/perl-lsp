@@ -1187,6 +1187,19 @@ fn monkey_patch_declines_an_unfoldable_target() {
     );
 }
 
+/// `install_sub` writes a sub of the package `into` names, or of its own;
+/// into a package the code computes it writes one nobody can place.
+#[test]
+fn install_sub_makes_a_method_of_the_package_it_names() {
+    let fa = build_fa(
+        "package My::Tool;\nSub::Install::install_sub({ code => sub { 1 }, into => 'My::Class', as => 'get' });\nSub::Install::install_sub({ as => 'put', code => sub { 2 } });\nmy $into = caller;\nSub::Install::reinstall_sub({ code => sub { 3 }, into => $into, as => 'post' });\n1;\n",
+    );
+    let methods: Vec<(&str, Option<&str>)> = fa.symbols().iter().filter(|s| matches!(s.kind, SymKind::Method)).map(|s| (s.name.as_str(), s.package.as_deref())).collect();
+    assert_eq!(methods, [("get", Some("My::Class")), ("put", Some("My::Tool"))]);
+    let unplaced: Vec<_> = fa.computed_subs.iter().map(|s| (s.name.complete(), s.is_unplaced())).collect();
+    assert_eq!(unplaced, [(Some("post"), true)]);
+}
+
 #[test]
 fn handles_hashref_pairs_survive_a_non_string_value() {
     // Sub::HandlesVia's curried shape: `local => [remote, @args]`. Flattening
@@ -1220,7 +1233,7 @@ fn mojo_base_has_undef_default_makes_no_getter_claim() {
     );
     assert_eq!(
         fa.sub_return_type_at_arity("name", Some(0)),
-        Some(InferredType::Open(Box::new(InferredType::text("x")))),
+        Some(InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything)),
         "a real default still types the getter",
     );
 }

@@ -153,7 +153,7 @@ fn says_nothing<K: Kinds>(t: &Value<K>) -> bool {
     match t {
         Value::Unknown => true,
         Value::HashWithKeys { rest: Some(r), .. } => says_nothing(r.key.term()),
-        Value::Hopefully(x) | Value::Optional(x) | Value::Open(x) => says_nothing(x),
+        Value::Hopefully(x) | Value::Optional(x) | Value::Open(x, _) => says_nothing(x),
         Value::Union(arms) => arms.iter().any(says_nothing),
         _ => false,
     }
@@ -190,7 +190,7 @@ fn layer_by<K: Kinds>(by: By, t: &Value<K>, order: &dyn TypeOrder, held: &mut dy
         Value::Sequence(seq) => seq.with_slots(seq.slots().iter().enumerate().map(|(i, h)| slot(h, Step::Index(i), held)).collect()),
         Value::Optional(x) => Value::Optional(Box::new(layer_by(by, x, order, held))),
         Value::Hopefully(x) => Value::Hopefully(Box::new(layer_by(by, x, order, held))),
-        Value::Open(x) => Value::Open(Box::new(layer_by(by, x, order, held))),
+        Value::Open(x, beside) => Value::Open(Box::new(layer_by(by, x, order, held)), *beside),
         Value::Union(arms) => {
             let arms: Vec<_> = arms.iter().map(|a| layer_by(by, a, order, held)).collect();
             join_all(&arms, order).unwrap_or(Value::Unknown)
@@ -216,7 +216,7 @@ fn nests_past_by<K: Kinds>(by: By, t: &Value<K>, left: usize, most: usize) -> bo
     with_stack_headroom(|| match t {
         Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().is_some_and(held)) || rest.as_ref().is_some_and(|r| held(&r.value) || held(&r.key)),
         Value::Sequence(s) => s.slots().iter().any(held),
-        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => nests_past_by(by, x, left, most),
+        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x, _) => nests_past_by(by, x, left, most),
         Value::Union(arms) => arms.iter().any(|a| nests_past_by(by, a, left, most)),
         Value::Object { inside, .. } => nests_past_by(By::Object, &inside.open(), left, most),
         Value::Rec(r) => nests_past_by(by, &r.open(), left, most),
@@ -237,7 +237,7 @@ fn untold_at_by<K: Kinds>(by: By, t: &Value<K>, left: usize, most: usize) -> boo
         _ if left == 0 => says_nothing(t),
         Value::HashWithKeys { keys, rest, .. } => keys.iter().any(|(_, h)| h.as_ref().map_or(below == 0, held)) || rest.as_ref().is_some_and(|r| held(&r.value) || (!is_flat(&r.key.open()) && held(&r.key))),
         Value::Sequence(s) => s.slots().iter().any(held),
-        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x) => untold_at_by(by, x, left, most),
+        Value::Optional(x) | Value::Hopefully(x) | Value::Open(x, _) => untold_at_by(by, x, left, most),
         Value::Union(arms) => arms.iter().any(|a| untold_at_by(by, a, left, most)),
         Value::Object { inside, .. } => untold_at_by(By::Object, &inside.open(), left, most),
         Value::Rec(r) => untold_at_by(by, &r.open(), left, most),

@@ -70,12 +70,19 @@ pub struct RootSurface {
     /// it (`sub UNIVERSAL::dump`). Its declarations go before `members`.
     pub class: Option<&'static str>,
     pub members: &'static [RootMember],
+    /// What it gives only a class declared with its keyword for one: Perl's
+    /// `class Point { … }` has a `new`, and `package Point` has none.
+    pub keyword_members: &'static [RootMember],
 }
 
 impl RootSurface {
-    pub const NONE: RootSurface = RootSurface { class: None, members: &[] };
+    pub const NONE: RootSurface = RootSurface { class: None, members: &[], keyword_members: &[] };
 
     pub fn member(&self, key: MemberKey<'_>) -> Option<&'static RootMember> {
         self.members.iter().find(|m| m.answers(key))
+    }
+
+    pub fn keyword_member(&self, key: MemberKey<'_>) -> Option<&'static RootMember> {
+        self.keyword_members.iter().find(|m| m.answers(key))
     }
 }

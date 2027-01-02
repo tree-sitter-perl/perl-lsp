@@ -593,6 +593,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         separator_writes: std::cell::OnceCell::new(),
         cond_ways: Default::default(),
         one_texts: Default::default(),
+        plain_operators: Default::default(),
         past_exits: Default::default(),
         flow_edge_sites: Vec::new(),
         whole_escapes: std::collections::HashSet::new(),
@@ -659,6 +660,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         place_disturbances: None,
         untaken_proofs: Vec::new(),
         guard_seeds: Vec::new(),
+        part_reads: Vec::new(),
         narrowed_arms: Default::default(),
         rebinds: Default::default(),
         value_writes: Default::default(),
@@ -703,15 +705,16 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
             }
         })
         .collect();
-    for pt in b.plugins.param_types() {
+    for (plugin_id, pt) in b.plugins.param_types() {
+        let stated = (plugin_id.to_string(), pt.clone());
         match &pt.method {
             Some(name) => {
                 b.param_type_manifest
                     .entry(name.clone())
                     .or_default()
-                    .push(pt.clone());
+                    .push(stated);
             }
-            None => b.param_type_wildcards.push(pt.clone()),
+            None => b.param_type_wildcards.push(stated),
         }
     }
     for slot in b.plugins.load_verbs().filter_map(|v| v.config_to.as_ref()?.config().ok()) {
@@ -728,10 +731,10 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
         .param_type_manifest
         .values()
         .flatten()
-        .any(|r| r.requires_action_attr)
+        .any(|(_, r)| r.requires_action_attr)
         || b.param_type_wildcards
             .iter()
-            .any(|r| r.requires_action_attr);
+            .any(|(_, r)| r.requires_action_attr);
 
     // Create file-level scope and walk
     let file_scope = b.push_scope(ScopeKind::File, tree.root_node(), None);
@@ -798,6 +801,16 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // joins, minted once from the control document and the bound writes.
     b.record_argument_aliases();
     bphase!("assemble_joins", b.assemble_joins());
+    // A place the file says nothing of has nothing to add to its reads, and an
+    // access nobody read as a value (a write's target) has no read to add to.
+    let mut part_reads = std::mem::take(&mut b.part_reads);
+    use crate::model::witnesses::WitnessAttachment;
+    part_reads.retain(|(span, place)| {
+        let place = WitnessAttachment::Place(Box::new(place.clone()));
+        !b.bag.for_attachment(&WitnessAttachment::Expr(*span)).is_empty()
+            && (!b.bag.for_attachment(&place).is_empty() || b.bag.is_used(&WitnessAttachment::Uses(Box::new(place))))
+    });
+    b.bag.read_parts_as_places(part_reads);
     b.state_constructors(&reassigned_vars);
 
     // Export-list member refs: a `@EXPORT` / `@EXPORT_OK` / `%EXPORT_TAGS`
@@ -890,20 +903,7 @@ fn read_parsed(parsed: Parsed<'_>, source: &[u8], plugins: Arc<PluginRegistry>) 
     // (2026-10-30). A method receiver's place is read for the same value
     // (a class to dispatch on), so one nothing narrows goes back to its name.
     {
-        use crate::model::witnesses::{WitnessAttachment, WitnessPayload};
-        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b
-            .bag
-            .all()
-            .iter()
-            .filter(|w| {
-                w.payload.is_stated()
-                    || matches!(w.payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. }))
-            })
-            .filter_map(|w| match &w.attachment {
-                WitnessAttachment::Place(p) => Some(&**p),
-                _ => None,
-            })
-            .collect();
+        let valued: std::collections::HashSet<&crate::model::file_analysis::Place> = b.bag.all().iter().filter_map(|w| w.place_told()).collect();
         // A variable's value reaches it through edges as well, so only a
         // part of one needs a value fact of its own to be worth keeping.
         b.arrow_deref_sites.retain(|s| s.place.path.is_empty() || valued.contains(&*s.place));

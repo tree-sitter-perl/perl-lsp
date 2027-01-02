@@ -292,6 +292,15 @@ impl<'a> ReducerQuery<'a> {
         self.counting(arity).passing(args, arity)
     }
 
+    /// This question as asked inside a sub that `by` entered; as it stands
+    /// where nothing did.
+    pub(crate) fn entered_by(mut self, bag: &WitnessBag, by: Option<&EnteredBy>) -> Self {
+        if let Some(by) = by {
+            self.args = by.frame(bag);
+        }
+        self
+    }
+
     /// This question with no arguments counted and nothing asked of a call's
     /// answer: a value read, whatever call its asker stands in.
     pub(super) fn uncounted(self) -> Self {
@@ -979,6 +988,35 @@ enum Frame {
     Bound(ArgTypes, CallableAt),
 }
 
+/// What the calls of a sub pass it, joined: the frame a person's question
+/// about its body is asked in (`docs/adr/callers-types.md`). Made by
+/// `FileAnalysis::from_callers` alone, which hands no type on.
+#[derive(Debug, Clone)]
+pub struct EnteredBy {
+    sub: crate::model::file_analysis::SymbolId,
+    args: ArgTypes,
+}
+
+impl EnteredBy {
+    /// The arguments as the sub they are passed to reads them.
+    pub(super) fn frame(&self, bag: &WitnessBag) -> CallArgs {
+        CallArgs(Frame::Bound(self.args.clone(), (self.sub, bag.id())))
+    }
+
+    /// `sub` entered with each of its first `places` arguments free
+    /// (`solver::engine::free`), but for those it states itself: what a value
+    /// in it names then is what it turns on.
+    pub(super) fn left_free(sub: crate::model::file_analysis::SymbolId, places: usize, stated: &[InferredType]) -> Self {
+        let free = (0..places).map(|n| stated.get(n).cloned().unwrap_or_else(|| super::solver::engine::free(1 + n as u32)));
+        EnteredBy::new(sub, free.collect())
+    }
+
+    /// `args` passed to `sub`, by calls that agree on no count.
+    pub fn new(sub: crate::model::file_analysis::SymbolId, args: Vec<InferredType>) -> Self {
+        EnteredBy { sub, args: ArgTypes(args.into(), Untyped::NOTHING_SAID, std::sync::Arc::default(), None) }
+    }
+}
+
 impl CallArgs {
     #[cfg(test)]
     pub fn passed(types: Vec<InferredType>, arity: ArgCount) -> Self {
@@ -1327,6 +1365,10 @@ pub struct BagContext<'a> {
     /// For code that stands in another file: that file, which answers what
     /// is asked of a class or its members.
     pub stands_in: Option<(&'a super::WitnessBag, &'a BagContext<'a>)>,
+    /// The file whose stored rows are read in place of a bag: its `main` is
+    /// the one they speak of, which an index asked for no file in particular
+    /// can't say. `None` for a bag of witnesses.
+    pub row_of: Option<&'a std::sync::Arc<crate::model::file_analysis::CachedModule>>,
     /// Which equations the bag holds: what a stored row of the file is held
     /// against. `None` for a bag that was never sealed.
     pub equations: Option<Equations>,
@@ -1345,6 +1387,12 @@ pub struct BagContext<'a> {
 }
 
 impl BagContext<'_> {
+    /// The file whose program `package` is the `main` of, where what is read
+    /// is a stored row of it.
+    pub(super) fn whose(&self, package: &str) -> Option<&std::sync::Arc<crate::model::file_analysis::CachedModule>> {
+        self.row_of.filter(|_| Some(package) == self.pack.names.root_package.as_deref())
+    }
+
     /// The package that declares what `package` calls `name`, and the name it
     /// has there: brought by a `use` in this file, else declared or brought by
     /// another file of the package. `None` when nothing says.
@@ -1355,11 +1403,18 @@ impl BagContext<'_> {
         let from = own.or_else(|| {
             // A script's `main` is its own program's, which an index asked
             // for no file in particular can't tell apart.
-            let named = package != crate::model::conventions::PERL_ROOT_PACKAGE;
-            if named && !idx.declaring_files(package, name).is_empty() {
+            let whose = self.whose(package);
+            let declared = match whose {
+                Some(file) => crate::model::file_analysis::Declarers::program_declares(idx, file, package, name),
+                None => package != crate::model::conventions::PERL_ROOT_PACKAGE && !idx.declaring_files(package, name).is_empty(),
+            };
+            if declared {
                 return Some(crate::model::file_analysis::SharedImport { module: package.to_string(), remote: name.to_string(), keyword: false });
             }
-            idx.imported_elsewhere(package, name)
+            match whose {
+                Some(file) => idx.program_of(&file.analysis, &file.path)?.imported_elsewhere(package, name, idx),
+                None => idx.imported_elsewhere(package, name),
+            }
         })?;
         let owner = declaring_package(idx, &from.module, &from.remote).unwrap_or(from.module);
         Some((owner, from.remote))
@@ -1381,8 +1436,8 @@ impl<'a> BagContext<'a> {
     where
         'a: 'b,
     {
-        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports } = *self;
-        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, equations, lattice, member_spaces, iteration, variable_holds, pack, imports }
+        let BagContext { file, asked_in, scopes, symbols, index: _, package_parents, rails, containers, plugin_code, stands_in, row_of, equations, lattice, member_spaces, iteration, variable_holds, pack, imports } = *self;
+        BagContext { file, asked_in, scopes, symbols, index, package_parents, rails, containers, plugin_code, stands_in, row_of, equations, lattice, member_spaces, iteration, variable_holds, pack, imports }
     }
 }
 
@@ -1769,7 +1824,11 @@ impl WitnessReducer for FrameworkAwareTypeFold {
                     // The latest value stands: what a use shows of a value is
                     // no value (`registry::meet_uses`), and a declared type
                     // bounds what this fold answers
-                    // (`ReducerRegistry::cap_by_bound`).
+                    // (`ReducerRegistry::cap_by_bound`). What a stronger
+                    // source says stands until something later is said, as on
+                    // the class axis: the `@_` a parameter is read off knows
+                    // less than the framework that passes it.
+                    Said::Known(_) | Said::Waits(_) if prio < plain_said && plain_type_at.is_some_and(|at| w.span.start <= at) => {}
                     Said::Known(other) | Said::Waits(other) => {
                         plain_type = Some(other.clone());
                         plain_type_at = Some(w.span.start);

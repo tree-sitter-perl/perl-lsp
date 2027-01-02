@@ -714,6 +714,20 @@ pub enum Proves {
 }
 
 impl WitnessPayload {
+    /// What a site that leaves a variable what it held, or something more,
+    /// adds alone (`Extraction::HeldOr`): what the call it is handed to
+    /// leaves in it, or the type a comment says.
+    pub(crate) fn added(&self) -> Option<WitnessPayload> {
+        match self {
+            WitnessPayload::Invoke { .. } => Some(self.clone()),
+            WitnessPayload::Composite(c) => match &**c {
+                Composite::Claimed { says, .. } => Some(WitnessPayload::Composite(Box::new(Composite::Claimed { says: says.clone(), of: None }))),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The proof beside a guard's region that holds this payload.
     pub fn proof(&self) -> WitnessPayload {
         WitnessPayload::Proof(match self {
@@ -807,6 +821,7 @@ impl WitnessPayload {
             | WitnessPayload::SlotWrite { .. }
             | WitnessPayload::TagGuard(_)
             | WitnessPayload::PassedIn(_)
+            | WitnessPayload::RunsWith(_)
             | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::Parameter(_)
@@ -820,9 +835,57 @@ impl WitnessPayload {
             WitnessPayload::ScalarOf { .. } => true,
         }
     }
+
+    /// Whether an undef passes the test that proves this. A use that makes a
+    /// container of an undef leaves a value the test never read.
+    pub fn holds_of_undef(&self) -> bool {
+        match self {
+            WitnessPayload::InferredType(ty) => ty.may_be_undef(),
+            WitnessPayload::Projected { step: ProjectionStep::Admits(Use::Failed(_)), .. } => true,
+            WitnessPayload::Projected { step: ProjectionStep::Compared(texts), .. } => texts.admits(""),
+            _ => false,
+        }
+    }
+
+    /// Whether this, what a test proves of `place`, only rules values out of
+    /// a part of a variable. That is a use of it: what the part holds is its
+    /// container's to say, and the container goes on learning of it past the
+    /// test (`$h->{x}{k}`), which the value the test read does not show.
+    pub fn is_use_of(&self, place: &crate::model::file_analysis::Place) -> bool {
+        let narrows = matches!(self, WitnessPayload::Projected { base: WitnessAttachment::Expr(_), step: ProjectionStep::Admits(_) });
+        narrows && !place.is_variable()
+    }
 }
 
 impl Witness {
+    /// What a test leaves of `place` over `region`, as the fact that says it.
+    pub fn tested(place: &crate::model::file_analysis::Place, payload: WitnessPayload, region: crate::model::file_analysis::Span, source: WitnessSource) -> Witness {
+        let of = WitnessAttachment::Place(Box::new(place.clone()));
+        let is_use = payload.is_use_of(place);
+        match payload {
+            WitnessPayload::Projected { step: ProjectionStep::Admits(needs), .. } if is_use => {
+                let operand = crate::model::file_analysis::Span { start: region.start, end: region.start };
+                Witness { attachment: WitnessAttachment::Uses(Box::new(of)), source, payload: WitnessPayload::Used { needs, operand }, span: region }
+            }
+            payload => Witness { attachment: of, source, payload, span: region },
+        }
+    }
+
+    /// The place a fact says something of: the one it stands on, or the one a
+    /// test proves a use of (`tested`). What a use of its own leaves (a deref
+    /// says it derefs) is no word on what the place holds.
+    pub fn place_told(&self) -> Option<&crate::model::file_analysis::Place> {
+        let on = match (&self.attachment, &self.payload) {
+            (WitnessAttachment::Uses(of), WitnessPayload::Used { operand, .. }) if operand.start == operand.end => of,
+            (on, payload) if payload.is_stated() || matches!(payload, WitnessPayload::Projected { .. } | WitnessPayload::Blessed { .. } | WitnessPayload::Edge(WitnessAttachment::Join { .. })) => on,
+            _ => return None,
+        };
+        match on {
+            WitnessAttachment::Place(place) => Some(place),
+            _ => None,
+        }
+    }
+
     /// Where the guard this is the fact of read its subject, when that guard
     /// narrows what it read (`Proves::Narrows`) and this answers
     /// all that read knew: a fact holding there from before this one says
@@ -919,6 +982,7 @@ impl WitnessPayload {
                 }
                 p.args.iter_mut().for_each(|a| f(a.value_mut()));
             }
+            WitnessPayload::RunsWith(r) => f(&mut r.value),
             WitnessPayload::Parameter(p) => {
                 if let Some(default) = &mut p.default {
                     f(default);
@@ -1009,7 +1073,8 @@ impl WitnessPayload {
                 }
             }
             WitnessPayload::PassedIn(p) => p.place.as_one.iter_mut().for_each(|c| f(&mut c.span)),
-            WitnessPayload::Receives { .. }
+            WitnessPayload::RunsWith(_)
+            | WitnessPayload::Receives { .. }
             | WitnessPayload::Code(_)
             | WitnessPayload::InferredType(_)
             | WitnessPayload::OverInvocant(_)
@@ -1462,6 +1527,24 @@ pub enum WitnessPayload {
     /// `has` framework's), on what the class's `new` returns. Kept at the
     /// END for bincode variant-index stability.
     Constructs(Box<Constructs>),
+    /// On a `CallableArgs` bucket: every call of a method runs the callable
+    /// a value holds too (Moose's `before`). No reducer claims it; who asks
+    /// what calls pass the callable does. Kept at the END for bincode
+    /// variant-index stability.
+    RunsWith(Box<RunsWith>),
+}
+
+/// A `WitnessPayload::RunsWith`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunsWith {
+    /// The callable is whatever this value holds.
+    pub value: WitnessAttachment,
+    /// The method whose calls run it, by the package it is looked up from.
+    pub package: String,
+    pub method: String,
+    /// How many values it is passed ahead of those the call passes the
+    /// method.
+    pub ahead: u32,
 }
 
 /// A value a condition tests, and what one outcome of the test leaves it.
@@ -1671,6 +1754,10 @@ pub enum Composite {
     // The feature is known before the code it governs, so this can read a
     // per-scope feature set once the builder records one.
     Bitwise { left: WitnessAttachment, right: WitnessAttachment },
+    /// An operator a class may overload, over the operands whose text does
+    /// not rule an object out: `makes` where no value of theirs is one, and
+    /// that or what an overload gives elsewhere.
+    Operator { makes: BagType, of: Vec<WitnessAttachment> },
     /// `\@a` / `\%h`: a reference to the container `of` reads, the same
     /// list or keyed shape held by reference; a container nothing types is
     /// the bare `ArrayRef` / `HashRef`. Kept at the END for bincode
@@ -1697,8 +1784,9 @@ pub enum Composite {
     /// `/** @var T $x */`: the value `of`, which a comment says is a `says`,
     /// read as the sharper of the two, an empty start as what it is for
     /// ([`claimed`](crate::model::file_analysis::claimed)). Kept at the END
-    /// for bincode variant-index stability (bump `EXTRACT_VERSION`).
-    Claimed { says: BoundType, of: WitnessAttachment },
+    /// for bincode variant-index stability (bump `EXTRACT_VERSION`). With no
+    /// `of`, what the comment says alone.
+    Claimed { says: BoundType, of: Option<WitnessAttachment> },
 }
 
 /// One entry of a list written out: where its value is, and how many
@@ -1749,13 +1837,14 @@ impl Composite {
             | Composite::Each { form: ListForm::Values, .. }
             | Composite::Transform { .. }
             | Composite::Bitwise { .. }
+            | Composite::Operator { .. }
             | Composite::Lookup { .. }
             | Composite::Claimed { .. } => return None,
         })
     }
 
     /// Where the values it is built from are.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             Composite::Hash { parts, .. } => parts
                 .iter()
@@ -1770,8 +1859,9 @@ impl Composite {
             Composite::Each { key, value, .. } => key.iter().chain([value]).collect(),
             Composite::Transform { source, pass, .. } => [&source.value].into_iter().chain(pass.iter().map(|p| &p.value)).collect(),
             Composite::Bitwise { left, right } => vec![left, right],
+            Composite::Operator { of, .. } => of.iter().collect(),
             Composite::Lookup { of, key, .. } => vec![of, key],
-            Composite::Claimed { of, .. } => vec![of],
+            Composite::Claimed { of, .. } => of.iter().collect(),
         }
     }
 
@@ -1801,13 +1891,14 @@ impl Composite {
                 f(left);
                 f(right);
             }
+            Composite::Operator { of, .. } => of.iter_mut().for_each(f),
             Composite::Lookup { of, key, .. } => {
                 f(of);
                 f(key);
             }
             Composite::Claimed { says, of } => {
                 says.for_each_attachment_mut(f);
-                f(of);
+                of.iter_mut().for_each(f);
             }
         }
     }
@@ -2068,7 +2159,7 @@ pub enum WrittenValue {
 
 impl WrittenValue {
     /// Where the value written is.
-    pub(super) fn sources(&self) -> Vec<&WitnessAttachment> {
+    pub(in crate::model) fn sources(&self) -> Vec<&WitnessAttachment> {
         match self {
             WrittenValue::Of(v) | WrittenValue::ValuesOf(v) | WrittenValue::Slot { list: v, .. } => vec![v],
             WrittenValue::List(entries) => entries.iter().map(|e| &e.value).collect(),
@@ -2422,6 +2513,18 @@ pub enum Takes {
 
 impl CallArg {
     /// Where its value is read.
+    pub fn value(&self) -> &WitnessAttachment {
+        match self {
+            CallArg::One(t)
+            | CallArg::Spread(t)
+            | CallArg::MayGiveList(ListEntry { value: t, .. })
+            | CallArg::Named { value: t, .. }
+            | CallArg::Unpack { value: t, .. }
+            | CallArg::Window { value: t, .. } => t,
+        }
+    }
+
+    /// Where its value is read.
     #[cfg(feature = "pack-langs")]
     pub fn value_mut(&mut self) -> &mut WitnessAttachment {
         match self {
@@ -2614,7 +2717,7 @@ pub struct Passed {
 }
 
 /// A use of a value ([`ProjectionStep::Admits`], `WitnessPayload::Used`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Use {
     /// As a reference: the value holds only the arms the use takes.
     Ref(UseNeeds),
@@ -2691,7 +2794,7 @@ pub enum RefRep {
 /// one after another join (`Self::or`), since the value is none of them. A
 /// class type is never among them: the value of a class type may be the class's
 /// name (`my $class = ref($self) || $self`), a string no reference test passes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct RefTest {
     pub hash: bool,
     pub array: bool,

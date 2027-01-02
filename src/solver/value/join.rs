@@ -128,11 +128,11 @@ impl<K: Kinds> v::Held<K> {
     pub fn new(value: Value<K>) -> v::Held<K> {
         match value {
             Value::Hopefully(inner) => super::recursion::fold(*inner).hoped(true),
-            Value::Open(known) if matches!(*known, Value::Hopefully(_)) => {
+            Value::Open(known, by) if matches!(*known, Value::Hopefully(_)) => {
                 let Value::Hopefully(inner) = *known else {
                     unreachable!("matched above")
                 };
-                super::recursion::fold(Value::Open(inner)).hoped(true)
+                super::recursion::fold(Value::Open(inner, by)).hoped(true)
             }
             value => super::recursion::fold(value),
         }
@@ -328,7 +328,7 @@ impl<K: Kinds> HoldsMark for Value<K> {
                     out.push(*pass);
                 }
             }
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
+            T::Optional(t) | T::Open(t, _) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.name_passes(out),
             T::Branded { base, .. } => base.name_passes(out),
             T::Object { on, inside } => {
                 on.name_passes(out);
@@ -819,7 +819,7 @@ impl<K: Kinds> Value<K> {
                 let each: Vec<Value<K>> = arms.0.into_iter().map(|on| Value::object_with(on, inside.clone())).collect();
                 join_all(&each, &Unordered).unwrap_or(Value::Unknown)
             }
-            Value::Open(on) => Value::Open(Box::new(Value::object_with(*on, inside))),
+            Value::Open(on, by) => Value::Open(Box::new(Value::object_with(*on, inside)), by),
             Value::Optional(on) => Value::Optional(Box::new(Value::object_with(*on, inside))),
             Value::Hopefully(on) => Value::Hopefully(Box::new(Value::object_with(*on, inside))),
             Value::Object { on, .. } => Value::Object { on, inside },
@@ -1017,7 +1017,7 @@ impl<K: Kinds> Value<K> {
     /// and an `Optional` of one distribute the same way everywhere.
     pub fn receiver_arms(&self) -> &[Value<K>] {
         match self.defined_part() {
-            Some(Value::Open(known)) => known.receiver_arms(),
+            Some(Value::Open(known, _)) => known.receiver_arms(),
             Some(Value::Union(arms)) => arms,
             Some(t) => std::slice::from_ref(t),
             None => &[],
@@ -1028,8 +1028,8 @@ impl<K: Kinds> Value<K> {
     /// or with an arm that is.
     pub fn receiver_is_open(&self) -> bool {
         match self.defined_part() {
-            Some(Value::Open(_) | Value::Unknown) => true,
-            Some(Value::Union(arms)) => arms.iter().any(|a| matches!(a, Value::Open(_) | Value::Unknown)),
+            Some(Value::Open(_, _) | Value::Unknown) => true,
+            Some(Value::Union(arms)) => arms.iter().any(|a| matches!(a, Value::Open(_, _) | Value::Unknown)),
             Some(_) | None => false,
         }
     }
@@ -1088,9 +1088,9 @@ impl<K: Kinds> Value<K> {
     /// arm is as real as its known ones, while the path nothing names may
     /// be anything once set (`Maybe<Foo>|…` is `Foo|…`).
     pub fn without_undef(&self) -> Option<Value<K>> {
-        match self {
-            Value::Open(known) => known.defined_part().map(|t| Value::Open(Box::new(t.clone()))),
-            t => t.defined_part().cloned(),
+        match self.defined_part()? {
+            Value::Open(known, by) => known.defined_part().map(|t| Value::Open(Box::new(t.clone()), *by)),
+            t => Some(t.clone()),
         }
     }
 
@@ -1177,7 +1177,8 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::Hopefully(t) => match *t {
                 Value::Never => Value::Undef,
-                t @ (Value::Unknown | Value::Open(_) | Value::Optional(_) | Value::Undef) => t,
+                t @ (Value::Unknown | Value::Open(_, Beside::Anything) | Value::Optional(_) | Value::Undef) => t,
+                t @ Value::Open(_, Beside::Overload) => join(&t, &Value::Undef, &Unordered),
                 t => Value::Optional(Box::new(t)),
             },
             t => t,
@@ -1197,7 +1198,7 @@ impl<K: Kinds> Value<K> {
     /// known arms are possibilities, never the whole story.
     pub fn is_open(&self) -> bool {
         match self {
-            Value::Open(_) => true,
+            Value::Open(_, _) => true,
             Value::Hopefully(inner) => inner.is_open(),
             _ => false,
         }
@@ -1406,7 +1407,7 @@ impl<K: Kinds> Value<K> {
                 let made: Option<Vec<Value<K>>> = arms.iter().cloned().map(Value::constructed).collect();
                 join_all(&made?, &Unordered)
             }
-            Value::Open(known) => known.constructed().map(|made| join(&made, &Value::Unknown, &Unordered)),
+            Value::Open(known, by) => known.constructed().map(|made| Value::with_beside(made, by, Value::Unknown, &Unordered)),
             other if other.is_object() || other.as_parametric().is_some() => Some(other),
             _ => None,
         }
@@ -1600,7 +1601,7 @@ impl<K: Kinds> Value<K> {
             Value::Branded { marks, .. } => marks,
             // a value that may also be one nothing types carries the marks
             // of the instance it names (`Route<controller=x>|…`)
-            Value::Open(known) => known.marks(),
+            Value::Open(known, _) => known.marks(),
             // a value that may be several carries what every one of them does
             // (exactly a `Route` or one of its children, on one controller)
             Value::Union(arms) => match arms.split_first() {
@@ -1777,7 +1778,7 @@ impl<K: Kinds> Value<K> {
                 let called_on: Vec<Value<K>> = arms.iter().cloned().map(Value::into_invocant).collect();
                 join_all(&called_on, &Unordered).unwrap_or(Value::Unknown)
             }
-            Value::Open(known) if !known.is_string() || names(&known) => join(&known.into_invocant(), &Value::Unknown, &Unordered),
+            Value::Open(known, by) if !known.is_string() || names(&known) => Value::with_beside(known.into_invocant(), by, Value::Unknown, &Unordered),
             Value::Optional(inner) => join(&inner.into_invocant(), &Value::Undef, &Unordered),
             Value::Hopefully(inner) => Value::hoped(inner.into_invocant()),
             t => t,
@@ -1788,6 +1789,12 @@ impl<K: Kinds> Value<K> {
     /// ([`Self::is_text`]).
     pub fn is_string(&self) -> bool {
         matches!(self, Value::String) || self.is_text()
+    }
+
+    /// Whether every value of this is text, a number, a boolean or undef: no
+    /// reference among them, which might be an object.
+    pub fn is_text_or_number(&self) -> bool {
+        !self.receiver_is_open() && self.receiver_arms().iter().all(|a| a.is_string() || matches!(a, Value::Numeric | Value::Bool))
     }
 
     /// The string `said`, for a test to state an answer with.
@@ -1857,7 +1864,7 @@ impl<K: Kinds> Value<K> {
         match self {
             Value::HashWithKeys { keys, rest: Some(rest), .. } if keys.is_empty() => *rest.key.open() != Value::Unknown,
             Value::HashRef | Value::ArrayRef | Value::Unknown | Value::Undef | Value::Never | Value::String | Value::Text(_) | Value::Numeric => false,
-            Value::Optional(t) | Value::Hopefully(t) | Value::Open(t) => t.is_read_by_key(),
+            Value::Optional(t) | Value::Hopefully(t) | Value::Open(t, _) => t.is_read_by_key(),
             Value::Union(arms) => arms.iter().any(|a| a.is_read_by_key()),
             _ => true,
         }
@@ -1989,6 +1996,33 @@ pub fn join<K: Kinds>(a: &Value<K>, b: &Value<K>, order: &dyn TypeOrder) -> Valu
     match a == b {
         true => joined_alone(a, order, UNION_WIDTH_CAP),
         false => joined(&[a, b], order, UNION_WIDTH_CAP),
+    }
+}
+
+impl Beside {
+    /// What a scalar use or a test that passed says of the open part,
+    /// `says` where it may be anything. What an overload gives is an object
+    /// the class chose, and a number or a string only in the arms already
+    /// known, so the use names nothing more.
+    pub(crate) fn told<K: Kinds>(self, says: Value<K>) -> Value<K> {
+        match self {
+            Beside::Overload => Value::Unknown,
+            Beside::Anything => says,
+        }
+    }
+}
+
+impl<K: Kinds> Value<K> {
+    /// An open value made again from its parts: `known`, the arms it names,
+    /// beside `rest`, what its open part comes to. A part still untyped is
+    /// what `by` says it was.
+    pub(crate) fn with_beside(known: Self, by: Beside, rest: Self, order: &dyn TypeOrder) -> Self {
+        let known = match rest {
+            Value::Unknown => known,
+            Value::Open(more, _) => join(&known, &more, order),
+            typed => return join(&known, &typed, order),
+        };
+        joined(&[&Value::Open(Box::new(known), by)], order, UNION_WIDTH_CAP)
     }
 }
 
@@ -2127,7 +2161,7 @@ pub(super) fn rest_takes<K: Kinds>(rest: &v::KeyRest<K>) -> (bool, bool) {
             Value::Numeric => (true, false),
             Value::Never => (false, false),
             Value::Hopefully(t) => takes(t),
-            Value::Open(t) | Value::Optional(t) => (takes(t).0, true),
+            Value::Open(t, _) | Value::Optional(t) => (takes(t).0, true),
             Value::Union(arms) => arms.iter().map(takes).fold((false, false), |a, b| (a.0 || b.0, a.1 || b.1)),
             _ => (false, true),
         }
@@ -2315,9 +2349,9 @@ impl<K: Kinds> Value<K> {
                 true => T::Optional(Box::new(t)),
                 false => join_step(&t, &T::Undef, rw.order),
             }),
-            T::Open(t) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
-                true => T::Open(Box::new(t)),
-                false => join_step(&t, &T::Unknown, rw.order),
+            T::Open(t, by) => t.rewrite_in(rw).map(|t| match refers_back(&t) {
+                true => T::Open(Box::new(t), *by),
+                false => T::with_beside(t, *by, T::Unknown, rw.order),
             }),
             // Absence is a fact beside the value (`hoped`): a held value the
             // rewrite found untyped is still a part that may be missing.
@@ -2416,7 +2450,7 @@ impl<K: Kinds> Value<K> {
             T::CodeRef { return_edge: Some(v::Returns::Stated(sig)) } => sig.parts.iter().any(|t| t.holds_mark(m)),
             T::Union(arms) => arms.iter().any(|t| t.holds_mark(m)),
             T::AllOf(facts) => facts.iter().any(|t| t.holds_mark(m)),
-            T::Optional(t) | T::Open(t) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
+            T::Optional(t) | T::Open(t, _) | T::Hopefully(t) | T::TypeConstraintOf(Some(t)) => t.holds_mark(m),
             T::Branded { base, .. } => base.holds_mark(m),
             T::Object { on, inside } => on.holds_mark(m) || inside.holds_mark(m),
             T::RefTagOf { names: Some(c), .. } => c.holds_mark(m),
@@ -2475,7 +2509,7 @@ impl<K: Kinds> Value<K> {
             T::Union(arms) => arms.iter().any(|t| t.any_node_in(f, seen)),
             T::AllOf(facts) => facts.iter().any(|t| t.any_node_in(f, seen)),
             T::Optional(t)
-            | T::Open(t)
+            | T::Open(t, _)
             | T::Hopefully(t)
             | T::TypeConstraintOf(Some(t)) => t.any_node_in(f, seen),
             T::Branded { base, .. } => base.any_node_in(f, seen),
@@ -2572,7 +2606,7 @@ pub fn join_with_part<K: Kinds>(types: &[Value<K>], order: &dyn TypeOrder) -> Op
 fn union_arms<K: Kinds>(t: &Value<K>) -> &[Value<K>] {
     match t {
         Value::Union(arms) => &arms.0,
-        Value::Open(t) | Value::Optional(t) | Value::Hopefully(t) => union_arms(t),
+        Value::Open(t, _) | Value::Optional(t) | Value::Hopefully(t) => union_arms(t),
         _ => &[],
     }
 }

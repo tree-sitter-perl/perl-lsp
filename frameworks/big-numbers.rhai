@@ -4,10 +4,11 @@
 // and every write to the object's slots, which lead back into the same
 // methods; working that out took most of a check of these modules.
 //
-// TODO(which-object-comes-back): core should tell that a method gives back the
-// object it was called on, and then this plugin goes. Left out until then: with
+// TODO(which-object-comes-back): core gets there too, but a five-line script
+// reaches 176 methods of these modules, so the list stays. Left out: with
 // `upgrade` or `downgrade` set (`use bignum`), some of these give back a number
-// of the other class.
+// of the other class. And `bpi`, which gives a float when asked of a
+// Math::BigRat.
 
 fn id() { "big-numbers" }
 
@@ -35,11 +36,21 @@ fn overrides() {
         }
         // A new number: a constructor's answer, of the same class.
         out += returns(class, "copy", number, "copy is a number of the same class");
+        // The other constructors: called on a number, each sets that one.
+        for verb in ["from_dec", "from_hex", "from_oct", "from_bin", "from_bytes"] {
+            out += returns(class, verb, number, verb + " makes a number of the class it is called on");
+        }
         // `my ($quotient, $rest) = $x->bdiv($y)`
         for verb in ["bdiv", "btdiv"] {
             out += returns(class, verb, "return wantarray ? (" + number + ", " + number + ") : " + number,
                            verb + " gives the quotient and the rest in list context, the quotient in scalar");
         }
+    }
+    for class in ["Math::BigFloat", "Math::BigRat"] {
+        out += returns(class, "from_ieee754", number, "from_ieee754 makes a number of the class it is called on");
+    }
+    for verb in ["from_base", "from_base_num"] {
+        out += returns("Math::BigInt", verb, number, verb + " makes a number of the class it is called on");
     }
     out
 }

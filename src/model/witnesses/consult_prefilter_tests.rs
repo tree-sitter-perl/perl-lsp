@@ -27,9 +27,11 @@ struct RowsSay(bool);
 
 impl CrossFileLookup for RowsSay {
     crate::model::file_analysis::lookup_defaults!(
+        from_any_thread,
         declaring_files,
         bodiless_files,
         files_computing_subs,
+        unplaced_installs,
         looked_for_in_vain,
         project_file_at,
         exports_of,
@@ -62,7 +64,7 @@ impl CrossFileLookup for RowsSay {
         candidate_may_declare,
         refs_present,
         ref_candidate_paths,
-        ref_indexed_paths,
+        ref_indexed_paths, with_callers,
         cached_by_path, file_of_source,
         above_cached,
         module_has_symbol,

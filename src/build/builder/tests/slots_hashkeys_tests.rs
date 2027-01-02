@@ -140,6 +140,7 @@ fn slot_type(fa: &FileAnalysis, class: &str, key: &str) -> Option<InferredType> 
         containers: &[],
         plugin_code: crate::model::file_analysis::PluginCode::NONE,
         stands_in: None,
+        row_of: None,
         equations: None,
         lattice: crate::model::conventions::lattice_for(&fa.language),
 
@@ -243,7 +244,7 @@ fn a_blessed_literal_read_from_another_package_types_the_key() {
     let fa = build_fa(src);
     let t = fa.inferred_type_via_bag("$n", Point::new(4, 20)).expect("$n typed off K's slot");
     // Open: a slot takes writes no file in hand makes.
-    assert_eq!(t, InferredType::Open(Box::new(InferredType::text("x"))), "got {t:?}");
+    assert_eq!(t, InferredType::Open(Box::new(InferredType::text("x")), Beside::Anything), "got {t:?}");
 }
 
 #[test]
@@ -1904,7 +1905,7 @@ fn a_shape_wrapping_its_own_recurrence_is_a_recursion() {
     // An opened node is spelled with and without `|…` round a shape whose
     // rest is already open; both mean the same.
     let peel = |t: &InferredType| match t {
-        InferredType::Open(inner) => (**inner).clone(),
+        InferredType::Open(inner, _) => (**inner).clone(),
         t => t.clone(),
     };
     let first = peel(t.key_value("lhs").flatten().expect("held").without_hope());
@@ -2113,13 +2114,13 @@ fn a_hash_stored_into_itself_is_a_recursion() {
     assert_eq!(format_type_shape(&mk), "{ head?: Numeric|…, tail?: μT1. { head?: Numeric|…, tail?: T1, … }|…, … }");
     // `$n` is stored into itself, so the store escapes it: the hold is the
     // hash itself, hoped and open.
-    assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone())))))));
+    assert_eq!(mk.key_value("tail"), Some(Some(InferredType::Hopefully(Box::new(InferredType::Open(Box::new(mk.clone()), Beside::Anything))))));
     let t = fa.inferred_type_via_bag("$t", Point::new(2, 0)).expect("typed");
     assert_eq!(format_type_shape(&t), "μT1. { head?: Numeric|…, tail?: T1, … }|…");
     // Every level read is the escaped hash, so `head` is open.
     assert_eq!(
         fa.sub_return_type_at_arity("deep", None),
-        Some(InferredType::Open(Box::new(InferredType::Numeric)))
+        Some(InferredType::Open(Box::new(InferredType::Numeric), Beside::Anything))
     );
     // Stored a level down, the hold is a level down.
     let nested = fa.sub_return_type_at_arity("nested", None).expect("typed");
@@ -2406,3 +2407,70 @@ fn a_write_reads_its_own_variable_as_it_was_but_hands_on_the_place() {
     assert_eq!(shape("kids"), "μT1. { kids?: Sequence<T1>|…, … }");
 }
 
+/// Only what may give the reference, or hold it, stores the variable in
+/// itself: what an operator or `ref` makes of it is a value of its own.
+#[test]
+fn a_stored_value_holds_its_variable_only_where_it_may_give_it() {
+    use crate::model::file_analysis::format_type_shape;
+    let stored = |value: &str| {
+        let fa = build_fa(&format!("sub f {{ my $c = shift; my $h = {{}}; $h->{{k}} = {value}; return $h }}\n"));
+        format_type_shape(&fa.sub_return_type_at_arity("f", None).expect("typed"))
+    };
+    for value in ["$h", "+$h", "($h)", "[ $h ]", "{ h => $h }", "$h // 1", "$c ? $h : 1", "do { $h }", "[ ($h) x 3 ]"] {
+        assert!(stored(value).contains('μ'), "{value}: {}", stored(value));
+    }
+    for value in ["ref $h", "!$h", "\"$h\"", "$h == $c", "$h + 1", "$h . ''", "-$h", "$h & 1", "$h ? 1 : 2", "($h && $c) ? 1 : 2", "g($h)", "$c->m($h)"] {
+        assert!(!stored(value).contains('μ'), "{value}: {}", stored(value));
+    }
+}
+
+/// `$$s{a}` and `${$s}{a}` are `$s->{a}`: a write, an edit, a delete or a
+/// guard spelled one way is seen by a read spelled any other.
+#[test]
+fn a_sigil_deref_and_an_arrow_name_one_place() {
+    let cases = [
+        ("{ l => 1 }", "@{a} = 'x';", "@{a}"),
+        ("{ l => 1 }", "@{a}{b} = 'x' if $g;", "@{a}{b}"),
+        ("{ l => 1 }", "@{a}{b} = 'x' if $g;", "@{a}"),
+        ("{ l => 1 }", "@{a}[0]{b} = 'x';", "@{a}[0]{b}"),
+        ("[ 1 ]", "@[1]{b} = 'x';", "@[1]{b}"),
+        ("{ l => 1 }", "push @{@{a}{b}}, 'x';", "@{a}{b}"),
+        ("{ a => 1 }", "delete @{a};", "@{a}"),
+        ("{ a => 1 }", "@{a} .= 'x';", "@{a}"),
+        ("{ a => $g }", "return unless @{a}->isa('Foo');", "@{a}"),
+        ("$g", "@{a} = 'x';", "@{a}"),
+    ];
+    // Only a subject's `@{` or `@[` with no container before it is spelled.
+    let spell = |code: &str, base: &str| code.replace("@{@{", "PUSH{@{").replace("@{", &format!("{base}{{")).replace("@[", &format!("{base}[")).replace("PUSH{", "@{");
+    for (init, write, read) in cases {
+        let ask = |w: &str, r: &str| {
+            let read = spell(read, r);
+            let line = format!("my $t = {read};");
+            let fa = build_fa(&format!("sub f {{\nmy ($g) = @_;\nmy $s = {init};\n{}\n{line}\nreturn $t;\n}}\n", spell(write, w)));
+            fa.inferred_type_via_bag("$t", Point::new(4, line.len()))
+        };
+        let arrow = ask("$s->", "$s->");
+        for (w, r) in [("$$s", "$s->"), ("$s->", "$$s"), ("$$s", "$$s"), ("${$s}", "$s->"), ("$s->", "${$s}")] {
+            assert_eq!(ask(w, r), arrow, "{write} by {w}, {read} by {r}, over {init}");
+        }
+    }
+}
+
+/// A level reached through a block (`${$s->{a}}{b}`) is the level itself.
+#[test]
+fn a_block_deref_of_a_level_writes_below_it() {
+    let ask = |write: &str| {
+        let fa = build_fa(&format!("sub f {{\nmy $s = {{ l => 1 }};\n{write} = 'x';\nmy $t = $s->{{a}}{{b}};\nreturn $t;\n}}\n"));
+        fa.inferred_type_via_bag("$t", Point::new(4, 0)).expect("typed")
+    };
+    assert_eq!(ask("${$s->{a}}{b}"), ask("$s->{a}{b}"));
+}
+
+/// Keys written as `$$s{a}{b}` are in the shape a later read asks.
+#[test]
+fn a_key_written_through_a_sigil_deref_is_no_typo() {
+    let fa = build_fa("sub f {\nmy ($g) = @_;\nmy $s = { l => 1 };\n$$s{a}{b} = $g if $g;\n$$s{a}{b} .= join ' ', $$s{a}{b}, 1;\nprint $$s{typo};\nreturn $s;\n}\n");
+    let keys = |sites: Vec<crate::model::file_analysis::KeyTypoSite>| sites.into_iter().map(|t| t.key).collect::<Vec<_>>();
+    assert_eq!(keys(fa.projected_key_typos(None)), Vec::<String>::new());
+    assert_eq!(keys(fa.closed_shape_key_typos(None)), ["typo"]);
+}
